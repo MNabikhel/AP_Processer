@@ -10,8 +10,9 @@ with no country; five of them in the pilot), scored against the truth each invoi
    as ReportsNow's Unicode text (UTF-16 with its byte order mark, tab-delimited, quotation marks in descriptions, the
    business units right-aligned, posting edit codes JD Edwards' own list does not have) loaded with ``python -m
    ap_coder chart import --chart FILE.txt`` in a process of its own; then the settings a tester makes on the pages:
-   the province and the companies' names (Settings → Review), PO-matched vouchers (Settings → JD Edwards E1) and the
-   companies in the pilot (Accounts AP posts to).
+   the province and the companies' names (Settings → Review), PO-matched vouchers (Settings → JD Edwards E1; with
+   ``--po-keying gl`` left unticked, as it starts: each PO invoice keyed with its G/L lines, its coding set by "Use the
+   PO's coding on N lines") and the companies in the pilot (Accounts AP posts to).
 2. **The day's invoices** (``CATEGORIES``, 200 in a full run, about 35 with ``--quick``; ``--scanned`` of them, 10% by
    default, as scans): PDFs of the benchmark's renderer in each supplier's own style, and a few set out by hand (the
    one-row totals table, the company's name printed where a supplier's goes); uploaded on Add invoices, read and coded
@@ -80,7 +81,8 @@ CATEGORIES = (
     ("buyer_trap", 5, "the company's name printed large at the top, the supplier's small at the foot"),
 )
 QUICK_SHARE = 0.15  # --quick: this share of each category, one at least
-MEASURES = ("company", "supplier", "po_lines", "accounts", "tax", "findings", "held", "keying")
+PO_KEYING = ("match", "gl")  # how a PO invoice is keyed (``--po-keying``): matched to its PO lines, or G/L lines
+MEASURES = ("company", "supplier", "po_lines", "accounts", "tax", "findings", "held", "keying", "po_coding")
 # Findings no clean invoice of a Canadian company in the pilot should have.
 NEVER_CLEAN = ("COMPANY_UNKNOWN", "COMPANY_NOT_IN_PILOT", "US_TAX_NOT_CHECKED", "DUPLICATE_IN_ERP",
                "DUPLICATE_INVOICE", "DUPLICATE_OTHER_COMPANY", "SEVERAL_INVOICES", "JDE_SUBLEDGER_NEEDED",
@@ -797,15 +799,17 @@ def load_files(app: App, books: G.GroupBooks, folder: Path) -> list[str]:
     return said
 
 
-def make_settings(app: App, books: G.GroupBooks) -> list[str]:
+def make_settings(app: App, books: G.GroupBooks, po_keying: str = "match") -> list[str]:
     """The settings a pilot tester makes: the province and the companies' names (Settings → Review), PO-matched
-    vouchers (Settings → JD Edwards E1) and the companies in the pilot (its Accounts AP posts to)."""
+    vouchers (Settings → JD Edwards E1; with ``po_keying`` "gl" left unticked, as it starts: each PO invoice keyed
+    with its G/L lines) and the companies in the pilot (its Accounts AP posts to)."""
     said = []
     names = "\n".join(name for _code, name, _cur, _country in books.companies)
     answer = app.submit("/settings/review", "/settings/review", our_province="AB", our_names=names)
     said.append(said_on(app.follow(answer)))
-    answer = app.submit("/settings/jde", "/settings/jde", ticked={"po_matched": True})
-    said.append(said_on(app.follow(answer)))
+    if po_keying == "match":
+        answer = app.submit("/settings/jde", "/settings/jde", ticked={"po_matched": True})
+        said.append(said_on(app.follow(answer)))
     answer = app.submit("/settings/jde", "/settings/jde/posting", pilot_companies=", ".join(G.PILOT))
     said.append(said_on(app.follow(answer)))
     areas = {
@@ -901,10 +905,36 @@ def observe(app: App, invoices: list[DayInvoice]) -> dict[str, dict[str, Any]]:
     return got
 
 
-def approve(app: App, invoices: list[DayInvoice], got: dict[str, dict[str, Any]]) -> dict[str, str]:
+def use_po_coding(app: App, screen: Any) -> None:
+    """The review screen's "Use the PO's coding on N lines" clicked: the line grid drawn again with the rows it
+    answers and the draft at the revision it answers, as the page does (``invoice.js`` ``gridAction``)."""
+    from .load import Forms
+
+    answer = app.post(f"/review/{screen.id}/po-coding", screen.data("inv"))
+    fresh = Forms("inv")
+    fresh.feed(answer.get("lines") or "")
+    fresh.close()
+    rows = {n for n, f in enumerate(screen.fields) if f.owner == "inv" and f.name.startswith("line_")}
+    at = min(rows, default=len(screen.fields))
+    screen.fields = [f for n, f in enumerate(screen.fields) if n not in rows]
+    screen.fields[at:at] = fresh.fields
+    rev = screen.field("draft_rev")
+    if rev is not None and answer.get("draft_rev"):
+        rev.values = [str(answer["draft_rev"])]
+
+
+def approve(app: App, invoices: list[DayInvoice], got: dict[str, dict[str, Any]], po_keying: str = "match",
+            work: dict[str, dict[str, Any]] | None = None) -> dict[str, str]:  # fmt: skip
     """A person's work on each invoice to approve today: each line left without an account given the one the truth
     says (as a person picks it, or clicks "Use the PO's coding"), the company picked when none was decided, a
-    subledger or units typed where the screen asks, checked, then approved. {invoice: "approved", or why not}."""
+    subledger or units typed where the screen asks, checked, then approved. {invoice: "approved", or why not}.
+
+    With ``po_keying`` "gl" (PO-matched vouchers unticked, each PO invoice keyed with its G/L lines), a PO invoice's
+    lines are coded by "Use the PO's coding on N lines", clicked when the screen shows it, then checked: a line on
+    the PO still without an account is noted (``work``'s "blank") and typed as a person then does; a line not on the
+    PO (freight the order does not have) is typed; no subledger or units are typed on a line on the PO (the PO line's
+    are the app's to fill). ``work``: {invoice: {"clicks": buttons clicked and boxes filled, "button": 0 or 1,
+    "blank": line numbers}}."""
     from .load import Screen
 
     out: dict[str, str] = {}
@@ -913,27 +943,41 @@ def approve(app: App, invoices: list[DayInvoice], got: dict[str, dict[str, Any]]
         if not invoice.approve or seen.get("missing"):
             continue
         invoice_id = seen["id"]
-        screen = Screen(invoice_id, app.get(f"/review/{invoice_id}"))
+        page = app.get(f"/review/{invoice_id}")
+        screen = Screen(invoice_id, page)
         if not screen.editable:
             out[invoice.name] = "the review screen is read-only"
             continue
+        on_po = po_keying == "gl" and any(li.po_line for li in invoice.lines)
+        clicks, button, blank = 0, 0, []
+        if on_po and f'data-grid-action="/review/{invoice_id}/po-coding"' in page:
+            use_po_coding(app, screen)
+            clicks, button = 1, 1
+            screen.apply(app.post(f"/review/{invoice_id}/check", screen.data("inv")))
         boxes = [f for f in screen.fields if f.owner == "inv" and f.name == "line_account"]
-        for box, line in zip(boxes, invoice.lines, strict=False):
+        for n, (box, line) in enumerate(zip(boxes, invoice.lines, strict=False), 1):
             if not (box.values and box.values[0].strip()) and line.account:
+                if on_po and line.po_line:
+                    blank.append(n)
                 box.values = [line.account]
+                clicks += 1
         company = screen.field("company")
         if company is not None and not (company.values and company.values[0].strip()):
             company.values = [invoice.company]
+            clicks += 1
         screen.apply(app.post(f"/review/{invoice_id}/check", screen.data("inv")))
         typed = {"line_subledger": [li.subledger[0] for li in invoice.lines],
                  "line_subledger_type": [li.subledger[1] for li in invoice.lines],
                  "line_units": [str(li.units or li.quantity) for li in invoice.lines]}  # fmt: skip
         for name, values in typed.items():
-            for box, value in zip([f for f in screen.fields if f.owner == "inv" and f.name == name], values,
-                                  strict=False):  # fmt: skip
-                if not (box.values and box.values[0].strip()) and value:
+            for box, value, line in zip([f for f in screen.fields if f.owner == "inv" and f.name == name], values,
+                                        invoice.lines, strict=False):  # fmt: skip
+                if not (box.values and box.values[0].strip()) and value and not (on_po and line.po_line):
                     box.values = [value]
+                    clicks += 1
         screen.apply(app.post(f"/review/{invoice_id}/check", screen.data("inv")))
+        if work is not None:
+            work[invoice.name] = {"clicks": clicks, "button": button, "blank": blank}
         url, fields = screen.forms["inv"]["action"], screen.data("inv")
         answer = app.client.post(url, data=_form(fields), headers=PAGE).json()
         if answer.get("ask_why"):
@@ -996,7 +1040,8 @@ VOUCHER = re.compile(r"Voucher \d+ of \d+")
 
 def vouchers_keyed(rows: list[list[Any]]) -> dict[int, dict[str, Any]]:
     """{AP Coder's invoice number: its voucher on the keying sheet}: the header's label and value pairs, and its rows
-    (each G/L line: account, amount; each voucher match row: order and line, amount)."""
+    (each G/L line: account, amount, and in "ledgers" its account, subledger and type; each voucher match row: order
+    and line, amount)."""
     out: dict[int, dict[str, Any]] = {}
     current: dict[str, Any] | None = None
     matching = False
@@ -1008,7 +1053,7 @@ def vouchers_keyed(rows: list[list[Any]]) -> dict[int, dict[str, Any]]:
             break
         if isinstance(cells[0], str) and VOUCHER.fullmatch(cells[0]):
             number = int(re.sub(r"\D", "", str(cells[1] if len(cells) > 1 else "")) or 0)
-            current = out.setdefault(number, {"header": {}, "gl": [], "match": []})
+            current = out.setdefault(number, {"header": {}, "gl": [], "match": [], "ledgers": []})
             matching = False
             continue
         if current is None:
@@ -1022,6 +1067,8 @@ def vouchers_keyed(rows: list[list[Any]]) -> dict[int, dict[str, Any]]:
             current["match"].append((f"{cells[0]}-{int(float(cells[3]))}", Decimal(str(cells[6])).quantize(CENT)))
         elif re.fullmatch(r"[\w ]+(\.\w+){1,2}", str(cells[0])) and len(cells) >= 3 and isinstance(row[2], int | float):
             current["gl"].append((str(cells[0]).strip(), Decimal(str(row[2])).quantize(CENT)))
+            current["ledgers"].append((str(cells[0]).strip(), *(str(row[n] or "").strip() if len(row) > n else ""
+                                                                 for n in (4, 5))))  # fmt: skip
         elif isinstance(cells[0], str):
             for label, value in zip(cells[0::2], cells[1::2], strict=False):
                 current["header"].setdefault(str(label), value)
@@ -1058,8 +1105,11 @@ def _closed(account: str) -> bool:
     return any(unit in G.jobs_of(c[0])[: G.CLOSED_JOBS] for c in G.CONSTRUCTION)
 
 
-def score_one(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[str, Any] | None) -> dict[str, Any]:
-    """{measure: (right, expected, got)} for one invoice; a measure that does not apply is left out."""
+def score_one(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[str, Any] | None,
+              po_keying: str = "match", work: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+    """{measure: (right, expected, got)} for one invoice; a measure that does not apply is left out. With
+    ``po_keying`` "gl", a PO invoice approved is scored on what "Use the PO's coding" left blank too (``work``:
+    ``approve``'s for it)."""
     out: dict[str, tuple[bool, str, str]] = {}
     if seen.get("missing"):
         return {m: (False, "in the review queue", "not there") for m in MEASURES[:2]}
@@ -1100,11 +1150,20 @@ def score_one(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[
         out["held"] = (seen["allow"] != invoice.held, "held" if invoice.held else "Approve open",
                        "Approve open" if seen["allow"] else "held")  # fmt: skip
     if invoice.approve:
-        out["keying"] = _keying(invoice, seen, done, keyed)
+        out["keying"] = _keying(invoice, seen, done, keyed, po_keying)
+    if po_keying == "gl" and work is not None and any(li.po_line for li in invoice.lines):
+        blank = work["blank"]
+        out["po_coding"] = (
+            not blank,
+            "every line on the PO coded by Use the PO's coding",
+            "; ".join(f"line {n}: none after the button and Check" for n in blank)
+            or ("as expected" if work["button"] else "as expected (no button: coded already)"),
+        )
     return out
 
 
-def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[str, Any] | None) -> tuple:
+def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[str, Any] | None,
+            po_keying: str = "match") -> tuple:  # fmt: skip
     if done != "approved":
         return False, "approved and on the keying sheet", done or "not approved"
     if keyed is None:
@@ -1121,7 +1180,7 @@ def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[st
         problems.append(f"tax area {header.get('Tax rate/area')} (not {area})")
     if invoice.province and _money(header.get("Tax amount")) != invoice.tax_keyed:
         problems.append(f"tax {header.get('Tax amount')} (not {invoice.tax_keyed})")
-    if any(li.po_line for li in invoice.lines):
+    if any(li.po_line for li in invoice.lines) and po_keying == "match":
         want = sorted((li.po_line, li.amount) for li in invoice.lines if li.po_line)
         if sorted(keyed["match"]) != want:
             problems.append(f"matched {sorted(keyed['match'])} (not {want})")
@@ -1133,18 +1192,26 @@ def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[st
         if set(lines) != set(want_lines) or any(abs(lines[a] - want_lines[a]) > Decimal("0.02") for a in lines):
             problems.append(f"G/L lines {sorted((a, str(v)) for a, v in lines.items())} (not "
                             f"{sorted((a, str(v)) for a, v in want_lines.items())})")  # fmt: skip
+        if any(li.po_line for li in invoice.lines):  # (keyed with G/L lines: each PO line's subledger on its line)
+            ledgers = sorted({row for row in keyed["ledgers"] if row[1]})
+            want_ledgers = sorted({(li.account, *li.subledger) for li in invoice.lines if li.subledger[0]})
+            if ledgers != want_ledgers:
+                problems.append(f"subledgers {ledgers} (not {want_ledgers})")
     return not problems, "the voucher as the truth keys it", "; ".join(problems) or "as expected"
 
 
 def score(invoices: list[DayInvoice], got: dict[str, dict[str, Any]], done: dict[str, str],
-          keyed: dict[int, dict[str, Any]]) -> tuple[dict[str, dict[str, list[int]]], list[Miss]]:  # fmt: skip
+          keyed: dict[int, dict[str, Any]], po_keying: str = "match", work: dict[str, dict[str, Any]] | None = None,
+          ) -> tuple[dict[str, dict[str, list[int]]], list[Miss]]:  # fmt: skip
     """The scorecard ({category: {measure: [right, scored]}}, with "all") and every miss."""
     card: dict[str, dict[str, list[int]]] = {}
     misses: list[Miss] = []
     for invoice in invoices:
         seen = got.get(invoice.name) or {"missing": True}
         voucher = keyed.get(seen.get("id") or -1)
-        for measure, (right, expected, found) in score_one(invoice, seen, done.get(invoice.name, ""), voucher).items():
+        scored = score_one(invoice, seen, done.get(invoice.name, ""), voucher, po_keying,
+                           (work or {}).get(invoice.name))  # fmt: skip
+        for measure, (right, expected, found) in scored.items():
             for row in (invoice.category, "all"):
                 cell = card.setdefault(row, {}).setdefault(measure, [0, 0])
                 cell[0] += bool(right)
@@ -1187,9 +1254,12 @@ def remove_folder(folder: Path, wait: float = 5.0) -> list[str]:
 
 
 def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, keep: bool = False,
-        on: dt.date | None = None, counts: dict[str, int] | None = None) -> dict[str, Any]:  # fmt: skip
+        on: dt.date | None = None, counts: dict[str, int] | None = None,
+        po_keying: str = "match") -> dict[str, Any]:  # fmt: skip
     """The pilot day in ``out`` (its data folder ``out/data`` removed after, unless ``keep``): the report. ``counts``:
-    how many of each category (default ``CATEGORIES``', or ``QUICK_SHARE`` of them)."""
+    how many of each category (default ``CATEGORIES``', or ``QUICK_SHARE`` of them). ``po_keying``: "match" (PO-matched
+    vouchers ticked, each PO invoice keyed by matching its PO lines) or "gl" (left unticked, as it starts: keyed with
+    G/L lines, coded by "Use the PO's coding")."""
     started = time.perf_counter()
     out.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out / "data", ignore_errors=True)
@@ -1205,7 +1275,7 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
             app = App(out / "data", fake.base_url)
             step = time.perf_counter()
             loaded = load_files(app, books, out)
-            settings = make_settings(app, books)
+            settings = make_settings(app, books, po_keying)
             took["loading"] = round(time.perf_counter() - step, 1)
             step = time.perf_counter()
             read = process(app, out / "invoices", invoices)
@@ -1213,7 +1283,8 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
             step = time.perf_counter()
             got = observe(app, invoices)
             rejected = reject(app, invoices, got)
-            done = approve(app, invoices, got)
+            work: dict[str, dict[str, Any]] = {}
+            done = approve(app, invoices, got, po_keying, work)
             rows = keying_sheet(app, out)
             took["review"] = round(time.perf_counter() - step, 1)
             asked = fake.stats()
@@ -1226,13 +1297,13 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
             os.environ["AP_PRIVATE_DIR"] = before
     left = [] if keep else remove_folder(out / "data")
     keyed = vouchers_keyed(rows)
-    card, misses = score(invoices, got, done, keyed)
+    card, misses = score(invoices, got, done, keyed, po_keying, work)
     took["all"] = round(time.perf_counter() - started, 1)
     report = {
         "config": {"seed": seed, "quick": quick, "scanned": scanned, "day": books.on.isoformat(),
-                   "invoices": len(invoices), "scans": sum(i.scanned for i in invoices)},
+                   "invoices": len(invoices), "scans": sum(i.scanned for i in invoices), "po_keying": po_keying},
         "seconds": took, "loaded": loaded, "settings": settings, "data_left": left,
-        "read": [r.get("label") for r in read], "rejected": rejected, "approved": done,
+        "read": [r.get("label") for r in read], "rejected": rejected, "approved": done, "work": work,
         "model": {k: asked.get(k) for k in ("requests", "by_kind") if k in asked},
         "scorecard": card, "misses": [vars(m) for m in misses],
         "invoices": {i.name: {"category": i.category, "file": i.file, "scanned": i.scanned, **(got.get(i.name) or {})}
@@ -1254,12 +1325,30 @@ def scorecard_lines(card: dict[str, dict[str, list[int]]]) -> list[str]:
     return lines
 
 
+KEYED = {
+    "match": "by matching their PO lines (PO-matched vouchers ticked)",
+    "gl": 'with G/L lines (PO-matched vouchers unticked), coded by "Use the PO\'s coding"',
+}
+
+
+def _work_line(work: dict[str, dict[str, Any]]) -> str:
+    """A person's work on the invoices approved: the clicks (buttons clicked, boxes filled)."""
+    from ..core.ui import plural
+
+    clicks, buttons = (sum(w[k] for w in work.values()) for k in ("clicks", "button"))
+    return (
+        f"A person's work on the {plural(len(work), 'invoice')} approved: {plural(clicks, 'click')}, "
+        f"{buttons} of them on Use the PO's coding, the others boxes filled."
+    )
+
+
 def markdown(report: dict[str, Any]) -> str:
     c, s = report["config"], report["seconds"]
     lines = ["# A pilot day (D-275)", "",
              f"{c['invoices']} invoices ({c['scans']} scans) of the made-up construction group, day {c['day']}, seed "
              f"{c['seed']}{', quick' if c['quick'] else ''}: {s['all']:g} s in all (files {s['files']:g}, loading "
              f"{s.get('loading', 0):g}, reading {s.get('reading', 0):g}, review and approvals {s.get('review', 0):g}).",
+             "", f"PO invoices keyed {KEYED[c.get('po_keying', 'match')]}. {_work_line(report.get('work') or {})}",
              "", "Right of scored, per category and measure:", "", *scorecard_lines(report["scorecard"]), "",
              f"## Every miss ({len(report['misses'])})", ""]  # fmt: skip
     for m in report["misses"]:
@@ -1278,12 +1367,15 @@ def add_parser(sub: Any) -> argparse.ArgumentParser:
     p.add_argument("--scanned", type=float, default=0.1, help="share of invoices made as scans (default 0.1)")
     p.add_argument("--out", default="bench_pilotday", help="output folder (default bench_pilotday)")
     p.add_argument("--keep", action="store_true", help="keep the data folder (OUT/data) to open it after")
+    p.add_argument("--po-keying", choices=PO_KEYING, default="match", help="match (default): PO-matched vouchers "
+                   "ticked, each PO invoice keyed by matching its PO lines; gl: left unticked, as it starts, each PO "
+                   "invoice keyed with G/L lines, its coding set by \"Use the PO's coding\"")  # fmt: skip
     p.set_defaults(run=main)
     return p
 
 
 def main(a: argparse.Namespace) -> int:
-    report = run(Path(a.out), a.seed, a.quick, a.scanned, a.keep)
+    report = run(Path(a.out), a.seed, a.quick, a.scanned, a.keep, po_keying=a.po_keying)
     print("\n".join(scorecard_lines(report["scorecard"])))
     print(f"{len(report['misses'])} misses; report: {Path(a.out) / 'pilot_day.md'}")
     return 0
