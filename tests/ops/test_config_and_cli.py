@@ -1,6 +1,8 @@
 import json
 import os
 
+import pytest
+
 from ap_coder.ai.imaging import render_page_images
 from ap_coder.core.config import Settings
 from ap_coder.ops import cli
@@ -223,3 +225,50 @@ def test_commands_use_the_database_the_dashboard_uses(monkeypatch, tmp_path):
     assert cli.build_parser().parse_args(["read-pages"]).db == str(tmp_path / "chosen.db")
     monkeypatch.delenv("AP_DB_PATH")
     assert cli.build_parser().parse_args(["read-pages"]).db.endswith("ap_coder.db")
+
+
+def test_a_commands_options_may_come_between_its_two_names_on_every_python():
+    """B-3036: Python 3.11, 3.12.0 to 3.12.6 (Ubuntu 24.04's 3.12.3, a company server's) and 3.13.0 gave a command's
+    second name, an optional one (backup's backup, journal's file), nothing once an option came between it and the
+    first: ``backup restore --yes NAME`` stopped with "unrecognized arguments". Every order parses now; the forms the
+    docs give, a command's own commands (users, hub), several files (process) and names after ``--`` as before."""
+
+    def parse(*words):
+        return vars(cli.build_parser().parse_args(list(words)))
+
+    name, folder = "ap_coder-20261201-090000.db", r"\\fileserver\Backups\APCoder"
+    for words in (
+        ("restore", "--yes", name),
+        ("restore", "--yes", "--from", folder, name),
+        ("restore", "--from", folder, "--yes", name),
+        ("restore", "--from", folder, name, "--yes"),
+        ("restore", name, "--from", folder, "--yes"),  # the docs' order
+        ("--yes", "restore", "--from", folder, name),
+    ):
+        args = parse("backup", *words)
+        assert (args["action"], args["name"], args["yes"]) == ("restore", name, True), words
+        assert args["source"] == (folder if "--from" in words else None), words
+    assert parse("backup", "check", "--from", folder, name)["name"] == name
+    assert parse("backup", "list", "--from", folder)["name"] is None
+    for words in (("import", "--dry-run", "R09321.csv"), ("import", "--anyway", "--dry-run", "R09321.csv"),
+                  ("import", "R09321.csv", "--dry-run"), ("--dry-run", "import", "R09321.csv")):  # fmt: skip
+        args = parse("journal", *words)
+        assert (args["action"], args["target"], args["dry_run"]) == ("import", "R09321.csv", True), words
+    assert parse("journal", "forget", "all")["target"] == "all"
+
+    assert parse("process", "a.pdf", "--workers", "2", "b.pdf", "-o", "out")["inputs"] == ["a.pdf", "b.pdf"]
+    assert parse("process", "--", "-a.pdf", "b.pdf")["inputs"] == ["-a.pdf", "b.pdf"]
+    assert parse("process", "-o", "out", "--", "-a.pdf")["inputs"] == ["-a.pdf"]
+    assert parse("backup", "restore", "--", "-old.db")["name"] == "-old.db"
+    args = parse("users", "add", "--admin", "pat", "--name", "Pat Lee")
+    assert (args["users_command"], args["username"], args["admin"], args["name"]) == ("add", "pat", True, "Pat Lee")
+    assert (parse("users", "role", "pat", "approver")["role"], parse("users", "sign-in", "off")["state"]) == (
+        "approver", "off")  # fmt: skip
+    assert parse("hub", "export", "--full", "--dry-run")["full"] is True
+    assert parse("jde", "sync", "--only", "suppliers", "vouchers")["only"] == ["suppliers", "vouchers"]
+    assert parse("watch", "--once", "invoices")["folder"] == "invoices"
+    assert parse("server-update", "--dry-run", "bundle.zip")["bundle"] == "bundle.zip"
+    for wrong in (("backup", "restore", name, "other.db"), ("backup", "restore", "--never", name), ("backup",),
+                  ("journal", "load", "R09321.csv"), ("users", "add")):  # fmt: skip
+        with pytest.raises(SystemExit):
+            parse(*wrong)
