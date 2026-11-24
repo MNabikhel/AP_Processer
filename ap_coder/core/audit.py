@@ -92,6 +92,7 @@ ACTIONS = {
     "final_approved": ("how_to_reg", "ok", "Second approval"),
     "sent_back": ("undo", "warn", "Sent back"),
     "proposal_updated": ("visibility", "info", "Page reader read it: proposal updated"),
+    "chat_coded_again": ("visibility", "info", "Chat model asked again: proposal updated"),
     "page_reader_tested": ("fact_check", "info", "Page reader tested"),
     "chat_model_tested": ("fact_check", "info", "Chat model tested"),
     "reopened": ("undo", "warn", "Reopened for correction"),

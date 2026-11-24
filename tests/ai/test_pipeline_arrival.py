@@ -179,3 +179,45 @@ def test_an_arrival_no_page_read_asks_again_for_is_asked_again(store, monkeypatc
     coded = store.get_invoice(first)
     assert MODEL_SUGGESTED in json.dumps(coded["ai_output"]) and not coded["meta"]["chat_deferred"]
     assert store.get_invoice(second)["ai_output"] == next(r.output for r in results if r.invoice_id == second)
+
+
+def test_the_chat_model_asked_again_tells_a_screen_open_on_the_invoice_or_leaves_it_alone(
+    store, monkeypatch, real_fetch
+):
+    """B-3040: the chat model asked again for an arrival it was put off for (``page_worker.chat_again``, B-1765)
+    replaced the proposal of an invoice a person had open, logged as the page reader's reading, not a revision: on a
+    laptop (nothing kept of who has it open, D-184) the screen went on showing the coding before, and its check saved
+    that as the person's draft over the new one; on the company server it replaced it under the person who had it open.
+    As Azure's reading again and the AI reviewer's corrections (B-2985, B-2805): it leaves an invoice a person has open
+    alone, and it is a revision: a laptop's screen says "Coded again by AP Coder today at ...", read-only, and its
+    check and approval are refused."""
+    from ap_coder.ai import page_worker
+    from ap_coder.core.store import REVIEW
+    from ap_coder.web.pages.invoice_drafts import OPEN_RENEW_SECONDS, OPEN_SECONDS
+    from tests.web.test_web_invoice import form_of
+    from tests.web.test_web_invoice_together import _open, _poll
+    from tests.webclient import PAGE, client_for
+
+    monkeypatch.delenv("AP_SERVER_MODE", raising=False)
+    monkeypatch.setenv(pipeline.ARRIVAL_ENV, "1")  # (an arrival limit on a laptop too)
+    with FakeModel(hang_rate=1.0) as fake:
+        settings = _settings(fake.base_url)
+        store.queue_imports(_text_invoices(store, 2), source="upload", person=True)
+        results = []
+        Reader(store, settings, "r", on_result=lambda row, result: results.append(result)).read_all()
+        assert [r.chat_deferred for r in results] == [True, True]
+        first, second = sorted(r.invoice_id for r in results)
+        laptop = client_for(store)
+        screen, shown = _open(laptop, first), form_of(store, first)
+        store.keep_open(second, "ann", "Ann", OPEN_SECONDS, OPEN_RENEW_SECONDS)  # Ann has it open on the server
+        before = store.get_invoice(second)["ai_output"]
+        fake.set(hang_rate=0.0)  # the model answers again
+        assert page_worker.chat_again(settings, store).updated  # (the laptop's: nothing kept of who has it open)
+        stale = _poll(laptop, first, screen).get("stale") or {}
+        assert str(stale.get("text")).startswith("Coded again by AP Coder today at ") and "read-only" in stale["sub"]
+        for action in ("check", "approve"):
+            answer = laptop.post(f"/review/{first}/{action}", data={**shown, **screen}, headers=PAGE)
+            assert answer.status_code == 409 and answer.json()["stale"]["text"] == stale["text"], (action, answer.text)
+        assert not page_worker.chat_again(settings, store).updated  # Ann's, left alone
+    assert store.get_invoice(second)["ai_output"] == before
+    assert store.get_invoice(first)["status"] == REVIEW and not store.invoice_drafts()

@@ -24,9 +24,6 @@ decision number then says what was done).
     `backup restore --yes NAME`, `backup restore --from FOLDER NAME` or `journal import --dry-run FILE`. This happens
     on Python 3.11, 3.12.0 to 3.12.6 (Ubuntu 24.04's 3.12.3, the server's) and 3.13.0. The forms the docs give put
     the options last and work everywhere. Fix it with `parse_intermixed_args`, as `scripts/moved_same.py` did (B-3025).
-  - The page reader's second reading (`ai/page_worker.py` `chat_again`) replaces a proposal without
-    `unless_in_use`, and logs `proposal_updated`, which is not a revision, so a review screen open on it is not told
-    (B-2805's kind; `NOT_REVISIONS` in `tests/meta/test_lockstep.py` names it).
   - JD Edwards' AIS keep-alive: `erp/jde_ais.py` `_closed_meanwhile` uses `select.select`, which fails once the
     socket's file number is 1,024 or more, so on a busy Linux server every call opens a new connection. Use
     `selectors` (keeping `select` on Windows), with a test that holds 1,100 files open.
