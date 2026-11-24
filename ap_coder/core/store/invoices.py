@@ -44,12 +44,13 @@ from .summary import LISTED_COLUMNS, QUEUE_ORDER, QUEUES, fetch_rows
 from .users import VOUCH_DAYS, account_of, same_approver
 
 # The events that change where an invoice stands or its stored coding (``coding_revision``, D-184): approving it
-# stores its coding, the AI reviewer's corrections and Azure's reading again its proposal (B-2805, B-2985: a screen open
-# on a laptop is told), the others move it in or out of the review queue (managers.py logs the manager's three).
+# stores its coding, the AI reviewer's corrections, Azure's reading again and the chat model asked again its proposal
+# (B-2805, B-2985, B-3040: a screen open on a laptop is told), the others move it in or out of the review queue
+# (managers.py logs the manager's three).
 REVISION_ACTIONS = (
     "approved", "final_approved", "sent_back", "reopened", "parked", "unparked", "rejected", "deleted",
     "sent_to_manager", "manager_confirmed", "manager_sent_back", "manager_request_withdrawn", "verifier_corrected",
-    "azure_read_again",
+    "azure_read_again", "chat_coded_again",
 )  # fmt: skip
 _REVISION_IN = "(" + ", ".join("?" * len(REVISION_ACTIONS)) + ")"
 
@@ -528,6 +529,7 @@ class InvoicesMixin:
         "id", "status", "requires_review", "created_at", "reviewed_at", "reviewer", "second_reviewer",
         "second_reviewed_at", "invoice_date", "due_date", "export_batch", "source_path", "file_name", *_JSON_COLUMNS,
         "extraction_md",  # (its text: the queue's re-check reads the companies' names on it, B-2681)
+        "vendor_key",  # the vendor it is filed under (``vendor_key_for``): the queue's due note asks its terms
     )  # fmt: skip
 
     def check_stamps(self, ids: list[int]) -> dict[int, tuple[str, str]]:
