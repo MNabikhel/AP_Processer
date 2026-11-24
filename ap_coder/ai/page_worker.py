@@ -728,8 +728,11 @@ def chat_again(settings: Settings, store: Any, *, cache_dir: Path | None = None)
     capture = result.capture.to_dict() if result.capture is not None else None
     updated = store.replace_proposal(iid, result.output, result.report.to_dict(), capture, pipeline_meta(result),
                                      expect=identity, unless_in_use=True, action="chat_coded_again")  # fmt: skip
+    # opened, or a draft kept, while the model was asked: asked again once it is free (B-3042)
+    again = not updated and store.give_back_chat_deferred(iid, expect=identity)
     outcome = ReadOutcome(iid, "done", updated=updated, message="the chat model asked again" if updated else
-                          "not applied: the invoice was open, already edited or decided")  # fmt: skip
+                          "not applied yet: someone has it open or keeps a draft of it" if again else
+                          "not applied: the invoice was already edited or decided")  # fmt: skip
     untrusted = chat_trust(store, result.header_model) if updated and result.autonomy.get("auto") else ""
     if untrusted:
         outcome.message += f"; not approved without a person: {untrusted}"
