@@ -218,6 +218,51 @@ def test_the_chat_model_asked_again_tells_a_screen_open_on_the_invoice_or_leaves
         for action in ("check", "approve"):
             answer = laptop.post(f"/review/{first}/{action}", data={**shown, **screen}, headers=PAGE)
             assert answer.status_code == 409 and answer.json()["stale"]["text"] == stale["text"], (action, answer.text)
-        assert not page_worker.chat_again(settings, store).updated  # Ann's, left alone
+        assert page_worker.chat_again(settings, store) is None  # Ann's, left alone while she has it open (B-3042)
     assert store.get_invoice(second)["ai_output"] == before
     assert store.get_invoice(first)["status"] == REVIEW and not store.invoice_drafts()
+
+
+def test_an_invoice_open_or_kept_as_a_draft_is_coded_again_once_it_is_free(store, monkeypatch, real_fetch):
+    """B-3042: B-3040's chat model asked again left an invoice a person had open or kept a draft of alone, but its mark
+    (``meta.chat_deferred``) was cleared as it was taken, so it was never asked again: its lines stayed for AP for good,
+    B-1765's problem, and its touchless approval was lost. One in use is not taken until it is free, one opened while
+    the model was asked gets its mark back, and the background reader waits meanwhile (no round after round while
+    someone keeps it open): each is coded once it is free."""
+    from ap_coder.ai import page_worker
+    from ap_coder.web.pages.invoice_drafts import OPEN_RENEW_SECONDS, OPEN_SECONDS
+
+    def coded(invoice_id: int) -> bool:
+        return MODEL_SUGGESTED in json.dumps(store.get_invoice(invoice_id)["ai_output"])
+
+    monkeypatch.setenv("AP_SERVER_MODE", "1")
+    monkeypatch.setenv(pipeline.ARRIVAL_ENV, "1")
+    with FakeModel(hang_rate=1.0) as fake:
+        settings = _settings(fake.base_url)
+        store.queue_imports(_text_invoices(store, 3), source="upload", person=True)
+        results = []
+        Reader(store, settings, "r", on_result=lambda row, result: results.append(result)).read_all()
+        assert [r.chat_deferred for r in results] == [True, True, True]
+        opened, drafted, meanwhile = sorted(r.invoice_id for r in results)
+        store.keep_open(opened, "ann", "Ann", OPEN_SECONDS, OPEN_RENEW_SECONDS)  # Ann has it open
+        store.save_invoice_draft(drafted, "bob", {"header": {"vendor_name": "Typed by Bob"}})  # Bob's draft
+        real = store.replace_proposal
+
+        def asked(*args, **kwargs):  # Cy opens it while the chat model is asked
+            store.keep_open(meanwhile, "cy", "Cy", OPEN_SECONDS, OPEN_RENEW_SECONDS)
+            return real(*args, **kwargs)
+
+        monkeypatch.setattr(store, "replace_proposal", asked)
+        fake.set(hang_rate=0.0)  # the model answers again
+        reader = page_worker.BackgroundReader(lambda: settings, lambda: store)
+        assert reader._round(settings, store) == 0.0  # the one nobody had open, asked again (and Cy opened it)
+        monkeypatch.setattr(store, "replace_proposal", real)
+        assert reader._round(settings, store) == page_worker.IDLE_SECONDS  # all three in use: it waits
+        assert [coded(i) for i in (opened, drafted, meanwhile)] == [False, False, False]
+        for invoice_id, person in ((opened, "ann"), (meanwhile, "cy")):
+            store.drop_ephemeral(f"open:{invoice_id}", person)  # they closed it
+        store.drop_invoice_drafts(drafted)  # Bob's Start over
+        assert [reader._round(settings, store) for _ in range(4)] == [0.0, 0.0, 0.0, page_worker.IDLE_SECONDS]
+    assert [coded(i) for i in (opened, drafted, meanwhile)] == [True, True, True]
+    store.park_invoice(opened, "Ann", "Waiting on the vendor")  # one a person decided keeps no mark (D-172)
+    assert not store.give_back_chat_deferred(opened) and store.give_back_chat_deferred(drafted)

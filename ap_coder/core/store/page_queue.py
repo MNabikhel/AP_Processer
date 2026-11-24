@@ -14,6 +14,7 @@ each reader is reading, and where an invoice is in line.
 from __future__ import annotations
 
 import datetime as dt
+import json
 from collections.abc import Callable
 from typing import Any
 
@@ -29,7 +30,9 @@ from ._base import (
     PENDING,
     REVIEW,
     _now,
+    _same_row,
 )
+from .dialect import begin_write
 
 READING_RENEW_SECONDS = 60.0  # a reader renews the read (and the AI reviewer the review) it has under way this often
 READING_STALE_SECONDS = 300.0  # a read or review not renewed this long is in line again (it was STALE_READING_HOURS)
@@ -132,15 +135,17 @@ class PageQueueMixin:
         """The oldest invoice waiting in the review queue untouched whose arrival put off the chat model's accounts
         (``meta.chat_deferred``, D-168) and that no page read asks again for: none done nor in line (``in_line_too``:
         the page reader can't read now, those in line too). Its mark cleared as it is taken: it is asked again once,
-        by one reader (B-1765). None when none waits."""
+        by one reader (B-1765). None when none waits. One a person has open or keeps a draft of waits until it is
+        free: its new coding would not go in (``replace_proposal(unless_in_use=True)``, B-3042)."""
         with self._conn() as conn:  # type: ignore[attr-defined]
-            row = conn.execute(
+            rows = conn.execute(
                 "SELECT i.id FROM invoices i WHERE i.status = ? AND i.meta LIKE '%\"chat_deferred\": true%' AND CASE "
                 "WHEN json_valid(i.meta) THEN json_extract(i.meta, '$.chat_deferred') END = 1 AND i.final_output IS "
                 "NULL AND COALESCE(i.reviewer, '') = '' AND COALESCE(i.edits, 'null') IN ('null', '[]', '{}', '') AND "
                 "NOT EXISTS (SELECT 1 FROM page_reads p WHERE p.invoice_id = i.id AND (p.status = 'done' OR (p.status "
-                "IN ('waiting', 'reading') AND NOT ?))) ORDER BY i.id LIMIT 1", (REVIEW, int(in_line_too)),
-            ).fetchone()  # fmt: skip
+                "IN ('waiting', 'reading') AND NOT ?))) ORDER BY i.id", (REVIEW, int(in_line_too)),
+            ).fetchall()  # fmt: skip
+            row = next((r for r in rows if not self._in_use(conn, r[0])), None)  # type: ignore[attr-defined]
             if row is None:
                 return None
             taken = conn.execute(
@@ -148,6 +153,22 @@ class PageQueueMixin:
                 "json_extract(meta, '$.chat_deferred') = 1", (row[0],),
             ).rowcount  # fmt: skip
         return int(row[0]) if taken else None
+
+    def give_back_chat_deferred(self, invoice_id: int, expect: tuple[Any, ...] | None = None) -> bool:
+        """The mark ``take_chat_deferred`` cleared, given back to an invoice whose new coding did not go in because a
+        person opened it or kept a draft of it while the chat model was asked (B-3042): it is asked again once it is
+        free. Not to one a person has worked on or decided (D-172), nor to another invoice under its number
+        (``expect``, ``row_identity``). Whether it was given back."""
+        with self._conn() as conn:  # type: ignore[attr-defined]
+            begin_write(conn)  # checked and changed in one go
+            row = conn.execute("SELECT status, edits, final_output, reviewer, meta, file_sha256, created_at FROM "
+                               "invoices WHERE id = ?", (invoice_id,)).fetchone()  # fmt: skip
+            if (row is None or row["status"] != REVIEW or row["final_output"] or row["reviewer"]
+                    or json.loads(row["edits"] or "null") or not _same_row(row, expect)):  # fmt: skip
+                return False
+            meta = {**(json.loads(row["meta"] or "null") or {}), "chat_deferred": True}
+            conn.execute("UPDATE invoices SET meta = ? WHERE id = ?", (json.dumps(meta, default=str), invoice_id))
+        return True
 
     def finish_page_read(
         self, invoice_id: int, status: str, model: str = "", pages: int = 0, seconds: float = 0.0, error: str = "",
