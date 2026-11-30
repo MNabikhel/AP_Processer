@@ -193,6 +193,7 @@ class ChartSettings:
         blank_only = str(saved.get("postable_codes") or "").strip().lower() == BLANK_ONLY
         control = {obj.upper(): said for key, said in CONTROL_KEYS.items()
                    for obj in _listed(str(saved.get(key) or "").replace(" ", ","))}  # fmt: skip
+        pilot = _listed(str(saved.get("pilot_companies") or "").replace(" ", ","))  # ("210 220": two, B-3066)
         try:
             table = json.loads(saved.get(COMPANIES_KEY) or "{}")
         except ValueError:
@@ -205,7 +206,7 @@ class ChartSettings:
             account_labels=labels if len(labels) == len(LABELS) else LABELS,
             control=tuple(control.items()),
             closed_codes=tuple(dict.fromkeys(c.upper() for c in _listed(saved.get("closed_codes")))),
-            pilot=tuple(sorted({company_code(c) for c in _listed(saved.get("pilot_companies")) if company_code(c)})),
+            pilot=tuple(sorted({company_code(c) for c in pilot if company_code(c)})),
             companies=tuple(sorted(company_code(c) for c in table)) if isinstance(table, dict) else (),
         )
 
