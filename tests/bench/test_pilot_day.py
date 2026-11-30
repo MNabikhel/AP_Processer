@@ -37,6 +37,29 @@ def test_a_small_day_is_read_approved_keyed_and_scored(tmp_path):
     assert "| all | 8 |" in shown and f"## Every miss ({len(misses)})" in shown
 
 
+def test_po_invoices_keyed_with_gl_lines_are_coded_by_the_pos_own_button(tmp_path):
+    """``--po-keying gl``: PO-matched vouchers left unticked, as it starts (each PO invoice keyed as an ordinary voucher
+    with G/L lines); each PO invoice's coding set by "Use the PO's coding on N lines", one click, no line left blank;
+    on the keying sheet its G/L lines on each PO line's account, the rental's subledger from its PO line."""
+    import openpyxl
+
+    counts = {"po": 1, "po_subledger": 1}
+    report = pilot_day.run(tmp_path, counts=counts, scanned=0, po_keying="gl")
+    card, misses, work = report["scorecard"], report["misses"], report["work"]
+    assert report["config"]["po_keying"] == "gl" and "JD Edwards settings saved." not in report["settings"]
+    for category in counts:
+        assert card[category]["keying"] == [1, 1] and card[category]["po_coding"] == [1, 1], misses
+    assert [(w["button"], w["blank"]) for w in work.values()] == [(1, [])] * 2, work
+    book = openpyxl.load_workbook(tmp_path / "keying_sheet.xlsx", read_only=True)
+    rows = [list(r) for r in book.worksheets[0].iter_rows(values_only=True)]
+    firsts = [r[0] for r in rows if r and r[0]]
+    assert "G/L distribution" in firsts and "Voucher match" not in firsts
+    rental = [r for r in rows if str(r[0] or "").endswith(".5210")]
+    assert rental and all(r[4] and r[5] == "E" for r in rental), rental
+    shown = (tmp_path / "pilot_day.md").read_text(encoding="utf-8")
+    assert "keyed with G/L lines" in shown and "2 of them on Use the PO's coding" in shown
+
+
 def test_the_commands_help_is_printed(capsys):
     """B-2723: `python -m ap_coder.bench pilotday --help` stopped on "TypeError: %o format": the --quick help said
     "15% of each category", and argparse reads a lone % as a format code."""
