@@ -519,9 +519,9 @@ def stream_chart_text(path: str | Path, anyway: bool = False) -> tuple[chart.Row
     name = Path(path).name
     handle = open(path, encoding=text_encoding(path), newline="\n")  # noqa: SIM115  (closed by the rows once read)
     try:
-        first = handle.readline()
+        head = [handle.readline() for _ in range(HEADER_ROWS)]  # (its column names may be under title lines)
         handle.seek(0)
-        tabbed = "\t" in first
+        tabbed = any("\t" in line for line in head)
         rows = _tab_rows(handle) if tabbed else (tuple(row) for row in csv.reader(handle))
         about: dict[str, Any] = {}
         kept = _columns(rows, chart.chart_columns, name, "text", about)
