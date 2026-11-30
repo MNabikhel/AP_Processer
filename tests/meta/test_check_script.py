@@ -103,6 +103,8 @@ def test_a_changed_doc_runs_the_rules_every_doc_is_held_to_and_the_tests_that_op
     for profile in (".claude/agents/developer.md", ".claude/agents/reviewer.md"):
         assert "tests/meta/test_agent_profile.py" in check.tests_for([profile]), profile
     assert set(rules) <= set(check.tests_for(["CLAUDE.md"])) and check.tests_for(["notes.txt"]) == []
+    for agents in ("AGENTS.md", ".github/copilot-instructions.md"):  # what other coding agents read
+        assert set(rules) <= set(check.tests_for([agents])), agents
 
 
 def test_no_module_of_the_app_goes_without_tests():
