@@ -1,6 +1,7 @@
-"""The docs' links lead somewhere: each relative link (or picture) in docs/*.md and README.md names a file or folder
-that is there, and its ``#anchor`` a heading of that page as GitHub names it. A file moved or a heading reworded
-breaks no link silently. The logs (BUGS.md, decisions.md) and docs/archive/ are history, left as they were written."""
+"""The docs' links lead somewhere: each relative link (or picture) in docs/*.md, README.md and the instructions for
+other coding agents (AGENTS.md, .github/copilot-instructions.md) names a file or folder that is there, and its
+``#anchor`` a heading of that page as GitHub names it. A file moved or a heading reworded breaks no link silently.
+The logs (BUGS.md, decisions.md) and docs/archive/ are history, left as they were written."""
 
 from __future__ import annotations
 
@@ -17,7 +18,8 @@ CODE = re.compile(r"(`+)(?:(?!\n[ \t]*\n).)*?\1", re.S)  # (within a paragraph)
 
 
 def docs() -> list[Path]:
-    return [p for p in sorted((ROOT / "docs").glob("*.md")) if p.name not in LOGS] + [ROOT / "README.md"]
+    agents = [ROOT / "AGENTS.md", ROOT / ".github" / "copilot-instructions.md"]
+    return [p for p in sorted((ROOT / "docs").glob("*.md")) if p.name not in LOGS] + [ROOT / "README.md", *agents]
 
 
 def prose(text: str) -> str:

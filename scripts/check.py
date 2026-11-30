@@ -64,9 +64,9 @@ SHARED = {"tests/conftest.py", "tests/webclient.py", "tests/pdfs.py", "tests/scr
 RULES = ("tests/meta", "tests/offline/test_offline_guard.py", "tests/core/test_store_package.py",
          "tests/core/test_migrations.py::test_every_schema_since_pr_99s_has_an_old_database", "tests/ops/test_help.py",
          "tests/web/test_roles.py", "tests/web/test_role_permissions.py")  # fmt: skip
-# The rules every doc is held to (docs/, CLAUDE.md, README.md, .claude/agents/, and .ignore): its lines, its links, the
-# log entries' numbers (the last one only once it is there): a changed doc runs them, and the tests that open it by its
-# path.
+# The rules every doc is held to (docs/, CLAUDE.md, README.md, .claude/agents/, AGENTS.md, Copilot's instructions
+# and .ignore): its lines, its links, the log entries' numbers (the last one only once it is there): a changed doc runs
+# them, and the tests that open it by its path.
 DOC_RULES = ("tests/meta/test_agent_friendly.py", "tests/meta/test_doc_links.py", "tests/meta/test_log_entries.py")
 # The tests of a file that its name and imports miss (named otherwise, reached through a page's address or a command,
 # a doc the Help page shows): these, in place of those its name finds (a doc's: besides the rules every doc is held to).
@@ -161,7 +161,8 @@ def mirror(f: str) -> Path:
 
 def is_doc(f: str) -> bool:
     """A doc, or .ignore (which of the logs a search skips)."""
-    md = f.endswith(".md") and (f.startswith(("docs/", ".claude/agents/")) or f in ("CLAUDE.md", "README.md"))
+    agents = ("CLAUDE.md", "AGENTS.md", ".github/copilot-instructions.md")  # (the map; other agents' instructions)
+    md = f.endswith(".md") and (f.startswith(("docs/", ".claude/agents/")) or f in ("README.md", *agents))
     return md or f == ".ignore"
 
 

@@ -27,12 +27,6 @@ decision number then says what was done).
   `po_findings`, the review screen's "Use PO" in `web/invoice_fields.py`) lists both SILVERTIP SOFTWARE INC.'s and
   LTD.'s orders for an invoice from either, and none of the corrected vendor's for a name AP corrected (D-119). Telling
   them apart needs the order's supplier number (as `match_invoice` picks a quoted PO), not `vendor_key_for`.
-- **Fixed, but kept back until after the owner's test (each test-first; on the local branch `pre-test`, to merge
-  after the test).** B-3036: the command line takes options between a command's names on every Python (on 3.11,
-  3.12.0 to 3.12.6, the server's 3.12.3, and 3.13.0, `backup restore --yes NAME`, `backup restore --from FOLDER NAME`
-  and `journal import --dry-run FILE` are refused today; the forms the docs give work everywhere). B-3040 and B-3042:
-  the chat model asked again (`ai/page_worker.py` `chat_again`, server mode) leaves an invoice someone has open alone,
-  tells an open screen, and codes it once it is free; B-3042 still needs its adversarial review.
 - **What the pre-test rehearsal found, for after the owner's test.** JD Edwards: the Z-table batch loads charges not on
   the PO as match lines and leaves F0911Z1 empty (B-3044 holds what the keying sheet holds; the Z-tables are not the
   owner's path); the Excel/CSV export of a subcontract billing has no holdback or amount due; the Purchase orders page

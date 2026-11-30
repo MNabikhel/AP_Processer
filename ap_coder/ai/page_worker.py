@@ -698,8 +698,10 @@ def _restored(iid: int, model: str) -> ReadOutcome:
 def chat_again(settings: Settings, store: Any, *, cache_dir: Path | None = None) -> ReadOutcome | None:
     """An invoice whose arrival put off the chat model's accounts (D-168) and that no page read will ask again for (a
     text file; one in line while the page reader can't read: ``Store.take_chat_deferred``) coded again, the chat model
-    asked with no arrival limit as the page reader's pass asks, into its proposal while nobody has worked on it, and
-    approved as touchless processing would have (B-1765). None when none waits."""
+    asked with no arrival limit as the page reader's pass asks, into its proposal while nobody has worked on it nor
+    has it open, and approved as touchless processing would have (B-1765). None when none waits. A revision of the
+    invoice (``chat_coded_again``): a review screen open on it (a laptop keeps nothing of who has it open) is out of
+    date, says so, and saves nothing over it, as after Azure's reading again (B-3040)."""
     from ..capture.workflow import AUTONOMOUS_REVIEWER, has_draft
     from .pipeline import InvoicePipeline
     from .pipeline import _meta as pipeline_meta
@@ -725,8 +727,11 @@ def chat_again(settings: Settings, store: Any, *, cache_dir: Path | None = None)
         return _restored(iid, "")
     capture = result.capture.to_dict() if result.capture is not None else None
     updated = store.replace_proposal(iid, result.output, result.report.to_dict(), capture, pipeline_meta(result),
-                                     expect=identity)  # fmt: skip
+                                     expect=identity, unless_in_use=True, action="chat_coded_again")  # fmt: skip
+    # opened, or a draft kept, while the model was asked: asked again once it is free (B-3042)
+    again = not updated and store.give_back_chat_deferred(iid, expect=identity)
     outcome = ReadOutcome(iid, "done", updated=updated, message="the chat model asked again" if updated else
+                          "not applied yet: someone has it open or keeps a draft of it" if again else
                           "not applied: the invoice was already edited or decided")  # fmt: skip
     untrusted = chat_trust(store, result.header_model) if updated and result.autonomy.get("auto") else ""
     if untrusted:

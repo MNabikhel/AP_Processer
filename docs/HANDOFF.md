@@ -1,23 +1,123 @@
 # Handoff: AP Coder to the company's own AI coding agent
 
-**Read this first, then `CLAUDE.md`.** This file is the brief for an AI coding agent (Claude Code or similar) that
-takes over AP Coder inside the company it was built for, to connect it to the company's own systems. The
-handoff is **one way** for the code: the coding sessions that built AP Coder up to here can't be asked anything, and
-the analyst who ran them can answer questions about intent and the plan, not recall every detail. Everything known is in
-this repository: this file, `CLAUDE.md`, `docs/` (guides, decisions, bug log, their archives) and the commit messages.
-When this file and the code disagree, the code is right; fix this file.
+**Read this first, then `CLAUDE.md`.** This file is the brief for an AI coding agent (GitHub Copilot first, D-340;
+Claude Code or similar) that takes over AP Coder inside the company it was built for, to connect it to the company's own
+systems. The handoff is **one way** for the code: the coding sessions that built AP Coder up to here can't be asked
+anything, and the analyst who ran them can answer questions about intent and the plan, not recall every detail.
+Everything known is in this repository: this file, `CLAUDE.md`, `docs/` (guides, decisions, bug log, their archives) and
+the commit messages. When this file and the code disagree, the code is right; fix this file.
 
 From the handoff on, **your copy is the main copy**. Nothing goes back to where it came from.
 
-Contents: 1 getting the code in · 2 what AP Coder is · 3 run and test · 4 how the code is organised · 5 what is
-real and what is sample data · 6 the connection points, one by one · 7 the company's information to gather ·
-8 the recommended order of work · 9 house rules · 10 known limits and open questions · 11 glossary.
+Contents: moving into your company's repository (first) · 1 getting the code in · 2 what AP Coder is · 3 run and
+test · 4 how the code is organised · 5 what is real and what is sample data · 6 the connection points, one by one ·
+7 the company's information to gather · 8 the recommended order of work · 9 house rules · 10 known limits and open
+questions · 11 glossary.
+
+---
+
+## Moving into your company's repository
+
+AP Coder moves from its public GitHub repository into the company's private one, where GitHub Copilot (its coding
+agent, and agent mode in VS Code, with a ReportsNow MCP server connected to the company's JD Edwards E1) carries on
+the work (D-340). Copilot reads `.github/copilot-instructions.md` and `AGENTS.md`: both send it to `CLAUDE.md`, the map
+and the rules for every agent, and to this file. Where only files can be moved, section 1 is the other way in.
+
+**The owner's four decisions:**
+
+1. **One home.** The company's private repository becomes AP Coder's only home. The public repository takes no change
+   after the move: nothing goes back to it.
+2. **The laptops run the offline bundle** (step 2 below): it never asks GitHub for a newer AP Coder and installs with
+   nothing downloaded. Each new version is a new bundle, built from a tested commit of the company repository and
+   handed out. No code change.
+3. **CI is the company's to decide after the move.** It is moved as it is (every job, on pull requests, after each
+   merge to main and nightly); step 3 says what that costs on a private repository and what can be switched.
+4. **Real E1 data never goes into the repository, a private one included.** E1's set-up may: column titles, code
+   formats, UDC values and the like. The tests keep the made-up company (`ap_coder/bench/jde_company.py`); real data
+   stays in the laptop's data folder (section 5). `AGENTS.md` says how Copilot reads E1 through ReportsNow within this
+   rule.
+
+**The steps:**
+
+1. **Import the repository.** The company makes an empty private repository in its GitHub organisation (no README,
+   licence or .gitignore) and switches its Actions off until the history is in (section 3: the first push runs every
+   workflow, and `release.yml` would spend 60 to 90 minutes on Windows and make GitHub releases for the old tags).
+   Then, on a computer that reaches both, every branch and tag is copied with its history (GitHub's *Import
+   repository* page does the same):
+
+   ```bash
+   git clone --bare <the public repository's URL> AP_Processer.git
+   cd AP_Processer.git
+   git push --mirror <the company's repository URL>
+   ```
+
+   Switch Actions back on, and replace the README's CI badge and links, which point at the public repository (section
+   8, step 1). Two constants name the public repository and stay as they are: `scripts/releases.py` `REPO`, for the
+   update question of a GitHub ZIP (the offline bundle of step 2 never asks; give `scripts/release_proof.py` ZIPs,
+   not tags), and
+   `tests/times.py` `RAW` (give `python -m tests.times pull` the company repository's `test-times` branch as a folder,
+   `--from file:///<folder>/`). *Done when* `git tag` lists the public repository's tags, CI is green on a first pull
+   request, and `builds.yml` made a release after its merge.
+2. **Hand the laptops the offline bundle, not GitHub's ZIP.** At each start, AP Coder from a GitHub ZIP or a checkout
+   asks GitHub for a newer tested build (D-247), always of the repository `scripts/releases.py` names, the public one;
+   it can't ask the company's: a private repository's releases answer only a signed-in request, and the launcher sends
+   none (no token is kept on a laptop, and nothing about the computer or its person is sent). Left on, each start would
+   ask a repository that gets nothing more, and would offer a build without the company's changes if one were ever
+   published there. The offline bundle never asks, and its first start downloads nothing (its packages and OCR models
+   are inside). **A line `AP_UPDATE_CHECK=0` in the data folder's `.env` does not switch the question off** (checked:
+   the launcher reads it from its environment only, before anything reads the `.env`, `scripts/launch.py`
+   `update_check_wanted`), so the bundle is the way.
+
+   **Building and handing out a version:** on a computer with internet, from a commit of the company repository whose
+   CI passed, `AP_ALLOW_INTERNET=1 python scripts/build_offline_bundle.py` (docs/PILOT.md, step B: Windows, Python 3.11
+   to 3.14; `--dry-run` lists every address it downloads from, for the firewall), or let `release.yml` build it for a
+   tag listed in `.github/release-tags.txt` (it also checks it on a Windows laptop with the real LM Studio). Before
+   handing it out, `python scripts/release_proof.py --from OLD.zip --to NEW.zip` (Linux or a Mac,
+   `AP_ALLOW_INTERNET=1`) proves the update keeps the data. The pilot tester unzips the new bundle beside the old
+   folder and double-clicks its `APProcessor`: it takes over and keeps the data (docs/PILOT.md, *Updating AP Coder*).
+   *Done when* each laptop runs from a bundle and its window never says "A newer AP Coder is available".
+3. **CI costs money on a private repository: the company decides what to keep.** GitHub's standard runners are free
+   for public repositories only; a private one's minutes are billed beyond the plan's included amount (GitHub's list prices in
+   November 2026: Linux US$0.006, Windows $0.010 and macOS $0.062 a minute; included a month: $18 on Team, $300 on
+   Enterprise Cloud). Measured on the public repository at the end of November 2026, every job's minutes added up: a
+   pull request's run about 100 Linux and 165 Windows minutes (about $2.25, again at each push to it); a merge's run
+   on main about 180 Linux, 275 Windows and 25 macOS minutes (about $5.40); the nightly about 250, 270 and 25 (about
+   $5.75, so about $170 a month). `release.yml` (60 to 90 Windows minutes) and `pilot-size.yml` (about 45) run only
+   when their files change. A private repository's Linux and Windows runners have 2 cores where a public one's have 4,
+   so the same jobs take longer there: count on more minutes than these. Copilot's coding agent works in GitHub
+   Actions too, and uses minutes (and Copilot premium requests) for each task; so does its code review. Who pays, the
+   plan, and the Actions budget (where usage stops at the included amount, CI stops starting jobs once it is used up)
+   are the company's to confirm. The switches, each a line or two in `.github/workflows/ci.yml`: the nightly's
+   `schedule` (weekly instead of daily saves most of its cost); the macOS jobs (the pilot runs on Windows); the Python
+   versions in the test matrix (the laptops' own first). Whatever is cut, keep the Windows jobs and the update jobs:
+   they guard what the laptops run.
+4. **Ownership, to confirm with the company:** the organisation that owns the repository, and its admins; who reviews
+   and approves each pull request (branch protection on `main`, a `CODEOWNERS` file: section 9); who may publish
+   releases and hand builds out; who pays for Actions and Copilot; the ReportsNow MCP server's account (read-only)
+   and which E1 environment it reads (the test one, PY, is the safer); and what becomes of the public repository
+   (left as it is or archived: either way it takes no change).
+
+**The first work for Copilot**, each a pull request a person reviews, in this order:
+
+1. **Answer the JD Edwards set-up questions from E1, through ReportsNow** (read-only, as `AGENTS.md` says): the JDE
+   worksheet's questions (`ap_coder/erp/jde_worksheet.py`, 6.1), `UNCONFIRMED` in `ap_coder/erp/jde.py`, the open
+   questions in `docs/JDE_E1.md` and the "To confirm" list in `docs/JDE_ORCHESTRATIONS.md`; and the set-up questions
+   and their intake, once the owner adds them under `docs/`. The answers are set-up (titles, codes, formats), written
+   where the questions are; what only the JDE team can answer is said so.
+2. **Fix the imports' column names against the real titles, test first.** Each file the pilot tester loads
+   (docs/PROTOTYPE.md section 3; the ReportsNow build sheet, `ap_coder/bench/jde_exports.py` `BUILD_SHEET`) is read
+   through its spec (`ap_coder/erp/import_specs.py` `SPECS`) and `ap_coder/core/headers.py` `match_columns`. For each
+   title E1 or ReportsNow really gives that is not recognised: a test with a made-up file carrying the real titles and
+   made-up values fails, then the fix, then its entry (`python scripts/new_entry.py B '...'`).
+3. **Then the screens**: what the pilot tester sees with the company's set-up, page by page (`python scripts/screens.py
+   PAGE --data company` shows a page as a person does, at a laptop's widths and a phone's).
 
 ---
 
 ## 1. Getting the code in
 
-The handoff is four files. `docs/HANDOFF.md` inside the code is the master copy of this file; the loose
+Where the company's repository is on GitHub, the section above is the way in. Where only files can be moved, the
+handoff is four files. `docs/HANDOFF.md` inside the code is the master copy of this file; the loose
 `HANDOFF.md` beside the others is the same file, for reading before anything is unpacked. Work in the folder that
 holds the four files, and check them first: `sha256sum -c SHA256SUMS.txt` (Windows: `Get-FileHash <file> -Algorithm
 SHA256`, compared by eye). The tag list `.github/release-tags.txt` in this copy stops at the release before this
@@ -210,8 +310,9 @@ Starting points: `ai/pipeline.py` (`finalise_coding`), `core/schema.py`, `web/pa
   invoices**: set `AP_PRIVATE_DIR=<checkout>/private` there before `serve`, `doctor`, `demo` or `process`, and check
   the folder `doctor`'s "data folder" line names. It holds `ap_coder.db`, `invoices/`, `emails/`, `backups/`, `logs/`,
   and a `.env` with any secrets (AIS password, Azure keys, the Finance Hub's client secret). `.gitignore` keeps
-  `private/`, `.env*` and `*.xlsx` out of git. Keep it so: real invoices, vendor lists, GL charts or JDE values
-  committed to git are a leak.
+  `private/`, `.env*` and `*.xlsx` out of git. Keep it so: real invoices, vendor lists, GL charts or any
+  other row of JD Edwards committed to git are a leak, in the company's private repository too; E1's set-up (column
+  titles, code formats, UDC values) may go in (D-340).
 - **What real data replaces:** the sample GL accounts, tax mapping, vendor master, POs and bank accounts are imported
   from the company's CSV or Excel files in the dashboard (section 6), or synced from JD Edwards (6.2). A company copy
   of `canada_tax_rates.csv` or `jde_orchestrations.json` in the data folder overrides the bundled one.
@@ -470,12 +571,13 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
 developer's managed computer, never on the pilot's machine or with its data. Anything that touches the company's data
 (importing master data, a real invoice, a restore) is done by the company's people (IT, the JDE team, AP) from the
 steps you prepare; a fault on a real invoice is reproduced on a made-up copy. The one use the developer may ask the AI
-team for is the JD Edwards development environment.
+team for is the JD Edwards development environment; and, read-only through the ReportsNow MCP server, E1's
+set-up, never its rows (D-340, `AGENTS.md`).
 
-Nothing below is in the repository, and nothing of it may be committed. Collect it inside the company, keep it in
-the data folder or the company's own document store, and import it through the dashboard. The people are named
-nowhere in the code: ask whoever handed this over to you for the pilot tester, the AP lead who decides, the JDE /
-CNC contact, IT's contact for the pilot's machine and the server, and who owns the company's repository and CI.
+Nothing below is in the repository, and no row of it may be committed (E1's set-up may: D-340). Collect it inside the
+company, keep it in the data folder or the company's own document store, and import it through the dashboard. The people
+are named nowhere in the code: ask whoever handed this over to you for the pilot tester, the AP lead who decides, the
+JDE / CNC contact, IT's contact for the pilot's machine and the server, and who owns the company's repository and CI.
 
 | What | From | Goes to |
 |---|---|---|
@@ -512,10 +614,10 @@ approvals, not with the build.
 
 **Phase 0: connect to the company**, in this order. It ends when the company's IT and the JDE team sign it off.
 
-1. **Land the code.** Import it into the company's repository (section 1), run the default test tier and
-   `pilot_check.py`, get CI running in the company's system (section 3: the runners and hosts it needs). Replace the
-   README's CI badge and links, which point at the original GitHub repository. *Done when* the tests are green on
-   the company's CI and the dashboard opens.
+1. **Land the code.** Import it into the company's repository (*Moving into your company's repository*, above;
+   section 1 when only files can be moved), run the default test tier and `pilot_check.py`, get CI running in the
+   company's system (section 3: the runners and hosts it needs). Replace the README's CI badge and links, which point
+   at the original GitHub repository. *Done when* the tests are green on the company's CI and the dashboard opens.
 2. **The pilot's machine in server mode.** One machine that runs AP Coder and both AI models (`docs/SERVER.md`
    section 1, D-207): recommended, a Linux workstation with an NVIDIA graphics card of 16 GB or more, on Ubuntu LTS
    (`docs/SERVER.md` section 15); or a Mac mini with 32 GB (`docs/SERVER.md` section 14); or a Windows Server
@@ -588,6 +690,8 @@ From `CLAUDE.md`, with why:
 - **Plain English in what people read** (the dashboard, guides): "pilot tester" for the person running the pilot.
 - **Every check code needs its help** in `ops/help.py` (`tests/ops/test_help.py` enforces it); **every web route
   needs a role rule** in `web/roles.py` (`tests/web/test_roles.py` fails until it has one).
+- **Copilot and other coding agents** read `AGENTS.md` and `.github/copilot-instructions.md`: these rules in short,
+  sending them to `CLAUDE.md` first. Keep them short (a test holds each under 150 lines) and true to `CLAUDE.md`.
 - **Tests stay green and are never skipped to get green.** Run `python scripts/check.py` after each change; CI runs
   everything.
 - One file to open per computer at the app folder's top (`APProcessor.bat`, `APProcessor.command`); a new top-level
