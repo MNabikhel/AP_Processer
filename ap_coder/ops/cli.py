@@ -135,6 +135,26 @@ def _add_reference_args(p: argparse.ArgumentParser) -> None:
     g.add_argument("--policy", help="Coding policy notes (.md/.txt); '' to omit")
 
 
+class _AnyOrder(argparse.ArgumentParser):
+    """A command's parser: its names and options in any order. Python 3.11, 3.12.0 to 3.12.6 and 3.13.0 gave a second,
+    optional name nothing once an option came between it and the first (``backup restore --yes NAME``: "unrecognized
+    arguments", B-3036), so a command is parsed intermixed, as ``scripts/moved_same.py`` is (B-3025). Not one with
+    commands of its own (``users``, ``hub``), which argparse can't, nor words with ``--``, after which 3.11 takes a
+    name starting with - for an option: they are parsed as before."""
+
+    _mixing = False  # parse_known_intermixed_args calls parse_known_args itself before Python 3.13.1
+
+    def parse_known_args(self, args: Any = None, namespace: Any = None) -> Any:
+        commands = any(a.nargs in (argparse.PARSER, argparse.REMAINDER) for a in self._get_positional_actions())
+        if self._mixing or commands or "--" in (args or ()):
+            return super().parse_known_args(args, namespace)
+        self._mixing = True
+        try:
+            return self.parse_known_intermixed_args(args, namespace)
+        finally:
+            self._mixing = False
+
+
 def build_parser() -> argparse.ArgumentParser:
     private = private_dir()
     db_path, out_dir, cache_dir = private / "ap_coder.db", private / "output", private / ".cache" / "extraction"
@@ -147,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--db", default=str(db_path), help=f"Dashboard database (default: {db_path})")
-    sub = parser.add_subparsers(dest="command", required=True)
+    sub = parser.add_subparsers(dest="command", required=True, parser_class=_AnyOrder)
 
     _add_serve_commands(sub)
 

@@ -36,8 +36,7 @@ NOT_REVISIONS = {
     "processed": "a new invoice: no screen of it was drawn before",
     "proposal_updated": "the page reader's reading (page_worker, without unless_in_use): only while nobody worked on "
     "it, and a screen drawn while it waits to be read is drawn again once it is, the edits kept as a draft (D-86, the "
-    "poll in static/js/invoice.js). page_worker.chat_again logs it too, where no screen waits: an open question of "
-    "B-2805's kind, for after Monday's test",
+    "poll in static/js/invoice.js)",
 }
 CHANGES_INVOICES = re.compile(
     r"\b(?:UPDATE|DELETE\s+FROM|(?:INSERT|REPLACE)(?:\s+OR\s+\w+)?\s+INTO)\s+invoices\b", re.I
