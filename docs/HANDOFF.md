@@ -27,11 +27,11 @@ and the rules for every agent, and to this file. Where only files can be moved, 
 
 1. **One home.** The company's private repository becomes AP Coder's only home. The public repository takes no change
    after the move: nothing goes back to it.
-2. **The laptops stop asking GitHub for updates** (`AP_UPDATE_CHECK=0`, step 2 below), and new builds are handed out
-   as ZIPs. The company repository's own releases, which `.github/workflows/builds.yml` makes once CI passes on main,
-   are the place to download them. No code change.
-3. **CI stays exactly as it is**: every job, on pull requests, after each merge to main and nightly (step 3: what it
-   costs on a private repository).
+2. **The laptops run the offline bundle** (step 2 below): it never asks GitHub for a newer AP Coder and installs with
+   nothing downloaded. Each new version is a new bundle, built from a tested commit of the company repository and
+   handed out. No code change.
+3. **CI is the company's to decide after the move.** It is moved as it is (every job, on pull requests, after each
+   merge to main and nightly); step 3 says what that costs on a private repository and what can be switched.
 4. **Real E1 data never goes into the repository, a private one included.** E1's set-up may: column titles, code
    formats, UDC values and the like. The tests keep the made-up company (`ap_coder/bench/jde_company.py`); real data
    stays in the laptop's data folder (section 5). `AGENTS.md` says how Copilot reads E1 through ReportsNow within this
@@ -53,32 +53,31 @@ and the rules for every agent, and to this file. Where only files can be moved, 
 
    Switch Actions back on, and replace the README's CI badge and links, which point at the public repository (section
    8, step 1). Two constants name the public repository and stay as they are: `scripts/releases.py` `REPO`, for the
-   laptops' update question (switched off in step 2; give `scripts/release_proof.py` ZIPs, not tags), and
+   update question of a GitHub ZIP (the offline bundle of step 2 never asks; give `scripts/release_proof.py` ZIPs,
+   not tags), and
    `tests/times.py` `RAW` (give `python -m tests.times pull` the company repository's `test-times` branch as a folder,
    `--from file:///<folder>/`). *Done when* `git tag` lists the public repository's tags, CI is green on a first pull
    request, and `builds.yml` made a release after its merge.
-2. **Switch the update question off on each laptop.** At each start, AP Coder from a ZIP or a checkout asks GitHub for
-   a newer tested build (D-247), always of the repository `scripts/releases.py` names, the public one; it can't ask
-   the company's: a private repository's releases answer only a signed-in request, and the launcher sends none (no
-   token is kept on a laptop, and nothing about the computer or its person is sent). Left on, each start would ask a
-   repository that gets nothing more (up to 5 seconds where GitHub is blocked), and would offer a build without the
-   company's changes if one were ever published there. The launcher reads `AP_UPDATE_CHECK` from the environment it
-   starts in, before anything reads the data folder's `.env` (`scripts/launch.py` `update_check_wanted`): **a line
-   `AP_UPDATE_CHECK=0` in the data folder's `.env` alone does not switch it off** (checked). Set it as the person's own
-   environment variable: on Windows, `setx AP_UPDATE_CHECK 0` in a Command Prompt (docs/PILOT.md, *Updating AP
-   Coder*), then AP Coder started from a new window; on a Mac, the line `export AP_UPDATE_CHECK=0` in `~/.zprofile`.
-   The launcher reading it from the `.env` would be a code change (a test first), for the owner to decide. The offline
-   bundle (`scripts/build_offline_bundle.py`) never asks, set or not. *Done when* `echo %AP_UPDATE_CHECK%` in a new
-   Command Prompt says `0` on each laptop (a Mac: `echo $AP_UPDATE_CHECK` in a new Terminal window).
+2. **Hand the laptops the offline bundle, not GitHub's ZIP.** At each start, AP Coder from a GitHub ZIP or a checkout
+   asks GitHub for a newer tested build (D-247), always of the repository `scripts/releases.py` names, the public one;
+   it can't ask the company's: a private repository's releases answer only a signed-in request, and the launcher sends
+   none (no token is kept on a laptop, and nothing about the computer or its person is sent). Left on, each start would
+   ask a repository that gets nothing more, and would offer a build without the company's changes if one were ever
+   published there. The offline bundle never asks, and its first start downloads nothing (its packages and OCR models
+   are inside). **A line `AP_UPDATE_CHECK=0` in the data folder's `.env` does not switch the question off** (checked:
+   the launcher reads it from its environment only, before anything reads the `.env`, `scripts/launch.py`
+   `update_check_wanted`), so the bundle is the way.
 
-   **Handing out a build:** someone with access to the repository downloads the release's ZIP and `SHA256SUMS`, once
-   `python scripts/release_proof.py --from OLD.zip --to NEW.zip` passed on it (Linux or a Mac, `AP_ALLOW_INTERNET=1`),
-   and gives both to the pilot tester, who checks the ZIP against `SHA256SUMS` (Windows: `Get-FileHash <zip>
-   -Algorithm SHA256`), unzips it beside the old folder and double-clicks its `APProcessor`: it takes over and keeps
-   the data (docs/PILOT.md, *Updating AP Coder*). A ZIP is the code alone: each new folder's first start
-   downloads the packages from PyPI and the OCR models (D-94); a laptop that can't reach them gets the offline bundle.
-3. **CI costs money on a private repository, and stays as it is.** GitHub's standard runners are free for public
-   repositories only; a private one's minutes are billed beyond the plan's included amount (GitHub's list prices in
+   **Building and handing out a version:** on a computer with internet, from a commit of the company repository whose
+   CI passed, `AP_ALLOW_INTERNET=1 python scripts/build_offline_bundle.py` (docs/PILOT.md, step B: Windows, Python 3.11
+   to 3.14; `--dry-run` lists every address it downloads from, for the firewall), or let `release.yml` build it for a
+   tag listed in `.github/release-tags.txt` (it also checks it on a Windows laptop with the real LM Studio). Before
+   handing it out, `python scripts/release_proof.py --from OLD.zip --to NEW.zip` (Linux or a Mac,
+   `AP_ALLOW_INTERNET=1`) proves the update keeps the data. The pilot tester unzips the new bundle beside the old
+   folder and double-clicks its `APProcessor`: it takes over and keeps the data (docs/PILOT.md, *Updating AP Coder*).
+   *Done when* each laptop runs from a bundle and its window never says "A newer AP Coder is available".
+3. **CI costs money on a private repository: the company decides what to keep.** GitHub's standard runners are free
+   for public repositories only; a private one's minutes are billed beyond the plan's included amount (GitHub's list prices in
    November 2026: Linux US$0.006, Windows $0.010 and macOS $0.062 a minute; included a month: $18 on Team, $300 on
    Enterprise Cloud). Measured on the public repository at the end of November 2026, every job's minutes added up: a
    pull request's run about 100 Linux and 165 Windows minutes (about $2.25, again at each push to it); a merge's run
@@ -88,7 +87,10 @@ and the rules for every agent, and to this file. Where only files can be moved, 
    so the same jobs take longer there: count on more minutes than these. Copilot's coding agent works in GitHub
    Actions too, and uses minutes (and Copilot premium requests) for each task; so does its code review. Who pays, the
    plan, and the Actions budget (where usage stops at the included amount, CI stops starting jobs once it is used up)
-   are the company's to confirm.
+   are the company's to confirm. The switches, each a line or two in `.github/workflows/ci.yml`: the nightly's
+   `schedule` (weekly instead of daily saves most of its cost); the macOS jobs (the pilot runs on Windows); the Python
+   versions in the test matrix (the laptops' own first). Whatever is cut, keep the Windows jobs and the update jobs:
+   they guard what the laptops run.
 4. **Ownership, to confirm with the company:** the organisation that owns the repository, and its admins; who reviews
    and approves each pull request (branch protection on `main`, a `CODEOWNERS` file: section 9); who may publish
    releases and hand builds out; who pays for Actions and Copilot; the ReportsNow MCP server's account (read-only)
