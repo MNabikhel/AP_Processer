@@ -113,9 +113,10 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                           "receipts", "recu", "unitsreceived", "unitsquantityreceived", *_pd("UREC")),
     "gl_code": ("glcode", "gl", "glaccount", "account", "accountcode", "costcode", "expenseaccount", "objacct",
                 "objectaccount", *_pd("OBJ")),
-    # (JD Edwards' cost business unit of a line, OMCU; the order's own business unit, MCU)
-    "cost_center": ("costcenter", "costcentre", "cc", "department", "dept", "businessunit", *_pd("OMCU", "MCU"),
-                    "businessunitobjectaccount"),
+    # (JD Edwards' cost business unit of a line, OMCU; the order's own business unit, MCU: by their data dictionary's
+    # titles, "Business Unit - Object Account" and "Business Unit", the line's first, B-3068)
+    "cost_center": ("costcenter", "costcentre", "cc", "department", "dept", "businessunitobjectaccount",
+                    "businessunit", *_pd("OMCU", "MCU")),
     # Optional, JD Edwards' (SUB): the subsidiary of the account, with the cost center and object (``gl_code``).
     "subsidiary": ("subsidiary", "sub", *_pd("SUB")),
     # Optional: a JD Edwards account string (business unit.object.subsidiary), its parts the cost center and GL code.
