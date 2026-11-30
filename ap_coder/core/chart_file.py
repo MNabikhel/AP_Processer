@@ -505,6 +505,16 @@ def _tab_rows(handle: Any) -> Iterator[tuple[str, ...]]:
         yield tuple(line.rstrip("\n").rstrip("\r").split("\t"))
 
 
+def _tab_header(line: str, name: str) -> bool:
+    """Whether a line under the first is the chart's column names between tabs: a tab-delimited file under title
+    lines (B-3065), never a CSV with a tab in a description."""
+    try:
+        chart.chart_columns(line.rstrip("\n").rstrip("\r").split("\t")[:COLUMNS_MOST], name)
+    except ChartError:
+        return False
+    return True
+
+
 def stream_chart_text(path: str | Path, anyway: bool = False) -> tuple[chart.Rows, Iterator[chart.ChartRow]]:
     """A chart of accounts saved as text, read from disk a row at a time: CSV (its column names in one of its first
     rows: the account master's export, or the build sheet's query, D-267) or tab-delimited (.txt, .tsv: ReportsNow's
@@ -521,7 +531,7 @@ def stream_chart_text(path: str | Path, anyway: bool = False) -> tuple[chart.Row
     try:
         head = [handle.readline() for _ in range(HEADER_ROWS)]  # (its column names may be under title lines)
         handle.seek(0)
-        tabbed = any("\t" in line for line in head)
+        tabbed = "\t" in head[0] or any(_tab_header(line, name) for line in head[1:] if "\t" in line)
         rows = _tab_rows(handle) if tabbed else (tuple(row) for row in csv.reader(handle))
         about: dict[str, Any] = {}
         kept = _columns(rows, chart.chart_columns, name, "text", about)
