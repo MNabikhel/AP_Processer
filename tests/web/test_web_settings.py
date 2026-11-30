@@ -942,3 +942,13 @@ def test_jde_a_posting_edit_code_not_decided_yet_is_listed_with_its_accounts_unt
     settings = store.chart_settings()
     assert settings.postable_codes == ("", "L", "U", "Z") and settings.closed_codes == () and settings.pilot == ()
     assert store.account_pairs().status("0731066120", "5400") == "ok"
+
+
+def test_jde_companies_in_the_pilot_typed_with_spaces_between_are_each_a_company(client, store):
+    """B-3066: "210 220" in Companies in the pilot was kept as one company "210 220", no company's: every invoice was
+    then held as not in the pilot. A company number holds no space, so a space parts two, as a comma does (the codes
+    AP posts to are read so already)."""
+    follow(client, post(client, "/settings/jde/posting", {"code": ["L", "U"], "pilot_companies": "210 00220  310"}))
+    assert store.chart_settings().pilot == ("00210", "00220", "00310")
+    card = client.get("/settings/jde").text.split('id="posting"', 1)[1].split("</section>", 1)[0]
+    assert 'name="pilot_companies" value="00210, 00220, 00310"' in card
