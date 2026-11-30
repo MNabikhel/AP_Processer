@@ -1474,6 +1474,7 @@ def test_a_database_that_never_had_the_reports_has_each_default_view_worked_out_
     opening each page works none out, and the database has had them."""
     from ap_coder.web import server
     from ap_coder.web.pages import insights as insights_page
+    from ap_coder.web.pages import month_end
     from tests.webclient import client_for
 
     monkeypatch.setattr(insights_page, "MIN_APPROVALS", 1)  # (Insights' operations shown too)
@@ -1487,7 +1488,10 @@ def test_a_database_that_never_had_the_reports_has_each_default_view_worked_out_
     server._prepare_reports(str(store.path), refresh.PREPARE_MOST)  # (its own process's work, here: its own Store)
     said = capsys.readouterr().err.splitlines()
     every = len(refresh.DEFAULTS)
-    assert sorted(worked) == sorted(name for name, _ in refresh.DEFAULTS)  # (each default view once, nothing more)
+    expected = [name for name, _ in refresh.DEFAULTS]
+    if month_end.asked()[0] == dt.date.today():  # a month's last day: Month-end's period end is today, so one answer
+        expected.remove("recurring")  # serves both recurring views (B-3064)
+    assert sorted(worked) == sorted(expected)  # (each default view once, nothing more)
     assert len(said) == 2 and said[0] == ("Working out the reports' default views before the dashboard answers (this "
                                           "database never had them), "
                                           f"{refresh.PREPARE_MOST:g} seconds at most...")  # fmt: skip
