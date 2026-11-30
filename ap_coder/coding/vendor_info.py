@@ -62,7 +62,7 @@ IN_MASTER = {
     "postal_code": ("postalcode", "zipcode", *jde_names("F0116", "AL", "ADDZ")),
     "email": ("jdeemailaddress", "electronicaddress", "emailaddress", *jde_names("F01151", "EA", "EMAL")),
     # the supplier's default tax area (D-267: a US company's voucher takes it)
-    "tax_area": ("taxratearea", *jde_names("F0401", "A6", "TXA2")),
+    "tax_area": ("taxratearea", "taxratearea2", *jde_names("F0401", "A6", "TXA2")),
 }  # fmt: skip
 _OWN = ("tax_id", "tax_id2", "currency", "address1", "postal_code", "email")  # what only this list gives
 CANADA = ("", "CA", "CAN", "CANADA")

@@ -84,13 +84,13 @@ FLAT_ALIASES: dict[str, tuple[str, ...]] = {
     "amount": ("Amount", *_gl("AA")),
     "remark": ("Remark", "Explanation - Remark", "Name - Remark Explanation", *_gl("EXR")),
     "explanation": ("Explanation", "Explanation - Name Alpha", "Name - Alpha Explanation", *_gl("EXA")),
-    "supplier": ("Supplier Number", "Address Number", *_gl("AN8")),
+    "supplier": ("Supplier Number", "Address Number", "Address Book Number", *_gl("AN8")),
     "name": ("Supplier Name", "Alpha Name", "Name - Alpha", *jde_names("F0101", "AB", "ALPH")[1:]),
     "invoice": ("Invoice Number", "Supplier Invoice Number", *_gl("VINV")),
     "po": ("Purchase Order", *_gl("PO")),
-    "currency": ("Curr Code", "Currency Code", *_gl("CRCD")),
+    "currency": ("Curr Code", "Currency Code", "Currency Code - From", *_gl("CRCD")),
     # Optional (D-268): what an account whose posting edit code is L or U was keyed with, learned with its coding.
-    "subledger": ("Subledger", *_gl("SBL")),
+    "subledger": ("Subledger", "Subledger - G/L", *_gl("SBL")),
     "subledger_type": ("Sub Type", "Subledger Type", *_gl("SBLT")),
     "units": ("Units", *_gl("U")),
 }  # fmt: skip

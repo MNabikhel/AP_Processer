@@ -81,48 +81,52 @@ def _pd(*items: str) -> tuple[str, ...]:
 
 
 # Column names people use in ERP exports, normalised (lower case, letters and digits only); then JD Edwards' fields
-# of the order detail table (F4311) as a query tool titles them (ReportsNow, D-266: "DOCO", "PDDOCO", "F4311.PDDOCO").
+# of the order detail table (F4311) as a query tool titles them (ReportsNow, D-266: "DOCO", "PDDOCO", "F4311.PDDOCO"),
+# and by their data dictionary's descriptions, ReportsNow's own titles ("Document (Order No, Invoice, etc.)", B-3067).
 COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "po_number": ("ponumber", "po", "pono", "ponum", "purchaseorder", "purchaseordernumber", "ordernumber",
-                  "order", "pobr", "bondecommande", *_pd("DOCO")),
+                  "order", "pobr", "bondecommande", *_pd("DOCO"), "documentordernoinvoiceetc"),
     # Optional, JD Edwards' (D-264): the order type and company that, with the number, name the order on a voucher.
     "order_type": ("orty", "ordertype", *_pd("DCTO")),
-    "order_company": ("orderco", "ordercompany", *_pd("KCOO")),
+    "order_company": ("orderco", "ordercompany", *_pd("KCOO"), "ordercompanyordernumber"),
     "vendor_name": ("vendorname", "vendor", "supplier", "suppliername", "supplierdescription", "fournisseur",
-                    *jde_names("F0101", "AB", "ALPH")[1:], "alphaname"),
+                    *jde_names("F0101", "AB", "ALPH")[1:], "alphaname", "namealpha"),
     # Optional: the supplier's number in the ERP (JD Edwards' address number); a supplier column of digits is one too.
-    "supplier_number": ("addressnumber", "suppliernumber", "supplierno", "vendornumber", "vendorno", *_pd("AN8")),
+    "supplier_number": ("addressnumber", "suppliernumber", "supplierno", "vendornumber", "vendorno", *_pd("AN8"),
+                        "addressbooknumber"),
     # Not "Item" or "Item Number": in most exports that is the part number (SKU), not the PO line.
     "line_number": ("linenumber", "line", "lineno", "linenum", "poline", *_pd("LNID")),
     "description": ("description", "desc", "itemdescription", "linedescription", "longdescription", "product",
                     "service", *_pd("DSC1")),
-    "quantity": ("quantity", "qty", "orderedqty", "qtyordered", "quantityordered", "ordered", *_pd("UORG")),
-    "unit_price": ("unitprice", "price", "unitcost", "rate", "prixunitaire", *_pd("PRRC")),
+    "quantity": ("quantity", "qty", "orderedqty", "qtyordered", "quantityordered", "ordered", *_pd("UORG"),
+                 "unitsordertransactionquantity"),
+    "unit_price": ("unitprice", "price", "unitcost", "rate", "prixunitaire", *_pd("PRRC"), "purchasingunitprice"),
     "amount": ("amount", "linetotal", "extendedamount", "extended", "extendedprice", "extendedcost", "total",
-               "lineamount", "netamount", "originalorderedamount", *_pd("AEXP")),
+               "lineamount", "netamount", "originalorderedamount", *_pd("AEXP"), "amountextendedprice"),
     # Optional: what the ERP has left open on the line (JD Edwards' AOPN), for what is left to expense.
     "open_amount": ("openamount", "amountopen", "openamt", "amtopen", "openbalance", "amounttoreceive", *_pd("AOPN")),
     # Optional, JD Edwards' (UOPN, UOM): the quantity left open on the line and its unit, for the voucher match.
     "open_quantity": ("quantityopen", "openquantity", "qtyopen", "openqty", "quantitytoreceive", "unitsopen",
-                      *_pd("UOPN")),
-    "uom": ("um", "unitofmeasure", *_pd("UOM")),
+                      *_pd("UOPN"), "unitsopenquantity"),
+    "uom": ("um", "unitofmeasure", "unitofmeasureasinput", *_pd("UOM")),
     "received_quantity": ("receivedquantity", "received", "qtyreceived", "receivedqty", "quantityreceived",
-                          "receipts", "recu", "unitsreceived", *_pd("UREC")),
+                          "receipts", "recu", "unitsreceived", "unitsquantityreceived", *_pd("UREC")),
     "gl_code": ("glcode", "gl", "glaccount", "account", "accountcode", "costcode", "expenseaccount", "objacct",
                 "objectaccount", *_pd("OBJ")),
     # (JD Edwards' cost business unit of a line, OMCU; the order's own business unit, MCU)
-    "cost_center": ("costcenter", "costcentre", "cc", "department", "dept", "businessunit", *_pd("OMCU", "MCU")),
+    "cost_center": ("costcenter", "costcentre", "cc", "department", "dept", "businessunit", *_pd("OMCU", "MCU"),
+                    "businessunitobjectaccount"),
     # Optional, JD Edwards' (SUB): the subsidiary of the account, with the cost center and object (``gl_code``).
     "subsidiary": ("subsidiary", "sub", *_pd("SUB")),
     # Optional: a JD Edwards account string (business unit.object.subsidiary), its parts the cost center and GL code.
-    "account_number": ("accountnumber", "acctno", "accountno", *_pd("ANI")),
+    "account_number": ("accountnumber", "acctno", "accountno", *_pd("ANI"), "accountnumberinputmodeunknown"),
     # Optional, JD Edwards' (TX, EXR1, TXA1): the PO line's own tax, typed on its voucher match row.
-    "tax_flag": ("taxyn", *_pd("TX")),
+    "tax_flag": ("taxyn", "taxableyn", *_pd("TX")),
     "tax_code": ("taxexpl", "taxexplanation", "taxexplcode", "taxexplanationcode", *_pd("EXR1")),
     "tax_area": ("taxratearea", "taxarea", *_pd("TXA1")),
     # Optional, JD Edwards' (SBL, SBLT, D-268): the line's subledger and its type, which an account whose posting edit
     # code is L requires: the invoice line billing it takes them.
-    "subledger": ("subledger", *_pd("SBL")),
+    "subledger": ("subledger", "subledgergl", *_pd("SBL")),
     "subledger_type": ("subtype", "subledgertype", *_pd("SBLT")),
     # Optional, a subcontract's (D-273): the percent of each progress billing on the line held back until the work is
     # done, JD Edwards' Percent - Retainage (PCRT, of the order header F4301 too); never its Retainage Rule (RTNR, a
@@ -132,15 +136,16 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                   "holdbackpercent", "holdbackpercentage", *_pd("PCRT"), *jde_names("F4301", "PH", "PCRT")),
     "status": ("status", "postatus", "state"),
     # Optional, JD Edwards' (NXTR, LTTR): a line whose next status is 999 is closed, one whose last is 980 cancelled.
-    "next_status": ("nextstatus", "nextstat", *_pd("NXTR")),
-    "last_status": ("laststatus", "laststat", *_pd("LTTR")),
+    "next_status": ("nextstatus", "nextstat", "statuscodenext", *_pd("NXTR")),
+    "last_status": ("laststatus", "laststat", "statuscodelast", *_pd("LTTR")),
     # Optional: the PO's currency (JD Edwards' CRCD); a file without one: taken as CAD (B-2612).
-    "currency": ("currencycode", "currcode", "curcode", "curcod", "curr", "ccy", "devise", *_pd("CRCD")),
+    "currency": ("currencycode", "currcode", "curcode", "curcod", "curr", "ccy", "devise", "currencycodefrom",
+                 *_pd("CRCD")),
     # Optional, JD Edwards' (D-264): an order in another currency than the company's (its Base Curr) has its amounts
     # and unit cost in that currency in the foreign columns; the others are the company's.
     "base_currency": ("basecurr", "basecurrency", "basecurrencycode"),
-    "foreign_open_amount": ("foreignamounttoreceive", "foreignopenamount", *_pd("FAP")),
-    "foreign_unit_price": ("foreignunitcost", "foreignunitprice", "fprc", *_pd("FRRC")),
+    "foreign_open_amount": ("foreignamounttoreceive", "foreignopenamount", "amountforeignopen", *_pd("FAP")),
+    "foreign_unit_price": ("foreignunitcost", "foreignunitprice", "fprc", "purchasingunitpriceforeign", *_pd("FRRC")),
     "foreign_amount": ("originalorderedforeignamount", "foreignextendedprice", "foreignextendedcost", *_pd("FEA")),
 }  # fmt: skip
 CLOSED_STATUSES = {"closed", "close", "complete", "completed", "fermé", "ferme"}

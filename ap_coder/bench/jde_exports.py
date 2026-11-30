@@ -243,6 +243,52 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
                   ("TAEFDJ", "Effective Date"), ("TAEFTJ", "Expired Date")),
     "companies": (("CCCO", "Company"), ("CCNAME", "Company Name"), ("CCCRCD", "Currency Code"), ("ALCTR", "Country")),
 }  # fmt: skip
+# The title ReportsNow gives each field of ``BUILD_SHEET`` by default: its description in JD Edwards' data dictionary
+# (B-3067), the build sheet's own titles being typed over them. Some are many tables' (Address Book Number, Name -
+# Alpha, Description, Currency Code - From).
+DD_TITLES: dict[str, str] = {
+    "GMCO": "Company", "GMMCU": "Business Unit", "GMOBJ": "Object Account", "GMSUB": "Subsidiary",
+    "GMDL01": "Description", "GMLDA": "Account Level of Detail", "GMPEC": "Posting Edit", "GMAID": "Account ID",
+    "GMCRCD": "Currency Code - From",
+    "MCMCU": "Business Unit", "MCDL01": "Description", "MCCO": "Company", "MCSTYL": "Business Unit Type",
+    "MCPECC": "Posting Edit - Business Unit", "MCLDM": "Level of Detail - Bus Unit", "MCADDS": "State",
+    "ABAN8": "Address Book Number", "ABALPH": "Name - Alpha", "ABTAX": "Tax ID",
+    "ABTX2": "Tax ID - Additional Individual", "ABAT1": "Search Type", "A6HDPY": "Hold Payment Code",
+    "A6CRRP": "Currency Code - A/P", "A6TRAP": "Payment Terms - A/P", "A6TXA2": "Tax Rate/Area 2",
+    "A6EXR2": "Tax Explanation Code 2", **{f"ALADD{n}": f"Address Line {n}" for n in range(1, 5)}, "ALCTY1": "City",
+    "ALADDS": "State", "ALADDZ": "Postal Code", "ALCTR": "Country", "EAEMAL": "Electronic Address",
+    "RPDOC": "Document (Voucher, Invoice, etc.)", "RPDCT": "Document Type", "RPKCO": "Document Company",
+    "RPSFX": "Document Pay Item", "RPSFE": "Pay Item Extension Number", "RPAN8": "Address Book Number",
+    "RPALPH": "Name - Alpha", "RPVINV": "Supplier Invoice Number", "RPDIVJ": "Date - Invoice - Julian",
+    "RPDGJ": "Date - For G/L (and Voucher) - Julian", "RPDDJ": "Date - Net Due - Julian", "RPAG": "Amount - Gross",
+    "RPAAP": "Amount - Open", "RPACR": "Amount - Currency", "RPCRCD": "Currency Code - From",
+    "RPICU": "Batch Number", "RPPST": "Pay Status Code", "RPPO": "Purchase Order",
+    "RPPDCT": "Document Type - Purchase Order", "RPPKCO": "Order Company (Purchase Order)", "RPMCU": "Business Unit",
+    "GLDOC": "Document (Voucher, Invoice, etc.)", "GLDCT": "Document Type", "GLKCO": "Document Company",
+    "GLDGJ": "Date - For G/L (and Voucher) - Julian", "GLJELN": "Journal Entry Line Number",
+    "GLANI": "Account Number - Input (Mode Unknown)", "GLAA": "Amount", "GLEXA": "Name - Alpha Explanation",
+    "GLEXR": "Name - Remark Explanation", "GLAN8": "Address Book Number", "GLVINV": "Supplier Invoice Number",
+    "GLPO": "Purchase Order", "GLCRCD": "Currency Code - From", "GLSBL": "Subledger - G/L",
+    "GLSBLT": "Subledger Type", "GLU": "Units",
+    "PDDOCO": "Document (Order No, Invoice, etc.)", "PDDCTO": "Order Type", "PDKCOO": "Order Company (Order Number)",
+    "PDLNID": "Line Number", "PDAN8": "Address Book Number", "PDDSC1": "Description", "PDDSC2": "Description - Line 2",
+    "PDLNTY": "Line Type", "PDUOM": "Unit of Measure as Input", "PDUORG": "Units - Order/Transaction Quantity",
+    "PDUOPN": "Units - Open Quantity", "PDUREC": "Units - Quantity Received", "PDPRRC": "Purchasing Unit Price",
+    "PDAEXP": "Amount - Extended Price", "PDAOPN": "Amount - Open", "PDANI": "Account Number - Input (Mode Unknown)",
+    "PDOMCU": "Business Unit - Object Account", "PDOBJ": "Object Account", "PDSUB": "Subsidiary",
+    "PDTX": "Taxable (Y/N)", "PDEXR1": "Tax Explanation Code", "PDTXA1": "Tax Rate/Area",
+    "PDLTTR": "Status Code - Last", "PDNXTR": "Status Code - Next", "PDCRCD": "Currency Code - From",
+    "PDFRRC": "Purchasing Unit Price - Foreign", "PDFAP": "Amount - Foreign Open",
+    "PDTRDJ": "Date - Order/Transaction", "PDSBL": "Subledger - G/L", "PDSBLT": "Subledger Type",
+    "PDPCRT": "Percent - Retainage",
+    "PNPTC": "Payment Terms Code", "PNPTD": "Description - Payment Terms", "PNDCP": "Discount %",
+    "PNDCD": "Days - Discount", "PNNDTP": "Days - Net Days to Pay", "PNDDJ": "Date - Net Due",
+    "PNPXDM": "Prox Date - Months", "PNPXDD": "Prox Date - Day", "PNNSP": "Number of Split Payments",
+    "PNDTPA": "Days to Pay - Aging",
+    "TATXA1": "Tax Rate/Area", "TADL01": "Description", **{f"TATA{n}": f"Tax Authority {n}" for n in range(1, 6)},
+    **{f"TATXR{n}": f"Tax Rate {n}" for n in range(1, 6)}, "TAEFDJ": "Date - Effective", "TAEFTJ": "Date - Expired",
+    "CCCO": "Company", "CCNAME": "Name", "CCCRCD": "Currency Code - From",
+}  # fmt: skip
 # The order types report 6 (the open PO lines, F4311) is queried for: purchase orders and, for their progress billings
 # with retainage, subcontracts (D-273; the pilot tester's query had OP alone).
 BUILD_SHEET_ORDER_TYPES = ("OP", "OS")

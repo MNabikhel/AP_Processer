@@ -371,6 +371,65 @@ def test_the_data_dictionarys_names_are_read_too():
     assert set(found) == {"business_unit", "object", "subsidiary", "description", "lod", "posting_edit"}
 
 
+# The fields not read under their data dictionary's title, though they are under the build sheet's: the document
+# type's "Document Type" (a grid's column of the type's name, beside "Doc Type") and the account's bare "Description".
+NOT_BY_ITS_DD_TITLE = {("vouchers", "RPDCT"), ("gl_lines", "GLDCT"), ("gl_lines", "GMDL01")}
+
+
+def _dd_titles(key: str) -> list[str]:
+    return [made.DD_TITLES[field] for field, _title in made.BUILD_SHEET[key]]
+
+
+@pytest.mark.parametrize("key", list(made.BUILD_SHEET))
+def test_each_report_titled_by_the_data_dictionary_is_read_as_under_the_build_sheets_titles(key):
+    """B-3067: a sheet titled as ReportsNow titles its columns, by JD Edwards' data dictionary ("Address Book Number",
+    "Name - Alpha", "Document (Voucher, Invoice, etc.)", "Document (Order No, Invoice, etc.)"), was refused or not
+    recognised; it is its report, each column read as the same field as under the build sheet's title, and so is
+    the build sheet's row with any one column titled the other way."""
+    spec, titles, dd = SPECS[key], [title for _field, title in made.BUILD_SHEET[key]], _dd_titles(key)
+    found = specs.check(spec, dd)
+    assert specs.workbook_report(dd) == key and found.ok, (dd, found.problem())
+    by_build = {title: field for field, title in specs.check(spec, titles).found.items()}
+    by_dd = {title: field for field, title in found.found.items()}
+    for (jde, title), dd_title in zip(made.BUILD_SHEET[key], dd, strict=True):
+        if title in by_build and (key, jde) not in NOT_BY_ITS_DD_TITLE:
+            assert by_dd.get(dd_title) == by_build[title], (jde, dd_title)
+    for at in range(len(titles)):
+        for headers in ([*titles[:at], dd[at], *titles[at + 1 :]], [*dd[:at], titles[at], *dd[at + 1 :]]):
+            assert specs.workbook_report(headers) == key and specs.check(spec, headers).ok, headers
+
+
+def test_a_data_dictionary_title_of_two_reports_is_each_ones_own_field_and_tells_neither():
+    """B-3067: "Address Book Number" is the supplier of the suppliers (F0101), the ledger (F0411), the G/L lines
+    (F0911) and the PO lines (F4311), and a business unit's address (F0006); "Name - Alpha" the supplier's name in
+    each; "Document (Voucher, Invoice, etc.)" the ledger's and the G/L lines' document: each is read as its report's
+    own field, and a sheet with them is still its own report, never the suppliers."""
+    shared = {"supplier_master": {"erp_id": "Address Book Number", "vendor_name": "Name - Alpha"},
+              "vouchers": {"an8": "Address Book Number", "supplier_name": "Name - Alpha",
+                           "document": "Document (Voucher, Invoice, etc.)"},
+              "gl_lines": {"supplier": "Address Book Number", "name": "Name - Alpha",
+                           "document": "Document (Voucher, Invoice, etc.)"},
+              "purchase_orders": {"supplier_number": "Address Book Number", "vendor_name": "Name - Alpha",
+                                  "po_number": "Document (Order No, Invoice, etc.)"}}  # fmt: skip
+    for key, fields in shared.items():
+        found = specs.check(SPECS[key], _dd_titles(key)).found
+        assert {field: found.get(field) for field in fields} == fields, key
+    # each report's needed columns alone, with the supplier's number and name: that report
+    for key, headers in (
+        ("vouchers", ["Document (Voucher, Invoice, etc.)", "Document Pay Item", "Address Book Number", "Name - Alpha",
+                      "Supplier Invoice Number", "Amount - Gross"]),
+        ("gl_lines", ["Document (Voucher, Invoice, etc.)", "Account Number - Input (Mode Unknown)", "Amount",
+                      "Address Book Number", "Name - Alpha"]),
+        ("units", [*_dd_titles("units"), "Address Book Number"]),  # (the business unit's address, MCAN8)
+        ("supplier_master", ["Address Book Number", "Name - Alpha"]),
+    ):  # fmt: skip
+        assert specs.workbook_report(headers) == key and specs.check(SPECS[key], headers).ok, headers
+    # the ledger and the G/L lines are never each other, by the document they share
+    assert specs.workbook_report(_dd_titles("vouchers")) == specs.recognise(_dd_titles("vouchers")) == "vouchers"
+    assert specs.recognise(_dd_titles("gl_lines")) is None  # (told by its reader: ``journal.flat_header``)
+    assert specs.recognise(_dd_titles("purchase_orders")) is None and specs.order_lines(_dd_titles("purchase_orders"))
+
+
 def test_the_screen_exports_are_still_told_apart(exports):
     """The grids the pilot tester exports from JD Edwards' screens are the same reports as before, in the master
     workbook too; the order details grid is the open PO lines."""

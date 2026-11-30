@@ -747,7 +747,9 @@ def _fields(table: str, prefix: str, *items: str) -> tuple[str, ...]:
 # Headers JD Edwards' grid of each report writes and another system's list does not (none a column of another report
 # here), compared as ``header_key``; besides its reports, the grids of one voucher's screens, which nothing loads.
 # Then each report as a query tool exports its table (ReportsNow, D-266): the build sheet's titles that are no other
-# report's, its fields with their table's prefix, and the data items no other report here has, as a field alone.
+# report's, its fields with their table's prefix, and the data items no other report here has, as a field alone; and
+# the data dictionary's titles ReportsNow gives them (B-3067), the supplier's number and name too (Address Book Number,
+# Name - Alpha: the ledger, the G/L lines and the PO lines have them too, but more of their own marks besides).
 JDE_MARKS: dict[str, tuple[str, ...]] = {
     "chart": ("Object Account", "L D", "P E", "Account ID", "Business Unit Description", "M C", "Taxable Account",
               "Posting Edit Code", "Level of Detail", "WCI Code", "Rt Cd", "Posting Edit", "Account Level of Detail",
@@ -758,7 +760,8 @@ JDE_MARKS: dict[str, tuple[str, ...]] = {
               *_fields("F0006", "MC", "MCU", "DL01", "CO", "STYL", "PECC", "LDM", "ADDS"), "STYL", "PECC", "LDM"),
     "supplier_master": ("Address Number", "Alpha Name", "Hold Payment Code", "Individual Tax ID", "Long Address",
                         "Industry Class", "Hold Orders Code", "C M", "Additional Tax ID",
-                        "Additional Individual Tax ID", *_fields("F0101", "AB", "AN8", "ALPH", "TAX", "TX2", "AT1"),
+                        "Additional Individual Tax ID", "Address Book Number", "Name - Alpha", "Currency Code - A/P",
+                        "Electronic Address", *_fields("F0101", "AB", "AN8", "ALPH", "TAX", "TX2", "AT1"),
                         *_fields("F0401", "A6", "HDPY", "CRRP", "TRAP", "TXA2", "EXR2"),
                         *_fields("F0116", "AL", "ADD1", "ADD2", "ADD3", "ADD4", "CTY1", "ADDS", "ADDZ", "CTR"),
                         *_fields("F01151", "EA", "EMAL"), "TX2", "AT1", "HDPY", "CRRP", "TRAP", "TXA2", "EXR2",
@@ -768,6 +771,7 @@ JDE_MARKS: dict[str, tuple[str, ...]] = {
                     "JDE email address", "Total Payment Count", "Pmt Trm", "DUNS Number"),
     "vouchers": ("Doc Co", "Pay Item", "Supplier Number Desc", "Pay Stat", "Pay Status Code", "Batch Number",
                  "Batch Type", "Batch Type Desc", "Foreign Open", "Doc Co (PO)", "PO Doc Type", "Pay Ext",
+                 "Document Pay Item", "Pay Item Extension Number", "Amount - Gross",
                  *_fields("F0411", "RP", "DOC", "DCT", "KCO", "SFX", "SFE", "AN8", "ALPH", "VINV", "DIVJ", "DGJ",
                           "DDJ", "AG", "AAP", "ACR", "CRCD", "ICU", "PST", "PO", "PDCT", "PKCO", "MCU"),
                  "SFX", "SFE", "DIVJ", "DDJ", "AAP", "ACR", "ICU", "PDCT", "PKCO"),
@@ -797,6 +801,10 @@ MARKS = 3  # a file with this many of a report's marks is that report, whichever
 # the columns it shares with them (Subledger, Tax Rate/Area, Short Item No: a voucher's G/L distribution's, B-2646).
 ORDER_MARKS = ("Or Ty", "Order Co", "Quantity To Receive", "Amount To Receive", "Line Description",
                "Original Ordered Amount", "Foreign Amount To Receive", "Next Status", "Last Status",
+               "Document (Order No, Invoice, etc.)", "Order Company (Order Number)", "Description - Line 2",
+               "Unit of Measure as Input", "Units - Order/Transaction Quantity", "Units - Open Quantity",
+               "Units - Quantity Received", "Purchasing Unit Price", "Amount - Extended Price", "Status Code - Last",
+               "Status Code - Next", "Amount - Foreign Open", "Date - Order/Transaction",
                *_fields("F4311", "PD", "DOCO", "DCTO", "KCOO", "LNID", "AN8", "DSC1", "DSC2", "LNTY", "UOM", "UORG",
                         "UOPN", "UREC", "PRRC", "AEXP", "AOPN", "ANI", "OMCU", "MCU", "OBJ", "SUB", "TX", "EXR1",
                         "TXA1", "LTTR", "NXTR", "CRCD", "FRRC", "FAP", "FEA", "TRDJ", "PCRT"),
