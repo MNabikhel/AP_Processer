@@ -16,6 +16,7 @@ from pathlib import Path
 import pytest
 
 from ap_coder.ai.pipeline import InvoicePipeline, finalise_coding
+from ap_coder.bench import jde_exports as made
 from ap_coder.bench.coding import COST_CENTER, ITEM_GL, sample_reference
 from ap_coder.bench.generator import make_stream_case
 from ap_coder.core.config import Settings
@@ -416,6 +417,22 @@ def test_the_grids_currency_company_gl_date_and_supplier_name_columns_are_known(
     report = pilot_score.score([_ours(1, "US-1", 100.0, currency="USD")], posted)
     assert report["header"]["grand_total"] == report["header"]["currency"] == {"n": 1, "right": 1}
     assert _found(report) == []
+
+
+def test_the_ledger_titled_by_the_data_dictionary_is_read_as_titled_by_the_build_sheet():
+    """B-3067: the supplier ledger titled as ReportsNow titles it, by JD Edwards' data dictionary ("Address Book
+    Number", "Name - Alpha", "Document (Voucher, Invoice, etc.)") was refused: "needs these columns: an8 or
+    vendor_name"; it is read as under the build sheet's titles."""
+    values = {"RPDOC": 7003, "RPDCT": "PV", "RPKCO": "00210", "RPSFX": "001", "RPSFE": 0, "RPAN8": 1002,
+              "RPALPH": "ACME LTD", "RPVINV": "INV-9", "RPDIVJ": "2026-09-01", "RPDGJ": "2026-09-03",
+              "RPDDJ": "2026-10-01", "RPAG": "50.00", "RPAAP": "50.00", "RPCRCD": "CAD", "RPPST": "A"}  # fmt: skip
+    fields = [field for field, _title in made.BUILD_SHEET["vouchers"]]
+    posted = [pilot_score.posted_vouchers([{title: str(values.get(field, "")) for field, title in zip(
+        fields, titles, strict=True)}]) for titles in ([title for _field, title in made.BUILD_SHEET["vouchers"]],
+                                                       [made.DD_TITLES[field] for field in fields])]  # fmt: skip
+    assert posted[0] == posted[1]
+    found = [(p.key, p.an8, p.vendor_name, p.gross, p.gl_date) for p in posted[1][0]]
+    assert found == [("7003|PV|210", "1002", "ACME LTD", 50.0, "2026-09-03")]
 
 
 def _line(n, amount, account, proposed=None, description="line"):

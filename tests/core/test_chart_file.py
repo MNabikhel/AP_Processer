@@ -474,6 +474,35 @@ def test_a_tab_delimited_chart_is_read_whatever_its_unicode_and_line_ends(tmp_pa
     ]
 
 
+@pytest.mark.parametrize("above", ["F0901 Account Master", "", "F0901 Account Master\r\nRun 30/11/2026"])
+def test_a_tab_delimited_chart_under_title_lines_is_read_from_its_column_names(tmp_path, above):
+    """B-3065: a query's text with a title line (or a blank one) above its column names was read as a comma file,
+    its tabbed column names one cell, and refused as no chart: its names are found under title rows, as a sheet's."""
+    path = tmp_path / "F0901 all companies.txt"
+    lines = [above, "\t".join(TAB_HEADER), *("\t".join(row) for row in TAB_ROWS)]
+    path.write_bytes(("\r\n".join(lines) + "\r\n").encode("utf-16"))
+    read, rows = _streamed(path)
+    assert (read.parsed, read.skipped) == (5, {})
+    assert [(r.bu, r.object, r.description, r.line) for r in rows][2:4] == [
+        ("0731066120", "5410", 'Pipe 1/2" fittings', 4 + above.count("\n") + 1),
+        ("0731066120", "5410", '"Quoted" supplies, and a comma', 5 + above.count("\n") + 1),
+    ]
+
+
+def test_a_comma_chart_with_a_tab_in_a_description_near_its_top_is_still_read_as_commas(tmp_path):
+    """B-3069: B-3065 made a tab under the first line mean the whole file is tab-delimited, so a CSV chart whose
+    description in its third line holds a tab was read with its column names as one cell and refused as no chart:
+    only a line whose tabs part the export's column names makes it tab text."""
+    path = tmp_path / "F0901.csv"
+    lines = ["Business Unit,Object Account,Subsidiary,Description,Posting Edit", "0731066120,5400,,Shop supplies,",
+             '0731066120,5410,,"Pipe\tfittings, 1/2""",', "0731066120,5420,,Small tools,L"]  # fmt: skip
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    read, rows = _streamed(path)
+    assert (read.parsed, read.skipped) == (3, {})
+    assert [(r.object, r.description, r.line) for r in rows] == [
+        ("5400", "Shop supplies", 2), ("5410", 'Pipe fittings, 1/2"', 3), ("5420", "Small tools", 4)]  # fmt: skip
+
+
 def test_a_tab_row_whose_cells_do_not_line_up_is_rejected_with_its_row_never_read_shifted(tmp_path):
     """A tab inside a description (one cell more), a line break inside one (the row in two), the file cut short: each
     left out and counted, the first rows named, the others read."""

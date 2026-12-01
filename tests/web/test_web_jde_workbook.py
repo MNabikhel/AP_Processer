@@ -14,10 +14,12 @@ import pytest
 from ap_coder.ai.supplier_prior import prior_for
 from ap_coder.bench import jde_company
 from ap_coder.bench import jde_exports as made
+from ap_coder.coding import companies
 from ap_coder.coding import po as po_mod
 from ap_coder.core.schema import InvoiceCoding
-from ap_coder.erp import import_specs
-from tests.webclient import PAGE, follow
+from ap_coder.core.store import Store
+from ap_coder.erp import import_specs, jde_settings
+from tests.webclient import PAGE, client_for, follow
 
 
 @pytest.fixture(scope="module")
@@ -142,6 +144,52 @@ def test_a_chart_split_across_two_sheets_is_one_load_its_company_whole(client, s
     assert len(store.chart_accounts()) == len(truth.accounts)
     card = client.get("/jde-files").text.split('id="chart-read"', 1)[1].split("</ul>", 1)[0]
     assert "in 2 files (Accounts" in card
+
+
+def _titled_as_reportsnow(workbook: bytes) -> bytes:
+    """The workbook with each report's columns titled as ReportsNow titles them, by JD Edwards' data dictionary
+    (``made.DD_TITLES``: "Address Book Number", "Name - Alpha", "Document (Voucher, Invoice, etc.)"...)."""
+    book = openpyxl.load_workbook(io.BytesIO(workbook))
+    for title, key in (("Companies", "companies"), *made.MASTER_SHEETS):
+        header = book[title][2 if key == "chart" else 1]  # (the chart's under its title row)
+        for cell, (field, _title) in zip(header, made.BUILD_SHEET[key], strict=True):
+            cell.value = made.DD_TITLES[field]
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def _kept(store: Store, truth) -> dict:
+    """What a load of the workbook kept, to compare two loads."""
+    numbers = sorted(str(s.number) for s in truth.suppliers)
+    info = [{k: v for k, v in (store.vendor_info(n) or {}).items() if k != "updated_at"} for n in numbers]
+    settings = (companies.COMPANIES_SETTING, jde_settings.TAX_AREAS_SETTING)
+    return {"accounts": store.chart_accounts(), "units": store.business_units(), "info": info,
+            "suppliers": store.master_vendors_of(set(), set(numbers)), "register": store.erp_register_count(),
+            "learned": len(store.journal_vouchers()), "terms": store.jde_terms_table(),
+            "orders": store.open_po_count(), **{key: store.get_setting(key) for key in settings}}  # fmt: skip
+
+
+def test_a_workbook_titled_as_reportsnow_titles_it_loads_as_the_build_sheets_titles_do(client, store, truth, tmp_path):
+    """B-3067: the reports titled by JD Edwards' data dictionary, as ReportsNow titles a query's columns, were not
+    recognised (the suppliers, the ledger, the G/L lines, the open PO lines) and the companies loaded without their
+    currency ("not checked for Canadian tax"); each sheet is its report and the load keeps what the build sheet's
+    titles do."""
+    rows = [{"CCCO": truth.company.number, "CCNAME": truth.company.name, "CCCRCD": "CAD", "ALCTR": "CA"},
+            {"CCCO": "00300", "CCNAME": "Other Co", "CCCRCD": "USD", "ALCTR": "US"}]  # fmt: skip
+    built = made.master_workbook_xlsx(truth, companies=rows)
+    token, page = _upload(client, _titled_as_reportsnow(built))
+    shown = _summary(page)
+    for title, key in (("Companies", "companies"), *made.MASTER_SHEETS):
+        assert import_specs.SPECS[key].title in shown[title] and "Loads" in shown[title], (title, shown[title])
+    page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    said = page.split('id="workbook-said"', 1)[1].split("</div></div>", 1)[0]
+    assert f"Loaded 11 sheets of {made.MASTER_FILE}." in said and "checked for Canadian tax (CA and CAD)" in said, said
+    other = Store(tmp_path / "built" / "ap_coder.db")
+    again = client_for(other)
+    token, _page = _upload(again, built)
+    follow(again, again.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert _kept(store, truth) == _kept(other, truth)
 
 
 def test_a_workbook_that_is_none_and_other_files_are_said_in_plain_words(client):

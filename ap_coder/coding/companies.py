@@ -46,13 +46,13 @@ if TYPE_CHECKING:
 
 ERROR, WARNING, INFO = "error", "warning", "info"
 COMPANIES_SETTING = "jde_companies"  # report 9 as loaded: {company: {"name", "currency", "country"}}
-# F0010 as ReportsNow titles it by default ("Co", "Name", "Cur Cod") and as the build sheet does ("Company", "Company
-# Name", "Currency Code", "Country"), and JD Edwards' fields (CCCO, CCNAME, CCCRCD; the country: the address book's
-# ALCTR).
+# F0010 as ReportsNow titles it by default ("Co", "Name", "Cur Cod"; or by its data dictionary, "Currency Code -
+# From": B-3067) and as the build sheet does ("Company", "Company Name", "Currency Code", "Country"), and JD Edwards'
+# fields (CCCO, CCNAME, CCCRCD; the country: the address book's ALCTR).
 COMPANY_ALIASES: dict[str, tuple[str, ...]] = {
     "company": ("company", "co", "companynumber", *jde_names("F0010", "CC", "CO")),
     "name": ("companyname", "name", *jde_names("F0010", "CC", "NAME")),
-    "currency": ("currencycode", "curcod", "currency", *jde_names("F0010", "CC", "CRCD")),
+    "currency": ("currencycode", "curcod", "currency", "currencycodefrom", *jde_names("F0010", "CC", "CRCD")),
     "country": ("country", "countrycode", *jde_names("F0116", "AL", "CTR")),
 }  # fmt: skip
 COMPANY_NEEDS = ("company", "name")

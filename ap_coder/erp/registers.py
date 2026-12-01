@@ -66,16 +66,16 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
 # The grid has no vendor name column: the supplier's number, and its name cut at 30 characters. Each caption is one
 # of the grid's own ("Doc Type" is the code, "Document Type" its words; "Doc Co" the voucher's company).
 # The supplier ledger's columns as its grid names them, then its table's fields (F0411) as a query tool titles them
-# (ReportsNow, D-266), and their names in JD Edwards' data dictionary.
+# (ReportsNow, D-266), and their names in JD Edwards' data dictionary (ReportsNow's own titles, B-3067).
 VOUCHER_ALIASES: dict[str, tuple[str, ...]] = {
-    "document": ("documentnumber", "docnumber", *jde_names("F0411", "RP", "DOC")),
+    "document": ("documentnumber", "docnumber", *jde_names("F0411", "RP", "DOC"), "documentvoucherinvoiceetc"),
     # (not "Document Type": the grid's column of the type's name, beside "Doc Type")
     "doc_type": ("doctype", "docty", *jde_names("F0411", "RP", "DCT")),
     "company": ("docco", "documentcompany", *jde_names("F0411", "RP", "KCO")),
     "pay_item": ("payitem", "payitm", "documentpayitem", *jde_names("F0411", "RP", "SFX")),
     # (with the pay item, a pay item's own key: a row given twice, two files of a list overlapping, counts once)
     "pay_ext": ("payext", "payitemextensionnumber", *jde_names("F0411", "RP", "SFE")),
-    "an8": ("suppliernumber", "supplierno", *jde_names("F0411", "RP", "AN8"), "addressnumber"),
+    "an8": ("suppliernumber", "supplierno", *jde_names("F0411", "RP", "AN8"), "addressnumber", "addressbooknumber"),
     "supplier_name": (
         "suppliernumberdesc",
         "suppliername",
@@ -85,11 +85,11 @@ VOUCHER_ALIASES: dict[str, tuple[str, ...]] = {
         "namealpha",
     ),
     "invoice_number": ("invoicenumber", "supplierinvoicenumber", *jde_names("F0411", "RP", "VINV")),
-    "invoice_date": ("invoicedate", *jde_names("F0411", "RP", "DIVJ")),
-    "gl_date": ("gldate", *jde_names("F0411", "RP", "DGJ")),
+    "invoice_date": ("invoicedate", *jde_names("F0411", "RP", "DIVJ"), "dateinvoicejulian", "dateinvoice"),
+    "gl_date": ("gldate", *jde_names("F0411", "RP", "DGJ"), "dateforglandvoucherjulian"),
     "gross": ("grossamount", "amountgross", *jde_names("F0411", "RP", "AG")),
     "foreign": ("foreignamount", "amountcurrency", *jde_names("F0411", "RP", "ACR")),
-    "currency": ("currcode", "currencycode", "currency", *jde_names("F0411", "RP", "CRCD")),
+    "currency": ("currcode", "currencycode", "currency", *jde_names("F0411", "RP", "CRCD"), "currencycodefrom"),
     "batch": ("batchnumber", "batchno", *jde_names("F0411", "RP", "ICU")),
 }
 VOUCHER_REQUIRED = ("document", "pay_item", "an8", "invoice_number", "gross")

@@ -48,24 +48,26 @@ from ..erp.statements import day_first_order, read_date
 REPORT, DIFFERENCES, FIGURES = "pilot_score.md", "pilot_score_differences.csv", "pilot_score.json"
 FOLDER = "pilot_score"  # in the data folder, beside the database: where Insights finds the last score
 
-# F0411 (voucher header): E1's column names with and without the table prefix, the data dictionary's titles, English.
+# F0411 (voucher header): E1's column names with and without the table prefix, the data dictionary's titles
+# (ReportsNow's own, B-3067), English.
 VOUCHER_COLUMNS: dict[str, tuple[str, ...]] = {
     "an8": ("rpan8", "an8", "addressnumber", "suppliernumber", "supplierno", "vendornumber", "vendorno", "vendorid",
-            "erpid", "supplierid"),
+            "erpid", "supplierid", "addressbooknumber"),
     "vendor_name": ("rpalph", "alph", "alphaname", "suppliername", "vendorname", "supplier", "vendor", "name",
-                    "suppliernumberdesc"),
+                    "suppliernumberdesc", "namealpha"),
     "invoice_number": ("rpvinv", "vinv", "supplierinvoicenumber", "supplierinvoiceno", "supplierinvoice",
                        "vendorinvoicenumber", "vendorinvoice", "invoicenumber", "invoiceno", "invoice"),
-    "invoice_date": ("rpdivj", "divj", "invoicedate", "dateinvoice"),
+    "invoice_date": ("rpdivj", "divj", "invoicedate", "dateinvoice", "dateinvoicejulian"),
     "gross": ("rpag", "ag", "grossamount", "gross", "amountgross", "invoiceamount", "totalamount", "total"),
-    "foreign_gross": ("rpacr", "acr", "foreigngrossamount", "foreignamount", "amountforeign"),
+    "foreign_gross": ("rpacr", "acr", "foreigngrossamount", "foreignamount", "amountforeign", "amountcurrency"),
     "tax": ("rpstam", "stam", "taxamount", "tax", "amounttax"),
     "foreign_tax": ("rpctam", "ctam", "foreigntaxamount", "foreigntax"),
-    "currency": ("rpcrcd", "crcd", "currencycode", "currency", "currcode"),
-    "due_date": ("rpddj", "ddj", "duedate", "netduedate"),
-    "gl_date": ("rpdgj", "dgj", "gldate", "dategl"),
-    "document": ("rpdoc", "doc", "documentnumber", "voucher", "vouchernumber", "documentno"),
-    "pay_item": ("rpsfx", "sfx", "payitem", "payitemnumber"),
+    "currency": ("rpcrcd", "crcd", "currencycode", "currency", "currcode", "currencycodefrom"),
+    "due_date": ("rpddj", "ddj", "duedate", "netduedate", "datenetdue", "datenetduejulian"),
+    "gl_date": ("rpdgj", "dgj", "gldate", "dategl", "dateforglandvoucherjulian"),
+    "document": ("rpdoc", "doc", "documentnumber", "voucher", "vouchernumber", "documentno",
+                 "documentvoucherinvoiceetc"),
+    "pay_item": ("rpsfx", "sfx", "payitem", "payitemnumber", "documentpayitem"),
     "doc_type": ("rpdct", "dct", "doctype", "documenttype"),
     "company": ("rpkco", "kco", "documentcompany", "company", "docco"),
     "tax_area": ("rptxa1", "txa1", "taxarea", "taxratearea", "taxrate/area"),

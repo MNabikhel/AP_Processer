@@ -1198,6 +1198,21 @@ def test_an_account_in_another_format_is_read_from_its_cost_center_object_and_su
         ("21061010", "7200.01"), ("21061010", "7210"), ("0021061010", "7410")]  # fmt: skip
 
 
+def test_a_line_titled_by_the_data_dictionary_takes_its_own_cost_center_never_its_orders_business_unit():
+    """B-3068: F4311 titled as ReportsNow titles it (B-3067) names the line's cost center (OMCU) "Business Unit -
+    Object Account" and the order's business unit (MCU) "Business Unit"; with both in the query, a line entered by a
+    short account ID took the order's business unit as its cost center, so its PO coding was another account."""
+    head = ["Document (Order No, Invoice, etc.)", "Description", "Amount - Open",
+            "Account Number - Input (Mode Unknown)", "Business Unit", "Business Unit - Object Account",
+            "Object Account", "Subsidiary"]  # fmt: skip
+    records = [dict(zip(head, row, strict=True)) for row in (
+        ["59000", "TONER", "40.00", "*00123456", "          30", "   21061010", "7200", "01"],
+        ["59001", "FREIGHT", "15.00", "0021061010.7410", "          30", "   21061010", "7200", "01"])]  # fmt: skip
+    rows, skipped = po_mod.rows_from_records(records, po_mod.map_columns(head))
+    assert skipped == 0 and [(r["cost_center"], r["gl_code"]) for r in rows] == [
+        ("21061010", "7200.01"), ("0021061010", "7410")]  # fmt: skip
+
+
 def test_a_lump_sum_line_jd_edwards_exports_with_a_quantity_and_cost_of_0_is_matched_by_its_open_amount(tmp_path):
     """B-2660: JD Edwards keeps 0, never blank, for the quantity and unit cost of a PO line entered as an amount (a
     service, a lump sum), and Open Order Inquiry's export gives it so with its Amount Open alone. The line was read as

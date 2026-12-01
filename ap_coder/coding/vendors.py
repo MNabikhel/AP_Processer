@@ -452,6 +452,7 @@ MASTER_ALIASES: dict[str, tuple[str, ...]] = {
     "erp_id": ("vendorid", "vendornumber", "vendorno", "vendorcode", "supplierid", "suppliernumber", "id",
                "number", "no", "code", "accountnumber", "suppliercode", "numero",  # "No." in Business Central
                "addressnumber", "an8", "suppliernumberan8",  # JD Edwards' supplier number (B-929)
+               "addressbooknumber",  # its data dictionary's title, ReportsNow's (B-3067)
                *jde_names("F0101", "AB", "AN8")),
     "gst": ("gsthstnumber", "gstnumber", "hstnumber", "gsthst", "gst", "businessnumber", "bn", "taxnumber",
             "tps", "numerotps", "vatregistrationno", "taxregistrationno", "gstregistrationno",
