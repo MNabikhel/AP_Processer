@@ -61,14 +61,16 @@ NO_ROWS = "This file has no rows under its header line."
 GONE = "That upload is no longer here: an upload is kept for an hour, and only your last 24. Upload the file again."
 TOO_BIG_UNZIPPED = (
     "This workbook is too large to open here: it unzips to over 50 MB, or one sheet to over 20 MB (JD Edwards' "
-    "voucher list, to over 250 MB). In Excel, save it as CSV UTF-8 (File, Save As) and upload that, or export fewer "
-    "rows."
+    "voucher list, open PO lines, G/L lines, supplier master or receivers, to over 250 MB). In Excel, save it as CSV "
+    "UTF-8 (File, Save As) and upload that, or export fewer rows."
 )
 TOO_BIG = "This file is larger than 50 MB. Export fewer rows, or only the columns needed."
 # JD Edwards' long reports an import page reads (B-2433): a year's voucher list as .xlsx (22,000 pay items, 56
 # columns) unzips to 47 MB, over what pandas may open of any other workbook (``triage.sheet_unzips_too_big``), so it
-# is read a row at a time within the chart reader's own bounds (``core/chart_file``: a sheet of 250 MB at most).
-LONG_REPORTS = ("vouchers",)
+# is read a row at a time within the chart reader's own bounds (``core/chart_file``: a sheet of 250 MB at most); so
+# are the other reports a pull of a year makes as long: the open PO lines, the G/L lines, the supplier master and the
+# receipts.
+LONG_REPORTS = ("vouchers", "purchase_orders", "gl_lines", "supplier_master", "receivers")
 # The most columns a sheet is read with (B-1499): a statement or a list has a few dozen, an ERP export a few hundred;
 # pandas takes about 2 KB and 40 microseconds a column, so 50 MB of short headers would take some 10 GB.
 MAX_COLUMNS = 500

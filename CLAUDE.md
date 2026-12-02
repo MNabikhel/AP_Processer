@@ -46,8 +46,9 @@ A package's map is its `__init__.py` docstring: read it before searching.
   `core/store/journal.py`, the suggestions from it `ai/supplier_prior.py`; the 30-character remark `coding/remark.py`;
   each line's taxes `coding/taxmath.py` (`invoice_taxes`); the review row with one Account box `web/account_lines.py`;
   the uploads `web/pages/jde_files.py` (all in one workbook `web/pages/jde_workbook.py`; the pilot tester's ReportsNow
-  build sheet `bench/jde_exports.py` `BUILD_SHEET`); a made-up company for tests `bench/jde_company.py`,
-  `jde_exports.py`, `jde_invoices.py` (fixture `chart_company`).
+  build sheet `bench/jde_exports.py` `BUILD_SHEET`), their loaders `ops/jde_loads.py`; a pull of many CSV parts from
+  the command line `ops/jde_import.py` (`jde import`, its `REPORTS`); a made-up company for tests
+  `bench/jde_company.py`, `jde_exports.py` (`pull_csvs`), `jde_invoices.py` (fixture `chart_company`).
 - What is loaded of JD Edwards' files, row by row, and what a person changed by hand in it: `core/store/loaded.py`,
   `core/store/by_hand.py`, `web/pages/jde_loaded.py`. The vendor information list (the second supplier export):
   `coding/vendor_info.py`, kept by supplier number in `core/store/vendor_master.py`. The bank account on the voucher:

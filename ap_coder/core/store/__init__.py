@@ -16,8 +16,8 @@ One class, ``Store``, built from a part per subject (D-69): ``_base`` (the schem
 helpers), ``accounts`` (GL accounts, cost centers, the audit trail ``events``, bank accounts, tax setup, the settings
 table ``get_setting`` / ``set_setting``), ``invoices``
 (saving, approving ``approve_invoice``, the second approval ``final_approve``), ``register`` (the ERP's invoice
-register, JD Edwards' vouchers in it, D-181), ``purchasing`` (POs), ``export_batches`` (export batches), ``capture``
-(supplier learning,
+register, JD Edwards' vouchers in it, D-181), ``purchasing`` (POs), ``receipts`` (JD Edwards' receipts of PO lines),
+``export_batches`` (export batches), ``capture`` (supplier learning,
 touchless, reader scores, the Azure check's queue), ``page_queue`` (the page reader's queue, D-171), ``lessons``
 (lessons and the AI reviewer's queue), ``vendors`` (the vendor list) and ``vendor_master`` (the ERP's vendor master: its
 import, hold codes, retired names, people), ``backups`` (and ``backup_files``: the invoice files and others a backup
@@ -146,6 +146,7 @@ from .page_queue import PageQueueMixin
 from .postings import PostingsMixin
 from .prior import PriorMixin
 from .purchasing import PurchasingMixin
+from .receipts import ReceiptsMixin
 from .register import RegisterMixin
 from .reports import ReportsMixin
 from .review_queue import ReviewQueueMixin
@@ -168,6 +169,7 @@ class Store(
     InvoicesMixin,
     RegisterMixin,
     PurchasingMixin,
+    ReceiptsMixin,
     ExportBatchesMixin,
     CaptureMixin,
     PageQueueMixin,

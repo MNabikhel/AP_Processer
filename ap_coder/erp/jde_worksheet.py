@@ -486,7 +486,7 @@ def read(content: bytes, settings: jde_settings.JdeSettings) -> Result:
         area, code = row.get("Your tax area (VLTXA1)", ""), row.get("Your code (VLEXR1)", "").upper()
         if prov not in s.tax_map or not (area or code):
             continue
-        if code and code not in jde_voucher.RECOVERABLE_BY_CODE:
+        if code and code not in jde_voucher.MAP_CODES:
             out.problems.append(f"Tax areas, {prov}: code “{code}” is not one AP Coder knows (V, C, B or E).")
             continue
         new = jde_settings.TaxArea(area or s.tax_map[prov].tax_area, code or s.tax_map[prov].code)

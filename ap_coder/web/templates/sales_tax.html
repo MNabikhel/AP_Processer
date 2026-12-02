@@ -85,7 +85,7 @@
   {% else %}
   <p class="muted">Nothing to check.</p>
   {% endif %}
-  <p class="muted small">An invoice of $100 or more ($30 before April 21, 2021) needs the vendor's GST/HST registration number (QST number for QST) for
+  <p class="muted small">An invoice of $100 or more ($30 before April 20, 2021) needs the vendor's GST/HST registration number (QST number for QST) for
     the tax to be claimed: ask the vendor for a corrected invoice before filing.</p>
 </section>
 {% endif %}
@@ -124,7 +124,7 @@
   <p class="muted small">These approved invoices are for a supply in a province with PST or QST, and the vendor charged none
     (often an out-of-province vendor). Your company may have to self-assess it on its provincial return. The estimate
     applies the official rate to the whole subtotal: exempt goods and services owe nothing, so check each one.
-    {% if self_accrued %}JD Edwards accrues {{ self_accrued }} of them itself (code B): don't book those again from this report.{% endif %}</p>
+    {% if self_accrued %}JD Edwards accrues {{ self_accrued }} of them itself (its tax explanation code): don't book those again from this report.{% endif %}</p>
   {% endif %}
 </section>
 {% endif %}

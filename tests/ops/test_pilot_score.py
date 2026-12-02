@@ -494,6 +494,41 @@ def test_a_voided_voucher_and_a_changed_gross_are_read_as_the_voucher_list_reads
     assert report["invoices"]["matched"] == 2 and ("not in AP Coder", "Voucher") not in _found(report)
 
 
+def test_a_void_flag_that_says_no_is_scored_as_a_bill_and_a_file_mostly_voided_is_questioned():
+    """``pilot-score`` reads the void flag (RPVOD) through the voucher list's own function: N, 0, NO or FALSE (any
+    letter case) are no void, any other mark is, and an export whose vouchers read mostly as voided says so."""
+    head = ["RPDOC", "RPDCT", "RPKCO", "RPSFX", "RPVOD", "RPAN8", "RPALPH", "RPVINV", "RPAG"]
+
+    def row(doc, void):
+        return dict(zip(head, [str(doc), "PV", "00001", "001", void, "1002", "Acme", f"INV-{doc}", "80.00"],
+                        strict=True))  # fmt: skip
+
+    posted, notes = pilot_score.posted_vouchers([row(700, "N"), row(701, "0"), row(702, "no"), row(703, "False"),
+                                                 row(704, "V")])  # fmt: skip
+    assert sorted(p.document for p in posted) == ["700", "701", "702", "703"]
+    assert not any("read as voided" in note for note in notes)
+    posted, notes = pilot_score.posted_vouchers([row(700, "Y"), row(701, "Y"), row(702, "N")])
+    assert [p.document for p in posted] == ["702"]
+    assert "2 of 3 vouchers read as voided: check the Void Flag column of the export." in notes
+
+
+def test_with_the_void_flag_column_rows_adding_up_to_nothing_are_scored_as_the_bill():
+    """B-3116: with RPVOD in the export, a pay item whose rows add up to 0.00 and whose flag is blank is a gross cut to
+    half (the own row at the new gross, a PE row of the change), scored at its own row's gross as the voucher list
+    reads it; without RPVOD, it is a void (B-3105)."""
+    head = ["RPDOC", "RPDCT", "RPKCO", "RPSFX", "RPSFXE", "RPDCTA", "RPVOD", "RPAN8", "RPALPH", "RPVINV", "RPAG"]
+
+    def row(gross, ext="000", adjusting=""):
+        return dict(zip(head, ["800", "PV", "00001", "001", ext, adjusting, "", "1002", "Acme", "INV-800", gross],
+                        strict=True))  # fmt: skip
+
+    rows = [row("650.00"), row("-650.00", "001", "PE")]
+    posted, _ = pilot_score.posted_vouchers(rows)
+    assert [(p.document, p.gross) for p in posted] == [("800", 650.0)]
+    posted, _ = pilot_score.posted_vouchers([{k: v for k, v in r.items() if k != "RPVOD"} for r in rows])
+    assert posted == []
+
+
 def test_a_changed_gross_without_the_document_number_stays_one_voucher():
     """B-3114: B-3106 read a gross changed after posting through the register's functions, but an export without
     RPDOC tells a voucher by its supplier, invoice number, date and sign, and a repeated pay item starts another

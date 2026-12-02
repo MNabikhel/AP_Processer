@@ -380,14 +380,17 @@ def test_an_invoice_with_no_tax_at_all():
 
 
 def test_recovered_is_the_tax_setups_word_where_jd_edwards_works_out_no_tax_it_is_a_gl_line_not_the_pay_item():
-    """British Columbia, GST only, every line exempt from the PST: JD Edwards takes the voucher with code E and the
-    GST as a G/L line of its own (``jde_voucher._tax_area_code``). The line still says the GST is recovered: which box
-    it is keyed in is the voucher's to say (``jde_review.voucher_view``), not worked out here."""
+    """British Columbia, GST only, every line exempt from the PST, on a tax area of BC's own (one that holds the PST):
+    JD Edwards takes the voucher with code E and the GST as a G/L line of its own (``jde_voucher._tax_area_code``;
+    on an area shared by provinces it keeps code V, B-3128). The line still says the GST is recovered: which box it
+    is keyed in is the voucher's to say (``jde_review.voucher_view``), not worked out here."""
     d = doc([line(1, 609.2, "7410", ["GST"], exempt=["PST"], desc="Legal fees")], [tl("GST", "", 0.05, 609.2, 30.46)],
             prov="BC")  # fmt: skip
     found = _taxes(d)
     assert _lines(found) == [(1, "GST only · PST exempt", [("GST", 30.46, SHARE, RECOVERED)], 609.2)]
-    voucher = jde_voucher._prepare(coded(d, _setup()), _keyed_by_hand(), "10023")
+    settings = _keyed_by_hand()
+    settings.tax_map["BC"] = jde_settings.TaxArea("ZBCGP", "V")
+    voucher = jde_voucher._prepare(coded(d, _setup()), settings, "10023")
     assert voucher.tax_code == "E" and voucher.recoverable == 0 and found.recovered == 30.46
 
 

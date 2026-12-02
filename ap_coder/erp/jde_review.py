@@ -53,7 +53,7 @@ SETTINGS_URL = "/settings/jde"
 SAID_ELSEWHERE = frozenset({"MISSING_INVOICE_NUMBER", "INVOICE_DATE_INVALID", "GL_UNASSIGNED", "SUBTOTAL_MISMATCH",
                             "POSTING_UNBALANCED", "NO_LINE_ITEMS", "TAX_GL_UNMAPPED"})  # fmt: skip
 # Said on the review screen as the voucher check words them, after "JD Edwards: ", for the whole invoice.
-SAID_AS_IS = frozenset({"JDE_TAX_AREA", "JDE_MEALS_PO", "JDE_GL_PO", "JDE_GROSS_TAX", "JDE_UNBALANCED",
+SAID_AS_IS = frozenset({"JDE_TAX_AREA", "JDE_TAX_RATE", "JDE_MEALS_PO", "JDE_GL_PO", "JDE_GROSS_TAX", "JDE_UNBALANCED",
                         "JDE_PERIOD_CLOSED"})  # fmt: skip
 
 
@@ -164,19 +164,27 @@ def area_mismatch(v: _Voucher, settings: JdeSettings) -> str:
     """What to say of a voucher whose tax area, which follows the place of supply (the ship-to first), is a province's
     whose federal tax is not the one charged ("" otherwise): an Alberta supplier's GST on goods shipped to Ontario
     goes to Ontario's HST area with 5% tax. JD Edwards works the tax out at the area's rate, so it is said, not held:
-    the supplier may have charged the wrong tax, or the ship-to may be wrong (B-2345)."""
+    the supplier may have charged the wrong tax, or the ship-to may be wrong (B-2345). When the tax is another tax
+    area's rate the voucher is held instead (``JDE_TAX_RATE``, D-371): nothing more is said; at a rate no area has,
+    that is said (``_Voucher.rate_said``)."""
     if settings.tax_on_gl or not v.tax_area or v.tax_code in ("E", settings.exempt_code.strip().upper()):
+        return ""
+    if any(code == "JDE_TAX_RATE" for code, _line in v.codes):
         return ""
     types = {t["tax_type"] for t in v.charged} & {"GST", "HST"}
     due = "HST" if v.province in HST_PROVINCES else "GST"
     if len(types) != 1 or due in types:
-        return ""
+        return v.rate_said
     (other,) = types
     cents = sum(_units(t.get("tax_amount"), v.decimals) for t in v.charged if t["tax_type"] == other)
     rate = _rates().rate_for(due, v.province, _date(v.final.get("invoice_date")))
     if rate and v.atxa and abs(round(v.atxa * rate) - cents) <= 1:
-        return ""  # the area's rate of the taxable amount is the tax charged: the GST printed as HST (B-2641)
+        return v.rate_said  # the area's rate of the taxable amount is the tax charged: the GST printed as HST (B-2641)
     amount = cents / 100
+    if v.tax_area == settings.gst_only_area:  # (the GST alone, keyed on the GST-only tax area: D-368)
+        return (f"this invoice charges {other} ({amount:,.2f}) on a supply in {v.province}, where {due} is charged: it "
+                f"is keyed on the GST-only tax area {v.tax_area} (Settings), so JD Edwards takes the GST as charged. "
+                "Check the ship-to and the tax charged before typing it (or ask the pilot tester)")  # fmt: skip
     return (f"tax area {v.tax_area} is for a supply in {v.province}, where {due} is charged, but this invoice charges "
             f"{other} ({amount:,.2f}): JD Edwards may work the tax out at the area's rate and find it different. Check "
             "the ship-to and the tax charged before typing it (or ask the pilot tester)")  # fmt: skip

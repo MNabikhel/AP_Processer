@@ -60,18 +60,19 @@ _REFERENCE_STAMP = """SELECT
            'chart_hash', 'postable_codes', 'never_offered', 'skip_words', 'home_business_unit', 'account_labels',
            'closed_codes', 'pilot_companies', 'jde_companies',
            'journal_payable_trade', 'journal_payable_intercompany', 'journal_payable_retainage',
-           'journal_tax_objects')
+           'journal_tax_objects', 'intercompany_elected', 'intercompany_elected_qst')
            ORDER BY key))"""
 
 # What the checks read besides the reference data, as the queue's re-check compares them (``Store.checks_stamp``,
 # B-815): JD Edwards' settings, whether it is in use (its switch, or a batch made: whether there is one, not how many,
 # so an export changes no check, D-155), the days to pay, and the count of changes to the vendor master and the POs
-# (``masters_version``, B-842), our bank accounts (the account an invoice is paid from, D-66, B-958), and our names
-# (a name written "name = company" decides an invoice's company, D-267, B-2681).
+# (``masters_version``, B-842; their receipts too), the PO amount tolerance, our bank accounts (the account an invoice
+# is paid from, D-66, B-958), and our names (a name written "name = company" decides an invoice's company, D-267,
+# B-2681).
 _CHECKS_STAMP = """SELECT
     (SELECT group_concat(key || '=' || value, char(10))
      FROM (SELECT * FROM settings WHERE key IN ('jde_e1', 'show_jde_settings', 'default_terms_days', 'masters_version',
-           'our_names') ORDER BY key)),
+           'our_names', 'po_amount_tolerance') ORDER BY key)),
     (SELECT EXISTS (SELECT 1 FROM export_batches WHERE format = 'jde')),
     (SELECT group_concat(code || '|' || currency || '|' || gl_account || '|' || is_default || '|' || active, char(10))
      FROM (SELECT * FROM bank_accounts ORDER BY code))"""
@@ -93,7 +94,7 @@ def _short(parts: tuple[Any, ...]) -> str:
 
 # The audit events of a change to the vendor master or the POs: each one counts (``count_masters_change``).
 MASTERS_CHANGES = frozenset({"vendor_updated", "vendors_imported", "vendor_added", "vendors_deleted", "pos_imported",
-                             "po_status", "pos_deleted"})  # fmt: skip
+                             "po_status", "pos_deleted", "receipts_imported"})  # fmt: skip
 
 
 def count_masters_change(conn: sqlite3.Connection) -> None:
@@ -736,6 +737,8 @@ class AccountsMixin:
                 our_province=self.our_province(),
                 site_provinces=self.site_provinces(),
                 meals_gl_codes=frozenset(r["code"] for r in gl if r.get("meals")),
+                elected=self.intercompany_elected(),
+                elected_qst=self.intercompany_elected(qst=True),
             ),
             notes=parse_policy_notes(self.get_setting("policy_notes")),
             pairs=self._account_pairs(),  # None with no chart imported (chart.py, D-209)

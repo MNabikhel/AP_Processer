@@ -14,7 +14,8 @@ compare what is billed with what was ordered (and received):
 * PO_LINE_AMBIGUOUS (warning): an invoice line could bill several PO lines alike, none is guessed (D-282)
 * PO_PRICE_OVER (warning): unit price above the PO price beyond the tolerance
 * PO_QTY_OVER (warning): billed so far (this and earlier invoices) exceeds the quantity ordered
-* PO_NOT_RECEIVED (warning): billed so far exceeds the quantity received (3-way match)
+* PO_NOT_RECEIVED (warning): billed so far exceeds the quantity received (3-way match), or a dollar line's amount
+  received beyond the amount tolerance (``amount_tolerance``); JD Edwards' receipts when loaded (``receipts``, D-364)
 * PO_OVER_BILLED (warning): invoices on this PO add up to more than the PO total
 * PO_CODING_DIFFERS (warning): a line is coded to another business unit (job) than its PO line's; (info) the PO codes
   a line with no account yet, or with another object, to its own GL account / cost center
@@ -60,7 +61,8 @@ OPEN, CLOSED = "open", "closed"
 PRICE_TOLERANCE = 0.02  # unit price may be 2% above the PO price...
 PRICE_TOLERANCE_ABS = 0.50  # ...or 50 cents, whichever is larger...
 PRICE_FLOOR_SHARE = 0.10  # ...but the 50 cents never more than 10% of the PO price (a $0.10 bolt: 1 cent, B-927)
-AMOUNT_TOLERANCE_ABS = 1.00  # a line's amount may be 2% or a dollar above its quantity at the PO price
+AMOUNT_TOLERANCE_ABS = 1.00  # a line's amount may be 2% or a dollar above its quantity at the PO price (by default)
+TOLERANCE_SETTING = "po_amount_tolerance"  # the dollars, as the Purchase orders page sets them (``amount_tolerance``)
 TOTAL_TOLERANCE = 0.02  # invoices on a PO may total 2% more than the PO (rounding, small freight)
 MATCH_THRESHOLD = 0.45
 SAME_PRICE = 0.2  # what a PO line's price, the same as an invoice line's, adds to how much the two resemble
@@ -143,8 +145,8 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                   "percentretainage", "retention", "retentionpercent", "retentionpercentage", "holdback",
                   "holdbackpercent", "holdbackpercentage", *_pd("PCRT"), *jde_names("F4301", "PH", "PCRT")),
     # Optional, JD Edwards' order header's (F4301, its fields on each line of report 6): its hold code (HOLD, UDC
-    # 42/HC), an order on hold warned on (PO_ON_HOLD); its retainage flag (RETI), Y: matched as a subcontract is
-    # (``is_subcontract``), what is held back still its retainage percent's.
+    # 42/HC), an order on hold warned on (PO_ON_HOLD); its retainage flag (RETI), shown only in JD Edwards (J-49): Y
+    # with no retainage percent loaded, held for a person (``retainage_unknown``), never a subcontract by it (D-363).
     # (never the bare HOLD: the supplier master's and the vendor information list's readers take it as a supplier's
     # payment hold, which a PO query joined to its supplier may carry too)
     "hold_code": ("orderhold", "orderholdcode", "holdorderscode", *jde_names("F4301", "PH", "HOLD")[1:]),
@@ -172,8 +174,8 @@ JDE_CLOSED, JDE_CANCELLED = "999", "980"  # a JD Edwards line's next status once
 # JD Edwards' order type of a subcontract (Subcontract Management, system 44; D-273): the default of Settings' order
 # types of subcontracts (``jde_settings.subcontract_types``), where a company adds its own
 SUBCONTRACT = "OS"
-# Order detail rows that are no order's line: a row of order type "*" (seen in pulls of F4311 beside order number 0;
-# no public JD Edwards page explains it, so it is only left out), and a text line's line type
+# Order detail rows that are no order's line: a row of order type "*" (as a row of order number 0 is: no public JD
+# Edwards page says what such a row is, so it is only left out, never read as an order), and a text line's line type
 PLACEHOLDER, TEXT_LINE = "*", "T"
 REQUIRED_COLUMNS = ("po_number", "description")
 
@@ -316,8 +318,8 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
 
 
 def _order_line(number: str, get: Callable[[str], Any]) -> bool:
-    """Whether a row is a line of an order: not a row of order number 0 or order type "*" (no order's: ``PLACEHOLDER``)
-    nor an order's text line (line type T)."""
+    """Whether a row is a line of an order: neither a row of order number 0, nor one of order type "*"
+    (``PLACEHOLDER``), nor an order's text line (line type T)."""
     return po_key(number).strip("0") != "" and _text(get("order_type")) != PLACEHOLDER \
         and _text(get("line_type")).upper() != TEXT_LINE  # fmt: skip
 
@@ -333,13 +335,10 @@ def retainage_percent(value: Any) -> float | None:
 
 def is_subcontract(po: dict[str, Any], types: Collection[str] = (SUBCONTRACT,)) -> bool:
     """Whether a PO (``Store.purchase_order``'s) is a subcontract (D-273): an order type of ``types`` (Settings' order
-    types of subcontracts, ``jde_settings.subcontract_types``: JD Edwards' OS by default), its header's retainage flag
-    Y, or a line of it holds back a retainage percent of what it bills."""
-    return (
-        str(po.get("order_type") or "").upper() in types
-        or po.get("retainage_flag") == "Y"
-        or any(pl.get("retainage") for pl in po.get("lines") or [])
-    )
+    types of subcontracts, ``jde_settings.subcontract_types``: JD Edwards' OS by default), or a line of it holds back
+    a retainage percent of what it bills. Never its header's retainage flag alone, which does nothing in JD Edwards
+    (J-49, D-363)."""
+    return str(po.get("order_type") or "").upper() in types or any(pl.get("retainage") for pl in po.get("lines") or [])
 
 
 def retainage_unknown(po: dict[str, Any]) -> str:
@@ -480,12 +479,13 @@ def _same_price(a: float, b: float) -> bool:
     return abs(abs(a) - price) <= room
 
 
-def _amount_over(m: LineMatch) -> float | None:
-    """How far a line's amount is above its quantity at the PO price, beyond 2% or a dollar (B-927); None when not."""
+def _amount_over(m: LineMatch, tolerance: float = AMOUNT_TOLERANCE_ABS) -> float | None:
+    """How far a line's amount is above its quantity at the PO price, beyond 2% and ``tolerance`` dollars (B-927); None
+    when not."""
     if m.po_unit_price is None or m.quantity <= 0 or m.amount <= 0:
         return None
     at_po = round(m.quantity * abs(m.po_unit_price), 2)
-    if m.amount > at_po * (1 + PRICE_TOLERANCE) + AMOUNT_TOLERANCE_ABS:
+    if m.amount > at_po * (1 + PRICE_TOLERANCE) + tolerance:
         return m.amount - at_po
     return None
 
@@ -741,6 +741,8 @@ class LineMatch:
     po_quantity: float | None = None
     po_unit_price: float | None = None
     received: float | None = None
+    # What a dollar line received, by amount, as its receipts say (``received_of``); None: compared by quantity
+    received_amount: float | None = None
     billed_before: float = 0.0  # quantity billed on this PO line by other invoices
     amount: float = 0.0
     po_amount: float | None = None
@@ -808,6 +810,7 @@ class PoMatch:
     orders: list[dict[str, Any]] = field(default_factory=list)  # the orders of its number, none the one (D-267)
     # What the other invoices not exported yet bill on each PO line (net amounts), with an open amount (D-273)
     waiting: dict[int, float] = field(default_factory=dict)
+    tolerance: float = AMOUNT_TOLERANCE_ABS  # the dollars a line's amount may be over (``amount_tolerance``)
 
     @property
     def coding_differs(self) -> list[LineMatch]:
@@ -896,6 +899,9 @@ def match_invoice(coding: InvoiceCoding, store: Store, exclude_invoice_id: int |
     not_exported = result.waiting = live.billed(po, waiting, amounts=True, matched=matched) if opened else {}
     exported = any(o["id"] == exclude_invoice_id and o["export_batch"] is not None for o in live.rows)
     received = _receipts_checked(store)  # (2-way, D-281: what was received not checked)
+    receipts = store.receipts_of(po) if received else {}  # (JD Edwards' receipts of its lines, when loaded)
+    domestic = own_currency(store, po) if receipts else True
+    result.tolerance = amount_tolerance(store)
 
     items = [li.model_dump() for li in coding.line_items]
     billed_now: dict[int, float] = {}
@@ -911,6 +917,8 @@ def match_invoice(coding: InvoiceCoding, store: Store, exclude_invoice_id: int |
             continue
         pl = by_line[po_line]
         _from_po_line(m, li, pl, cost_centers, received, subcontract)
+        if received:
+            m.received, m.received_amount = received_of(pl, receipts, domestic)
         m.billed_before = billed_before.get(pl["line_number"], 0.0)
         m.billed_before_amount = billed_before_amount.get(pl["line_number"], 0.0)
         if m.amount_only and m.po_open_amount is not None:  # against what the ERP has open (D-280)
@@ -920,9 +928,20 @@ def match_invoice(coding: InvoiceCoding, store: Store, exclude_invoice_id: int |
             _amount_findings(m, li, result, billed_now_amount, counted=not (exported and m.po_open_amount is not None))
         else:
             _line_findings(m, li, result, billed_now)
+        if m.received_amount is not None and not result.currencies:  # (a dollar line: what it received, by amount)
+            billed = billed_before_amount.get(pl["line_number"], 0.0) + this_invoice[pl["line_number"]]
+            _received_findings(m, result, billed)
     if not result.currencies:
         _left_to_expense(result, po, billed_before_amount, not_exported, this_invoice, exported)
 
+    _total_findings(coding, result, po, po_lines, waiting, exported, number)
+    return result
+
+
+def _total_findings(coding: InvoiceCoding, result: PoMatch, po: dict[str, Any], po_lines: list[dict[str, Any]],
+                    waiting: list[dict[str, Any]], exported: bool, number: str) -> None:  # fmt: skip
+    """The invoices on the PO against its total, or against what is open on it when every line is billed by amount
+    (PO_OVER_BILLED, D-280); then, with nothing wrong, the match said (PO_MATCHED, 3-way when a line was received)."""
     subtotal = float(coding.subtotal or 0)
     total = float(po.get("total") or 0)
     before, said, limit = result.billed_before, "on earlier invoices", f"the PO total {_money(total)}"
@@ -941,13 +960,12 @@ def match_invoice(coding: InvoiceCoding, store: Store, exclude_invoice_id: int |
             )  # fmt: skip
     if not any(f[0] in (ERROR, WARNING) for f in result.findings):
         matched = sum(1 for m in result.lines if m.po_line is not None)
-        three_way = any(m.received is not None for m in result.lines)
+        three_way = any(m.received is not None or m.received_amount is not None for m in result.lines)
         result.findings.append(
             (INFO, "PO_MATCHED",
              f"matches {po_label(number)}: {matched} line(s) within price and quantity"
              + (" ordered and received" if three_way else " ordered"), None)
         )  # fmt: skip
-    return result
 
 
 def _off_po(m: LineMatch, alike: Alike | None, by_line: dict[int, dict[str, Any]], result: PoMatch) -> None:
@@ -995,6 +1013,40 @@ def _from_po_line(m: LineMatch, li: dict[str, Any], pl: dict[str, Any], cost_cen
         m.matched_quantity = None if subcontract else billed_quantity(li) or None
     elif not billed_quantity(li) and not is_charge(m.description) and pl["unit_price"]:  # (none printed, D-283)
         m.matched_quantity, m.quantity_from = unprinted_quantity(m.amount, pl["unit_price"])
+
+
+def received_of(pl: dict[str, Any], receipts: dict[tuple[str, str], tuple[float | None, float | None]],
+                domestic: bool = True) -> tuple[float | None, float | None]:  # fmt: skip
+    """What PO line ``pl`` received, (quantity, amount): from its receipts when JD Edwards' are loaded for it
+    (``Store.receipts_of``: by its order suffix and line, B-3072), else the PO file's quantity received as before. The
+    amount only for a dollar line (one with an amount alone, or an order quantity of 1 its receipts give by amount),
+    whose quantity is then None: compared by amount; on an order not in its company's own currency (``domestic``
+    False: ``own_currency``) the receipts' amounts are in another currency than its invoices, so such a line takes
+    the PO file's as before (B-3125). Receipts giving no quantity leave the PO file's."""
+    got = receipts.get((pl.get("order_suffix") or "", pl.get("erp_line") or "")) if pl.get("erp_line") else None
+    if got is None:
+        return pl["received_quantity"], None
+    quantity, amount = got
+    if amount is not None and (pl.get("amount_only") or (not quantity and abs(pl["quantity"]) <= 1)):
+        return (None, amount) if domestic else (pl["received_quantity"], None)
+    return (pl["received_quantity"] if quantity is None else quantity), None
+
+
+def own_currency(store: Store, po: dict[str, Any]) -> bool:
+    """Whether order ``po`` is in its company's own currency (none given: taken as it, B-2612): JD Edwards' receipts
+    give the amount received in that currency (AREC), so only then is a dollar line compared by it (B-3125)."""
+    from ..erp.jde_settings import currencies_of
+
+    ordered = (po.get("currency") or "").strip().upper()
+    return not ordered or ordered == currencies_of(store)(po.get("order_company"))
+
+
+def amount_tolerance(store: Store) -> float:
+    """The dollars a line's amount may be above its quantity at the PO price (beside 2%), and a dollar line's billed
+    above what it received: the Purchase orders page's setting (``TOLERANCE_SETTING``); a value not a number of 0 or
+    more, or none, is the default (``AMOUNT_TOLERANCE_ABS``)."""
+    value = parse_amount(store.get_setting(TOLERANCE_SETTING))
+    return value if value is not None and math.isfinite(value) and value >= 0 else AMOUNT_TOLERANCE_ABS
 
 
 def _subcontract_types(store: Store) -> frozenset[str]:
@@ -1113,7 +1165,7 @@ def _line_findings(m: LineMatch, li: dict[str, Any], result: PoMatch, billed_now
              f"unit price {_money(m.unit_price)} is above the PO price {_money(m.po_unit_price)} (+{over:.1%})",
              m.invoice_line)
         )  # fmt: skip
-    elif priced and (extra := _amount_over(m)) is not None:  # the unit price within, the line's amount not (B-927)
+    elif priced and (extra := _amount_over(m, result.tolerance)) is not None:  # (B-927)
         m.problems.append("price")
         at_po = round(m.quantity * abs(m.po_unit_price), 2)
         result.findings.append(
@@ -1139,6 +1191,19 @@ def _line_findings(m: LineMatch, li: dict[str, Any], result: PoMatch, billed_now
              m.invoice_line)
         )  # fmt: skip
     _coding_findings(m, li, result)
+
+
+def _received_findings(m: LineMatch, result: PoMatch, billed: float) -> None:
+    """PO_NOT_RECEIVED on a dollar line (``received_of``) billed, with the PO's other invoices, beyond what its
+    receipts give and the tolerance."""
+    assert m.received_amount is not None
+    if m.amount > 0 and round(billed - m.received_amount, 2) > result.tolerance:  # (to the cent, B-3125)
+        m.problems.append("received")
+        result.findings.append(
+            (WARNING, "PO_NOT_RECEIVED",
+             f"{_money(billed)} billed but only {_money(m.received_amount)} received on {po_label(result.po_number)} "
+             f"line {m.po_line}", m.invoice_line)
+        )  # fmt: skip
 
 
 def _coding_findings(m: LineMatch, li: dict[str, Any], result: PoMatch) -> None:

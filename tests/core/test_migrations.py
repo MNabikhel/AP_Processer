@@ -514,3 +514,24 @@ def test_suppliers_kept_before_their_search_type_offset_class_and_payment_instru
     assert (info["tax_id"], info["search_type"], info["gl_class"], info["pay_instrument"],
             info["subledger_inactive"]) == ("123456789RT0001", "", "", "", "")  # fmt: skip
     assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
+
+
+def test_an_older_database_gets_the_receipts_and_keeps_the_version_the_release_before_opens(tmp_path):
+    """D-364: JD Edwards' receipts of PO lines (``po_receipts``) come to a database of the release before without a
+    schema version of their own, so that release still opens the database once receipts are loaded in it; the
+    database is then a new one."""
+    newest = max(SNAPSHOTS, key=lambda p: int(p.stem.split("-")[1]))
+    db = _old_database(newest, tmp_path / "old")
+    with closing(sqlite3.connect(db)) as conn:
+        assert "po_receipts" not in {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    store = Store(db)
+    store.import_receipts([{"match_type": "1", "order_number": "4512", "order_type": "OP", "order_company": "00001",
+                            "order_suffix": "", "erp_line": "1.000", "line_count": "1", "document": "7001",
+                            "document_type": "OV", "document_company": "00001", "received_quantity": 5.0,
+                            "received_amount": 50.0, "open_quantity": None, "open_amount": None, "received_on": "",
+                            "invoice_number": "", "unit_price": 10.0, "currency": "", "updated_on": ""}])  # fmt: skip
+    assert store.get_setting("schema_version") == newest.stem.split("-")[1] == str(SCHEMA_VERSION)
+    assert store.receipts_of({"po_number": "4512", "order_type": "OP", "order_company": "00001"}) == {
+        ("", "1.000"): (5.0, 50.0)
+    }
+    assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)

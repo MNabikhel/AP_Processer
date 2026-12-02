@@ -142,7 +142,7 @@ CODE_FIELDS = {
     "PO_COMPANY_DIFFERS": "po_number", "PO_ON_HOLD": "po_number",
     "PO_RETAINAGE_UNKNOWN": "po_number", "PO_CURRENCY_DIFFERS": "po_number", "PO_AMBIGUOUS": "po_number",
     "SUBTOTAL_MISMATCH": "subtotal", "TOTAL_MISMATCH": "grand_total", "TAX_LINES_TOTAL_MISMATCH": "tax_total",
-    "JDE_TAX_AREA": "ship_to_province",
+    "JDE_TAX_AREA": "ship_to_province", "JDE_TAX_RATE": "ship_to_province",
 }  # fmt: skip
 
 

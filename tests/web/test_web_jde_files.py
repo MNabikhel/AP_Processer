@@ -68,9 +68,11 @@ def test_the_page_starts_with_nothing_loaded_and_says_the_order(client):
     assert page.count("Not yet") == 10 and "Loaded</span>" not in page  # the checklist's five lines, and each card
     assert page.count("Optional") >= 6  # (and the three D-266 added, which a company may not have)
     assert str(escape(jde_files.ORDER)) in page
-    for card in ("chart", "units", "suppliers", "journal", "vouchers", "orders", "terms", "areas", "companies"):
+    for card in ("chart", "units", "suppliers", "journal", "vouchers", "orders", "terms", "areas", "companies",
+                 "receivers", "aai", "fiscal"):  # fmt: skip
         assert f'<section class="card stack" id="{card}">' in page and f'href="#{card}"' in page
-    assert page.count('type="file"') == 10  # (and the workbook's, at the top: D-266; the companies', D-267)
+    assert page.count('type="file"') == 13  # (the workbook's, at the top: D-266; the companies', D-267; receipts';
+    # the AAIs'; the fiscal date patterns')
 
 
 def test_the_chart_and_the_business_units_load_and_say_what_was_read(client, store, exports):
@@ -373,15 +375,48 @@ def test_a_suppliers_reports_vendor_information_columns_are_never_said_to_be_unu
     assert not any(title in unused for title in head[3:-1])
 
 
-def test_the_long_list_goes_to_the_reader_of_long_exports_and_the_supplier_master_keeps_its_limit(
+def _terms_book() -> bytes:
+    return made._book(
+        [
+            (
+                "Sheet1",
+                made._titles("payment_terms"),
+                made._rows_of("payment_terms", [{"PNPTC": "N", "PNPTD": "Net 30", "PNNDTP": 30}]),
+                None,
+            )
+        ]
+    )
+
+
+def test_the_long_list_goes_to_the_reader_of_long_exports_and_so_does_the_supplier_master(
         client, store, exports, monkeypatch):  # fmt: skip
     """20,000 suppliers' sheet unzips to more than the 20 MB a sheet of any other upload may: the list is read a row
-    at a time, as the chart is; a damaged one is refused in the reader's plain words."""
+    at a time, as the chart is, and so is the supplier master (a long report of a pull, D-366); the payment terms
+    keep the limit."""
     monkeypatch.setattr(files.triage, "sheet_unzips_too_big", lambda content: True)
     token = _token(_send(client, "/jde-files/suppliers/upload", exports, made.VENDOR_INFO_FILE))
     assert "55 suppliers to load" in _summary(client, token)
-    refused = _send(client, "/jde-files/suppliers/upload", exports, made.SUPPLIERS_FILE)
+    assert _send(client, "/jde-files/suppliers/upload", exports, made.SUPPLIERS_FILE).status_code == 200
+    refused = client.post("/jde-files/terms/upload-table", files={"file": ("terms.xlsx", _terms_book())}, headers=PAGE)
     assert refused.status_code == 400 and refused.json()["error"] == files.TOO_BIG_UNZIPPED
+
+
+def test_a_po_g_l_or_supplier_workbook_over_pandas_cap_is_read_a_row_at_a_time_not_refused(monkeypatch):
+    """A year's open PO lines, G/L lines, supplier master or receivers as .xlsx unzips to more than the 20 MB pandas
+    may open (a made-up 30 MB): read a row at a time within the chart reader's bounds, as the voucher list is
+    (B-2433), not refused as TOO_BIG_UNZIPPED; another workbook that large still is."""
+    from ap_coder.bench import jde_company
+
+    truth = jde_company.build(1, "small", 2024)
+    monkeypatch.setattr(files.triage, "sheet_unzips_too_big", lambda content: True)
+    rows = made.pull_rows(truth)
+    for key in ("purchase_orders", "gl_lines", "supplier_master", "receivers"):
+        book = made._book([("Sheet1", made._titles(key), rows[key], None)])
+        df, _names = files.read_sheet(f"{key}.xlsx", book, specs=[import_specs.SPECS[key]])
+        assert len(df) == len(rows[key]) and list(df.columns) == made._titles(key), key
+    other = made._book([("Sheet1", ["Code", "Words"], [["A", "a"]], None)])
+    with pytest.raises(files.SheetError, match="too large"):
+        files.read_sheet("other.xlsx", other)
 
 
 def test_two_suppliers_of_one_name_keep_their_own_numbers_when_a_list_comes_in_another_order(client, store):
@@ -505,11 +540,11 @@ def test_the_chart_is_bound_by_its_readers_own_limit_and_no_other_upload_is_loos
                                                                                       monkeypatch):  # fmt: skip
     """A chart's sheet unzips to about 104 MB, over the 20 MB a sheet of any other upload may (``files.read_excel``):
     the chart and the business units go to their reader as they come; the other boxes keep the limit (but for the
-    voucher list, read within the chart reader's own: B-2433)."""
+    long reports, read within the chart reader's own: B-2433, D-366)."""
     monkeypatch.setattr(files.triage, "sheet_unzips_too_big", lambda content: True)
     _load_chart(client, exports)
     assert _accounts(store) > 0 and store.business_units()
-    refused = _send(client, "/jde-files/suppliers/upload", exports, made.SUPPLIERS_FILE)
+    refused = client.post("/jde-files/terms/upload-table", files={"file": ("terms.xlsx", _terms_book())}, headers=PAGE)
     assert refused.status_code == 400 and refused.json()["error"] == files.TOO_BIG_UNZIPPED
 
 
@@ -1033,7 +1068,8 @@ def test_a_years_voucher_list_too_large_for_a_spreadsheet_is_read_as_the_charts_
     assert sent.status_code == 200 and "JD Edwards&#39; voucher list: " in client.get(sent.json()["redirect"]).text
     assert "too large" in files.TOO_BIG_UNZIPPED and "CSV" in files.TOO_BIG_UNZIPPED
     assert "damaged" not in files.TOO_BIG_UNZIPPED + files.TOO_BIG
-    refused = _send(client, "/jde-files/suppliers/upload", exports, made.SUPPLIERS_FILE)  # (no long export: 20 MB)
+    terms = _terms_book()  # (no long export, D-366: 20 MB)
+    refused = client.post("/jde-files/terms/upload-table", files={"file": ("terms.xlsx", terms)}, headers=PAGE)
     assert refused.status_code == 400 and refused.json()["error"] == files.TOO_BIG_UNZIPPED
     monkeypatch.setattr(jde_files.chart_file, "SHEET_MOST", 1000)  # over the chart reader's bound too
     refused = _send(client, "/jde-files/vouchers/upload", exports, made.HEADERS_FILE)
@@ -1181,7 +1217,8 @@ def test_each_more_is_named_after_what_it_is_about(client):
     times. Each names its report."""
     names = re.findall(r'<details class="imp-more"><summary>([^<]*)</summary>', client.get("/jde-files").text)
     more = [name for name in names if name.startswith("More")]
-    assert "More" not in names and len(more) == 9 and len(set(more)) == 9, names  # (and D-266's three, D-267's one)
+    assert "More" not in names and len(more) == 12 and len(set(more)) == 12, names  # (D-266's three, D-267's, D-364's,
+    # the AAIs', the fiscal date patterns')
     assert "More about chart of accounts" in more and "More about invoices already in JD Edwards" in more
 
 
@@ -1669,3 +1706,22 @@ def test_emptying_the_search_types_never_taken_on_the_first_load_takes_every_typ
     follow(client, client.post("/jde-files/suppliers/load", data={"token": token, "rules": "1"}, headers=PAGE))
     assert store.never_search_types() == []
     assert sorted(v["erp_id"] for v in store.master_vendors()) == ["41001", "41003"]
+
+
+def test_card_5_asks_before_loading_a_voucher_list_read_mostly_as_voided(client, store):
+    """B-3104 read any mark in the Void Flag as a void: an export writing N for "not voided" read as voiding every
+    voucher it lists, and card 5 loaded it as it loads any list. More than half of its vouchers read as voided, the
+    card's preview says so first and its Load button asks before anything is loaded."""
+    from tests.jde_exports import VOUCHER_HEAD, pay_item, voucher_headers
+
+    head = [*VOUCHER_HEAD, "Void Flag"]
+    courier = (410002, "QUICKSHIP COURIER CANADA LTD")
+    items = [{**pay_item(820060 + n, "001", 100.00, *courier, f"XX-125{n:02d}"), "Void Flag": mark}
+             for n, mark in enumerate("YYYN")]  # fmt: skip
+    token = _token(_send_bytes(client, "/jde-files/vouchers/upload", "vouchers.xlsx", voucher_headers(items, head)))
+    card = _card_of(client, "vouchers", token)
+    doubt = "3 of 4 vouchers read as voided: check the Void Flag column of the export."
+    assert f'data-confirm="{doubt} Load it anyway?"' in card and f"<li>{doubt} JD Edwards&#39; voucher list" in card
+    items = [{**item, "Void Flag": "N"} for item in items]
+    token = _token(_send_bytes(client, "/jde-files/vouchers/upload", "vouchers.xlsx", voucher_headers(items, head)))
+    assert "data-confirm" not in _card_of(client, "vouchers", token)

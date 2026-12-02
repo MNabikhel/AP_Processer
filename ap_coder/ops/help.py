@@ -103,8 +103,8 @@ CHECKS: dict[str, CheckHelp] = {
         "the full ITC, while the expense line already holds half of it: the GL and the ITC report would disagree. So "
         "the invoice can't be approved or exported to JD Edwards this way.",
         "Switch to sending tax amounts (Amounts: taxable / non-taxable / tax amounts): set it in Settings → JD "
-        "Edwards E1, or ask whoever sets up AP Coder. If the meal is billed to a client or a staff event, code it to "
-        "the other account.",
+        "Edwards E1, or ask whoever sets up AP Coder. If the meal is billed to a client, a staff event or at a remote "
+        "or special work site (a camp), code it to the other account.",
     ),
     "JDE_GL_PO": CheckHelp(
         ERP, "Tax on a PO-matched JD Edwards voucher",
@@ -136,11 +136,24 @@ CHECKS: dict[str, CheckHelp] = {
         ERP, "Tax area of another province than the tax charged",
         "The voucher's tax area follows where the goods or services are supplied (the ship-to first), but the tax "
         "the invoice charges is another province's: GST only on goods shipped to Ontario (an HST area), or HST on a "
-        "supply in Alberta (a GST area). JD Edwards works the tax out at the area's rate, so it may find the tax "
-        "amount different. The voucher is not held back.",
+        "supply in Alberta (a GST area); or the tax is at a rate no tax area in Settings has (part of a tax, an odd "
+        "rate). JD Edwards works the tax out at the area's rate, so it may find the tax amount different. The voucher "
+        "is not held back. When the tax is another tax area's rate, it is held instead (JDE_TAX_RATE).",
         "Check the ship-to on the invoice and the tax the supplier charged. If the ship-to is wrong, correct it. If "
         "the supplier charged the wrong tax, ask for a corrected invoice, or approve as usual and tell the pilot "
         "tester, who settles the tax area with whoever sets up JD Edwards.",
+    ),
+    "JDE_TAX_RATE": CheckHelp(
+        ERP, "The tax charged is another tax area's rate",
+        "JD Edwards takes the tax area's rate on the Service/Tax date, and the tax on this voucher is at another rate: "
+        "the rate its own tax area had before (or has after) a rate change, or the rate of another province's tax "
+        "area (HST on goods delivered in Alberta, the GST alone on goods delivered in Ontario). JD Edwards would post "
+        "it at the wrong rate, so the voucher is held back.",
+        "A rate before a change: if the supply was made or paid for before the change, the old rate is right: key "
+        "the voucher by hand in JD Edwards with the Service/Tax date of the supply, then reject it in AP Coder with "
+        "the reason that it was keyed by hand, so it leaves the queue (it can't be approved). Another province's "
+        "rate: check the ship-to on the invoice; if it is wrong, correct it. If the supplier charged the wrong tax, "
+        "ask for a corrected invoice.",
     ),
     "JDE_MEALS_PO": CheckHelp(
         ERP, "Meals on a PO-matched JD Edwards voucher",
@@ -176,13 +189,17 @@ CHECKS: dict[str, CheckHelp] = {
         "Check the currency on the page; if it is right, ask the pilot tester to add it in Settings → JD Edwards E1.",
     ),
     "JDE_TAX_AREA": CheckHelp(
-        ERP, "No JD Edwards tax area, or two on one invoice",
+        ERP, "No JD Edwards tax area, two on one invoice, or one that doesn't fit its tax",
         "JD Edwards needs a tax area and explanation code for the province of supply, and there is none for this "
         "invoice. Or the invoice charges the GST/HST at two rates (lines supplied in two provinces: GST on some, HST "
         "on others): a voucher's pay item has one tax area, so it is two pay items, which AP Coder does not make "
-        "yet.",
+        "yet. Or the tax area holds a tax the voucher's tax amount doesn't carry (the GST alone on an area that "
+        "holds the PST or the QST too: JD Edwards would share the GST out between them), or the tax amount carries "
+        "one the area doesn't hold (a QST on a GST-only area).",
         "Check the Place of supply; if it is right, ask the pilot tester to set the tax area in Settings → JD "
-        "Edwards E1. For two rates, check each line's tax code. If they are right, the invoice can't be approved in AP "
+        "Edwards E1. For a tax area that doesn't fit, the pilot tester sets a GST-only tax area there, or gives the "
+        "province an area that holds its taxes; else key the voucher by hand. For two rates, check each line's tax "
+        "code. If they are right, the invoice can't be approved in AP "
         "Coder, not even with Approve anyway: key the voucher by hand in JD Edwards as the pay items the finding "
         "spells out (each one's tax area, taxable and tax amounts), then reject it in AP Coder with the reason that "
         "it was keyed by hand (two tax areas), so it leaves the queue. For the receipts of one expense claim, the "
@@ -591,7 +608,9 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "PO_PRICE_OVER": CheckHelp(
         PO, "Price above the PO",
-        "The unit price is higher than the price on the purchase order (beyond 2% or 50 cents).",
+        "The unit price is higher than the price on the purchase order (beyond 2% or 50 cents), or the line's amount "
+        "is above its quantity at the PO price (beyond 2% and the Purchase orders page's amount tolerance, a dollar "
+        "by default).",
         "Ask the buyer or the vendor about the increase; short-pay or request a credit if it was not agreed.",
     ),
     "PO_QTY_OVER": CheckHelp(
@@ -602,7 +621,8 @@ CHECKS: dict[str, CheckHelp] = {
     "PO_NOT_RECEIVED": CheckHelp(
         PO, "Not received yet",
         "More has been billed than the ERP shows as received (three-way match; with JD Edwards, only when Settings → "
-        "JD Edwards E1 matches to receipts).",
+        "JD Edwards E1 matches to receipts, from JD Edwards' receipts when they are loaded). A line ordered by amount "
+        "is compared by the amount received, within the Purchase orders page's amount tolerance.",
         "Check with receiving. Hold the invoice until the goods arrive, or approve only what was received.",
     ),
     "PO_OVER_BILLED": CheckHelp(
@@ -906,14 +926,16 @@ CHECKS: dict[str, CheckHelp] = {
         "report counts those lines unless they are marked exempt.",
         "Confirm the items are exempt or zero-rated (e.g. basic groceries, some services) and mark them so, or that "
         "the vendor is not registered for GST/HST; otherwise query it. Leave taxable lines unmarked: their PST or RST "
-        "is self-assessed (in Quebec a QST registrant generally owes nothing net).",
+        "is self-assessed (in Quebec a QST registrant generally owes nothing net). A company of your group in a "
+        "closely related election with you (ETA s.156) charges no GST/HST: list its supplier number on GL accounts "
+        "& tax.",
     ),
     "PROVINCIAL_TAX_NOT_CHARGED": CheckHelp(
         TAX, "Provincial tax not charged",
         "Lines on which the provincial sales tax (PST, RST, QST) is due were not charged it: an out-of-province or "
         "unregistered vendor, or a line the vendor missed.",
-        "The tax is self-assessed and remitted by you (BC PSTA s.49; the SK, MB and QST acts alike): the "
-        "Self-assessment report lists it. If the lines are exempt, pick “GST only · PST exempt”.",
+        "The tax is self-assessed and remitted by you (BC PSTA s.37 and s.49; the SK, MB and QST acts alike): "
+        "the Self-assessment report lists it. If the lines are exempt, pick “GST only · PST exempt”.",
     ),
     "TAX_NOT_ALLOCATED": CheckHelp(
         TAX, "Tax on no line", "A tax is charged but no line's tax code carries it.",
@@ -944,6 +966,14 @@ CHECKS: dict[str, CheckHelp] = {
         "HST charged on a supply where only GST applies, or GST charged beside the HST (which already holds the "
         "federal part). Only the tax properly payable can be claimed as an input tax credit (ETA s.169).",
         "Ask the vendor for a corrected invoice; until then, check with your tax team what can be claimed.",
+    ),
+    "INTERCOMPANY_TAX_NOT_PAYABLE": CheckHelp(
+        TAX, "Tax charged under a closely related election",
+        "The supplier is listed on GL accounts & tax as in a closely related election with you (ETA s.156, form "
+        "RC4616; for the QST, form FP-4616-V), yet it charged GST/HST (or QST). Under the election the supply is "
+        "deemed made for no consideration, so the tax isn't payable and can't be claimed as an input tax credit.",
+        "Ask the supplier for a corrected invoice without the tax. If the election has ended, take the supplier off "
+        "the list on GL accounts & tax.",
     ),
     "LINE_TAX_NOT_CHARGED": CheckHelp(
         TAX, "Line marked with a tax that isn't charged",
@@ -981,7 +1011,7 @@ CHECKS: dict[str, CheckHelp] = {
     "GST_HST_NUMBER_MISSING": CheckHelp(
         TAX, "No GST/HST number",
         "GST/HST is charged but the vendor's registration number was not found. Without it the input tax "
-        "credit can be denied in an audit. Said from $100 ($30 before 21 April 2021): under that, no number is "
+        "credit can be denied in an audit. Said from $100 ($30 before 20 April 2021): under that, no number is "
         "needed.",
         "Type the number from the document, or ask the vendor for it.",
     ),
@@ -1000,7 +1030,7 @@ CHECKS: dict[str, CheckHelp] = {
     "QST_NUMBER_MISSING": CheckHelp(
         TAX, "No QST number",
         "QST is charged but the vendor's QST number was not found (needed to claim the refund). Said from $100 "
-        "($30 before 21 April 2021): under that, no number is needed.",
+        "($30 before 20 April 2021): under that, no number is needed.",
         "Type the number from the document, or ask the vendor for it.",
     ),
     "QST_NUMBER_FORMAT": CheckHelp(

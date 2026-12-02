@@ -39,7 +39,7 @@
 {# A chart or business unit file whose Load is under way (``looks.<card>.loading``): said instead of its Load. #}
 {% macro being_loaded(card) %}<p class="imp-then" id="{{ card }}-loading" role="status"><span class="ms" aria-hidden="true">hourglass_top</span><span>This file is being loaded now: open the page again in a moment to see what was loaded.</span></p>{% endmacro %}
 {% macro cancel(card) %}<a class="btn" href="/jde-files#{{ card }}"><span class="ms" aria-hidden="true">close</span>Choose another file</a>{% endmacro %}
-{# A card of a report read as a sheet with every column it needs (6, 7, 8: jde_files.TABLE_CARDS). #}
+{# A card of a report read as a sheet with every column it needs (6 to 12: jde_files.TABLE_CARDS). #}
 {% macro table_card(n, card, icon, what, template="/jde-files/template/") %}{% set spec = specs[card][0] %}
 <section class="card stack" id="{{ card }}">
   {{ card_head(n, card, card_titles[card], spec.purpose) }}
@@ -80,20 +80,20 @@
 <section class="card stack imp-workbook" id="workbook" aria-labelledby="workbook-title">
   <div class="imp-steps-head">
     <h2 id="workbook-title">All your JD Edwards reports in one workbook</h2>
-    <p class="muted">The reports of the build sheet, a sheet each, in one Excel workbook: each sheet is told by its column names and shown first; Load all loads them in the order below. Each card's own upload stays.</p>
+    <p class="muted">The reports of the build sheet, a sheet each, in one Excel workbook, or a pull's CSV files chosen together: each sheet or file is told by its column names and shown first; Load all loads them in the order below. Each card's own upload stays.</p>
   </div>
   {{ what_was_said("workbook") }}
   {% set book = workbook %}
-  {% if book %}
+  {% if book %}{% set unit = "file" if book.csv else "sheet" %}
   <div class="imp-preview stack" id="workbook-summary">
-    <p class="imp-file"><span class="ms" aria-hidden="true">description</span><b>{{ book.name }}</b> · {{ book.sheets | length | plural("sheet") }} · this workbook is not loaded yet.</p>
+    <p class="imp-file"><span class="ms" aria-hidden="true">description</span><b>{{ book.name }}</b> · {{ book.sheets | length | plural(unit) }} · {{ "these files are" if book.csv else "this workbook is" }} not loaded yet.</p>
     {% if book.loads %}
-    <div class="flash ok imp-verdict" tabindex="-1" role="status"><span class="ms" aria-hidden="true">check_circle</span><div>{{ book.loads | plural("sheet") }} of {{ book.reports | plural("report") }} can be loaded{% if book.loads < book.sheets | length %}; the others say why not{% endif %}.</div></div>
+    <div class="flash ok imp-verdict" tabindex="-1" role="status"><span class="ms" aria-hidden="true">check_circle</span><div>{{ book.loads | plural(unit) }} of {{ book.reports | plural("report") }} can be loaded{% if book.loads < book.sheets | length %}; the others say why not{% endif %}.</div></div>
     {% else %}
-    <div class="flash err imp-verdict" tabindex="-1" role="alert"><span class="ms" aria-hidden="true">block</span><div>No sheet of this workbook can be loaded: each says why.</div></div>
+    <div class="flash err imp-verdict" tabindex="-1" role="alert"><span class="ms" aria-hidden="true">block</span><div>{{ "None of these files" if book.csv else "No sheet of this workbook" }} can be loaded: each says why.</div></div>
     {% endif %}
-    <div class="table-wrap"><table class="apc-table" id="workbook-sheets" aria-label="The workbook's sheets">
-      <thead><tr><th scope="col">Sheet</th><th scope="col">Report</th><th scope="col" class="r">Rows</th><th scope="col">Columns</th></tr></thead>
+    <div class="table-wrap"><table class="apc-table" id="workbook-sheets" aria-label="{{ 'The files' if book.csv else "The workbook's sheets" }}">
+      <thead><tr><th scope="col">{{ unit | capitalize }}</th><th scope="col">Report</th><th scope="col" class="r">Rows</th><th scope="col">Columns</th></tr></thead>
       <tbody>{% for sheet in book.sheets %}
         <tr{% if sheet.problem %} class="imp-sheet-out"{% endif %}><td><b>{{ sheet.title }}</b>{% if sheet.at %}<br><span class="apc-muted">column names on row {{ sheet.at + 1 }}</span>{% endif %}</td>
           <td>{% if sheet.report %}{{ sheet.report }}{% if sheet.card %}<br><span class="apc-muted">{{ sheet.card }}</span>{% endif %}{% else %}<span class="apc-muted">Not recognised</span>{% endif %}</td>
@@ -105,20 +105,20 @@
     {% if can("/jde-files/workbook/load") %}
     <form method="post" action="/jde-files/workbook/load" class="row" data-busy="Loading every sheet (a minute or two for a year)…" data-long data-refusal>
       <input type="hidden" name="token" value="{{ book.token }}">
-      {% if book.loading %}{{ being_loaded("workbook") }}{% elif book.loads %}<button class="btn primary" type="submit" data-load="workbook"><span class="ms" aria-hidden="true">playlist_add_check</span>Load all: {{ book.loads | plural("sheet") }}</button>{% endif %}
+      {% if book.loading %}{{ being_loaded("workbook") }}{% elif book.loads %}<button class="btn primary" type="submit" data-load="workbook"><span class="ms" aria-hidden="true">playlist_add_check</span>Load all: {{ book.loads | plural(unit) }}</button>{% endif %}
       {{ cancel("workbook") }}
     </form>
     {% endif %}
   </div>
   {% elif can("/jde-files/workbook/upload") %}
-  {{ imp.file_box("/jde-files/workbook/upload", ".xlsx", "All your JD Edwards reports in one workbook, a sheet each (.xlsx)", "Reading every sheet…", then="Load all", wait="A year of every report takes up to a minute to read.") }}
+  {{ imp.file_box("/jde-files/workbook/upload", ".xlsx,.csv", "All your JD Edwards reports in one workbook, a sheet each (.xlsx), or a pull's CSV files chosen together", "Reading every sheet…", then="Load all", wait="A year of every report takes up to a minute to read.", multiple=true) }}
   {% endif %}
 </section>
 
 <section class="card imp-steps-card" id="checklist" aria-labelledby="checklist-title">
   <div class="imp-steps-head">
     <h2 id="checklist-title">What is loaded</h2>
-    <p class="muted">Five exports from JD Edwards, loaded top to bottom, and four more if you have them (the open purchase order lines, the payment terms, the tax areas, the companies). Each file is shown first: nothing is kept until you click Load.</p>
+    <p class="muted">Five exports from JD Edwards, loaded top to bottom, and seven more if you have them (the open purchase order lines, the payment terms, the tax areas, the companies, the receipts, the AAIs, the fiscal date patterns). Each file is shown first: nothing is kept until you click Load.</p>
   </div>
   <ol class="imp-steps">
     {% for item in checklist %}
@@ -391,7 +391,7 @@
   {% call imp.preview(look, "vouchers") %}
     {% if look.said %}<ul class="imp-said"><li>{{ look.said }}</li></ul>{% endif %}
     {% if can("/jde-files/vouchers/load") %}
-    <form method="post" action="/jde-files/vouchers/load" class="stack" data-busy="Loading…" data-long data-refusal>
+    <form method="post" action="/jde-files/vouchers/load" class="stack" data-busy="Loading…" data-long data-refusal{% if look.doubt %} data-confirm="{{ look.doubt }} Load it anyway?"{% endif %}>
       <input type="hidden" name="token" value="{{ look.token }}">
       {% if not look.problem %}<label class="check"><input type="checkbox" name="whole" value="1"> This list is every voucher of the period it covers (the grid was not filtered by supplier, batch or pay status): also take off the list the vouchers of that period it no longer shows</label>{% endif %}
       {% if not look.problem and loaded.vouchers %}<label class="check"><input type="checkbox" name="replace" value="1"> Replace the list loaded now, {{ loaded.vouchers | plural("voucher") }} (otherwise these are added to it)</label>{% endif %}
@@ -424,6 +424,41 @@
 {% call table_card(9, "companies", "domain", "JD Edwards' companies (F0010), an Excel workbook (.xlsx) or CSV") %}
   {% if companies_said %}<details class="imp-more" id="companies-table"><summary>The {{ loaded.companies | plural("company", "companies") }} loaded</summary>
     <ul class="imp-said">{% for line in companies_said %}<li>{{ line }}</li>{% endfor %}</ul></details>{% endif %}
+{% endcall %}
+{% call table_card(10, "receivers", "inventory", "JD Edwards' receivers (F43121), an Excel workbook (.xlsx) or CSV", "/imports/template/") %}
+  {% if loaded.receivers %}<p class="muted">An invoice matched to receipts (3-way, on <a href="/purchase-orders">Purchase orders</a>) is checked against what each line received.</p>{% endif %}
+{% endcall %}
+{% call table_card(11, "aai", "account_tree", "JD Edwards' AAIs (F0012), an Excel workbook (.xlsx) or CSV", "/imports/template/") %}
+  {% if aai_offers or aai_others %}<div class="stack" id="aai-offers">
+    <p class="muted">The objects of the lines JD Edwards adds to a voucher itself, as the AAIs give them. Nothing is set until you click: each is then never suggested for a coding line. The bank (PB) is not offered: the G/L bank account is in Settings.</p>
+    {% if can("/jde-files/aai/use") %}{% for offer in aai_offers %}
+    <form method="post" action="/jde-files/aai/use" class="row" data-refusal>
+      <input type="hidden" name="kind" value="{{ offer.kind }}"><input type="hidden" name="object" value="{{ offer.object }}">
+      <span><b>{{ offer.object }}</b> · {{ offer.words }} <span class="muted">({{ offer.items | join(", ") }})</span></span>
+      <button class="btn" type="submit"><span class="ms" aria-hidden="true">add</span>Use as {{ offer.words }}</button>
+    </form>
+    {% endfor %}{% endif %}
+    {% if aai_others and can("/jde-files/aai/intercompany") %}
+    <form method="post" action="/jde-files/aai/intercompany" class="stack" data-refusal>
+      <p class="muted">Other G/L offsets the AAIs give a payable to: tick those of the companies of your group.</p>
+      {% for code, objects in aai_others.items() %}<label class="check"><input type="checkbox" name="offset" value="{{ code }}"> Offset {{ code }} · object {{ objects | join(", ") }}</label>{% endfor %}
+      <div class="row"><button class="btn" type="submit"><span class="ms" aria-hidden="true">add</span>Use the ticked as intercompany payable</button></div>
+    </form>
+    {% endif %}
+  </div>{% endif %}
+{% endcall %}
+{% call table_card(12, "fiscal", "calendar_month", "JD Edwards' fiscal date patterns (F0008), an Excel workbook (.xlsx) or CSV", "/imports/template/") %}
+  {% set offered, why = periods %}
+  {% if offered %}<div class="stack" id="fiscal-offers">
+    <p class="muted">Each company's open period, the first to the last day of its A/P current period (the companies, card 9) in its fiscal date pattern. Nothing is set until you click: vouchers' G/L dates are then checked against it.</p>
+    {% if can("/jde-files/fiscal/use") %}{% for offer in offered %}
+    <form method="post" action="/jde-files/fiscal/use" class="row" data-refusal>
+      <input type="hidden" name="company" value="{{ offer.company }}">
+      <span><b>{{ offer.company }}</b> {{ offer.name }} · {{ offer.open_from }} to {{ offer.open_to }} <span class="muted">({{ offer.why }})</span></span>
+      <button class="btn" type="submit"><span class="ms" aria-hidden="true">event_available</span>Use as its open period</button>
+    </form>
+    {% endfor %}{% endif %}
+  </div>{% elif why and loaded.fiscal %}<p class="muted" id="fiscal-why">{{ why }}</p>{% endif %}
 {% endcall %}
 </div>
 {% endblock %}

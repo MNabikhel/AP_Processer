@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import time
+from collections.abc import Iterable
 from typing import Any
 
 from ..keys import company_code, master_vendor_id, register_keys
@@ -196,7 +197,36 @@ class RegisterMixin:
         with self._conn() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM erp_invoices").fetchone()[0])
 
-    def clear_erp_register(self, actor: str | None = None) -> None:
+    def erp_voucher_count(self, companies: Iterable[str] | None = None) -> int:
+        """How many of JD Edwards' vouchers the register keeps entered under these companies ("210" or "00210"); None:
+        every voucher it keeps, as ``clear_erp_register`` with no company empties."""
+        if companies is None:
+            with self._conn() as conn:
+                return int(conn.execute("SELECT COUNT(*) FROM erp_vouchers").fetchone()[0])
+        wanted = sorted({company_code(company).lstrip("0") for company in companies if str(company).strip()})
+        with self._conn() as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM erp_vouchers WHERE instr(erp_key, '-') > 1 AND "
+                + _in_list("ltrim(substr(erp_key, 1, instr(erp_key, '-') - 1), '0')"), (json.dumps(wanted),),
+            ).fetchone()[0])  # fmt: skip
+
+    def clear_erp_register(self, actor: str | None = None, companies: Iterable[str] | None = None) -> None:
+        """Empty the register; with ``companies`` (JD Edwards' company numbers, "210" or "00210"), take off only the
+        vouchers entered under them, a bill with its last voucher, and leave the rest (another company's vouchers, a
+        register file's bills, which have none) as they are."""
+        if companies is not None:
+            wanted = sorted({company_code(company) for company in companies if str(company).strip()})
+            with self._conn() as conn:  # (a company as the file gave it: its leading zeros left off to compare)
+                keys = [r[0] for r in conn.execute(
+                    "SELECT erp_key FROM erp_vouchers WHERE instr(erp_key, '-') > 1 AND "
+                    + _in_list("ltrim(substr(erp_key, 1, instr(erp_key, '-') - 1), '0')"),
+                    (json.dumps([company.lstrip("0") for company in wanted]),))]  # fmt: skip
+            gone = self.remove_jde_vouchers(keys, _LAST_ROWID)
+            with self._conn() as conn:
+                self._log(conn, "erp_register_imported", actor=actor,
+                          detail={"rows": 0, "cleared": True, "companies": wanted, "vouchers": len(keys),
+                                  "bills": gone})  # fmt: skip
+            return
         with self._conn() as conn:
             begin_write(conn)
             top = _search_top(conn) if search_in_step(conn) else None  # (the search's index kept with it, D-194)

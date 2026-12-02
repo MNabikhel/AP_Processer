@@ -1503,6 +1503,7 @@ ALWAYS_A_PERSON: dict[str, str] = {
     # A tax charged at a rate or of a regime the place of supply does not call for, one due but not charged, or no
     # valid GST/HST number on it: the input tax credit is at risk, a person looks (B-950).
     "ITC_AT_RISK": "the input tax credit is at risk",
+    "INTERCOMPANY_TAX_NOT_PAYABLE": "the input tax credit is at risk",  # charged under a closely related election
     "TAX_RATE_NONSTANDARD": "a tax is charged at a rate that is not the province's",
     "TAX_TYPE_NOT_LEVIED": "a tax is charged that the province does not levy",
     "TAX_REGIME_MISMATCH": "the tax charged is not the one the place of supply calls for",

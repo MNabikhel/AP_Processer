@@ -81,11 +81,11 @@
    caller's fields (a vendor to compare a statement with) go above the drop zone; ``then``: the button that keeps it;
    ``wait``: how long reading a real-size file takes, said in the box while it is read. A file refused is said in the
    box's form, kept there until the next one is sent (``data-refusal``: app.js, imports.js). #}
-{% macro file_box(action, accept, what, busy, button="Check the file", then="Load", wait="") %}
+{% macro file_box(action, accept, what, busy, button="Check the file", then="Load", wait="", multiple=false) %}
 <form method="post" action="{{ action }}" enctype="multipart/form-data" class="imp-upload" data-busy="{{ busy }}" data-long data-refusal{% if wait %} data-wait="{{ wait }}"{% endif %}>
   {% if caller %}{{ caller() }}{% endif %}
   <label class="dropzone imp-drop" data-imp-drop>
-    <input type="file" name="file" accept="{{ accept }}" required data-imp-file>
+    <input type="file" name="file" accept="{{ accept }}" required data-imp-file{% if multiple %} multiple{% endif %}>
     <span class="ms" aria-hidden="true">upload_file</span>
     <span class="imp-drop-what" data-imp-chosen aria-live="polite"><b>Choose the file</b> or drag it here</span>
     <small>{{ what }}</small>

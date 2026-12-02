@@ -34,6 +34,7 @@ from .chart import ACTIVE_KEY, HASH_KEY, _count, _lists, _lists_rule, _lists_wor
 from .folder import add_register_keys, fill_seen_files
 from .journal import JOURNAL_VOIDS
 from .old_readings import reading_as_d89
+from .receipts import RECEIPTS
 from .register import add_jde_register, build_register_search
 from .rules import USE_SINCE
 from .users import add_columns
@@ -310,6 +311,21 @@ def _journal_voids(store: Any, conn: sqlite3.Connection) -> None:
         conn.execute("CREATE INDEX IF NOT EXISTS journal_vouchers_document ON journal_vouchers (document)")
     if "journal_voids" not in dialect.table_names(conn):
         for sql in JOURNAL_VOIDS:
+            conn.execute(sql)
+    # A document number is kept without its leading zeros (B-3119); one an older AP Coder kept as its file wrote it
+    # (0007002) is stripped so, or a void would no longer find it (B-3121). Its identity is not its number: nothing
+    # recounted. Read first: opening an up-to-date database writes nothing (B-3062).
+    for table in ("journal_vouchers", "journal_voids"):
+        padded = "WHERE document >= '0' AND document < '1' AND ltrim(document, '0') != ''"
+        if conn.execute(f"SELECT 1 FROM {table} {padded} LIMIT 1").fetchone():  # noqa: S608
+            conn.execute(f"UPDATE {table} SET document = ltrim(document, '0') {padded}")  # noqa: S608
+
+
+def _po_receipts(store: Any, conn: sqlite3.Connection) -> None:
+    """JD Edwards' receipts of PO lines (``po_receipts``, the receivers F43121), for the 3-way match. No version of its
+    own: an older AP Coder leaves the table be."""
+    if "po_receipts" not in dialect.table_names(conn):
+        for sql in RECEIPTS:
             conn.execute(sql)
 
 
@@ -651,6 +667,7 @@ STEPS: tuple[tuple[int | None, Step], ...] = (
     (EVERY_TIME, _po_order_suffix),
     (EVERY_TIME, _po_header),
     (EVERY_TIME, _journal_voids),
+    (EVERY_TIME, _po_receipts),
 )
 MIGRATIONS: dict[int, Step] = {number: step for number, step in STEPS if number is not EVERY_TIME}
 

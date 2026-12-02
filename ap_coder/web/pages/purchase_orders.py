@@ -7,10 +7,14 @@
   one B-2474 took off the page still answers: ``GET /purchase-orders/template.csv``) and the sample POs that go with
   the sample invoices.
 * A PO is closed / reopened or deleted (with a confirmation) by POST.
+* The amount tolerance (``POST /purchase-orders/tolerance``): the dollars a line's amount may be above its quantity at
+  the PO price, beside 2%, and a dollar line's billed above what JD Edwards' receipts say it received
+  (``po.amount_tolerance``).
 """
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable
 from typing import Any
@@ -23,6 +27,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ap_coder.coding import po as po_mod
 from ap_coder.core import ui
+from ap_coder.core.safe import parse_amount
 from ap_coder.core.store import Store, load_sample_purchase_orders
 from ap_coder.erp import jde_settings
 from ap_coder.erp.import_specs import PURCHASE_ORDERS
@@ -111,6 +116,8 @@ def po_detail(store: Store, p: dict[str, Any]) -> dict[str, Any] | None:
     # (a line billed by amount with what the ERP has open on it: against that, the invoices not exported yet, D-280)
     waiting = billing.billed(full, [i for i in invoices if i["export_batch"] is None], amounts=True, matched=matched)
     received = po_mod._receipts_checked(store)  # (2-way: what was received not checked, D-281)
+    receipts = store.receipts_of(full) if received else {}  # (JD Edwards' receipts of its lines, when loaded)
+    domestic = po_mod.own_currency(store, full) if receipts else True
     lines = []
     for li in full["lines"]:
         coding = " · ".join(x for x in (li["gl_code"], li["cost_center"]) if x)
@@ -142,7 +149,8 @@ def po_detail(store: Store, p: dict[str, Any]) -> dict[str, Any] | None:
             continue
         done_qty = billed.get(li["line_number"], 0.0)
         over = done_qty > li["quantity"] + 1e-6
-        unreceived = received and li["received_quantity"] is not None and done_qty > li["received_quantity"] + 1e-6
+        got = po_mod.received_of(li, receipts, domestic)[0] if received else li["received_quantity"]
+        unreceived = received and got is not None and done_qty > got + 1e-6
         flag = (
             ("Over-billed", "err", "")
             if over
@@ -157,7 +165,7 @@ def po_detail(store: Store, p: dict[str, Any]) -> dict[str, Any] | None:
                 "n": li["line_number"],
                 "description": li["description"],
                 "ordered": qty(li["quantity"]),
-                "received": qty(li["received_quantity"]),
+                "received": qty(got),
                 "billed": qty(done_qty),
                 "unit_price": ui.money(li["unit_price"]),
                 "amount": li["amount"],
@@ -250,6 +258,7 @@ def purchase_orders_page(
         imp=imp,
         imp_error=imp_error,
         spec=PURCHASE_ORDERS,
+        tolerance=f"{po_mod.amount_tolerance(store):.2f}",
     )
 
 
@@ -305,6 +314,24 @@ def _po_import(request: Request, form: Any) -> JSONResponse:
         + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description, or a text line)." if skipped else ".")
     )
     return done(request, "/purchase-orders", flash_message(text, "ok", icon="shopping_cart"))
+
+
+@router.post("/purchase-orders/tolerance")
+def po_tolerance(request: Request, tolerance: str = Form("")) -> JSONResponse:
+    """The amount tolerance in dollars, 0 or more (``po.TOLERANCE_SETTING``)."""
+    store = get_store(request)
+    value = parse_amount(tolerance)
+    if value is None or not math.isfinite(value) or value < 0:
+        return refuse(f"Type the tolerance in dollars, 0 or more (it is {po_mod.amount_tolerance(store):.2f}).")
+    before, now = f"{po_mod.amount_tolerance(store):.2f}", f"{value:.2f}"
+    store.set_setting(po_mod.TOLERANCE_SETTING, now)
+    store.log_event(
+        "settings_changed",
+        actor=reviewer(),
+        detail={"keys": [po_mod.TOLERANCE_SETTING], "changes": {po_mod.TOLERANCE_SETTING: {"from": before, "to": now}}},
+    )
+    return done(request, "/purchase-orders#tolerance",
+                flash_message(f"PO amount tolerance: ${now}.", "ok", icon="tune"))  # fmt: skip
 
 
 @router.post("/purchase-orders/sample")

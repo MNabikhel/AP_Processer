@@ -200,6 +200,7 @@ def test_what_each_role_may_do(setup):
         "POST /accounts/gl_accounts/import",
         "POST /vendors/master/import",
         "POST /accounts/tax",
+        "POST /accounts/intercompany",
         "POST /settings/data/backup",
         "POST /settings/data/restore",
         "POST /review/1/delete",

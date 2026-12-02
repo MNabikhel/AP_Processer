@@ -46,7 +46,11 @@ Only the standard grid and report column names are kept; a company's own categor
 here. ``write_all(folder)`` writes every file and returns the truth they were written from; the same seed and size
 give the same bytes.
 
-    python -m ap_coder.bench.jde_exports OUT [--seed 1] [--size small|year]"""
+* ``pull_csvs``: the same reports as a pull of JD Edwards' tables writes them, CSV files named by their table, each of
+  at most 10,000 rows (``PULL_PART_ROWS``): a longer report in parts (``F0911_00210_P01.csv``, ``..._P02.csv``), for
+  ``python -m ap_coder jde import`` (``ops/jde_import``).
+
+    python -m ap_coder.bench.jde_exports OUT [--seed 1] [--size small|year] [--pull [--part-rows N]]"""
 
 from __future__ import annotations
 
@@ -247,7 +251,21 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
                   *((f"TATA{n}", f"Tax Authority {n}") for n in range(1, 6)),
                   *((f"TATXR{n}", f"Tax Rate {n}") for n in range(1, 6)),
                   ("TAEFTJ", "Effective Date"), ("TAEFDJ", "Expired Date")),
-    "companies": (("CCCO", "Company"), ("CCNAME", "Company Name"), ("CCCRCD", "Currency Code"), ("ALCTR", "Country")),
+    "companies": (("CCCO", "Company"), ("CCNAME", "Company Name"), ("CCCRCD", "Currency Code"), ("ALCTR", "Country"),
+                  ("CCDTPN", "Date Pattern"), ("CCDFYJ", "Fiscal Year Begins")),
+    # F43121's key (J-29) whole, what was received and is open, by quantity and amount (J-54), and when
+    "receivers": (("PRMATC", "Match Type"), ("PRDOCO", "Order Number"), ("PRDCTO", "Order Type"),
+                  ("PRKCOO", "Order Company"), ("PRSFXO", "Order Suffix"), ("PRLNID", "Line Number"),
+                  ("PRNLIN", "Number of Lines"), ("PRDOC", "Receipt Document"), ("PRDCT", "Doc Type"),
+                  ("PRKCO", "Doc Company"), ("PRUREC", "Quantity Received"), ("PRAREC", "Amount Received"),
+                  ("PRUOPN", "Quantity Open"), ("PRAOPN", "Open Amount"), ("PRRCDJ", "Receipt Date"),
+                  ("PRPRRC", "Unit Cost"), ("PRCRCD", "Currency Code")),
+    # F0012's key (the item and the company, J-46) and the account it gives
+    "aai": (("KGITEM", "AAI Item"), ("KGCO", "Company"), ("KGMCU", "Business Unit"), ("KGOBJ", "Object Account"),
+            ("KGSUB", "Subsidiary"), ("KGDL01", "Description"), ("KGSEQN", "Sequence Number")),
+    # F0008's key (the pattern and the day its year begins) and the last day of each of its 14 periods (J-61)
+    "fiscal": (("CDDTPN", "Date Pattern"), ("CDDFYJ", "Fiscal Year Begins"),
+               *((f"CDD{n:02d}J", f"Period {n} End") for n in range(1, 15))),
 }  # fmt: skip
 # The title ReportsNow gives each field of ``BUILD_SHEET`` by default: its description in JD Edwards' data dictionary
 # (B-3067), the build sheet's own titles being typed over them. Some are many tables' (Address Book Number, Name -
@@ -299,8 +317,19 @@ DD_TITLES: dict[str, str] = {
     "TATXA1": "Tax Rate/Area", "TATAXA": "Description - Tax Area",
     **{f"TATA{n}": f"Tax Authority {n}" for n in range(1, 6)}, **{f"TATXR{n}": f"Tax Rate {n}" for n in range(1, 6)},
     "TAEFTJ": "Date - Effective", "TAEFDJ": "Date - Expired",
-    "CCCO": "Company", "CCNAME": "Name", "CCCRCD": "Currency Code - From",
+    "CCCO": "Company", "CCNAME": "Name", "CCCRCD": "Currency Code - From", "CCDTPN": "Fiscal Date Pattern",
+    "CCDFYJ": "Date - Fiscal Year Begins", "CDDTPN": "Fiscal Date Pattern", "CDDFYJ": "Date - Fiscal Year Begins",
+    "PRMATC": "Type - Match Record Type", "PRDOCO": "Document (Order No, Invoice, etc.)", "PRDCTO": "Order Type",
+    "PRKCOO": "Order Company (Order Number)", "PRSFXO": "Order Suffix", "PRLNID": "Line Number",
+    "PRNLIN": "Number of Lines", "PRDOC": "Document (Voucher, Invoice, etc.)", "PRDCT": "Document Type",
+    "PRKCO": "Document Company", "PRUREC": "Units - Quantity Received", "PRAREC": "Amount - Received",
+    "PRUOPN": "Units - Open Quantity", "PRAOPN": "Amount - Open", "PRRCDJ": "Date - Received",
+    "PRPRRC": "Purchasing Unit Price", "PRCRCD": "Currency Code - From",
+    "KGITEM": "Item Number", "KGCO": "Company", "KGMCU": "Business Unit", "KGOBJ": "Object Account",
+    "KGSUB": "Subsidiary", "KGDL01": "Description", "KGSEQN": "Sequence Number",
 }  # fmt: skip
+# (F0008's D01J to D14J: their data dictionary titles are not known here, so they have none: ``NO_DD_TITLE``)
+NO_DD_TITLE = tuple(f"CDD{n:02d}J" for n in range(1, 15))
 # The order types report 6 (the open PO lines, F4311) is queried for: JD Edwards' own purchase orders (OP) and, for
 # their progress billings with retainage, subcontracts (OS, D-273; the pilot tester's query had OP alone). A company's
 # own order types that invoices bill (UDC 00/DT) are added to its own query: the reader takes every order type.
@@ -1026,6 +1055,49 @@ def _master_po_lines(lines: Iterable[OpenPoLine]) -> list[list[Any]]:
     return _rows_of("purchase_orders", records)
 
 
+def _master_receivers(lines: Iterable[OpenPoLine]) -> list[list[Any]]:
+    """The receipts of the open PO lines (F43121 queried in ReportsNow, the build sheet's receivers): a line received
+    has one receipt row (match type 1, J-54) of what it received, its open part what is not vouchered yet."""
+    records = []
+    for n, li in enumerate(li for li in lines if li.received > 0):
+        cost = li.unit_cost
+        records.append({"PRMATC": "1", "PRDOCO": li.order, "PRDCTO": li.order_type, "PRKCOO": li.company,
+                        "PRSFXO": "000", "PRLNID": (float(li.line), LINE_FORMAT), "PRNLIN": 1,
+                        "PRDOC": 71000 + n, "PRDCT": "OV", "PRKCO": li.company, "PRUREC": _number(li.received),
+                        "PRAREC": _number(money(li.received * cost)),
+                        "PRUOPN": _number(li.received - li.vouchered),
+                        "PRAOPN": _number(money((li.received - li.vouchered) * cost)),
+                        "PRRCDJ": _date(li.order_date + dt.timedelta(days=7)), "PRPRRC": (float(cost), COST_FORMAT),
+                        "PRCRCD": li.currency})  # fmt: skip
+    return _rows_of("receivers", records)
+
+
+AAI_OFFSET = "ZIC"  # the made-up G/L offset of the companies of the group (their payable: PCZIC)
+
+
+def _master_aais(truth: Truth) -> list[list[Any]]:
+    """The made-up company's AAIs (F0012, the build sheet's aai) as company 00000 keeps them (J-46): the trade payable
+    (PC), the group's (PCZIC), the tax (PT) and the bank (PB, on the main business unit)."""
+    company = truth.company
+    bank, unit = company.bank_account.split(".")[1], _unit(company.main_business_unit)
+    items = (("PC", "", company.payable_object, "Accounts payable - trade"),
+             (f"PC{AAI_OFFSET}", "", company.intercompany_object, "Accounts payable - group companies"),
+             ("PT", "", company.gst_object, "GST paid"), ("PB", unit, bank, "Bank"))  # fmt: skip
+    records = ({"KGITEM": item, "KGCO": "00000", "KGMCU": mcu or None, "KGOBJ": obj, "KGSUB": None, "KGDL01": words,
+                "KGSEQN": n} for n, (item, mcu, obj, words) in enumerate(items, 1))  # fmt: skip
+    return _rows_of("aai", records)
+
+
+def _master_fiscal(truth: Truth) -> list[list[Any]]:
+    """The made-up company's fiscal date pattern (F0008, the build sheet's fiscal): the regular pattern R of its year,
+    a period a month ending on the month's last day, periods 13 and 14 not used (J-61)."""
+    year = truth.company.year
+    ends = [dt.date(year + month // 12, month % 12 + 1, 1) - dt.timedelta(days=1) for month in range(1, 13)]
+    record = {"CDDTPN": "R", "CDDFYJ": _date(dt.date(year, 1, 1)),
+              **{f"CDD{n:02d}J": _date(day) for n, day in enumerate(ends, 1)}}  # fmt: skip
+    return _rows_of("fiscal", [record])
+
+
 def po_lines_report_xlsx(lines: Iterable[OpenPoLine]) -> bytes:
     """The open PO lines as the build sheet's report 6 gives them (F4311 queried in ReportsNow, titled as
     ``BUILD_SHEET`` says), its order types only (``BUILD_SHEET_ORDER_TYPES``: purchase orders, subcontracts...)."""
@@ -1059,6 +1131,80 @@ def master_workbook_xlsx(truth: Truth, lines: Iterable[OpenPoLine] | None = None
     return _book(sheets)
 
 
+# The JD Edwards table each report of the build sheet is queried from: a pull's CSV file is named by it
+# (``pull_csvs``), as the ``jde import`` command reads a file name's table when the columns leave a tie.
+PULL_TABLES = {"companies": "F0010", "chart": "F0901", "units": "F0006", "payment_terms": "F0014",
+               "tax_areas": "F4008", "supplier_master": "F0101", "vouchers": "F0411", "gl_lines": "F0911",
+               "purchase_orders": "F4311", "receivers": "F43121", "aai": "F0012",
+               "fiscal": "F0008"}  # fmt: skip
+PULL_PART_ROWS = 10_000  # the rows of one CSV file of a pull at most: a table of more comes in parts
+
+
+def _csv_cell(value: Any) -> str:
+    """A cell of the build sheet's reports as a CSV export writes it: a number as it reads (12.000 as 12), a date as
+    YYYY-MM-DD, nothing as blank."""
+    value = value[0] if isinstance(value, tuple) else value
+    if value is None:
+        return ""
+    if isinstance(value, dt.datetime):
+        return value.date().isoformat()
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def pull_rows(truth: Truth, lines: Iterable[OpenPoLine] | None = None,
+              companies: Iterable[dict[str, str]] = ()) -> dict[str, list[list[Any]]]:  # fmt: skip
+    """{report: its rows} of every report of the build sheet, as ``master_workbook_xlsx`` writes them (the ledger and
+    the G/L lines of the whole year, each voucher's rows together), the receipts of the open PO lines, the AAIs and the
+    fiscal date pattern; the companies only when given."""
+    lines = list(open_po_lines(truth) if lines is None else lines)
+    workbook = {"chart": _master_chart(truth), "units": _master_units(truth),
+                "supplier_master": _master_suppliers(truth),
+                "vouchers": _master_ledger(truth, 1) + _master_ledger(truth, 2),
+                "gl_lines": _master_gl_lines(truth, 1) + _master_gl_lines(truth, 2),
+                "purchase_orders": _master_po_lines(lines), "receivers": _master_receivers(lines),
+                "aai": _master_aais(truth), "fiscal": _master_fiscal(truth),
+                "payment_terms": _rows_of("payment_terms", [
+                    {"PNPTC": code, "PNPTD": words, "PNDCP": pct, "PNDCD": days, "PNNDTP": net}
+                    for code, words, pct, days, net in TERMS_TABLE]),
+                "tax_areas": _rows_of("tax_areas", [
+                    {"TATXA1": area, "TATAXA": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
+                     **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFTJ": _date(dt.date(2013, 4, 1)),
+                     "TAEFDJ": _date(dt.date(2040, 12, 31))} for area, words, rates in TAX_AREA_ROWS])}  # fmt: skip
+    if companies := list(companies):
+        workbook = {"companies": _rows_of("companies", companies), **workbook}
+    return workbook
+
+
+def write_pull(folder: str | Path, key: str, rows: list[list[Any]], company: str,
+               part_rows: int = PULL_PART_ROWS) -> list[Path]:  # fmt: skip
+    """One report's rows (``key`` of ``BUILD_SHEET``) as a pull writes them: CSV files (UTF-8 with its mark, CRLF) of
+    at most ``part_rows`` rows each, the column titles on each, named ``<table>_<company>_P01.csv``,
+    ``..._P02.csv``; a part cut wherever the rows reach the count, a voucher's rows split across two parts too.
+    Returns the files written."""
+    out, written = Path(folder), []
+    out.mkdir(parents=True, exist_ok=True)
+    for n, start in enumerate(range(0, max(len(rows), 1), part_rows), 1):
+        text = io.StringIO()
+        writer = csv.writer(text, lineterminator="\r\n")
+        writer.writerow(_titles(key))
+        writer.writerows([_csv_cell(cell) for cell in row] for row in rows[start : start + part_rows])
+        path = out / f"{PULL_TABLES[key]}_{company}_P{n:02d}.csv"
+        path.write_bytes(text.getvalue().encode("utf-8-sig"))
+        written.append(path)
+    return written
+
+
+def pull_csvs(folder: str | Path, truth: Truth, part_rows: int = PULL_PART_ROWS,
+              lines: Iterable[OpenPoLine] | None = None,
+              companies: Iterable[dict[str, str]] = ()) -> dict[str, list[Path]]:  # fmt: skip
+    """Every report of the build sheet (``pull_rows``) as a pull of JD Edwards' tables writes it, in ``folder``: a
+    report in CSV files of at most ``part_rows`` rows (``write_pull``). Returns {report: its files}."""
+    return {key: write_pull(folder, key, rows, truth.company.number, part_rows)
+            for key, rows in pull_rows(truth, lines, companies).items()}  # fmt: skip
+
+
 def write_all(folder: str | Path, seed: int = 1, size: str = "small", year: int = 2024) -> Truth:
     """Every export of the made-up company in ``folder`` (made if missing): the chart, the business units, the
     suppliers, the vendor information list, the journal, the voucher headers, and the three grids of each example
@@ -1084,7 +1230,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("out", help="the folder to write into")
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--size", choices=("small", "year"), default="small")
+    parser.add_argument("--pull", action="store_true", help="write every report of the build sheet as a pull's CSV "
+                        "parts instead (for python -m ap_coder jde import)")  # fmt: skip
+    parser.add_argument("--part-rows", type=int, default=PULL_PART_ROWS, help="--pull: the rows of a CSV file at most")
     args = parser.parse_args(argv)
+    if args.pull:
+        written = pull_csvs(args.out, build(args.seed, args.size), args.part_rows)
+        print(f"{sum(len(paths) for paths in written.values())} CSV files of {len(written)} reports written to "
+              f"{args.out}")  # fmt: skip
+        return 0
     truth = write_all(args.out, args.seed, args.size)
     print(f"{len(truth.accounts)} accounts, {len(truth.business_units)} business units, {len(truth.suppliers)} "
           f"suppliers, {len(truth.vouchers)} vouchers written to {args.out}")  # fmt: skip

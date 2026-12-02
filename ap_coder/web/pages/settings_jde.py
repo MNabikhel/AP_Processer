@@ -163,6 +163,16 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
             if p in js.tax_map
         ],
         "tax_codes": TAX_CODES,
+        "use_rows": [
+            {"province": p, "name": province_label(p), "tax_area": js.pst_use_tax_areas.get(p, "")}
+            for p in jde_settings.PST_PROVINCES
+        ],
+        # The meals' tax areas (D-372): Quebec's meals never go on one (two taxes on its area, J-04)
+        "meals_rows": [
+            {"province": p, "name": province_label(p), "tax_area": js.meals_areas.get(p, "")}
+            for p in PROVINCES
+            if p != "QC"
+        ],
         "company_rows": company_rows(store, js),
         "company_values": company_values(store, js),
         "us_tax": us_tax_context(store, js),
@@ -535,6 +545,21 @@ def _save_tax_map(request: Request, form: Any) -> JSONResponse:
         if code not in TAX_CODES:
             return refuse(f"The code for {province} must be V, C, B, E or blank.")
         new.tax_map[province] = jde_settings.TaxArea(area[:10], code)
+    # The PST use tax areas (code U, D-362): a PST province's area that holds its PST alone, or blank.
+    uses = [str(p) for p in form.getlist("use_province")]
+    use_areas = [str(a) for a in form.getlist("use_area")]
+    if len(uses) != len(use_areas):
+        return refuse("The tax area table arrived incomplete: reload the page and try again.")
+    if uses:
+        new.pst_use_tax_areas = jde_settings.use_tax_areas(dict(zip(uses, use_areas, strict=True)))
+    meals = [str(p) for p in form.getlist("meals_province")]  # the meals' tax areas (D-372)
+    meals_areas = [str(a) for a in form.getlist("meals_area")]
+    if len(meals) != len(meals_areas):
+        return refuse("The tax area table arrived incomplete: reload the page and try again.")
+    if meals:
+        new.meals_areas = jde_settings.province_areas(dict(zip(meals, meals_areas, strict=True)), PROVINCES)
+    if "gst_only_area" in form:  # the GST-only tax area (D-368)
+        new.gst_only_area = jde_settings.area_name(str(form.get("gst_only_area") or ""))
     # With several companies (D-267): each one's Canadian tax checks, as worked out or turned on or off.
     chosen = dict(zip([str(c) for c in form.getlist("company")], [str(c) for c in form.getlist("company_tax")],
                       strict=False))  # fmt: skip

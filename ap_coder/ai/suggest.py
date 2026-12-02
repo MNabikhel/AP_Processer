@@ -525,7 +525,8 @@ def _meals_first(
     meal.score = max(meal.score, first.score + 0.001)
     meal.auto = False
     meal.reasons.insert(0, f"reads as a meal: the meals account (50% of the tax claimable); {first.gl_code} only if "
-                           "it is billed to a client or is a staff event")  # fmt: skip
+                           "it is billed to a client, is a staff event or is at a remote or special work "
+                           "site")  # fmt: skip
     return [meal, *(x for x in ranked if x is not meal)]
 
 

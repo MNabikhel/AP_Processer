@@ -490,3 +490,76 @@ def test_a_void_in_a_later_file_takes_the_original_out_of_the_learning_in_either
     assert learned() == ["COURIER FEB", "COURIER JAN"]
     assert (later["voided_before"], later["added"], later["already"]) == (1, 1, 0)
     assert "1 voucher voided in a file loaded before" in journal_cmd.loaded_line(later)
+
+
+def test_a_void_in_a_later_file_finds_the_original_however_its_company_and_number_are_written(store):
+    """B-3107 matched a void in a later file with its original on the raw text of company, document type and number:
+    a file giving the company as 1 and the number as 0007002 never found the original another file gave as 00001
+    and 7002, which stayed learned. The company is compared as ``company_code`` writes it and the number without its
+    leading zeros or spaces, in either order of loading."""
+    from tests.erp.test_journal import FLOOR, MAIN, OBJECTS, REVERSED_HEAD, flat, gl
+
+    january = flat([*gl(7002, f"{FLOOR}.7630", 800.0, "LEGAL JAN", company="00001"), ""],
+                   [*gl(7003, f"{MAIN}.7410", 90.0, "COURIER JAN", company="00002"), ""],
+                   head=REVERSED_HEAD)  # fmt: skip
+    february = flat([*gl("0007002", f"{FLOOR}.7630", -800.0, "VOID", company="1", date="2026-04-02"), "V"],
+                    [*gl(" 7003", f"{MAIN}.7410", -90.0, "VOID", company="1", date="2026-04-02"), "V"],
+                    [*gl(7004, f"{MAIN}.7410", 70.0, "COURIER FEB", company="1", date="2026-04-02"), ""],
+                    head=REVERSED_HEAD)  # fmt: skip
+
+    def load(data, name):
+        journal = jr.read_journal(data, payable_objects=OBJECTS, tax_objects=())
+        return store.import_journal(journal, source_name=name, source_hash=hashlib.sha256(data).hexdigest())
+
+    def learned():
+        return sorted(line["remark"] for line in store.journal_lines_for("41001"))
+
+    first, second = load(january, "january.csv"), load(february, "february.csv")
+    assert learned() == ["COURIER FEB", "COURIER JAN"] and second["unlearned"] == 1  # (7003: company 2's)
+    store.forget_journal(second["file_id"])
+    store.forget_journal(first["file_id"])
+    load(february, "february.csv")
+    later = load(january, "january.csv")
+    assert learned() == ["COURIER FEB", "COURIER JAN"] and later["voided_before"] == 1
+
+
+def test_a_void_finds_an_original_an_older_build_kept_with_its_leading_zeros_in_either_order(store):
+    """B-3119 keeps a document number without its leading zeros, but an older AP Coder kept it as its file wrote it
+    (0007002): a void in a later file written the same way, which that build found, no longer found the original, nor
+    did an original loaded after a void an older build kept so. Opening the data strips them from what was kept
+    (B-3121)."""
+    import sqlite3
+    from contextlib import closing
+
+    from tests.erp.test_journal import FLOOR, MAIN, OBJECTS, REVERSED_HEAD, flat, gl
+
+    january = flat([*gl("0007002", f"{FLOOR}.7630", 800.0, "LEGAL JAN", company="00001"), ""],
+                   [*gl(7003, f"{MAIN}.7410", 90.0, "COURIER JAN", company="00001"), ""],
+                   head=REVERSED_HEAD)  # fmt: skip
+    february = flat([*gl("0007002", f"{FLOOR}.7630", -800.0, "VOID", company="00001", date="2026-04-02"), "V"],
+                    [*gl(7004, f"{MAIN}.7410", 70.0, "COURIER FEB", company="00001", date="2026-04-02"), ""],
+                    head=REVERSED_HEAD)  # fmt: skip
+
+    def load(on, data, name):
+        journal = jr.read_journal(data, payable_objects=OBJECTS, tax_objects=())
+        return on.import_journal(journal, source_name=name, source_hash=hashlib.sha256(data).hexdigest())
+
+    def as_an_older_build_kept_it():
+        with closing(sqlite3.connect(store.path)) as conn, conn:
+            for table in ("journal_vouchers", "journal_voids"):
+                conn.execute(f"UPDATE {table} SET document = '000' || document WHERE document = '7002'")  # noqa: S608
+
+    def learned(on):
+        return sorted(line["remark"] for line in on.journal_lines_for("41001"))
+
+    first = load(store, january, "january.csv")
+    as_an_older_build_kept_it()
+    second = load(Store(store.path), february, "february.csv")
+    assert learned(store) == ["COURIER FEB", "COURIER JAN"] and second["unlearned"] == 1
+    store.forget_journal(second["file_id"])
+    store.forget_journal(first["file_id"])
+    load(store, february, "february.csv")
+    as_an_older_build_kept_it()
+    later = load(Store(store.path), january, "january.csv")
+    assert learned(store) == ["COURIER FEB", "COURIER JAN"] and later["voided_before"] == 1
+    assert Store(store.path).journal_lines_for("41001")  # (then opening it again finds nothing to strip)

@@ -328,6 +328,21 @@ def test_an_adjustment_told_by_its_adjusting_document_type_alone_is_no_pay_item_
     assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820002", 1134.56)] and read["repeated"] == 1
 
 
+def test_with_the_pay_item_extension_the_own_row_is_extension_0_whatever_its_adjusting_type():
+    """A row was an adjustment when it had any adjusting document type (B-3097); should JD Edwards stamp that type on
+    the voucher's own row too (Oracle's guide does not say it never does: J-11), a void read as a bill of minus its
+    gross and a gross cut from 1,300.00 to 300.00 as a credit of -1,000.00. With the Pay Ext column, the own row is
+    the one at extension 0 and the rows adjusting it those above, whatever their type; without it, the type decides."""
+    listed = [_row(820090, "001", 0.00, "XX-12590", adjusting="PE", status="P"),
+              _row(820090, "001", -1234.56, "XX-12590", ext="001", adjusting="PE", status="P"),
+              _row(820091, "001", 1300.00, "XX-12591", adjusting="PE"),
+              _row(820091, "001", -1000.00, "XX-12591", ext="001", adjusting="PE")]  # fmt: skip
+    for head in (VOID_HEAD, [h for h in VOID_HEAD if h != "Void Flag"]):
+        rows, read = _read(listed, head)
+        assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820091", 300.00)], head
+        assert read["voided"] == ["08801-PV-820090"] and "repeated" not in read, head
+
+
 def test_the_pay_item_extension_is_read_by_its_field_name_sfxe_and_the_older_sfe():
     """B-3082: F0411's pay item extension is SFXE (RPSFXE); the reader knew it as SFE, which F0411 does not have, so a
     ledger titled by its fields had no extension: a row adjusting pay item 001 (its extension 1: a gross changed after
@@ -384,6 +399,25 @@ def test_a_pay_item_whose_void_flag_holds_any_mark_is_voided():
     assert read["voided"] == ["08801-PV-820020", "08801-PV-820021"] and read["voided_items"] == 1
 
 
+def test_a_void_flag_that_says_no_is_no_void_and_a_file_read_mostly_voided_is_questioned():
+    """B-3104 read any mark in the Void Flag (F0411 VOD) as a void (J-11: Oracle names the field, not its code), so an
+    export writing N, 0, NO or FALSE for "not voided" read every voucher as voided: the load emptied the register of
+    them without a word of doubt. Those (any letter case) and a blank are no void; any other mark is; and a file whose
+    vouchers read mostly as voided says so first, so the person checks the column before it loads."""
+    marks = ["N", "n", "0", "NO", "No", "false", "FALSE", ""]
+    listed = [_row(820040 + n, "001", 100.00, f"XX-124{n:02d}", void=mark) for n, mark in enumerate(marks)]
+    rows, read = _read([*listed, _row(820050, "001", 50.00, "XX-12450", void="V")], VOID_HEAD)
+    assert len(rows) == len(marks) and read["voided"] == ["08801-PV-820050"]
+    assert "read as voided" not in registers.vouchers_said(read)
+    mostly = [_row(820060 + n, "001", 100.00, f"XX-125{n:02d}", void=mark) for n, mark in enumerate("YYYN")]
+    rows, read = _read(mostly, VOID_HEAD)
+    doubt = "3 of 4 vouchers read as voided: check the Void Flag column of the export."
+    assert len(rows) == 1 and registers.vouchers_said(read).startswith(f"{doubt} JD Edwards' voucher list: ")
+    half = [*mostly[:2], _row(820070, "001", 1.00, "XX-12570"), _row(820071, "001", 1.00, "XX-12571")]
+    rows, read = _read(half, VOID_HEAD)
+    assert len(rows) == 2 and "read as voided" not in registers.vouchers_said(read)  # (half: not questioned)
+
+
 def test_a_void_and_a_changed_gross_are_right_whichever_way_jd_edwards_keeps_them(tmp_path):
     """B-3105: Oracle's guide shows a void of a posted voucher as its own row at 0.00 and a PE row of minus its gross;
     for a gross changed after posting it says only that a PE row adjusts it, not whether the voucher's own row keeps
@@ -405,7 +439,8 @@ def test_a_void_and_a_changed_gross_are_right_whichever_way_jd_edwards_keeps_the
         "changed, own row kept": [_row(820033, "001", 1300.00, "XX-12373"),
                                   _row(820033, "001", -1000.00, "XX-12373", ext="001", adjusting="PE")],
     }  # fmt: skip
-    heads = (VOID_HEAD, [h for h in VOID_HEAD if h != "Pay Ext"], [h for h in VOID_HEAD if h != "Adjust Doc Type"])
+    bare = [h for h in VOID_HEAD if h != "Void Flag"]  # (with it, the flag is trusted: B-3116)
+    heads = (bare, [h for h in bare if h != "Pay Ext"], [h for h in bare if h != "Adjust Doc Type"])
     for head in heads:
         for flip in (False, True):
             listed = [row for rows in shapes.values() for row in (rows[::-1] if flip else rows)]
@@ -419,5 +454,29 @@ def test_a_void_and_a_changed_gross_are_right_whichever_way_jd_edwards_keeps_the
     assert store.in_erp(courier, "XX-12372", 300.00) and store.in_erp(courier, "XX-12372", 1300.00)
     assert store.in_erp(courier, "XX-12372", -700.00) == [] and store.in_erp(courier, "XX-12373", -1000.00) == []
     # a pay item voided with its rows adding up to 0.00, beside one kept: the voucher keeps the other, the void said
-    rows, read = _read([*shapes["void, own row kept"], _row(820031, "002", 45.00, "XX-12371")], VOID_HEAD)
+    rows, read = _read([*shapes["void, own row kept"], _row(820031, "002", 45.00, "XX-12371")], bare)
     assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820031", 45.00)] and read["voided_items"] == 1
+
+
+def test_with_the_void_flag_column_rows_adding_up_to_nothing_are_no_void_by_themselves(tmp_path):
+    """B-3105 voided a pay item whose rows add up to 0.00, but that shape is also a gross cut to exactly half kept as
+    the own row at the new gross and a PE row of the change (Oracle's guide leaves which unsaid): with the Void Flag
+    column in the file, a voucher cut from 1,300.00 to 650.00 left the register as voided. With the column the flag
+    is trusted: voided when it is set, or when the own row is 0.00 beside PE rows (Oracle's void); rows adding up to
+    0.00 with a blank flag are the bill at its own row's gross. Without the column, B-3105's rule stands."""
+    courier = "QUICKSHIP COURIER CANADA LTD"
+    listed = [_row(820080, "001", 650.00, "XX-12580"), _row(820080, "001", -650.00, "XX-12580", ext="001",
+                                                             adjusting="PE"),
+              _row(820081, "001", 0.00, "XX-12581", status="P"),
+              _row(820081, "001", -400.00, "XX-12581", ext="001", adjusting="PE", status="P"),
+              _row(820082, "001", 500.00, "XX-12582", void="V", status="P"),
+              _row(820082, "001", -500.00, "XX-12582", ext="001", adjusting="PE", void="V", status="P")]  # fmt: skip
+    for head in (VOID_HEAD, [h for h in VOID_HEAD if h != "Pay Ext"], [h for h in VOID_HEAD if h != "Adjust Doc Type"]):
+        rows, read = _read(listed, head)
+        assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820080", 650.00)], head
+        assert read["voided"] == ["08801-PV-820081", "08801-PV-820082"], head
+    store = Store(tmp_path / "a.db")
+    store.import_erp_vouchers(rows)
+    assert store.in_erp(courier, "XX-12580", 650.00)
+    rows, read = _read(listed, [h for h in VOID_HEAD if h != "Void Flag"])  # without the column: as B-3105
+    assert rows == [] and read["voided"] == ["08801-PV-820080", "08801-PV-820081", "08801-PV-820082"]

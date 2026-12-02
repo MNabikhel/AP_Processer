@@ -579,6 +579,18 @@ class VendorMasterMixin:
             return f"its G/L offset class {info['gl_class']}"
         return f"its search type {info['search_type']}" if info["search_type"] in types else ""
 
+    def intercompany_classes(self) -> list[str]:
+        """The G/L offset classes the suppliers of the group carry (``intercompany``: by their class or their search
+        type), each once, sorted; [] with none listed or none loaded."""
+        types, classes = self.intercompany_codes()
+        if not types and not classes:
+            return []
+        with self._conn() as conn:
+            rows = conn.execute(f"SELECT DISTINCT gl_class FROM vendor_info WHERE gl_class != '' AND "
+                                f"({_in_list('gl_class')} OR {_in_list('search_type')})",
+                                (json.dumps(classes), json.dumps(types))).fetchall()  # fmt: skip
+        return sorted(row[0] for row in rows)
+
     def vendor_info_count(self, tax_ids: bool = False) -> int:
         """How many suppliers have vendor information kept; ``tax_ids``: none until a file gave one a tax ID, as a
         lean suppliers report's country, state and tax area alone are no vendor information list (B-3099)."""

@@ -93,6 +93,15 @@ def test_a_finding_fixed_before_approval_is_no_risk(tmp_path):
     assert [c.invoice_id for c in report.at_risk()] == [j]
 
 
+def test_the_jd_edwards_accrual_note_names_its_tax_explanation_code_not_code_b():
+    """The Self-assessment report's note on a PST JD Edwards accrues said "(code B)": the use-tax code U accrues it too
+    (a PST owed and not charged: T-09, docs/TAX_LAW_FACTS.md), so the note names the voucher's tax explanation code."""
+    for note in (taxreturn.JDE_ACCRUES, taxreturn.JDE_WILL_ACCRUE):
+        assert "(its tax explanation code)" in note and "code B" not in note
+    assert taxreturn.JDE_ACCRUES == ("JD Edwards accrues this one (its tax explanation code): don't book it again "
+                                     "from this report")  # fmt: skip
+
+
 def test_the_self_assessment_tile_leaves_out_what_jd_edwards_accrues(tmp_path):
     from ap_coder.web.pages.sales_tax import self_tiles
 

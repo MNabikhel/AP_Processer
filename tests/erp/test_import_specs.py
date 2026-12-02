@@ -14,12 +14,12 @@ import pytest
 
 from ap_coder.ai import history
 from ap_coder.bench import jde_exports as made
-from ap_coder.coding import banks, companies, po, terms, vendor_info
+from ap_coder.coding import banks, companies, po, receipts, terms, vendor_info
 from ap_coder.coding.vendors import master_columns, master_rows
 from ap_coder.core import chart, chart_file
 from ap_coder.core.headers import match_columns
 from ap_coder.erp import import_specs as specs
-from ap_coder.erp import jde_accounts, jde_settings, jde_worksheet, journal, registers, statements
+from ap_coder.erp import jde_aai, jde_accounts, jde_settings, jde_worksheet, journal, registers, statements
 from ap_coder.erp.import_specs import SPECS
 
 
@@ -47,7 +47,8 @@ VALUES = {
     "debit": "10.00", "credit": "", "document": "1001", "pay_item": "001", "an8": "410001", "gross": "10.00",
     "invoice_number": "INV-1", "total": "10.00", "po_number": "PO1", "quantity": "1", "number": "INV-1",
     "amount": "10.00", "gl_code": "6010", "currency": "CAD", "id": "company", "answer": "00210",
-    "supplier": "410001", "net_days": "30", "area": "ON-HST", "rate1": "13",
+    "supplier": "410001", "net_days": "30", "area": "ON-HST", "rate1": "13", "begins": "2025-04-01",
+    "end1": "2025-04-30",
 }  # fmt: skip
 
 
@@ -150,6 +151,9 @@ READERS = {
     "bank_accounts": _bank_takes,
     "vendor_master": lambda s, f: bool(master_rows(_records(s, f), master_columns([s.column(x).header for x in f]))),
     "purchase_orders": _po_takes,
+    "receivers": lambda s, f: not receipts.missing(receipts.map_columns([s.column(x).header for x in f])),
+    "aai": _table_takes(jde_aai.AAI_ALIASES, jde_aai.aai_table),
+    "fiscal": _table_takes(companies.FISCAL_ALIASES, companies.fiscal_table),
     "statements": _statement_takes,
     "erp_register": lambda s, f: bool(registers.rows_from_records(
         _records(s, f), registers.map_columns([s.column(x).header for x in f]))[0]),
@@ -345,7 +349,8 @@ def test_jd_edwards_reports_are_told_by_their_own_headers_and_other_lists_are_no
 # --- The build sheet's reports, queried in ReportsNow (D-266) --------------------------------------------------------
 
 TABLES = {"GM": "F0901", "MC": "F0006", "AB": "F0101", "A6": "F0401", "AL": "F0116", "EA": "F01151", "RP": "F0411",
-          "GL": "F0911", "PD": "F4311", "PH": "F4301", "PN": "F0014", "TA": "F4008", "CC": "F0010"}  # fmt: skip
+          "GL": "F0911", "PD": "F4311", "PH": "F4301", "PN": "F0014", "TA": "F4008", "CC": "F0010",
+          "PR": "F43121", "KG": "F0012", "CD": "F0008"}  # fmt: skip
 
 
 @pytest.mark.parametrize("key", list(made.BUILD_SHEET))
@@ -379,7 +384,15 @@ NOT_BY_ITS_DD_TITLE = {("vouchers", "RPDCT"), ("vouchers", "RPDCTA"), ("gl_lines
 
 
 def _dd_titles(key: str) -> list[str]:
-    return [made.DD_TITLES[field] for field, _title in made.BUILD_SHEET[key]]
+    """The data dictionary's title of each field of a report; one not known (``made.NO_DD_TITLE``: F0008's periods)
+    keeps the build sheet's."""
+    return [made.DD_TITLES.get(field, title) for field, title in made.BUILD_SHEET[key]]
+
+
+def test_only_the_fiscal_periods_have_no_data_dictionary_title():
+    untitled = {field for fields in made.BUILD_SHEET.values() for field, _title in fields}
+    untitled -= set(made.DD_TITLES)
+    assert untitled == set(made.NO_DD_TITLE)
 
 
 @pytest.mark.parametrize("key", list(made.BUILD_SHEET))
@@ -482,3 +495,11 @@ def test_the_past_coding_is_pulled_for_every_document_type_of_the_vouchers():
     journal_read = journal.read_journal(journal.sheet_csv([gl_head, *lines]),
                                         payable_objects=journal.PayableObjects(()), tax_objects=())  # fmt: skip
     assert [v.doc_type for v in journal_read.vouchers] == list(kinds)
+
+
+def test_the_void_flag_column_says_which_marks_are_no_void():
+    """B-3115 reads a Void Flag of N, 0, NO, FALSE or a blank as "not voided", but card 5's column help still said
+    any mark in it voids the pay item: a pilot tester reading it would take an export writing N as one emptying the
+    register. It names the marks that are no void (B-3123)."""
+    about = SPECS["vouchers"].column("void_flag").about
+    assert "any mark" not in about and all(mark in about for mark in ("N", "0", "NO", "FALSE", "blank"))

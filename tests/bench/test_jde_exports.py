@@ -656,3 +656,19 @@ def test_the_build_sheets_open_po_lines_ask_for_oracles_own_order_types_alone():
     (Oracle's Procurement and Subcontract Management guides): a company's own order types that invoices bill are its
     set-up, added to its own query, never named in the build sheet (D-357)."""
     assert jde_exports.BUILD_SHEET_ORDER_TYPES == ("OP", "OS")
+
+
+def test_a_pull_is_every_build_sheet_report_as_csv_parts_named_by_their_table(small, tmp_path):
+    """``pull_csvs``: each report a CSV file of at most the rows asked for, the column titles on each part, named
+    ``<table>_<company>_P01.csv`` and on; the rows of the parts are the report's rows, in order."""
+    truth = small[0]
+    written = jde_exports.pull_csvs(tmp_path, truth, part_rows=50)
+    rows = jde_exports.pull_rows(truth)
+    assert set(written) == set(rows) == set(jde_exports.BUILD_SHEET) - {"companies"}
+    for key, paths in written.items():
+        assert [p.name for p in paths] == [f"{jde_exports.PULL_TABLES[key]}_00210_P{n:02d}.csv"
+                                           for n in range(1, len(paths) + 1)]  # fmt: skip
+        read = [list(csv.reader(io.StringIO(p.read_bytes().decode("utf-8-sig")))) for p in paths]
+        assert all(part[0] == jde_exports._titles(key) and len(part) - 1 <= 50 for part in read), key
+        assert sum(len(part) - 1 for part in read) == len(rows[key]), key
+    assert len(written["gl_lines"]) > 1

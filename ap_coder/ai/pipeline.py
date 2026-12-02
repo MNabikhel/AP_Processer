@@ -357,6 +357,7 @@ def finalise_coding(
         remarks_typed=remarks_typed,
         erp_posts_tax=jde_review.taxes_e1_posts(output, js) if js is not None else frozenset(),
         canadian_tax=canadian_tax,
+        supplier=_supplier_number(store, output, js) if reference.tax.elected or reference.tax.elected_qst else "",
     )
     if decision is not None:  # (why this company, for the review screen's company box)
         report.checks["company"] = {"company": companies.company_code(coding.company), "how": decision.how,
@@ -364,6 +365,16 @@ def finalise_coding(
     if store is not None and exclude_invoice_id is not None:  # the receipts of one expense claim say so (D-216)
         claim_findings(report, store.joined_files(invoice_id=exclude_invoice_id), coding)
     return output, report
+
+
+def _supplier_number(store: Store | None, output: dict[str, Any], js: Any) -> str:
+    """The supplier's number: the one its JD Edwards voucher is keyed under (Settings → JD Edwards, else the vendor
+    master's), or the vendor master's without JD Edwards; "" when neither knows it."""
+    if store is None:
+        return ""
+    from ..erp import jde_accounts, jde_settings
+
+    return jde_accounts.resolve_an8(output, store.vendor_ids(), js or jde_settings.JdeSettings())
 
 
 def _erp_findings(coding: InvoiceCoding, output: dict[str, Any], js: Any, store: Store | None,

@@ -22,7 +22,8 @@ tax AAIs, e.g. PT / GT) and which part must already be in the G/L distribution:
 * ``C`` (GST + seller-charged PST): the GST/HST part is posted by E1, the PST is an expense: the
   distribution is the gross minus the GST/HST, with the PST inside the expense lines.
 * ``B`` (GST + self-assessed PST): the supplier charged GST only; E1 accrues the PST. The distribution
-  is the gross minus the GST/HST.
+  is the gross minus the GST/HST plus the PST accrued, and the tax amount the GST/HST plus the PST, the gross sent as
+  it is (J-33, J-34); on an area that holds no PST (a GST-only one) E1 accrues none: the gross minus the GST/HST.
 * ``E`` (exempt) or blank: no tax handling, the distribution is the gross.
 
 AP Coder's own GL distribution (``tax.build_gl_distribution``) has the same shape: recoverable taxes
@@ -506,7 +507,6 @@ def dry_run(
                                                        matched=(po_matches or {}).get(inv_id))  # fmt: skip
         aa_col = "VNACR" if v.foreign else "VNAA"
         dist_total = sum(Decimal(str(d.get(aa_col) or 0)) for d in dists)
-        posted = Decimal(v.gross - sum(e["cents"] for e in v.entries)) / 100
         out["vouchers"].append(
             {
                 **who,
@@ -559,7 +559,7 @@ def dry_run(
                     f"on its own G/L lines (tax coded to G/L accounts, code {v.tax_code}: E1 posts no tax)"
                     if settings.tax_on_gl
                     else f"distribution {_shown(dist_total, settings, v.decimals)} = gross {v.gross / 100:,.2f} "
-                    f"- tax E1 posts {posted:,.2f} (code {v.tax_code or 'none'})"
+                    f"- tax E1 posts {_posted(v)} (code {v.tax_code or 'none'})"
                 )
                 if dists
                 else "PO-matched: E1 distributes from the receipts",
@@ -571,6 +571,14 @@ def dry_run(
         cur = who["currency"]
         out["totals"][cur] = round(out["totals"].get(cur, 0.0) + float(final.get("grand_total") or 0), 2)
     return out
+
+
+def _posted(v: _Voucher) -> str:
+    """The tax E1 posts of a voucher beside its distribution, as the README's balance line says it: the gross less
+    the lines; the PST E1 accrues (code B on an area that holds it, U) is in the lines too, so it is said apart
+    (B-3122)."""
+    posted = Decimal(v.gross - sum(e["cents"] for e in v.entries) + v.accrued) / 100
+    return f"{posted:,.2f}" + (f" + PST E1 accrues {v.accrued / 100:,.2f}" if v.accrued else "")
 
 
 def _terms_shown(final: dict[str, Any], settings: JdeSettings) -> str:

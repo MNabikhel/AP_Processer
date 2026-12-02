@@ -395,6 +395,69 @@ def test_a_tip_that_is_a_share_of_the_lines_before_it_carries_no_tax():
     assert lost == []
 
 
+def _party(gratuity, gst):
+    """An Alberta dinner for a party of 8: 200.00 of food and ``gratuity`` on the meals account, both
+    marked GST as the reader marks them, ``gst`` printed."""
+    from tests.erp.test_jde_gl_mode import doc, line, tl
+
+    lines = [line(1, 200.0, MEALS, ["GST"], desc="Food"),
+             line(2, gratuity, MEALS, ["GST"], desc="Gratuity 18% (party of 8)")]  # fmt: skip
+    return doc(lines, [tl("GST", "", 0.05, 200.0 + gratuity, gst)], prov="AB", vendor_name="Riverbend Bistro")
+
+
+def test_a_gratuity_the_bill_taxes_is_a_service_charge_and_a_voluntary_tip_carries_no_tax():
+    """B-3095 (T-06): a gratuity the bill imposes is consideration for the meal and taxed with it (CRA
+    Notice 340; Revenu Quebec, Tips and service charges); only a voluntary tip is not. GST 11.80 on 200.00 of food and
+    an 18% large-party gratuity of 36.00 is 5% of both, yet the gratuity was taken for a tip by its words: all 11.80
+    went on the food, in the posting and the JD Edwards pay items. Told by the arithmetic (D-310's): the tax printed is
+    the rate on the lines with it, a service charge; on the other lines alone (10.00), a tip, whatever its words."""
+    charged = _party(36.0, 11.8)
+    assert _tips(charged) == [(False, 10.0), (False, 1.8)]
+    assert _split(_dist(charged)) == ([(MEALS, 5.0, 205.0), (MEALS, 0.9, 36.9)], [("2310", 5.9)])  # Σ 241.90
+    final = {**charged, "gl_distribution": _dist(charged)}
+    settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX)
+    voucher = jde_voucher._prepare({"id": 1, "final_output": final}, settings, "10023")
+    assert (voucher.gross, voucher.atxa, voucher.stam) == (24780, 23600, 590)
+    assert jde_zfiles._claimed_shares(voucher) == [500, 90]
+    # The same words, the GST 5% of the food alone: a voluntary tip, none of the tax on it
+    voluntary = _party(36.0, 10.0)
+    assert _tips(voluntary) == [(False, 10.0), (True, 0.0)]
+    assert _split(_dist(voluntary)) == ([(MEALS, 5.0, 205.0), (MEALS, 0.0, 36.0)], [("2310", 5.0)])
+
+
+def test_a_gratuity_the_bill_taxes_beside_an_exempt_line_or_a_second_gratuity_is_a_service_charge():
+    """B-3102 (B-3095's rule): the tax printed was compared with its rate on every other line of the bill, a line
+    marked exempt from it too, and on one tip-worded line at a time. So a gratuity taxed with the meal beside a
+    zero-rated line, or a banquet's two gratuities (food's and drinks') taxed with it, were still tips: all the tax
+    on the food, as before B-3095. A line marked exempt from a tax is left out of that tax's sum, and the bill's
+    tip-worded lines are tried together too; a voluntary tip beside them stays one, and when two ways of them make
+    the tax (two equal gratuities, one taxed) the arithmetic can't say which: tips, as before."""
+    from tests.erp.test_jde_gl_mode import doc, line, tl
+
+    def taxes(lines, gst, *more, prov="AB"):
+        printed = [tl("GST", "", 0.05, 0.0, gst), *more]
+        found = invoice_taxes(InvoiceCoding.model_validate(doc(lines, printed, prov=prov)), _setup())
+        return [(ln.tip, [t.amount for t in ln.taxes]) for ln in found.lines]
+
+    food, water = line(1, 200.0, MEALS, ["GST"], desc="Food"), line(2, 50.0, MEALS, exempt=["GST"], desc="Water")
+    gratuity = line(3, 36.0, MEALS, ["GST"], desc="Gratuity 18% (party of 8)")
+    assert taxes([food, water, gratuity], 11.8) == [(False, [10.0]), (False, []), (False, [1.8])]
+    tip = line(3, 36.0, MEALS, desc="Tip")
+    assert taxes([food, water, tip], 10.0) == [(False, [10.0]), (False, []), (True, [])]
+    banquet = [line(1, 1000.0, MEALS, ["GST"], desc="Banquet dinner"), line(2, 400.0, MEALS, ["GST"], desc="Bar"),
+               line(3, 180.0, MEALS, ["GST"], desc="Gratuity on food 18%"),
+               line(4, 72.0, MEALS, ["GST"], desc="Gratuity on beverages 18%")]  # fmt: skip
+    assert taxes(banquet, 82.6) == [(False, [50.0]), (False, [20.0]), (False, [9.0]), (False, [3.6])]
+    assert [t for t, _ in taxes([*banquet, line(5, 50.0, MEALS, desc="Tip")], 82.6)] == [False] * 4 + [True]
+    twins = [food, line(2, 36.0, MEALS, desc="Gratuity"), line(3, 36.0, MEALS, desc="Gratuity")]
+    assert [t for t, _ in taxes(twins, 11.8)] == [False, True, True]
+    # Each tax on its own: in BC the PST on the wine alone (the food marked PST-exempt) leaves the GST to say
+    bc = [line(1, 100.0, MEALS, ["GST"], exempt=["PST"], desc="Food"), line(2, 50.0, MEALS, ["GST", "PST"]),
+          line(3, 30.0, MEALS, ["GST"], desc="Gratuity 20%")]  # fmt: skip
+    assert taxes(bc, 9.0, tl("PST", "BC", 0.1, 50.0, 5.0), prov="BC") == [
+        (False, [5.0]), (False, [2.5, 5.0]), (False, [1.5])]  # fmt: skip
+
+
 def _bc(vendor, lines):
     """A British Columbia invoice from ``vendor`` of ``lines`` [(quantity, unit price, account, description)], each
     line charged GST and PST."""
@@ -438,20 +501,20 @@ def test_a_purchase_named_with_a_tip_word_takes_its_share_of_the_tax(vendor, lin
 def test_the_pst_owed_on_a_voucher_leaves_out_the_tips_the_posting_does():
     """D-310: GST charged and no PST, the JD Edwards voucher self-assesses the PST only when every line owes it, tips
     left out: "Thank you cards" marked PST-exempt beside paper that owes it is a mix (held back), while a bistro's
-    tip marked so is left out, as the posting leaves it out."""
+    tip marked so is left out, as the posting leaves it out (its GST, 5% of the order alone: a voluntary tip, T-06)."""
 
-    def charged_gst_only(vendor, lines):
+    def charged_gst_only(vendor, lines, charged=None):
         doc = _bc(vendor, lines)
         for item, exempt in zip(doc["line_items"], ([], ["PST"]), strict=True):
             item.update(taxes_applied=["GST"], tax_exempt=exempt)
-        gst = doc["tax_lines"][0]
+        gst = {**doc["tax_lines"][0], **({"tax_amount": charged} if charged is not None else {})}
         doc.update(
             tax_lines=[gst], tax_total=gst["tax_amount"], grand_total=round(doc["subtotal"] + gst["tax_amount"], 2)
         )
         return InvoiceCoding.model_validate(doc).model_dump()
 
     cards = charged_gst_only("Harbour Stationers", PURCHASES[3][1])
-    tip = charged_gst_only("Riverbend Bistro", [(1, 100.0, "6100", "Order 4471"), (1, 12.34, "6900", "Tip")])
+    tip = charged_gst_only("Riverbend Bistro", [(1, 100.0, "6100", "Order 4471"), (1, 12.34, "6900", "Tip")], 5.0)
     assert (jde_voucher.pst_owed(cards), jde_voucher.pst_owed(tip)) == (jde_voucher.SOME_OWED, jde_voucher.ALL_OWED)
 
 
@@ -541,8 +604,20 @@ def test_the_report_says_the_claim_is_already_net():
 def test_the_line_note_points_to_the_other_account():
     from ap_coder.coding.tax import meals_note
 
-    assert meals_note("ON") == ("Meals: 50% of the GST/HST is claimable. Billed to a client or a staff event? Use the "
-                                "other account.")  # fmt: skip
+    assert meals_note("ON") == ("Meals: 50% of the GST/HST is claimable. Billed to a client, a staff event, or meals "
+                                "at a remote or special work site (a camp)? Use the other account.")  # fmt: skip
+
+
+def test_the_line_note_names_meals_at_a_remote_or_special_work_site():
+    """B-3096 (T-05): meals at a remote or special work site keep their whole ITC (ITA s.67.1(2), CRA Memorandum 8.2
+    paras 60-63), as a meal billed to a client or a staff event does, but the note on a meals line named only those
+    two: a construction camp's catering coded to the meals account lost half its GST/HST. It names the camp too."""
+    from ap_coder.coding.tax import meals_note
+
+    for province, taxes in (("AB", "GST/HST"), ("QC", "GST and QST")):
+        note = meals_note(province)
+        assert note.startswith(f"Meals: 50% of the {taxes} is claimable.")
+        assert "remote or special work site" in note and note.endswith("Use the other account.")
 
 
 def test_a_meals_invoice_whose_tax_lines_are_a_guess_never_goes_touchless():

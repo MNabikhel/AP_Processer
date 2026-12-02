@@ -49,6 +49,9 @@ TREATMENTS = {
 DEFAULT_TREATMENTS = {
     "GST": RECOVERABLE, "HST": RECOVERABLE, "QST": RECOVERABLE, "PST": EXPENSE_TO_LINE, "OTHER": EXPENSE_TO_LINE,
 }  # fmt: skip
+# The setting saying the Tax setup was saved by a person on GL accounts & tax ("1"; not the sample set-up): the
+# department's JD Edwards set-up then keeps its QST treatment (``jde_prototype.use_prototype``, D-373, T-07).
+TAX_SETUP_CHOSEN = "tax_setup_chosen"
 
 # The key of a stored invoice (``pipeline.finalise_coding``) that holds the place of supply worked out when no ship-to
 # is printed: kept beside ``ship_to_province`` (what is printed or set by the reviewer), never written into it.
@@ -183,6 +186,20 @@ class TaxSetup:
     # GL accounts marked "Meals & entertainment (50% tax credit)" (GL accounts page, D-90): half the GST/HST and QST
     # on a line coded to one is not claimable, and is expensed with the line.
     meals_gl_codes: frozenset[str] = frozenset()
+    # Supplier numbers in a closely related election with us (GL accounts & tax, T-16): ETA s.156 deems their supplies
+    # made for no consideration, so they charge no GST/HST; ``elected_qst``, those in the QST's own (form FP-4616-V).
+    # As JD Edwards' numbers, leading zeros dropped (``Store.intercompany_elected``).
+    elected: frozenset[str] = frozenset()
+    elected_qst: frozenset[str] = frozenset()
+
+    def elected_taxes(self, supplier: str) -> frozenset[str]:
+        """The taxes the supplier numbered ``supplier`` charges none of under an election with us (T-16)."""
+        number = supplier_number(supplier)
+        if not number:
+            return frozenset()
+        return frozenset({"GST", "HST"} if number in self.elected else ()) | frozenset(
+            {"QST"} if number in self.elected_qst else ()
+        )
 
     @classmethod
     def default(cls) -> TaxSetup:
@@ -200,6 +217,16 @@ class TaxSetup:
             t = self.treatment(tax_type)
             lines.append(f"| {tax_type} | {t.treatment} | {t.gl_code if t.needs_gl else '(expense line GL)'} |")
         return "\n".join(lines)
+
+
+# The Store settings of the election lists (GL accounts & tax): supplier numbers, one a line.
+ELECTED_SETTING, ELECTED_QST_SETTING = "intercompany_elected", "intercompany_elected_qst"
+
+
+def supplier_number(text: str) -> str:
+    """A supplier number as JD Edwards has it, a number: "020001" is 20001."""
+    text = str(text or "").strip()
+    return text.lstrip("0") or text
 
 
 def load_tax_mapping(path: str | Path) -> dict[str, TaxTreatment]:
