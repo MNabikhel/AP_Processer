@@ -207,10 +207,10 @@ RULES: dict[tuple[str, str], str] = {
         "POST /exports/register/upload", "POST /exports/register/import", "POST /exports/register/clear",
         "POST /accounts/sample", "POST /accounts/bank/upload", "POST /accounts/bank/import",
         "POST /accounts/{table}/upload", "POST /accounts/{table}/import", "POST /accounts/{table}/save",
-        "POST /accounts/tax", "POST /accounts/policy",
+        "POST /accounts/tax", "POST /accounts/intercompany", "POST /accounts/policy",
         "POST /vendors/master/upload", "POST /vendors/master/import",
         "POST /purchase-orders/upload", "POST /purchase-orders/import", "POST /purchase-orders/sample",
-        "POST /purchase-orders/status", "POST /purchase-orders/delete",
+        "POST /purchase-orders/status", "POST /purchase-orders/delete", "POST /purchase-orders/tolerance",
         "POST /learning/lessons/retire", "POST /learning/suppliers/hold", "POST /learning/suppliers/allow",
         "POST /learning/suppliers/reset-layout", "POST /learning/memory/forget", "POST /learning/history/upload",
         "POST /learning/history/teach", "POST /learning/history/forget", "GET /learning/training.zip",
@@ -225,6 +225,8 @@ RULES: dict[tuple[str, str], str] = {
         "POST /jde-files/{card}/upload-table", "POST /jde-files/{card}/load-table",  # PO lines, terms, tax areas
         "POST /jde-files/workbook/upload", "POST /jde-files/workbook/load",  # every report in one workbook (D-266)
         "POST /jde-files/meals", "POST /jde-files/company",
+        "POST /jde-files/aai/use", "POST /jde-files/aai/intercompany",  # an object the AAIs offer, by a click
+        "POST /jde-files/fiscal/use",  # a company's open period its fiscal date pattern offers, by a click
         "POST /jde-files/loaded/{what}/edit",  # a row of the chart, the business units or the suppliers, by hand
     ),
     **_rules(

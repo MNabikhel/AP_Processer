@@ -679,7 +679,7 @@ def test_bench_learn_promotes_a_supplier_by_itself(tmp_path):
 
 TAX_TO_LOOK_AT = ["ITC_AT_RISK", "TAX_RATE_NONSTANDARD", "TAX_TYPE_NOT_LEVIED", "HST_NOT_CHARGED",
                   "TAX_REGIME_MISMATCH", "PROVINCIAL_TAX_NOT_CHARGED", "TAX_CALC_MISMATCH", "GST_HST_NUMBER_MISSING",
-                  "GST_HST_NUMBER_FORMAT", "GST_HST_NUMBER_NOT_PRINTED"]  # fmt: skip
+                  "GST_HST_NUMBER_FORMAT", "GST_HST_NUMBER_NOT_PRINTED", "INTERCOMPANY_TAX_NOT_PAYABLE"]  # fmt: skip
 
 
 @pytest.mark.parametrize("code", TAX_TO_LOOK_AT)

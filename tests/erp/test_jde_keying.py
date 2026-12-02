@@ -115,7 +115,7 @@ def field(block, label):
     raise AssertionError(label)
 
 
-LINES = 10  # a block's rows above its G/L lines: the title, eight rows of fields and "G/L distribution"
+LINES = 11  # a block's rows above its G/L lines: the title, nine rows of fields and "G/L distribution"
 
 
 def lines_and_check(block):
@@ -150,6 +150,7 @@ def test_a_one_line_gst_voucher_is_a_block_of_the_pay_item_its_line_and_a_check(
         ["Payment terms", "N30", "Remark", "Fibre line October"],
         ["Due date", dt.datetime(2026, 11, 1), "PO number", None],
         ["Tax explanation code", "V", "Tax rate/area", "AB-GST"],
+        ["Service/Tax date", dt.datetime(2026, 10, 2), "(the tax area's rate on this date)", None],
         ["Tax amount", 12, "Taxable amount", 240],
         ["G/L distribution", None, None, None],
         [f"{HQ}.6420.2210", "Data lines", 240, "Fibre line October"],
@@ -903,11 +904,13 @@ def test_a_pay_status_and_a_header_business_unit_set_are_on_the_sheet_as_the_fil
     assert not {"Pay status", "Business unit"} & {c.value for row in plain for c in row}
 
 
-def test_a_tax_area_of_another_province_than_the_tax_charged_is_said_and_holds_nothing():
+def test_a_tax_area_of_another_province_than_the_tax_charged_is_held_at_its_rate_and_said_otherwise():
     """B-2345: the tax area follows the ship-to, while the tax charged can be another province's: an Alberta supplier
     charging the GST only on goods shipped to Ontario went to ONHST with 5% tax (and an Ontario supplier's HST on a
     supply in Alberta to the GST-only area) with nothing said, where JD Edwards works the tax out at the area's rate.
-    A warning on the review screen and a note on the voucher; the voucher is still ready."""
+    Each is another tax area's rate (CDNGST's 5%, ONHST's 13%), so each is held (JDE_TAX_RATE, D-371, which replaces
+    B-2345's "said, not held" for this case). With no area of that rate in Settings it is a warning on the review
+    screen and a note on the voucher, the voucher still ready."""
     from ap_coder.ops.help import CHECKS
 
     js = jde_prototype.prototype_settings(jde_settings.JdeSettings(company="00210"))
@@ -916,16 +919,24 @@ def test_a_tax_area_of_another_province_than_the_tax_charged_is_said_and_holds_n
     hst = coded(doc([line(1, 1000.0, "6420.2210", ["HST"], cc=HQ)], [tl("HST", "ON", 0.13, 1000.0, 130.0)],
                     prov="ON", ship_to_province="AB", vendor_name="Prairie Office Supply Ltd."), inv_id=2)  # fmt: skip
     ready, held = jde_keying.vouchers([gst, hst], js, lookup)
-    assert held == [] and [(v.tax_area, v.tax) for v in ready] == [("ONHST", 50.0), ("CDNGST", 130.0)]
-    first, second = (v.notes[-1] for v in ready)
-    assert first.startswith("Tax area ONHST is for a supply in ON, where HST is charged, but this invoice charges "
-                            "GST (50.00)")  # fmt: skip
-    assert second.startswith("Tax area CDNGST is for a supply in AB, where GST is charged, but this invoice charges "
-                             "HST (130.00)")  # fmt: skip
+    assert ready == [] and [h.why[0][:58] for h in held] == [
+        "the tax charged is 5% (50.00 on 1,000.00): that is CDNGST'",
+        "the tax charged is 13% (130.00 on 1,000.00): that is ONHST",
+    ]
     for inv in (gst, hst):
         found = [(sev, code) for sev, code, _m, _l in jde_review.voucher_findings(inv["final_output"], js, "40417")]
-        assert found == [("warning", "JDE_TAX_AREA_MISMATCH")]
-    assert "JDE_TAX_AREA_MISMATCH" in CHECKS
+        assert found == [("error", "JDE_TAX_RATE")]
+    for province in [p for p, row in js.tax_map.items() if row.tax_area == "CDNGST"]:
+        js.tax_map[province] = jde_settings.TaxArea("", "V")  # (no GST area left but Ontario's own)
+    js.tax_map["ON"] = jde_settings.TaxArea("ONHST", "V")
+    (said,), held = jde_keying.vouchers([gst], js, lookup)
+    assert held == [] and (said.tax_area, said.tax) == ("ONHST", 50.0)
+    assert said.notes[-1].startswith("Tax area ONHST is for a supply in ON, where HST is charged, but this invoice "
+                                     "charges GST (50.00)")  # fmt: skip
+    found = [(sev, code) for sev, code, _m, _l in jde_review.voucher_findings(gst["final_output"], js, "40417")]
+    assert found == [("warning", "JDE_TAX_AREA_MISMATCH")]
+    assert {"JDE_TAX_AREA_MISMATCH", "JDE_TAX_RATE"} <= set(CHECKS)
+    js = jde_prototype.prototype_settings(jde_settings.JdeSettings(company="00210"))
     (plain,) = jde_keying.vouchers([one_line()], js, lookup)[0]  # Alberta's GST on a supply in Alberta: nothing said
     assert not any(n.startswith("Tax area") for n in plain.notes)
     assert jde_review.voucher_findings(one_line()["final_output"], js, "40417") == []

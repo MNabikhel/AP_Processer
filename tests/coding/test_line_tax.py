@@ -407,7 +407,10 @@ def test_lines_marked_with_a_tax_not_charged(reference):
     # once, the lines listed (an invoice of before printing "PST 0.00" is one finding, not one a line: B-708)
     assert len(found) == 1 and found[0].message.startswith("lines 2, 3 marked PST, but no PST is charged")
     # the advice keeps the PST in the self-assessment: "not charged (self-assess)", never "exempt" for taxable lines
-    assert "choose “GST only · PST not charged (self-assess)” and self-assess it (BC PSTA s.49" in found[0].message
+    assert (
+        "choose “GST only · PST not charged (self-assess)” and self-assess it (BC PSTA s.37 and s.49"
+        in found[0].message
+    )
     assert "if they are exempt, choose “GST only · PST exempt”" in found[0].message
     # said once: the province's own "no PST charged" is not said again
     assert "PROVINCIAL_TAX_NOT_CHARGED" not in _codes(check_taxes(coding, reference.tax))

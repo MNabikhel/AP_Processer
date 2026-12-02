@@ -27,12 +27,12 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..ai import history
-from ..coding import banks, companies, po, terms, vendor_info
+from ..coding import banks, companies, po, receipts, terms, vendor_info
 from ..coding.vendors import MASTER_ALIASES
 from ..core import chart
 from ..core.headers import header_key, jde_names, match_columns
 from ..core.reference_data import MEALS_HEADERS, meals_column
-from . import jde_settings, jde_worksheet, journal, registers, statements
+from . import jde_aai, jde_settings, jde_worksheet, journal, registers, statements
 from .jde_accounts import GL_MAP_ALIASES
 
 XLSX, CSV, XLS, TXT = ".xlsx", ".csv", ".xls", ".txt"
@@ -349,7 +349,8 @@ VOUCHERS = ImportSpec(
         "currency compared by its own amount", "currency": "the voucher's currency", "batch": "the batch it was "
         "entered in", "adjusting_doc_type": "a row changing a posted pay item's gross (PE): added to it, or, beside "
         "the pay item at 0.00, its void",
-        "void_flag": "a pay item voided in JD Edwards (any mark in it): left out of its voucher",
+        "void_flag": "a pay item voided in JD Edwards (a mark in it but N, 0, NO, FALSE or a blank): left out of "
+        "its voucher",
     }),
     find=_matcher(registers.VOUCHER_ALIASES),
 )  # fmt: skip
@@ -411,9 +412,16 @@ COMPANIES = ImportSpec(
     columns=_columns(companies.COMPANY_ALIASES, companies.COMPANY_NEEDS, {
         "company": ("Company", "Company"), "name": ("Company name", "Company Name"),
         "currency": ("Currency code", "Currency Code"), "country": ("Country", "Country"),
+        "pattern": ("Fiscal date pattern", "Date Pattern"), "year_begins": ("Fiscal year begins", "Fiscal Year Begins"),
+        "ap_period": ("A/P current period", "Period Number - Accounts Payable"),
+        "ap_year": ("A/P fiscal year begins", "Date - Fiscal Year Begins - A/P"),
     }, {"company": "the company a voucher is keyed under", "name": "how an invoice names it",
         "currency": "its currency, for its invoices' and the Canadian tax checks",
-        "country": "with its currency, whether it is checked for Canadian tax (CA and CAD)"}),
+        "country": "with its currency, whether it is checked for Canadian tax (CA and CAD)",
+        "pattern": "with the fiscal date patterns (card 12), its open period offered (blank: R)",
+        "year_begins": "the year its G/L begins, A/P's when that is blank",
+        "ap_period": "A/P's current period (1 to 14), its open period offered from it",
+        "ap_year": "the year A/P's current period is of"}),
     one_of=companies.COMPANY_ONE_OF,
     find=_matcher(companies.COMPANY_ALIASES),
 )  # fmt: skip
@@ -563,9 +571,97 @@ PURCHASE_ORDERS = ImportSpec(
         "retainage": "a subcontract line's percent held back of each progress billing (JD Edwards' Percent - "
         "Retainage), for its voucher match's Retained Amount",
         "hold_code": "JD Edwards' order hold code, of the order header: an invoice billing an order on hold is warned "
-        "on", "retainage_flag": "the order header's retainage flag: Y, the order is matched as a subcontract is (a "
-        "lump sum by its amount), and held for a person without its retainage percent"}),
+        "on", "retainage_flag": "the order header's retainage flag: Y with no retainage percent loaded, the "
+        "order is held for a person (the flag alone makes no order a subcontract)"}),
     find=_matcher(po.COLUMN_ALIASES),
+)  # fmt: skip
+
+# JD Edwards' receivers (F43121), for the 3-way match (``coding/receipts.py``), loaded on the JD Edwards files page's
+# card 10 and by ``jde import`` (``receipts.load_receivers``); told by its own headers (``JDE_MARKS``), as the open PO
+# lines are, never by ``identify`` (``jde`` False).
+RECEIVERS = ImportSpec(
+    key="receivers", card="10. Receipts (receivers)", title="Receipts (receivers)", page="/jde-files#receivers",
+    file_types=(XLSX, CSV),
+    purpose="What each purchase order line received, receipt by receipt: an invoice matched to receipts (3-way) is "
+            "checked against them rather than the order lines' quantity received.",
+    source="A query of JD Edwards' receivers (F43121) in ReportsNow or a like tool, exported to Excel (.xlsx), every "
+           "match type 1 (receipt) and 4 (reversed receipt) row of the open orders.",
+    more="Optional. A row loaded again replaces itself (the table's key: match type, order, line, number of lines and "
+         "receipt document); a reversed receipt is taken off what its line received.",
+    report="JD Edwards' receivers (F43121)", one_of=receipts.ONE_OF,
+    fix="Add the column to the query, export it again and load that file.",
+    columns=_columns(receipts.COLUMN_ALIASES, receipts.REQUIRED, {
+        "match_type": ("Match type", "Type - Match Record Type"),
+        "order_number": ("Order number", "Document (Order No, Invoice, etc.)"),
+        "order_type": ("Order type", "Order Type"), "order_company": ("Order company", "Order Company (Order Number)"),
+        "order_suffix": ("Order suffix", "Order Suffix"), "line_number": ("Line number", "Line Number"),
+        "line_count": ("Number of lines", "Number of Lines"),
+        "document": ("Receipt document", "Document (Voucher, Invoice, etc.)"),
+        "document_type": ("Receipt document type", "Document Type"),
+        "document_company": ("Receipt document company", "Document Company"),
+        "received_quantity": ("Quantity received", "Units - Quantity Received"),
+        "received_amount": ("Amount received", "Amount - Received"),
+        "open_quantity": ("Quantity open", "Units - Open Quantity"), "open_amount": ("Amount open", "Amount - Open"),
+        "received_on": ("Date received", "Date - Received"), "invoice_number": ("Supplier invoice",
+                                                                               "Supplier Invoice Number"),
+        "unit_price": ("Unit cost", "Purchasing Unit Price"), "currency": ("Currency", "Currency Code - From"),
+        "updated_on": ("Date updated", "Date - Updated"),
+    }, {"match_type": "1, a receipt, and 4, a reversed receipt: the other match types (a voucher's) are left out",
+        "order_number": "the order received on", "line_number": "the order line received on",
+        "order_type": "with the number and company, which order it is", "order_company": "the order's company",
+        "order_suffix": "a change order's line (001) is another than the order's own line of its number",
+        "line_count": "with the receipt document, which row it is", "document": "the receipt",
+        "received_quantity": "what was received, for the 3-way match",
+        "received_amount": "what a line ordered by amount received, for the 3-way match",
+        "open_quantity": "what is received and not vouchered yet", "open_amount": "what is received and not vouchered "
+        "yet, by amount"}),
+    find=_matcher(receipts.COLUMN_ALIASES),
+)  # fmt: skip
+
+# JD Edwards' AAIs (F0012, ``erp/jde_aai.py``), loaded on the JD Edwards files page's card 11 and by ``jde import``;
+# told by its own headers (``JDE_MARKS``, else ``aai_list``), never by ``identify`` (``jde`` False): its object and
+# business unit columns are the chart's too.
+AAIS = ImportSpec(
+    key="aai", card="11. AAIs", title="AAIs", page="/jde-files#aai", file_types=(XLSX, CSV),
+    purpose="JD Edwards' automatic accounting instructions: the trade, intercompany and retainage payable and the tax "
+            "objects they give are offered for the lines JD Edwards adds to a voucher itself, each with one click.",
+    source="A query of JD Edwards' AAIs (F0012) in ReportsNow or a like tool, exported to Excel (.xlsx), every item "
+           "of every company (00000's too).",
+    more="Optional. A newer file replaces the table whole. Nothing is set from it until you click an offer.",
+    report="JD Edwards' AAIs (F0012)",
+    fix="Add the column to the query, export it again and load that file.",
+    columns=_columns(jde_aai.AAI_ALIASES, jde_aai.AAI_NEEDS, {
+        "item": ("AAI item", "AAI Item"), "company": ("Company", "Company"),
+        "business_unit": ("Business unit", "Business Unit"), "object": ("Object account", "Object Account"),
+        "subsidiary": ("Subsidiary", "Subsidiary"), "description": ("Description", "Description"),
+        "sequence": ("Sequence number", "Sequence Number"),
+    }, {"item": "Oracle's item name: PC the trade payable, PCyyyy the payable of offset yyyy, PCRETN the retainage "
+                "payable, PT the taxes, PB the bank", "company": "the company of the item (00000 the default)",
+        "object": "the object account offered", "business_unit": "the item's business unit, shown",
+        "subsidiary": "the item's subsidiary, shown", "description": "what the item is, shown",
+        "sequence": "the item's place in its range"}),
+    find=_matcher(jde_aai.AAI_ALIASES),
+)  # fmt: skip
+
+# JD Edwards' fiscal date patterns (F0008, ``coding/companies.py``), loaded on card 12 and by ``jde import``; told by
+# its own headers (``JDE_MARKS``), never by ``identify`` (``jde`` False).
+FISCAL = ImportSpec(
+    key="fiscal", card="12. Fiscal date patterns", title="Fiscal date patterns", page="/jde-files#fiscal",
+    file_types=(XLSX, CSV),
+    purpose="When each of JD Edwards' fiscal periods ends, pattern by pattern: with the companies' A/P current period "
+            "(card 9), each company's open period is offered, with one click.",
+    source="A query of JD Edwards' fiscal date patterns (F0008) in ReportsNow or a like tool, exported to Excel "
+           "(.xlsx), every pattern of the current fiscal year and the next.",
+    more="Optional. A newer file replaces the table whole. Nothing is set from it until you click an offer.",
+    report="JD Edwards' fiscal date patterns (F0008)",
+    fix="Add the column to the query, export it again and load that file.",
+    columns=_columns(companies.FISCAL_ALIASES, companies.FISCAL_NEEDS, {
+        "pattern": ("Fiscal date pattern", "Date Pattern"), "begins": ("Fiscal year begins", "Fiscal Year Begins"),
+        **{f"end{n}": (f"Period {n} ends", f"Period {n} End") for n in range(1, companies.PERIODS + 1)},
+    }, {"pattern": "R, the regular pattern, or a company's own (A to N)", "begins": "the first day of its year",
+        "end1": "the last day of period 1", **{f"end{n}": f"the last day of period {n}"
+                                               for n in range(2, companies.PERIODS + 1)}}),
+    find=_matcher(companies.FISCAL_ALIASES),
 )  # fmt: skip
 
 STATEMENTS = ImportSpec(
@@ -643,7 +739,8 @@ JDE_WORKSHEET = ImportSpec(
 SPECS: dict[str, ImportSpec] = {spec.key: spec for spec in (
     CHART, UNITS, SUPPLIER_MASTER, VENDOR_INFO, JOURNAL, GL_LINES, VOUCHERS, PAYMENT_TERMS, TAX_AREAS, COMPANIES,
     GL_ACCOUNTS,
-    COST_CENTERS, BANK_ACCOUNTS, VENDOR_MASTER, PURCHASE_ORDERS, STATEMENTS, ERP_REGISTER, PAST_CODING, GL_MAP,
+    COST_CENTERS, BANK_ACCOUNTS, VENDOR_MASTER, PURCHASE_ORDERS, RECEIVERS, AAIS, FISCAL, STATEMENTS, ERP_REGISTER,
+    PAST_CODING, GL_MAP,
     JDE_WORKSHEET,
 )}  # fmt: skip
 JDE_REPORTS = tuple(key for key, spec in SPECS.items() if spec.jde)
@@ -814,6 +911,20 @@ JDE_MARKS: dict[str, tuple[str, ...]] = {
     # (not "Co", "Name", "Company Name" or "Country": other lists' too; the build sheet's and ReportsNow's titles:
     # ``company_list``, D-267)
     "companies": _fields("F0010", "CC", "CO", "NAME", "CRCD"),
+    # (F43121's own: its match type, number of lines, amount and date received; the order's and the receipt's columns
+    # are the PO lines' and the ledger's too)
+    "receivers": ("Match Type", "Number of Lines", "Receipt Document", "Amount Received", "Receipt Date",
+                  "Type - Match Record Type", "Amount - Received", "Date - Received",
+                  *_fields("F43121", "PR", "MATC", "DOCO", "DCTO", "KCOO", "SFXO", "LNID", "NLIN", "DOC", "DCT",
+                           "KCO", "UREC", "AREC", "UOPN", "AOPN", "RCDJ", "VINV", "PRRC", "CRCD", "UPMJ"),
+                  "MATC", "NLIN", "AREC", "RCDJ"),
+    # (F0012's own: its item and sequence; its company, business unit, object and description are the chart's too)
+    "aai": ("AAI Item", "Item Number", "Sequence Number", *_fields("F0012", "KG", "ITEM", "CO", "MCU", "OBJ", "SUB",
+                                                                     "DL01", "SEQN"), "ITEM", "SEQN"),
+    # (F0008's own: its periods' last days; its pattern and year columns are the companies' too)
+    "fiscal": (*(f"Period {n} End" for n in range(1, 15)),
+               *_fields("F0008", "CD", "DTPN", "DFYJ", *(f"D{n:02d}J" for n in range(1, 15))),
+               *(f"D{n:02d}J" for n in range(1, 15))),
     "gl_distribution": ("Explanation -Remark-", "Sub- ledger", "Subledger Description", "JE Line Number",
                         "Tax ExpCode", "TaxRate Area", "Track Taxes", "Alternate Home Business Unit",
                         "Employee Pool Grouping Code", "Job Pool Grouping Code", "Short Item No"),
@@ -857,12 +968,15 @@ def recognise(headers: Iterable[Any]) -> str | None:
     keys = {header_key(h) for h in named if h}
     counts = {key: sum(header_key(mark) in keys for mark in marks) for key, marks in JDE_MARKS.items()}
     best = max(counts, key=lambda key: counts[key])
-    if sum(header_key(mark) in keys for mark in ORDER_MARKS) >= max(MARKS, counts[best]):  # PO lines (B-2646)
-        return None
+    receivers = best == "receivers" and counts[best] >= MARKS  # (its order columns are the PO lines' too)
+    if not receivers and sum(header_key(mark) in keys for mark in ORDER_MARKS) >= max(MARKS, counts[best]):
+        return None  # PO lines (B-2646)
     if counts[best] >= MARKS:
         return best
     if company_list(named):
         return "companies"
+    if aai_list(named):
+        return "aai"
     whole = identify(named)
     return whole.key if whole is not None and counts.get(whole.key, 0) >= 2 else None
 
@@ -874,6 +988,13 @@ def company_list(headers: Iterable[Any]) -> bool:
     not told the file."""
     found = match_columns([_text(h) for h in headers if _text(h)], companies.COMPANY_ALIASES)
     return {"company", "name"} <= set(found) and bool(set(companies.COMPANY_ONE_OF) & set(found))
+
+
+def aai_list(headers: Iterable[Any]) -> bool:
+    """Whether a file with these column names is JD Edwards' AAIs (F0012): an item, a company and an object account,
+    by the reader's own names. Asked once the other reports' own marks have not told the file."""
+    found = match_columns([_text(h) for h in headers if _text(h)], jde_aai.AAI_ALIASES)
+    return set(jde_aai.AAI_NEEDS) <= set(found)
 
 
 def order_lines(headers: Iterable[Any]) -> bool:

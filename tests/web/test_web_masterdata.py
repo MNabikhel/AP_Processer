@@ -658,6 +658,19 @@ def test_sample_pos_then_close_reopen_and_delete_with_a_confirmation(client, sto
     assert client.post("/purchase-orders/delete", data={"key": "nope"}, headers=PAGE).status_code == 404
 
 
+def test_the_po_amount_tolerance_is_set_on_the_purchase_orders_page(client, store):
+    """D-364: the dollars a line's amount may be over its quantity at the PO price (1.00 by default) are set on the
+    Purchase orders page, logged, and a value not a number of 0 or more is refused."""
+    assert 'name="tolerance" value="1.00"' in client.get("/purchase-orders").text
+    page = follow(client, client.post("/purchase-orders/tolerance", data={"tolerance": "50"}, headers=PAGE))
+    assert "PO amount tolerance: $50.00." in page.text and po_mod.amount_tolerance(store) == 50.0
+    (event,) = store.events(actions=["settings_changed"])
+    assert event["detail"]["changes"] == {"po_amount_tolerance": {"from": "1.00", "to": "50.00"}}
+    for bad in ("-1", "abc", ""):
+        assert client.post("/purchase-orders/tolerance", data={"tolerance": bad}, headers=PAGE).status_code == 400
+    assert po_mod.amount_tolerance(store) == 50.0
+
+
 def test_pos_are_uploaded_checked_and_imported(client, busy):
     sheet = (
         "PO Number,Supplier,Line,Item,Qty,Price,Received\n"
@@ -893,6 +906,22 @@ def test_cost_centers_import_with_the_columns_picked(client, store):
         ),
     )
     assert [a["code"] for a in store.list_accounts("cost_centers")] == ["100", "200"]
+
+
+def test_the_election_lists_are_kept_on_the_tax_tab(client, busy):
+    """T-16 (D-354): the suppliers in a closely related election with us (ETA s.156; the QST's, FP-4616-V), typed one
+    supplier number a line on GL accounts & tax, reach the tax setup the checks read; two on one line are refused."""
+    assert "Suppliers in a closely related election (ETA s.156)" in client.get("/accounts?tab=tax").text
+    typed = {"elected": " 20001\n\n020002\n20001\n", "elected_qst": "20002"}
+    page = follow(client, client.post("/accounts/intercompany", data=typed, headers=PAGE))
+    assert (busy.get_setting("intercompany_elected"), busy.get_setting("intercompany_elected_qst")) == (
+        "20001\n020002", "20002")  # fmt: skip
+    setup = busy.reference_data().tax
+    assert (setup.elected, setup.elected_qst) == ({"20001", "20002"}, {"20002"})
+    assert "020002" in page.text and "Election lists saved." in page.text
+    bad = client.post("/accounts/intercompany", data={"elected": "20001, 20003"}, headers=PAGE)
+    assert bad.status_code == 400 and "Write one supplier number per line" in bad.json()["error"]
+    assert busy.get_setting("intercompany_elected") == "20001\n020002"
 
 
 def test_tax_setup_policy_and_rules(client, busy):

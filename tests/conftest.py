@@ -262,6 +262,25 @@ def no_dashboard_page_reader(monkeypatch):
     monkeypatch.setattr(azure_check, "start_background", lambda *args, **kwargs: None)
 
 
+BACKUP_LEFT_WAIT = 30.0  # seconds: a slow runner's backup of a test's small database is done well within it
+
+
+@pytest.fixture(autouse=True)
+def no_backup_left_running():
+    """A dashboard a test opens (its start: TestClient's ``with``, ``tests/browser.py`` ``served``) makes its own
+    backup as it starts, on a thread that outlives the test (``web/app.py`` ``DailyBackup``). The whole process has
+    one backup lock (``backup_files.exclusive``): a later test's backup or restore was refused (Busy) while it ran
+    (B-3155). Each test ends once every such backup is done, and fails if one is not within ``BACKUP_LEFT_WAIT``."""
+    import threading
+
+    yield
+    left = [t for t in threading.enumerate() if t.name == "ap-coder-daily-backup" and t.is_alive()]
+    ends = time.monotonic() + BACKUP_LEFT_WAIT
+    for thread in left:
+        thread.join(max(0.0, ends - time.monotonic()))
+    assert not [t for t in left if t.is_alive()], "a backup the test's dashboard started was still being made"
+
+
 @pytest.fixture(autouse=True)
 def no_system_log(monkeypatch):
     """Never write to this computer's Event Log or syslog (server mode tells it of failures, D-187): what would be

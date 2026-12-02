@@ -24,6 +24,7 @@ from __future__ import annotations
 import datetime as dt
 import re
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 from ..core.tax_setup import (  # noqa: F401  (the names this module had: imported from here too)
@@ -195,6 +196,7 @@ class _TaxCheck:
     not_charged: set[str] = field(default_factory=set)  # taxes lines are marked with that the invoice does not charge
     two_provinces: bool = False  # GST lines and HST lines, each tax on lines of its own: said once
     holdback: float = 0.0  # a progress billing's holdback as read off it (D-274): a tax may be charged on the rest
+    elected: frozenset[str] = frozenset()  # the taxes its supplier's election with us covers (T-16)
 
     def add(self, severity: str, code: str, message: str, line: int | None = None) -> None:
         self.findings.append(TaxFinding(severity, code, message, line))
@@ -202,14 +204,16 @@ class _TaxCheck:
 
 def check_taxes(coding: Any, setup: TaxSetup, known_gl_codes: set[str] | None = None,
                 erp_posts: frozenset[str] = frozenset(), canadian: bool = True,
-                holdback: float = 0.0) -> list[TaxFinding]:  # fmt: skip
+                holdback: float = 0.0, supplier: str = "") -> list[TaxFinding]:  # fmt: skip
     """The tax findings of an invoice as coded, in the order the review screen lists them: the tax lines' sums,
     each tax line's amount, rate and province, which lines carry each tax, the regime of the place of supply, a
     non-Canadian tax, exemptions to confirm, the registration numbers and the GL accounts the taxes post to.
     ``erp_posts``: the taxes JD Edwards posts itself from the voucher's pay item (``jde_review.taxes_e1_posts``).
     ``canadian``: False for a company not checked for Canadian tax (a US one, D-267): its tax lines' sums only.
-    ``holdback``: a progress billing's holdback as read off it (D-274), 0 for any other invoice."""
+    ``holdback``: a progress billing's holdback as read off it (D-274), 0 for any other invoice. ``supplier``: its
+    supplier's number in the vendor master, for the closely related election (``TaxSetup.elected``, T-16)."""
     check = _start_tax_check(coding, setup)
+    check.elected = setup.elected_taxes(supplier)
     check.holdback = holdback
     _tax_lines_add_up(check)
     if not canadian:
@@ -220,6 +224,7 @@ def check_taxes(coding: Any, setup: TaxSetup, known_gl_codes: set[str] | None = 
     _lines_marked_with_a_tax_not_charged(check)
     _qst_before_gst(check)
     _regime_of_the_place_of_supply(check)
+    _elected_charged(check)
     _foreign_tax(check)
     _exemptions_to_confirm(check)
     _registration_numbers(check)
@@ -535,6 +540,7 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
     name = PROVINCE_NAMES[prov] + check.assumed
     # Every line says why it carries no tax (exempt, zero-rated, out of scope): no provincial tax was due either.
     all_stated = bool(coding.line_items) and all(not li.taxes_applied and li.tax_status for li in coding.line_items)
+    elected = bool(check.elected & {"GST", "HST"})  # its supplier in the closely related election (T-16)
     if not charged and not nil(check.foreign):
         # A foreign vendor's own tax, none of Canada's: one finding, not "no sales tax charged" beside it (B-814).
         owed = " and ".join(tax_name(t, prov) for t in sorted(expected_types))
@@ -547,7 +553,7 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
             "the border (the customs entry); on services, check whether you must self-assess it",
         )
         check.foreign = 0.0
-    elif not charged:
+    elif not charged and not elected:  # under the election none is due (T-16)
         abroad = coding.supplier_province == OUTSIDE_CANADA
         check.add(WARNING, "NO_TAX_CHARGED", f"no sales tax charged on a supply in {name}; "
                   + ("every line is marked exempt, zero-rated or out of scope: confirm it" if all_stated
@@ -562,10 +568,26 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
             f"{extra} charged but {name} normally charges {' + '.join(sorted(expected_types))}"
             + (f": at {pct(gst)}, the GST rate, it is the GST under the HST's name, claimable as GST" if gst else ""),
         )
-    if charged:
+    if charged or elected:  # nothing charged by a supplier in the election: its provincial tax, said here
         _provincial_tax_due(check, expected_types, name, all_stated)
-        if not check.two_provinces:
-            _hst_where_it_applies(check, expected_types, name)
+    if charged and not check.two_provinces:
+        _hst_where_it_applies(check, expected_types, name)
+
+
+def _elected_charged(check: _TaxCheck) -> None:
+    """A tax charged by a supplier in a closely related election with us (GL accounts & tax, T-16): ETA s.156(2)
+    deems the supply made for no consideration (the QST's own election, form FP-4616-V, likewise), so the tax isn't
+    payable and can't be claimed (ETA s.169)."""
+    taxes = [t for t in ("GST", "HST", "QST") if t in check.charged & check.elected]
+    if not taxes:
+        return
+    names = " and ".join(tax_name(t, check.prov) for t in taxes)
+    law = "; ".join(([] if taxes == ["QST"] else ["ETA s.156"]) + (["the QST's: form FP-4616-V"] * ("QST" in taxes)))
+    check.add(WARNING, "INTERCOMPANY_TAX_NOT_PAYABLE",
+              f"{names} charged by a supplier in a closely related election with you ({law}, listed on GL accounts & "
+              f"tax): the supply is deemed made for no consideration, so the {names} isn't payable and can't be "
+              "claimed. Ask the supplier for a corrected invoice, or take it off the list if the election has "
+              "ended")  # fmt: skip
 
 
 def _nothing_charged(prov: str, expected_types: set[str], abroad: bool = False) -> str:
@@ -590,7 +612,7 @@ def _provincial_tax_due(check: _TaxCheck, expected_types: set[str], name: str, a
     """A provincial tax due on lines the vendor did not charge it on (an out-of-province or unregistered vendor, or a
     line it missed), charged elsewhere on the invoice or not: self-assessed, line by line."""
     coding, prov = check.coding, check.prov
-    for provincial in [t for t in ("PST", "QST") if t in expected_types and t not in check.not_charged]:
+    for provincial in [t for t in ("PST", "QST") if t in expected_types and t not in check.not_charged | check.elected]:
         due = [li for li in coding.line_items
                if tax_state(li, provincial, sorted(check.charged)) == DUE]  # fmt: skip
         if not due or all_stated:
@@ -673,7 +695,7 @@ def _exemptions_to_confirm(check: _TaxCheck) -> None:
 
 def _registration_numbers(check: _TaxCheck) -> None:
     """Registration numbers needed to claim input tax credits: printed wrong, whatever the amount; missing, from the
-    documentary threshold (``taxreturn.document_threshold``: $100 since 21 April 2021, $30 before; B-2486)."""
+    documentary threshold (``taxreturn.document_threshold``: $100 since 20 April 2021, $30 before; B-2486)."""
     from .taxreturn import document_threshold
 
     coding = check.coding
@@ -742,7 +764,8 @@ def _gap_line(lines: list[Any], gap: float, tol: float, sign: int = 1) -> Any:
 
 
 # Where a provincial tax not collected by the vendor is self-assessed.
-SELF_ASSESS_LAW = {"BC": "BC PSTA s.49, Bulletin PST 400", "SK": "The Provincial Sales Tax Act (SK)",
+SELF_ASSESS_LAW = {"BC": "BC PSTA s.37 and s.49; Bulletins PST 310 and PST 501",
+                   "SK": "The Provincial Sales Tax Act (SK)",
                    "MB": "The Retail Sales Tax Act (MB)", "QC": "the QST Act"}  # fmt: skip
 # QST due and not charged: in law the buyer self-assesses it, but a registrant buying for its commercial activities
 # claims it back as an input tax refund and generally owes nothing net (B-718).
@@ -750,8 +773,9 @@ QST_NOT_CHARGED = (
     "a QST registrant buying for its commercial activities generally owes nothing net; otherwise self-assess it "
     "(the QST Act)"
 )
-# Rates a province lawfully charges besides its general one: BC PST on liquor is 10%.
-LAWFUL_OTHER_RATES = {("PST", "BC"): (0.1,)}
+# Rates a province lawfully charges besides its general one: BC PST on short-term accommodation is 8% (BC, "PST on
+# accommodation"; the MRDT beside it is a tax of its own), on liquor 10%.
+LAWFUL_OTHER_RATES = {("PST", "BC"): (0.08, 0.1)}
 
 
 def _unexplained(lines: list[Any], tax_type: str, tax: float, rate: float, name: str) -> tuple[str, bool]:
@@ -903,9 +927,13 @@ def build_gl_distribution(coding: Any, setup: TaxSetup) -> list[dict[str, Any]]:
 # ITA s.67.1 limits meals and entertainment to 50%, and ETA s.236 claws back half the GST/HST input tax credits on
 # them (Quebec's QST Act does the same for the QST input tax refunds). PST is never recoverable: nothing to halve.
 MEALS_RESTRICTED = ("GST", "HST", "QST")
-MEALS_NOTE = "Meals: 50% of the {taxes} is claimable. Billed to a client or a staff event? Use the other account."
+# Kept whole (ITA s.67.1(2), CRA Memorandum 8.2 paras 60-63): a meal billed to a client, a staff event, and meals at a
+# remote or special work site (a construction camp's catering, T-05), each coded to an account not marked meals.
+MEALS_NOTE = ("Meals: 50% of the {taxes} is claimable. Billed to a client, a staff event, or meals at a remote or "
+              "special work site (a camp)? Use the other account.")  # fmt: skip
 # A tip or gratuity line: a voluntary tip is not taxed, so none of the tax printed is on it. Its words alone don't make
-# one ("Excel tips workshop", "Pipette tips for lab", "Tip fee at landfill"): the invoice it is on does (``tip_lines``).
+# one ("Excel tips workshop", "Pipette tips for lab", "Tip fee at landfill"): the invoice it is on does (``tip_lines``),
+# and a gratuity the bill taxes is a service charge, taxed as the meal is (CRA Notice 340; T-06: ``_taxed_charge``).
 _TIP = re.compile(r"\b(tips?|gratuit(?:y|ies|[ée]s?)|pourboires?|thank\s*you|merci)\b", re.I)
 # An invoice that takes tips, as its supplier's name or one of its lines says: a meal, a stay, a ride or a personal
 # service. Not a driver, a delivery, hair, nails or a room alone: a supplies invoice says those too.
@@ -980,14 +1008,17 @@ def _lines_of_its_rate(lines: list[Any], tax_line: Any, tax_lines: Any) -> list[
     return next((mine for taxes, mine in zip(groups, told, strict=True) if any(t is tax_line for t in taxes)), None)
 
 
-def tip_lines(lines: list[Any], vendor: str = "", meals_gl_codes: Any = (), tax: float = 0.0) -> frozenset[int]:
+def tip_lines(lines: list[Any], vendor: str = "", meals_gl_codes: Any = (), tax: float = 0.0,
+              tax_lines: Any = ()) -> frozenset[int]:  # fmt: skip
     """The positions of the tips among an invoice's ``lines`` (D-310): a line whose words say tip or gratuity
     (``_TIP``), not a count of something at a price, on an invoice that takes tips (a line coded to a meals account,
     or the supplier's name ``vendor`` or a line saying a meal, a stay, a ride or a personal service: ``_TAKES_TIPS``);
     on another, only after the other lines of its bill and a whole 10 to 25% of them, before the tax printed on them
-    or with it (``_bill``: the invoice's lines and ``tax``, or on an expense claim its receipt's)."""
+    or with it (``_bill``: the invoice's lines and ``tax``, or on an expense claim its receipt's). Never a gratuity
+    the bill taxes, as the invoice's ``tax_lines`` say (``_taxed_charge``, T-06)."""
     texts = [str(getattr(li, "description", "") or "") for li in lines]
     worded = {i for i, text in enumerate(texts) if _TIP.search(text) and not _counted(lines[i])}
+    worded -= {i for i in worded if _taxed_charge(lines, texts, worded, i, tax_lines)}
     if not worded:
         return frozenset()
     if any(is_meals(getattr(li, "predicted_gl_code", ""), meals_gl_codes) for li in lines) or any(
@@ -1025,9 +1056,60 @@ def _bill(lines: list[Any], texts: list[str], i: int, tax: float) -> tuple[range
     return range(len(lines)), tax
 
 
+# Tip-worded lines on one bill tried together at most (2**8 ways); more (a lab's "Pipette tips" lines), one at a time.
+_MOST_WORDED_TOGETHER = 8
+
+
+def _taxed_charge(lines: list[Any], texts: list[str], worded: set[int], i: int, tax_lines: Any) -> bool:
+    """Whether the tip-worded line at ``i`` is a service charge its bill taxes, not a voluntary tip (T-06): a gratuity
+    the bill imposes or suggests ("18% for parties of 8") is consideration for the meal and taxed with it, a voluntary
+    one is not (CRA Notice 340; Revenu Quebec, Tips and service charges). Told by the arithmetic, never by its words:
+    a tax printed on its bill (``_printed``) is not its rate on the bill's other lines that may carry it (not marked
+    exempt, zero-rated or out of scope from it) and is its rate on them and this one, alone or with the bill's other
+    tip-worded lines (a banquet's gratuities on food and on drinks). When two ways of the tip-worded lines make it and
+    this line is in one only (two equal gratuities, one taxed), the arithmetic can't say: a tip, as before (B-3102)."""
+    bill, _ = _bill(lines, texts, i, 0.0)
+    printed = _printed(lines, bill, tax_lines)
+    mine = [k for k in bill if k in worded]
+    if len(mine) == len(bill) or not printed:
+        return False
+
+    others = {kind: [lines[k].amount for k in bill if k not in worded and tax_state(lines[k], kind) != NOT_DUE]
+              for kind, _, _ in printed}  # fmt: skip
+
+    def on(kind: str, rate: float, tax: float, added: tuple[int, ...]) -> bool:  # once on the sum, or line by line
+        amounts = [*others[kind], *(lines[k].amount for k in added)]
+        return tax_right(tax, (times(add_up(amounts), rate), add_up(times(a, rate) for a in amounts)))
+
+    # Each tax on its own: BC's PST on the wine alone says nothing of the GST on the food and the gratuity.
+    unexplained = [printed_tax for printed_tax in printed if not on(*printed_tax, ())]
+    sizes = range(1, len(mine) + 1) if len(mine) <= _MOST_WORDED_TOGETHER else (1,)
+    ways = [way for n in sizes for way in combinations(mine, n) if any(on(*t, way) for t in unexplained)]
+    return bool(ways) and all(i in way for way in ways)
+
+
+def _printed(lines: list[Any], bill: range, tax_lines: Any) -> list[tuple[str, float, float]]:
+    """(kind, rate, tax) of each tax printed on a ``bill`` (``_bill``): the invoice's ``tax_lines``; on an expense
+    claim's receipt, the tax of each kind read on its lines (``LineItem.taxes_read``) at the claim's one rate of that
+    kind."""
+    charged = [(str(getattr(t, "tax_type", "")), float(getattr(t, "rate", 0) or 0),
+                float(getattr(t, "tax_amount", 0) or 0)) for t in tax_lines]  # fmt: skip
+    if len(bill) == len(lines):
+        return [(kind, rate, tax) for kind, rate, tax in charged if rate > 0 and not nil(tax)]
+    rates: dict[str, set[float]] = {}
+    for kind, rate, _ in charged:
+        rates.setdefault(kind, set()).add(rate)
+    read: dict[str, float] = {}
+    for k in bill:
+        for kind, tax in (getattr(lines[k], "taxes_read", None) or {}).items():
+            read[kind] = add_up([read.get(kind, 0.0), tax or 0.0])
+    return [(kind, min(rates[kind]), tax) for kind, tax in read.items()
+            if len(rates.get(kind, ())) == 1 and min(rates[kind]) > 0 and not nil(tax)]  # fmt: skip
+
+
 def invoice_tips(coding: Any, meals_gl_codes: Any = ()) -> frozenset[int]:
     """``tip_lines`` of an invoice (``InvoiceCoding``): the same tips for its posting, its Tax check and its voucher."""
-    return tip_lines(coding.line_items, coding.vendor_name, meals_gl_codes, coding.tax_total)
+    return tip_lines(coding.line_items, coding.vendor_name, meals_gl_codes, coding.tax_total, coding.tax_lines)
 
 
 def _counted(line: Any) -> bool:

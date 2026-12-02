@@ -27,8 +27,10 @@ function show(zone, input) {
   }
   said.textContent = "";
   const name = document.createElement("b");
-  name.textContent = file.name;
-  said.append(name, ` · ${kb(file.size)} · chosen. Click “Check the file”, or choose another.`);
+  const many = input.files.length > 1; // (several CSV files of a pull, on the workbook's box)
+  name.textContent = many ? `${input.files.length} files` : file.name;
+  const size = many ? Array.from(input.files).reduce((sum, each) => sum + each.size, 0) : file.size;
+  said.append(name, ` · ${kb(size)} · chosen. Click “Check the file”, or choose another.`);
 }
 
 /* The box while its file is read: what is read, the seconds so far (not read out each second), how long it takes. */
@@ -50,7 +52,7 @@ function working(zone, input, on) {
   }
   said.textContent = "";
   const name = document.createElement("b");
-  name.textContent = file.name;
+  name.textContent = input.files.length > 1 ? `${input.files.length} files` : file.name;
   const wait = form?.dataset.wait ? ` ${form.dataset.wait}` : "";
   const seconds = document.createElement("span");
   seconds.className = "imp-seconds";

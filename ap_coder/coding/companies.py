@@ -25,10 +25,17 @@ A company gets the Canadian tax checks (GST/HST, PST, QST) only when its country
 like a US one: every check but the Canadian taxes, a warning that its tax was not checked (``US_TAX_NOT_CHECKED``), and
 never approved without a person. Settings → JD Edwards E1 can turn the Canadian checks on or off for a company, which
 wins (``TAX_CHECKS``).
+
+JD Edwards' fiscal date patterns (F0008, J-61: each pattern's fiscal year, the last day of each of its 14 periods) are
+loaded on JD Edwards files' card 12 and kept whole in a setting (``FISCAL_SETTING``). With them and report 9's pattern
+and A/P current period and year (``COMPANY_ALIASES``: the A/P columns by their data dictionary titles only, their field
+names unconfirmed), each company's open period (the A/P current period's first to last day) is offered for Settings'
+company values (``open_periods``, D-301), never set alone; a column not found is no offer.
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import re
 import unicodedata
@@ -38,6 +45,7 @@ from typing import TYPE_CHECKING, Any
 from ..core.headers import jde_names
 from ..core.keys import company_code, master_vendor_id, po_key
 from ..core.memory import vendor_key
+from ..core.parsing import parse_date
 from ..core.schema import COMPANY_TAX
 
 if TYPE_CHECKING:
@@ -54,6 +62,14 @@ COMPANY_ALIASES: dict[str, tuple[str, ...]] = {
     "name": ("companyname", "name", *jde_names("F0010", "CC", "NAME")),
     "currency": ("currencycode", "curcod", "currency", "currencycodefrom", *jde_names("F0010", "CC", "CRCD")),
     "country": ("country", "countrycode", *jde_names("F0116", "AL", "CTR")),
+    # (its fiscal date pattern and the year its G/L begins: F0010's own, J-62)
+    "pattern": ("Date Pattern", "Fiscal Date Pattern", *jde_names("F0010", "CC", "DTPN")),
+    "year_begins": ("Fiscal Year Begins", "Date - Fiscal Year Begins", *jde_names("F0010", "CC", "DFYJ")),
+    # (A/P's own current period and the year it begins: by title only, their field names unconfirmed, J-62)
+    "ap_period": ("Period Number - Accounts Payable", "Period Number - A/P", "Current Period - Accounts Payable",
+                  "Accounts Payable - Current Period", "A/P Current Period"),
+    "ap_year": ("Date - Fiscal Year Begins - Accounts Payable", "Date - Fiscal Year Begins - A/P",
+                "Beginning of Fiscal Year - Accounts Payable", "A/P Fiscal Year Begins"),
 }  # fmt: skip
 COMPANY_NEEDS = ("company", "name")
 COMPANY_ONE_OF = ("currency", "country")  # with the company and its name, one of these: report 9, never a 2-column list
@@ -135,7 +151,117 @@ def company_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tup
             continue
         table[code] = {"name": name, "currency": _currency(record.get(columns.get("currency", ""))),
                        "country": _country(record.get(columns.get("country", "")))}  # fmt: skip
+        # (the fiscal columns only when the file has them: a column not found is no open period offered)
+        cells = {f: _text(record.get(columns[f])) for f in ("pattern", "year_begins", "ap_period", "ap_year")
+                 if f in columns}  # fmt: skip
+        table[code].update({f: _day(v) if f in ("year_begins", "ap_year") else v.upper() for f, v in cells.items()})
     return table, left
+
+
+# --- The fiscal date patterns (F0008) and each company's open period ----------------------------------------------
+
+FISCAL_SETTING = "jde_fiscal_patterns"  # F0008 as loaded: {"<pattern> <begins>": {"pattern", "begins", "ends"}}
+PERIODS = 14  # a pattern's periods (J-61)
+
+
+def _cd(*items: str) -> tuple[str, ...]:
+    return jde_names("F0008", "CD", *items)
+
+
+# F0008's columns: the build sheet's titles, the data dictionary's, the fields. Its key is the pattern and the day its
+# fiscal year begins (9.2's own); D01J to D14J are the last days of its periods.
+FISCAL_ALIASES: dict[str, tuple[str, ...]] = {
+    "pattern": ("Date Pattern", "Fiscal Date Pattern", *_cd("DTPN")),
+    "begins": ("Fiscal Year Begins", "Date - Fiscal Year Begins", *_cd("DFYJ")),
+    **{f"end{n}": (f"Period {n} End", *_cd(f"D{n:02d}J")) for n in range(1, PERIODS + 1)},
+}  # fmt: skip
+FISCAL_NEEDS = ("pattern", "begins", "end1")
+
+
+def _day(value: Any) -> str:
+    """A date of F0008 or F0010 as kept (YYYY-MM-DD; "" for none, or one that does not read one way)."""
+    day = parse_date(_text(value)[:10])
+    return day.isoformat() if day else ""
+
+
+def fiscal_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tuple[dict[str, dict[str, Any]], int]:
+    """({"<pattern> <begins>": {"pattern", "begins", "ends" (each period's last day, "" for none)}}, rows left out) of
+    F0008's rows (``columns``: {field: the file's column}). A row with no pattern or no day its year begins is left
+    out; one given again: the later."""
+    table: dict[str, dict[str, Any]] = {}
+    if not set(FISCAL_NEEDS) <= set(columns):
+        return table, len(records)
+    left = 0
+    for record in records:
+        pattern, begins = _text(record.get(columns["pattern"])).upper(), _day(record.get(columns["begins"]))
+        ends = [_day(record.get(columns[f"end{n}"])) if f"end{n}" in columns else "" for n in range(1, PERIODS + 1)]
+        if not pattern or not begins:
+            left += any(_text(value) for value in record.values())
+            continue
+        table[f"{pattern} {begins}"] = {"pattern": pattern, "begins": begins, "ends": ends}
+    return table, left
+
+
+def _setting(store: Any, key: str) -> dict[str, Any]:
+    try:
+        table = json.loads(store.get_setting(key) or "{}")
+    except ValueError:
+        return {}
+    return table if isinstance(table, dict) else {}
+
+
+def fiscal_patterns(store: Any) -> dict[str, dict[str, Any]]:
+    """The fiscal date patterns as loaded (card 12), by pattern and the day the year begins ({} when none are)."""
+    return _setting(store, FISCAL_SETTING)
+
+
+def _period(pattern: dict[str, Any], number: int) -> tuple[str, str]:
+    """(first day, last day) of period ``number`` of a pattern's year; ("", "") when its dates don't give it, or give
+    one that ends before it begins (an unused period 13 or 14 ending with the one before)."""
+    ends = pattern.get("ends") or []
+    if not 1 <= number <= min(PERIODS, len(ends)) or not ends[number - 1]:
+        return "", ""
+    if number == 1:
+        first = str(pattern.get("begins") or "")
+    else:
+        before = parse_date(ends[number - 2]) if ends[number - 2] else None
+        first = (before + dt.timedelta(days=1)).isoformat() if before else ""
+    return (first, ends[number - 1]) if first and first <= ends[number - 1] else ("", "")
+
+
+def open_periods(store: Any) -> tuple[list[dict[str, str]], str]:
+    """([{"company", "name", "open_from", "open_to", "why"}] each company's open period, as Settings could take it
+    (D-301): the first to the last day of its A/P current period, in its fiscal date pattern (blank: R, J-61) of the
+    year its A/P begins (blank: its G/L's, J-62); one set so already left out. Why none is offered ("" when one is, or
+    nothing is loaded): a column not found, never a guess."""
+    table, patterns = _setting(store, COMPANIES_SETTING), fiscal_patterns(store)
+    if not table or not patterns:
+        return [], ""
+    rows = {code: row for code, row in table.items() if isinstance(row, dict)}
+    for column, words in (("pattern", "the fiscal date pattern"), ("ap_period", "the A/P current period"),
+                          ("ap_year", "the year A/P's fiscal year begins")):  # fmt: skip
+        if not any(column in row for row in rows.values()):
+            return [], (f"No open period is offered: the companies report (card 9) has no column of {words}. Add it "
+                        "to the query (its title as JD Edwards' data dictionary gives it), load the companies again, "
+                        "or type each company's open period in Settings, under JD Edwards E1.")  # fmt: skip
+    from ..erp import jde_settings
+
+    own = jde_settings.load(store).company_values
+    out = []
+    for code, row in sorted(rows.items()):
+        pattern = str(row.get("pattern") or "R")
+        begins = str(row.get("ap_year") or row.get("year_begins") or "")
+        period = str(row.get("ap_period") or "")
+        found = patterns.get(f"{pattern} {begins}") if begins else None
+        first, last = _period(found, int(period)) if found and period.isdigit() else ("", "")
+        if not first or not last:
+            continue
+        if (own.get(code) or {}).get("open_from") == first and (own.get(code) or {}).get("open_to") == last:
+            continue
+        why = f"A/P period {int(period)} of pattern {pattern}, the fiscal year beginning {begins}"
+        out.append({"company": code, "name": str(row.get("name") or ""), "open_from": first, "open_to": last,
+                    "why": why})  # fmt: skip
+    return out, ""
 
 
 def loaded(text: str) -> tuple[Company, ...]:

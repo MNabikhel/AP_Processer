@@ -1101,10 +1101,11 @@ def test_jd_edwards_statuses_close_a_line_and_a_supplier_column_of_digits_is_its
         "account_number": "Account Number", "currency": "Cur Cod"}  # fmt: skip
 
 
-def test_jd_edwards_placeholder_rows_and_text_lines_are_left_out_of_an_orders_lines():
-    """B-3070: JD Edwards' order detail (F4311) holds rows that are no order's line: a placeholder (order number 0,
-    order type "*") and an order's text lines (line type T: words, nothing ordered). Neither is loaded, never matched to
-    an invoice line or added to an order's total; they count as skipped."""
+def test_rows_of_order_number_0_or_type_star_and_text_lines_are_left_out_of_an_orders_lines():
+    """B-3070: JD Edwards' order detail (F4311) holds rows that are no order's line: a row of order number 0 or order
+    type "*" (what such a row is, no public JD Edwards page says) and an order's text lines (line type T: words,
+    nothing ordered). Neither is loaded, never matched to an invoice line or added to an order's total; they count as
+    skipped."""
     titles = ["Order Number", "Or Ty", "Ln Ty", "Line Number", "Line Description", "Original Ordered Amount"]
     rows = [[0, "*", "", 0, "PLACEHOLDER", 0], ["00000000", "OP", "J", 1, "SITE FENCING", 500],
             [12345678, "*", "J", 1, "SITE FENCING", 500], [12345678, "OP", "J", 1, "SITE FENCING", 1234.56],
@@ -1296,8 +1297,8 @@ def test_an_order_on_hold_or_waiting_for_approval_is_warned_on_and_its_headers_r
     percent (PHPCRT) and retainage flag (PHRETI), every order type an invoice bills (OP, OS, a company's own: made-up
     ZB, ZM and OZ) loaded and matched alike. An order with a hold code gives PO_ON_HOLD (a warning: a person confirms it
     may be billed); so does one whose lines' next status is one typed in Settings as waiting for an approval (made-up
-    333; none by default). The header's retainage percent is each line's; an order whose flag is Y is matched as a
-    subcontract is, whatever its type."""
+    333; none by default). The header's retainage percent is each line's; an order whose flag is Y is no subcontract
+    by that alone (D-363)."""
     import pandas as pd
 
     from ap_coder.erp import jde_settings
@@ -1324,7 +1325,7 @@ def test_an_order_on_hold_or_waiting_for_approval_is_warned_on_and_its_headers_r
     orders = {n: store.purchase_order(f"00123-{kind}-{n}") for n, kind in ((12345680, "ZM"), (12345682, "OP"),
                                                                            (12345681, "OZ"))}  # fmt: skip
     assert [li["retainage"] for li in orders[12345680]["lines"]] == [10.0]
-    assert [po_mod.is_subcontract(orders[n]) for n in (12345680, 12345682, 12345681)] == [True, True, False]
+    assert [po_mod.is_subcontract(orders[n]) for n in (12345680, 12345682, 12345681)] == [True, False, False]
     settings = jde_settings.load(store)
     settings.po_approval_statuses = ["333"]
     jde_settings.save(store, settings)
@@ -1589,6 +1590,18 @@ def test_a_retainage_percent_is_read_by_any_of_its_names_as_a_percent_and_never_
     assert po_mod.is_subcontract(store.purchase_order("41"))
     assert not po_mod.is_subcontract(store.purchase_order("42"))
     assert po_mod.is_subcontract({"order_type": "OS", "lines": []})
+
+
+def test_the_retainage_flag_alone_makes_no_order_a_subcontract_but_still_holds_it_for_a_person():
+    """D-345 had an order whose header's retainage flag (F4301 RETI) is Y matched as a subcontract (its lump sums by
+    their amount alone), whatever its type; Oracle says the indicator is for display and does nothing by itself
+    (J-49). The order's type (Settings' order types of subcontracts, D-358) and a retainage percent decide; a flagged
+    order with no percent is still held for a person (PO_RETAINAGE_UNKNOWN, D-360)."""
+    flagged = {"po_number": "41", "order_type": "OP", "retainage_flag": "Y", "lines": [{"retainage": None}]}
+    assert not po_mod.is_subcontract(flagged)
+    assert "retainage percent isn't loaded" in po_mod.retainage_unknown(flagged)
+    assert po_mod.is_subcontract({**flagged, "lines": [{"retainage": 10.0}]})
+    assert po_mod.is_subcontract({**flagged, "order_type": "OS"})
 
 
 def test_an_order_of_a_type_typed_as_a_subcontracts_is_one_without_a_percent_or_flag(tmp_path):
@@ -2019,3 +2032,33 @@ def test_without_a_cost_center_list_a_line_on_another_business_unit_than_its_po_
     assert said == [("warning", "PO 45120 line 1 is for job 0021061014; this line is coded to 0021062110: use the "
                      "PO's coding", 1)]  # fmt: skip
     assert all(not m.po_cc for m in match.lines)
+
+
+def test_the_po_page_and_the_review_screen_say_what_the_receipts_received(tmp_path):
+    """D-364: with JD Edwards' receipts (F43121) loaded, the Purchase orders page's line and the review screen's PO
+    match say what the line's receipts received, less their reversals, not the order line's Quantity Received."""
+    import pandas as pd
+
+    from ap_coder.coding.receipts import load_receivers
+
+    store = Store(tmp_path / "ap.db")
+    titles = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Received Quantity"]  # fmt: skip
+    read, _ = rows_from_records([dict(zip(titles, [4512, "OP", "00001", "MADE-UP FENCING LTD", 1, "CHAIN LINK", 10,
+                                                   123.45, 10], strict=True))], map_columns(titles))  # fmt: skip
+    store.import_purchase_orders(read)
+    load_receivers(store, pd.DataFrame([["1", 4512, "OP", "00001", "000", 1, 1, "7001", 8],
+                                        ["4", 4512, "OP", "00001", "000", 1, 1, "7001", -2]],
+                                       columns=["PRMATC", "PRDOCO", "PRDCTO", "PRKCOO", "PRSFXO", "PRLNID", "PRNLIN",
+                                                "PRDOC", "PRUREC"]),
+                   "tester")  # fmt: skip
+    billing = store.add_invoice(tmp_path / "a.pdf", _fencing_coding(4512, "CHAIN LINK").model_dump(), {})
+    match = match_invoice(_fencing_coding(4512, "CHAIN LINK"), store, billing)
+    assert [m.received for m in match.lines] == [6.0]
+    assert [(f[1], f[2]) for f in match.findings] == [
+        ("PO_NOT_RECEIVED", "10 billed but only 6 received on PO 4512 line 1")
+    ]
+    (listed,) = store.purchase_orders()
+    assert [(line["received"], line["flag"]) for line in po_detail(store, listed)["lines"]] == [
+        ("6", ("Not received", "warn", ""))
+    ]

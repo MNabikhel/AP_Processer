@@ -2,7 +2,8 @@
 (the account an invoice is paid from, D-66). The fixed coding rules have a page of their own (``pages/rules.py``,
 D-217): ``?tab=rules`` goes there.
 
-``GET /accounts?tab=gl|cc|tax|policy|bank``. GL accounts, cost centers and bank accounts are imported from a
+``GET /accounts?tab=gl|cc|tax|policy|bank``. The tax tab also keeps the suppliers in a closely related election
+with us (``POST /accounts/intercompany``, T-16). GL accounts, cost centers and bank accounts are imported from a
 spreadsheet (upload, then see it and pick the columns: ``?file=``; their specs, ``SPECS``: ``erp/import_specs``, the
 column choices ``files.spec_sheet``), edited in place and downloaded as CSV (``GET /accounts/<table>.csv``). Before
 any GL account exists, the sample setup can be loaded instead.
@@ -24,6 +25,7 @@ from ap_coder.core import ui
 from ap_coder.core.reference_data import short_name
 from ap_coder.core.safe import csv_cell
 from ap_coder.core.store import Store, load_sample_setup
+from ap_coder.core.tax_setup import ELECTED_QST_SETTING, ELECTED_SETTING, TAX_SETUP_CHOSEN
 from ap_coder.erp.import_specs import BANK_ACCOUNTS, COST_CENTERS, GL_ACCOUNTS
 from ap_coder.web.core import (
     STALE_PAGE,
@@ -163,6 +165,8 @@ def tax_context(store: Store) -> dict[str, Any]:
         else "the rate table that comes with AP Coder (updated with it)",
         "rates_help": f"Rate table: {short_path(rates_path())}. To change a rate before an update brings it, copy "
         f"data/{RATES_FILE} into your data folder and edit the copy.",
+        "elected": store.get_setting(ELECTED_SETTING),
+        "elected_qst": store.get_setting(ELECTED_QST_SETTING),
     }
 
 
@@ -510,7 +514,26 @@ def _save_tax(request: Request, form: Any) -> JSONResponse:
         chosen[tax_type] = (treatment, gl)
     for tax_type, (treatment, gl) in chosen.items():
         store.set_tax_treatment(tax_type, treatment, gl, actor=reviewer())
+    store.set_setting(TAX_SETUP_CHOSEN, "1", actor=reviewer())  # (a person's: the JD Edwards set-up keeps it, D-373)
     return done(request, "/accounts?tab=tax", "Tax setup saved.")
+
+
+@router.post("/accounts/intercompany")
+def save_intercompany(request: Request, elected: str = Form(""), elected_qst: str = Form("")) -> JSONResponse:
+    """The suppliers in a closely related election with us (T-16): their numbers, one a line; the QST's apart."""
+    store = get_store(request)
+    lists = {}
+    for key, text in ((ELECTED_SETTING, elected), (ELECTED_QST_SETTING, elected_qst)):
+        numbers = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
+        if bad := next((n for n in numbers if any(c.isspace() or c in ",;" for c in n)), None):
+            return refuse(f"Not saved: “{bad}” is not one supplier number. Write one supplier number per line.")
+        lists[key] = "\n".join(numbers)
+    changed = [key for key, value in lists.items() if value != store.get_setting(key)]
+    for key in changed:
+        store.set_setting(key, lists[key], actor=reviewer())
+    if changed:
+        store.log_event("settings_changed", actor=reviewer(), detail={"keys": changed})
+    return done(request, "/accounts?tab=tax", "Election lists saved.")
 
 
 @router.post("/accounts/policy")

@@ -505,3 +505,69 @@ def test_a_us_companys_tax_keyed_as_settings_say_is_said_in_place_of_not_checked
     jde_settings.save(group, jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX))  # (held: as before)
     _output, issues, _report = _check(group, reference, untaxed)
     assert "US_TAX_NOT_CHECKED" in issues and not {"US_USE_TAX", "US_SALES_TAX_KEYED"} & set(issues)
+
+
+# --- The fiscal date patterns (F0008) and each company's open period (D-301, D-375) --------------------------------
+
+PATTERN_HEAD = ["CDDTPN", "CDDFYJ", *(f"CDD{n:02d}J" for n in range(1, 15))]
+
+
+def _pattern_r_2025() -> list[str]:
+    """Pattern R of the fiscal year beginning 2025-04-01: a period a month, each ending on its month's last day;
+    periods 13 and 14 end with period 12."""
+    import calendar
+
+    ends = []
+    for n in range(12):
+        month, year = (3 + n) % 12 + 1, 2025 + (3 + n) // 12
+        ends.append(f"{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}")
+    return ["R", "2025-04-01", *ends, ends[-1], ends[-1]]
+
+
+def _load_periods(store, company_head: list[str], company_row: list[str]) -> None:
+    patterns = [dict(zip(PATTERN_HEAD, _pattern_r_2025(), strict=True))]
+    table, left = companies.fiscal_table(patterns, match_columns(PATTERN_HEAD, companies.FISCAL_ALIASES))
+    assert not left and list(table) == ["R 2025-04-01"]
+    store.set_setting(companies.FISCAL_SETTING, json.dumps(table))
+    rows = [dict(zip(company_head, company_row, strict=True))]
+    table, _left = companies.company_table(rows, match_columns(company_head, companies.COMPANY_ALIASES))
+    store.set_setting(companies.COMPANIES_SETTING, json.dumps(table))
+
+
+AP = "Period Number - Accounts Payable"  # (the A/P current period and its year, read by their data dictionary titles
+AP_YEAR = "Date - Fiscal Year Begins - A/P"  # only)
+HEAD = ["Company", "Name", "Currency Code - From", "Fiscal Date Pattern", "Date - Fiscal Year Begins", AP, AP_YEAR]
+ROW = ["210", "MADE-UP HOLDINGS", "CAD", "R", "2025-04-01", "3", "2025-04-01"]
+
+
+def test_each_companys_open_period_is_offered_from_its_pattern_and_ap_period_and_never_set_alone(tmp_path):
+    """Pattern R of 2025 with periods ending each month from April; company 00210 on pattern R, its A/P current period
+    3: offered 2025-06-01 to 2025-06-30, nothing set until a person takes it (D-301). Without the A/P period column,
+    its year's or the pattern's, no offer; a blank pattern is R (J-61); a blank A/P year is the G/L's (J-62)."""
+    store = Store(tmp_path / "ap.db")
+    _load_periods(store, HEAD, ROW)
+    offers, why = companies.open_periods(store)
+    assert [(o["company"], o["open_from"], o["open_to"]) for o in offers] == [("00210", "2025-06-01", "2025-06-30")]
+    assert not why and not jde_settings.load(store).company_values
+    _load_periods(store, HEAD, [*ROW[:3], "", "2025-04-01", "1", ""])  # (blank: pattern R, the G/L's year)
+    assert [(o["open_from"], o["open_to"]) for o in companies.open_periods(store)[0]] == [("2025-04-01", "2025-04-30")]
+    _load_periods(store, HEAD, [*ROW[:4], "", "1", ""])  # (no year at all: no offer)
+    assert companies.open_periods(store)[0] == []
+    _load_periods(store, HEAD, [*ROW[:5], "15", ROW[6]])  # (no such period: no offer)
+    assert companies.open_periods(store)[0] == []
+    for drop in (AP, AP_YEAR, "Fiscal Date Pattern"):
+        at = HEAD.index(drop)
+        _load_periods(store, HEAD[:at] + HEAD[at + 1 :], ROW[:at] + ROW[at + 1 :])
+        offers, why = companies.open_periods(store)
+        assert offers == [] and why, drop
+    assert companies.open_periods(Store(tmp_path / "none.db")) == ([], "")
+
+
+def test_an_unused_period_ending_with_the_one_before_offers_no_open_period_that_ends_before_it_begins(tmp_path):
+    """Pattern R of 2025 whose unused periods 13 and 14 end on period 12's last day (``_pattern_r_2025``): A/P period
+    13 would begin the day after it ends, so no open period is offered for it, never one Settings refuses (B-3140)."""
+    store = Store(tmp_path / "ap.db")
+    _load_periods(store, HEAD, [*ROW[:5], "13", ROW[6]])
+    assert companies.open_periods(store)[0] == []
+    _load_periods(store, HEAD, [*ROW[:5], "12", ROW[6]])
+    assert [(o["open_from"], o["open_to"]) for o in companies.open_periods(store)[0]] == [("2026-03-01", "2026-03-31")]

@@ -4,7 +4,7 @@
   (to the tax account, not into the lines) when the invoice was approved; as the tax setup treats it today for an
   invoice whose posting lines were not kept (D-238)
 * Input tax refunds (ITRs): the same for Quebec's QST
-* Claims at risk: tax claimed on an invoice of $100 or more ($30 before April 21, 2021) that shows no valid GST/HST
+* Claims at risk: tax claimed on an invoice of $100 or more ($30 before April 20, 2021) that shows no valid GST/HST
   (or QST) registration number (a documentary requirement for the claim; a GST/HST number failing the CRA's check
   digit is not a valid one), tax in a foreign currency (the return
   is in Canadian dollars), and approved invoices not exported to the ERP yet (the ERP's receivable will
@@ -50,15 +50,15 @@ from .tax import (
 
 ITC, ITR = "GST/HST input tax credits (ITCs)", "QST input tax refunds (ITRs)"
 GROUPS = {"GST": ITC, "HST": ITC, "QST": ITR}
-# Below this total, no registration number is required on the invoice: $100 for invoices dated from 2021-04-21, $30
-# before (Input Tax Credit Information (GST/HST) Regulations, amended by Budget 2021 with effect from April 21, 2021;
-# Quebec's QST rules follow the same amounts). From $500 ($150 before) more is required (the recipient's name, the terms
-# of payment, a description of each supply), which this report does not check. Source: CRA, "Input tax credits –
-# Documents required" (GST/HST Memorandum 8.4, "Documentary Requirements for Claiming Input Tax Credits"), checked
-# 2026-10.
+# Below this total, no registration number is required on the invoice: $100 for invoices dated from 2021-04-20, $30
+# before (Input Tax Credit Information (GST/HST) Regulations s.3, amended by S.C. 2024, c. 15 (Bill C-59), s.142,
+# deemed in force on April 20, 2021 by its s.142(4); Quebec's QST rules follow the same amounts). From $500 ($150
+# before) more is required (the recipient's name, the terms of payment, a description of each supply), which this
+# report does not check. Source: CRA, "Input tax credits – Documents required" (GST/HST Memorandum 8.4, "Documentary
+# Requirements for Claiming Input Tax Credits"), checked 2026-10; the date from S.C. 2024, c. 15, checked 2026-12.
 DOCUMENT_THRESHOLD = 100.0
 DOCUMENT_THRESHOLD_BEFORE_2021 = 30.0
-DOCUMENT_THRESHOLD_FROM = "2021-04-21"
+DOCUMENT_THRESHOLD_FROM = "2021-04-20"
 
 
 def document_threshold(invoice_date: str) -> float:
@@ -92,7 +92,12 @@ NOT_PAYABLE = (
     "the HST only), or get a corrected invoice (ETA s.169)"
 )
 TAX_WRONG = "Tax doesn't match the rate on the lines: claim only the tax properly charged, or get a corrected invoice"
-CHARGED_IN_ERROR = {"TAX_RATE_NONSTANDARD": WRONG_RATE, "ITC_AT_RISK": NOT_PAYABLE, "TAX_CALC_MISMATCH": TAX_WRONG}
+ELECTED = (
+    "Tax charged by a supplier in a closely related election with you (ETA s.156; the QST's: form FP-4616-V): not "
+    "payable, so not claimable; get a corrected invoice"
+)
+CHARGED_IN_ERROR = {"TAX_RATE_NONSTANDARD": WRONG_RATE, "ITC_AT_RISK": NOT_PAYABLE, "TAX_CALC_MISMATCH": TAX_WRONG,
+                    "INTERCOMPANY_TAX_NOT_PAYABLE": ELECTED}  # fmt: skip
 RISKS = {NO_GST_NUMBER, NO_QST_NUMBER, GST_CHECK_DIGIT, GST_NOT_PRINTED, QST_NOT_PRINTED, FOREIGN,
          *CHARGED_IN_ERROR.values()}  # fmt: skip
 
@@ -419,12 +424,15 @@ class SelfAssessment:
     rate: float
     estimate: float
     currency: str
-    note: str = ""  # e.g. JD Edwards accrues it itself (code B): not to book again (B-722)
+    note: str = ""  # e.g. JD Edwards accrues it itself (its tax explanation code): not to book again (B-722)
 
 
-JDE_ACCRUES = "JD Edwards accrues this one (code B): don't book it again from this report"
+# Code B accrues it, and the use-tax code U too (T-09, docs/TAX_LAW_FACTS.md): its tax explanation code, not "code B".
+JDE_ACCRUES = "JD Edwards accrues this one (its tax explanation code): don't book it again from this report"
 # Approved, not exported yet, while JD Edwards is the export and its settings would accrue it (B-928).
-JDE_WILL_ACCRUE = "JD Edwards will accrue this one once exported (code B): don't book it from this report"
+JDE_WILL_ACCRUE = (
+    "JD Edwards will accrue this one once exported (its tax explanation code): don't book it from this report"
+)
 
 
 def _jde_accruing(store: Store) -> Any:

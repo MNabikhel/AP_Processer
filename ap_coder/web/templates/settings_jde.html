@@ -393,6 +393,45 @@
         </tbody>
       </table>
     </div>
+    <h4 id="gst-only">GST alone: a GST-only tax area</h4>
+    <p class="muted">An invoice that charges the GST alone where its province's tax area holds more (the PST or the QST
+      too, or the HST) goes with code V on the tax area below, one that holds the GST alone: JD Edwards would otherwise
+      share the GST out between the area's taxes, or take it at the HST's rate. Blank: such an invoice goes on its
+      province's area, or is held when that area can't take it.</p>
+    <label>GST-only tax area (VLTXA1)
+      <input type="text" name="gst_only_area" value="{{ js.gst_only_area }}" maxlength="10" autocomplete="off" spellcheck="false"></label>
+    <h4 id="meals-areas">Meals: a tax area that keeps half the tax</h4>
+    <p class="muted">An invoice all of meals (its GST or HST, half of it not claimable) goes with code V on the tax area
+      below, one with a single rate line and a VAT Expense line of 50% in JD Edwards' tax areas (loaded on the JD Edwards
+      files page): the tax amount is all the tax, and JD Edwards keeps the half in the expense. Blank, or that area not
+      loaded as such: the half stays on the G/L lines and the tax amount is the claimable half. Quebec's meals always
+      do that (its area holds two taxes).</p>
+    <div class="table-wrap">
+      <table class="apc-table st-edit">
+        <thead><tr><th>Province</th><th>Name</th><th>Meals tax area (VLTXA1)</th></tr></thead>
+        <tbody>
+          {% for r in meals_rows %}
+          <tr><td><input type="hidden" name="meals_province" value="{{ r.province }}">{{ r.province }}</td><td>{{ r.name }}</td>
+            <td><input type="text" name="meals_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Meals tax area for {{ r.name }}"></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <h4 id="pst-use">PST not charged: accrued by JD Edwards (code U)</h4>
+    <p class="muted">A supply in BC, SK or MB charged no tax, the PST owed on every line, goes with
+      code {{ js.use_tax_code }} on the tax area below (one that holds that province's PST alone): JD Edwards accrues the
+      PST, and the Self-assessment report says so. Blank: the exempt code, the PST booked from the Self-assessment report.</p>
+    <div class="table-wrap">
+      <table class="apc-table st-edit">
+        <thead><tr><th>Province</th><th>Name</th><th>Use tax area (VLTXA1)</th></tr></thead>
+        <tbody>
+          {% for r in use_rows %}
+          <tr><td><input type="hidden" name="use_province" value="{{ r.province }}">{{ r.province }}</td><td>{{ r.name }}</td>
+            <td><input type="text" name="use_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Use tax area for {{ r.name }}"></td></tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
     {% if company_rows %}
     <h4 id="company-tax">Companies: the Canadian tax checks</h4>
     <p class="muted">The tax areas above are for the companies checked for Canadian tax. Only a company whose country is

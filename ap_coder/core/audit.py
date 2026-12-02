@@ -102,6 +102,7 @@ ACTIONS = {
     "journal_forgotten": ("delete_sweep", "warn", "JD Edwards journal forgotten"),
     "vendors_imported": ("storefront", "info", "Vendor master imported"),
     "pos_imported": ("shopping_cart", "info", "Purchase orders imported"),
+    "receipts_imported": ("inventory", "info", "JD Edwards' receipts loaded"),
     "jde_table_loaded": ("table_view", "info", "JD Edwards' payment terms or tax areas loaded"),
     "po_status": ("shopping_cart", "info", "Purchase order updated"),
     "pos_deleted": ("remove_shopping_cart", "warn", "Purchase orders deleted"),
@@ -258,7 +259,7 @@ SETTING_LABELS = {
     "backup_at": "When the daily backup is made",
     "policy_notes": "Policy notes", "reviewer": "Your name", "azure_check": "Azure check",
     "AP_REVIEWER": "Your name", "AP_REVIEW_THRESHOLD": "Review threshold",
-    "AP_CONSTRAIN_CODES": "Only accounts from the list",
+    "AP_CONSTRAIN_CODES": "Only accounts from the list", "po_amount_tolerance": "PO amount tolerance",
 }  # fmt: skip
 
 
@@ -552,6 +553,10 @@ def _import_text(action: str, d: dict[str, Any]) -> str | None:
     if action == "pos_imported":
         return f"{d.get('orders', 0)} PO(s), {d.get('lines', 0)} line(s): {d.get('added', 0)} new, " + (
             f"{d.get('updated', 0)} updated" + (" (replaced the list)" if d.get("replace_all") else "")
+        )
+    if action == "receipts_imported":
+        return f"{d.get('rows', 0)} receipt row(s): {d.get('added', 0)} new, {d.get('updated', 0)} updated" + (
+            " (replaced the receipts)" if d.get("replace") else ""
         )
     if action == "po_status":
         return f"{d.get('po', '')} {'closed' if d.get('status') == 'closed' else 'reopened'}"

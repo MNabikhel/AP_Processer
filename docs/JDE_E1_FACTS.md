@@ -48,11 +48,22 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     and `TT3` to `TT5` (`erp/jde_settings.py` `TAX_AREA_ALIASES`, `VAT_EXPENSE`, `tax_area_table`), whose rate is
     kept as the share not recoverable; the rate is compared with the province's taxes and the share said
     (`tax_areas_compared`, D-343). `TT4` and `TT5` are believed, not confirmed, so the build sheet does not ask for
-    the three yet. Not yet: the share is not applied to a voucher's tax (`VLNRTA`, J-37).
+    the three yet. What an area holds on a day, each rate line matched to the law's tax and a VAT Expense line left
+    out: `erp/jde_tax_areas.py` `area_taxes` (D-367), its share kept as `AreaTaxes.kept`; a meals tax area is taken
+    only with one rate line and a 50% share (D-372), never a two-tax area, and its share is then sent as `VLNRTA`
+    (J-37). Elsewhere the share is not applied to a voucher's tax.
 - **J-05** · confirmed · Each authority of an area has a G/L offset (`GL01` to `GL05`) that picks AAI `PTyyyy`. Only
   code V uses the second and later offsets; code B needs a second one for the use tax; sales taxes ignore them.
   - Source: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/setting-up-tax-rate-areas.html>
   - AP Coder: reads no offsets; which accounts E1's tax lines post to is E1's own set-up.
+- **J-63** · confirmed · A voucher's Service/Tax date (`DSVJ`, F0411Z1 `VLDSVJ`) is the date matched against the tax
+  area's effective dates: the area's row in force on it gives the rates. Left blank, the G/L date is used.
+  - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/fields-required-for-processing-tax-information-on-batch-invoices.html>;
+    <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/required-fields-for-processing-taxes.html>
+  - AP Coder: sends the invoice date as `VLDSVJ` (`erp/jde_zfiles.py`), and the keying sheet shows it beside the tax
+    area as the Service/Tax date to key (`erp/jde_keying.py` `Voucher.tax_date`), so an invoice dated before a rate
+    change and keyed after it takes the rate of its own date (T-01). A tax at the area's rate of another date is held
+    (check code JDE_TAX_RATE, D-371).
 
 ## Tax explanation codes (UDC 00/EX) and how a voucher's taxes post
 
@@ -103,53 +114,70 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   debits the GST to `PTyyyy` and credits the gross to AAI PC.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/vat-use-tax-b-voucher-entry.html>;
     <https://docs.oracle.com/cd/E59116_01/doc.94/e58755/ap_examples_tax_explain.htm>
-  - AP Coder: B is Settings' code for a self-assessed PST (`JdeSettings.self_assessed_code`, D-227). Not yet: the tax
-    amount sent is the GST alone (`erp/jde_voucher.py` `_tax_amounts`), and E1 may share an entered tax amount out
-    between the area's rates (J-39). Until a B voucher is proven in the company's JD Edwards test environment, treat
-    code B as unconfirmed (docs/JDE_E1.md, *Open questions for the JDE team*).
+  - AP Coder: B is Settings' code for a self-assessed PST (`JdeSettings.self_assessed_code`, D-227). On an area that
+    holds the PST, the tax amount sent is the GST and the use tax and the gross is sent with it (`erp/jde_voucher.py`
+    `_accrued`, `erp/jde_zfiles.py` `voucher_rows`; the keying sheet's check line takes the use tax off). Whether
+    R04110ZA or P0411 adds the use-tax distribution itself is the JDE team's proof-mode check; the keying sheet says
+    what to do if it does. On a GST-only area (the prototype's) the tax amount is the GST alone (B-2343).
 - **J-34** · contradicted · Under code B, E1 does not add the use tax to the expense when it posts: voucher entry puts
   goods + use tax on the G/L lines, and the post adds only the PT, `PTyyyy` and PC lines. A distribution of the goods
   alone leaves the voucher out of balance.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/vat-use-tax-b-voucher-entry.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/understanding-tax-explanation-codes.html>
-  - AP Coder: not yet: a B voucher's distribution is the goods (the gross less the GST, `_check_distribution`;
-    docs/JDE_E1.md says so too). Its Self-assessment report marks such a voucher as accrued by JD Edwards
-    (`coding/taxreturn.py` `JDE_ACCRUES`, `erp/jde_voucher.py` `accrues_use_tax`).
+  - AP Coder: a B voucher on an area that holds the PST has the goods and the use tax on its G/L lines, the use tax
+    shared over the lines that owe it (`erp/jde_voucher.py` `_spread_accrued`, `_check_distribution`). Its
+    Self-assessment report marks such a voucher as accrued by JD Edwards (`coding/taxreturn.py` `JDE_ACCRUES`,
+    `erp/jde_voucher.py` `accrues_use_tax`).
 - **J-35** · confirmed · Code U is Oracle's code for a Canadian PST the buyer self-assesses ("Use (PST in Canada)"):
   the gross is the goods, the tax amount the use tax, credited to AAI PT. Nothing in E1 limits U to US companies.
   - Sources: <https://docs.oracle.com/cd/E59116_01/doc.94/e58755/ap_examples_tax_explain.htm>;
     <https://docs.oracle.com/cd/E59116_01/doc.94/e58755/tax_explan_codes.htm>
   - AP Coder: U is the use tax code of a US company whose tax is keyed (`JdeSettings.use_tax_code`,
-    `erp/jde_voucher.py` `us_keyed`, D-312, off by default). A Canadian voucher with U is held.
+    `erp/jde_voucher.py` `us_keyed`, D-312, off by default), and of a Canadian supply charged nothing whose PST is
+    owed on every line, when Settings gives its province a PST use tax area (`JdeSettings.pst_use_tax_areas`, none by
+    default: the exempt code; `erp/jde_voucher.py` `_tax_area_code`, D-362). A tax map row with U is held.
 - **J-36** · contradicted · Under code U too, the G/L lines carry goods + use tax; the post credits the use tax to AAI
   PT and the gross to PC, and adds nothing to the expense.
   - Sources: <https://docs.oracle.com/cd/E59116_01/doc.94/e58755/ap_examples_tax_explain.htm>;
     <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/understanding-tax-explanation-codes.html>
   - AP Coder: a US company's use tax voucher (D-312) sends the goods as its distribution and the tax amount for E1 to
-    work out. D-312 holds it for a person and lists it among what the JDE team confirms first.
+    work out. D-312 holds it for a person and lists it among what the JDE team confirms first. A Canadian U voucher
+    (D-362) sends the goods and the use tax as its G/L lines, the use tax as its tax amount and the gross
+    (`erp/jde_voucher.py` `_accrued`, `_spread_accrued`).
 - **J-37** · confirmed · Under code V with a share not recoverable: the gross is goods + the whole tax, the tax amount
   the whole tax, `VLNRTA` the share not recoverable (`VLFNRT` in a foreign currency), and the G/L lines goods + that
   share; E1 posts the rest to `PTyyyy`. Under C and B the G/L lines are goods + PST + the share of the GST. Whether
   R04110ZA fills `NRTA` from the area when `VLNRTA` is blank is unverifiable.
   - Sources: <https://docs.oracle.com/cd/E59116_01/doc.94/e58755/ap_examples_tax_explain.htm>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/optional-fields.html>
-  - AP Coder: sends no `VLNRTA`. On meals (D-90) the tax amount is the half claimable and the other half stays in the
-    G/L lines and the non-taxable amount, which balances under V (`erp/jde_voucher.py` `sent_tax`); with the gross
-    only, or on a PO-matched voucher, a meals voucher is held (`MEALS_GROSS`, `MEALS_PO`).
+  - AP Coder: on meals (D-90) the tax amount is the half claimable and the other half stays in the G/L lines and the
+    non-taxable amount, which balances under V (`erp/jde_voucher.py` `sent_tax`); with the gross only, or on a
+    PO-matched voucher, a meals voucher is held (`MEALS_GROSS`, `MEALS_PO`). With a meals tax area set for the
+    province (`meals_areas`, D-372), an invoice all of meals on an area F4008 loads with one rate line and 50% VAT
+    Expense goes there with the whole tax as its tax amount and the meals lines' halves as `VLNRTA` (`VLFNRT` in a
+    foreign currency), its G/L lines the goods and the half (`erp/jde_voucher.py` `_meals_area`; `erp/jde_zfiles.py`
+    `NRTA_COLUMNS`, sent only with the setting). R04110ZA filling `NRTA` itself stays unverifiable: it is sent.
 - **J-38** · company practice · Whether E1 accepts a tax amount other than the one it works out depends on each
   company's tax rules (P0022): a variance within its tolerance passes, a larger one is a warning or an error. The
   tolerance applies to VAT only; company 00000's rules are the fallback.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/understanding-tax-rules-by-company.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/tolerance-rules.html>
-  - AP Coder: checks the tax charged against the province's rates itself, and warns when the area's province and the
-    tax charged differ (`erp/jde_review.py` `area_mismatch`: `JDE_TAX_AREA_MISMATCH`). A half tax on meals under V
-    (J-37) passes only within the company's tolerance: a question for its JDE team.
+  - AP Coder: checks the tax charged against the province's rates itself. With tax amounts under V or C, the pay
+    item's whole tax is checked against its area's rate on the invoice date: at the same area's rate before or after a
+    change, or another tax map area's, the voucher is held (`erp/jde_voucher.py` `_check_area_rate`, check code
+    JDE_TAX_RATE, D-371); at a rate no area has it is a warning (`erp/jde_review.py` `area_mismatch`:
+    `JDE_TAX_AREA_MISMATCH`), as is another province's tax at the area's rate. A half tax on meals under V (J-37)
+    passes only within the company's tolerance: a question for its JDE team.
 - **J-39** · unverifiable · For the tax-only codes, E1 shares a tax amount out between an area's authorities in
   proportion to their rates. Oracle does not say it does so with a tax amount entered on a code that is not tax-only.
   - Source: <https://docs.oracle.com/cd/E59116_01/doc.94/e58755/ap_examples_tax_explain.htm>
   - AP Coder: a voucher whose only tax is the GST in a PST province is never sent with C on a GST + PST area: it goes
-    with B (the PST owed on every line) or the exempt code with the GST on its own G/L line (B-922). Code B is the
-    open case (J-33).
+    with B (the PST owed on every line) or the exempt code with the GST on its own G/L line (B-922). On an area that
+    holds no PST (one shared with other provinces) there is nothing to share it into: the tax map's code V or C is
+    kept, the GST on the pay item (B-3128). Under V or C, a tax area that holds a tax the pay item doesn't carry, or
+    none of one it carries, holds the voucher back (`erp/jde_voucher.py` `_check_area_fits`, check code
+    JDE_TAX_AREA, B-3129; what an area holds: `erp/jde_tax_areas.py`, D-367); with a GST-only tax area set
+    (`gst_only_area`, D-368), a pay item of the GST alone goes there with code V. Code B is the open case (J-33).
 
 ## Vouchers (F0411), voids and each table's key
 
@@ -170,12 +198,15 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   Oracle does not say which value `VOD` takes: any non-blank value is a void.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/optional-fields.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/matching-document-type-codes.html>
-  - AP Coder: reads `VOD` and `DCTA` (`erp/registers.py` `VOUCHER_ALIASES`, D-347): a pay item flagged void (any
-    mark, B-3104), or one whose own row is at 0.00 or whose rows add up to 0.00 beside rows adjusting it, leaves the
-    register (`voided_pay_items`, B-3105); a row adjusting a pay item is told by its adjusting type or its extension
-    (`adjusting`, B-3097), and a changed gross is its rows added up unless that turns its sign (`kept_gross`).
-    `pilot-score` reads the voucher export so too (B-3106). Which code `VOD` holds, and how a changed gross is kept,
-    are questions in the JDE worksheet (`erp/jde_worksheet.py`).
+  - AP Coder: the voucher list and `pilot-score` (B-3106) read `VOD`, `DCTA` and the pay item extension
+    (`erp/registers.py` `VOUCHER_ALIASES`, `voided_pay_items`, D-347, B-3105): a void flag of N, 0, NO, FALSE or blank
+    is no void, any other mark is one, and a file whose vouchers read mostly as voided says so and card 5 asks before
+    loading it (B-3115). With the flag column, a pay item is voided by its flag or by Oracle's void shape (own row 0.00
+    beside a PE row), never by its rows adding up to 0.00 alone; without it, rows adding up to 0.00 are a void too
+    (B-3116). A row with a pay item extension is the voucher's own at extension 0 and a PE row above it, whatever its
+    `DCTA`; without one, `DCTA` tells (`adjusting`, B-3097, B-3117). A changed gross is its rows added up unless that
+    turns its sign (`kept_gross`). Which code `VOD` holds, and how a changed gross is kept, are questions in the JDE
+    worksheet (`erp/jde_worksheet.py`).
 - **J-12** · confirmed · Oracle's voucher document types are PV (a supplier's invoice), PD (debit memo), PR
   (recurring), PM (manual, with its payment) and PL (logged), kept in UDC 00/DV; they are not hard-coded, and a
   company may change and add to them.
@@ -206,8 +237,12 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     <https://erpref.com/920/Table/Detail/F43121>; <https://erpref.com/920/Table/Detail/F0901>
   - AP Coder: a voucher list's pay item is its company, type, document, pay item and extension, with its adjusting
     document type (`erp/registers.py`, B-3097); a PO is its number, type and company (D-267), and a PO line its number
-    with the order suffix (`coding/po.py` `order_suffix`, B-3072); a voucher of the G/L lines keeps its document
-    number, so a void in a later file finds it (B-3107).
+    with the order suffix (`coding/po.py` `order_suffix`, B-3072); a receipt row of F43121 is kept by the table's
+    whole key (`core/store/receipts.py`, a row loaded again replacing itself); a voucher of the G/L lines keeps its
+    document number, so a void in a later file finds it (B-3107). `jde import` cuts a pull's chunks only where a
+    voucher (F0411 `KCO`, `DCT`, `DOC`) or a G/L document (F0911 `KCO`, `DCT`, `DOC`, `DGJ`) ends, and refuses a table
+    whose rows of one are not together (`ops/jde_import.py`, D-365); F43121's rows, each kept by the whole key,
+    need no order and are cut anywhere.
 
 ## The G/L (F0911): voids, reversals and ledgers
 
@@ -216,11 +251,12 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   writes V on the voided originating documents; R890911V fills it in on older ones.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaga/populate-f0911-void-column-report-r890911v.html>;
     <https://docs.oracle.com/cd/E26228_01/doc.93/e21488/ch_revise_post_vouch.htm>
-  - AP Coder: reads `GLRE` (`erp/journal.py` `FLAT_ALIASES`, D-348): a document with a line marked V (a void) or R
-    (a reversing entry) is left out of the past coding whole, each counted and said apart (`_read_flat`, B-3103); each
-    file keeps the documents it voids, so the original leaves the learning whichever file is loaded first (B-3107). A
-    file without the column is told by its amounts, as before (`_voided`, `core/store/journal.py` `without_voids`,
-    D-258).
+  - AP Coder: reads `GLRE` in the G/L lines (`erp/journal.py` `FLAT_ALIASES`, D-348): a document with a line marked V
+    (a void) or R (a reversing entry) is left out of the learning whole, each counted and said apart (`_read_flat`,
+    B-3103); each file keeps the documents it voids, so the original leaves the learning whichever file is loaded
+    first, its company and number compared however each file writes them (`core/store/journal.py`, B-3107, B-3119,
+    B-3121). A file without the column is told by its amounts, as before: a voucher whose accounts' lines add up to
+    nothing with its void's is not learned from (`_voided`, `without_voids`, D-258).
 - **J-28** · confirmed · F0911's ledger type `LT` (UDC 09/LT): AA the actual amounts, CA the foreign currency
   amounts, BA budgets. The AA row also holds the foreign amount (`GLACR`).
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/ledger-type-and-lt.html>;
@@ -348,7 +384,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     <https://erpref.com/920/Table/Detail/F0401>
   - AP Coder: sends no `VLGLC` (J-16), so E1 takes the supplier's. It reads and keeps each supplier's `APC`
     (`coding/vendor_info.py` `IN_MASTER`), and a class a company types for its companies of the group marks those
-    suppliers (`Store.intercompany`, D-353). Not yet: nothing acts on the mark (a later phase).
+    suppliers (`Store.intercompany`, D-353). The AAIs' `PCyyyy` of the classes those suppliers carry
+    (`Store.intercompany_classes`) are offered as intercompany payable objects, one click each (D-374, J-46). Not yet:
+    nothing else acts on the mark (a later phase).
 - **J-48** · confirmed · F0030's record type `BKTP`: G a company's G/L bank account, V a supplier's bank account
   (others: C customer, B transit, D drafts).
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/understanding-bank-account-setup.html>;
@@ -364,9 +402,13 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   - Sources: <https://docs.oracle.com/cd/E16582_01/doc.91/e15131/creating_vouchers.htm>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/understanding-accounts-payable-aais.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/required-fields.html>
-  - AP Coder: reads no F0012. `VLGLBA` comes from Settings' bank accounts (`JdeSettings.bank_glba`, D-66), blank for
-    PB; the payable, retainage payable and tax objects come from the past coding (`core/chart.py` `CONTROL_KEYS`,
-    D-269, D-350).
+  - Sources (F0012's key, the item and the company): <https://erpref.com/920/Table/Detail/F0012>
+  - AP Coder: reads F0012 on the JD Edwards files page's card 11, as a sheet of the one workbook and by `jde import`
+    (`erp/jde_aai.py`, D-374), and offers, one click each, PC's object as the trade payable, PCRETN's as the
+    retainage payable, PT's and PTyyyy's as tax objects and PCyyyy's as an intercompany payable for an offset of the
+    suppliers of the group (D-353) or one a person ticks; nothing is saved alone. PB is read and never offered:
+    `VLGLBA` comes from Settings' bank accounts (`JdeSettings.bank_glba`, D-66), blank for PB. The payable, retainage
+    payable and tax objects otherwise come from the past coding (`core/chart.py` `CONTROL_KEYS`, D-269, D-350).
 - **J-47** · company practice · How a company keys retainage pay items and intercompany vouchers is its own; Oracle
   documents RETN only as an example offset and PCRETN as the AAI.
   - Source: <https://docs.oracle.com/cd/E16582_01/doc.91/e15131/creating_vouchers.htm>
@@ -389,8 +431,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoasu/entering-supplier-details.html>
   - AP Coder: reads `PCRT` from the header or a line file, a fraction under 1 as its percent (`coding/po.py`
     `retainage_percent`, D-273), and the header's `HOLD` and `RETI` (`COLUMN_ALIASES`, D-345): an order on hold is
-    warned on (PO_ON_HOLD), one flagged Y is matched as a subcontract (`is_subcontract`), and one flagged Y with no
-    percent loaded is held for a person (`retainage_unknown`, PO_RETAINAGE_UNKNOWN, D-360).
+    warned on (PO_ON_HOLD); `RETI` switches no matching rule (`po.is_subcontract`: the order type and the percent,
+    D-363), and Y with no percent loaded holds the order for a person (`po.retainage_unknown`, PO_RETAINAGE_UNKNOWN,
+    D-360).
 - **J-50** · confirmed · Oracle's order types include OP (purchase order), OS (subcontract), OB (blanket), OR
   (requisition) and OQ (quote); every order type is in UDC 00/DT.
   - Sources: <https://docs.oracle.com/cd/E16582_01/doc.91/e15149/set_up_subc_mgmnt.htm>;
@@ -419,7 +462,14 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   2, 3 and 4 are known from a community thread; Oracle's note on them needs a login.)
   - Sources: <https://docs.oracle.com/cd/E16582_01/doc.91/e15131/using_receipt_processing.htm>;
     <https://erpref.com/920/Table/Detail/F43121>
-  - AP Coder: reads no F43121; the open amounts come from the PO lines' `AOPN` (`coding/po.py`).
+  - AP Coder: reads F43121's match type 1 rows as receipts and its type 4 rows as reversed receipts, taken off
+    what their line received whatever their sign (unverifiable: from the community thread, so a wrong guess only
+    flags a line as not received for a person to look at); other types are left out (`coding/receipts.py`). The
+    3-way match takes a line's received quantity, or a dollar line's received amount, from its receipts when they
+    are loaded (the amount, `AREC`, is in the company's own currency: only for an order in it), else the PO line's
+    `UREC` (`coding/po.py` `received_of`). `UOPN` and `AOPN` are kept, not used yet; the open amounts still come from
+    the PO lines' `AOPN`. The file is loaded on the JD Edwards files page's card 10, as a sheet of the one workbook,
+    and by `jde import` (`ops/jde_import.py` `_load_receivers`).
 - **J-55** · company practice · Order statuses are each company's order activity rules (UDC 40/AT); Oracle's sample
   ends at 999, "Complete - Ready to Purge".
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoapr/understanding-order-activity-rules.html>;
@@ -465,12 +515,22 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   company's own. A company whose pattern is left blank has R; a transaction's G/L date picks its period in it.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/understanding-fiscal-date-pattern-setup.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/setting-up-a-company.html>
-  - AP Coder: reads no F0008; the open period is typed as dates in Settings (`JdeSettings.open_from`, `open_to`,
-    D-182; per company, D-301), so any pattern works.
+  - F0008 is keyed by the pattern (`DTPN`) and the day its fiscal year begins (`DFYJ`); `D01J` to `D12J` (to
+    `D14J`) are the last days of its periods: <https://erpref.com/920/Table/Detail/F0008>;
+    <https://docs.oracle.com/cd/E16582_01/doc.91/e15108/a_table_mappings.htm>
+  - AP Coder: the open period is typed as dates in Settings (`JdeSettings.open_from`, `open_to`, D-182; per company,
+    D-301), so any pattern works. F0008 is read on the JD Edwards files page's card 12, as a sheet of the one workbook
+    and by `jde import` (`coding/companies.py` `fiscal_table`, D-375); with the companies' pattern and A/P current
+    period loaded (J-62), each company's open period is offered there, the first to the last day of that period,
+    and set only when a person clicks it; a pattern left blank is read as R.
 - **J-62** · confirmed · F0010 is keyed by company (`CO`). Company 00000 holds default values (dates, AAIs) and never
   takes a transaction. A company's current period (1 to 14) sets when E1 warns of a date before or after it (PBCO,
   PACO); AP and AR have current periods of their own beside the G/L's.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/setting-up-a-company.html>;
     <https://erpref.com/920/Table/Detail/F0010>
+  - A/P's fiscal year, left blank, is the one General Accounting's begins (Oracle, *Setting Up a Company*, above).
   - AP Coder: reads each company's name and currency (`coding/companies.py` `COMPANY_ALIASES`, D-267), never company
-    00000 as an invoice's (`DEFAULT_COMPANY`); an order with no base currency takes its company's (D-341).
+    00000 as an invoice's (`DEFAULT_COMPANY`); an order with no base currency takes its company's (D-341). It reads
+    the fiscal date pattern (`DTPN`) and the day the G/L's year begins (`DFYJ`), and A/P's current period and the day
+    its year begins by title only (unverifiable: their field names and data dictionary titles are not on Oracle's
+    public pages; a file without those columns gives no open period, never a guess): `open_periods`, D-375.

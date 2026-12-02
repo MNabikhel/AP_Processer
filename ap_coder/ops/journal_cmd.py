@@ -282,8 +282,10 @@ def _state(store: Store, digest: str, journal: jr.Journal, objects: dict[str, tu
                                "and load it again to learn from it as it reads now.")  # fmt: skip
         return SAME_FILE, (f"This file is loaded already ({before['loaded_at'][:10]}{who}): there is nothing to "
                            "add. To load it again, with other objects for instance, forget it first.")  # fmt: skip
-    if not journal.vouchers:
+    if not journal.vouchers and not journal.voided:
         return REFUSED, "No voucher could be read from this file."
+    if not journal.vouchers:  # (only documents voided in JD Edwards: their voids are kept, B-3107)
+        return READY, ""
     units, chart_objects = store.chart_codes() if store.has_chart() else ((), ())
     cut = jr.cut_by_excel(journal, units, chart_objects)
     if cut:  # saved again through Excel, which reads "0021061010.2110" as a number (B-2346)
@@ -349,6 +351,8 @@ def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
                                       dates_read="day first" if seen.journal.day_first else "month first")  # fmt: skip
     except ValueError as exc:
         return REFUSED, [*said, f"Not loaded: {exc}"]
+    if not seen.journal.vouchers:  # (only voids: no line to tell the payable and tax objects by)
+        return DONE, [*said, loaded_line(result)]
     objects = seen.objects
     if jr.payable_left_out(seen.journal):
         saved = store.journal_objects()

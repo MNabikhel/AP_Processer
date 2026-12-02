@@ -225,6 +225,21 @@ def test_missing_pst_suggests_self_assessment(reference):
     assert "PROVINCIAL_TAX_NOT_CHARGED" in _codes(gt, reference)
 
 
+def test_bc_self_assessment_cites_the_purchase_and_bringing_in_sections_and_their_bulletins(reference):
+    """B-3090: the messages telling AP to self-assess BC PST cited "BC PSTA s.49, Bulletin PST 400": PST 400 is BC's
+    PST refunds bulletin, and s.49 covers only goods brought into BC. They now cite s.37 (tax on a purchase) and s.49,
+    and Bulletins PST 310 (goods brought into BC) and PST 501 (contractors), in each message that carries it."""
+    law = "BC PSTA s.37 and s.49; Bulletins PST 310 and PST 501"
+    gst_only = doc([line(1, 1000.0, "5100", ["GST"])], [tl("GST", "", 0.05, 1000.0, 50.0)], prov="BC",
+                   supplier_province="AB")  # fmt: skip
+    marked_pst = doc([line(1, 1000.0, "5100", ["GST", "PST"])], [tl("GST", "", 0.05, 1000.0, 50.0)], prov="BC")
+    nothing = doc([line(1, 1000.0, "5100")], [], prov="BC", gst_hst_registration_number="")
+    for d, code in ((gst_only, "PROVINCIAL_TAX_NOT_CHARGED"), (marked_pst, "LINE_TAX_NOT_CHARGED"),
+                    (nothing, "NO_TAX_CHARGED")):  # fmt: skip
+        (message,) = [f.message for f in check_taxes(InvoiceCoding.model_validate(d), reference.tax) if f.code == code]
+        assert law in message and "PST 400" not in message, (code, message)
+
+
 def test_registration_numbers_needed_for_credits(reference):
     gt = _gt(QC)
     gt["gst_hst_registration_number"] = ""
@@ -239,7 +254,7 @@ def test_registration_numbers_needed_for_credits(reference):
 )  # fmt: skip
 def test_a_receipt_under_the_documentary_threshold_needs_no_registration_number(reference, amount, date, said):
     """B-2486: GST_HST_NUMBER_MISSING (and QST_NUMBER_MISSING) warned on a 42.00 receipt, while no registration number
-    is needed to claim the tax under $100 from 21 April 2021 ($30 before: ``taxreturn.document_threshold``, which the
+    is needed to claim the tax under $100 from 20 April 2021 ($30 before: ``taxreturn.document_threshold``, which the
     sales tax return already follows). From the threshold on (95.00 + tax), it is still said."""
     gst, qst = round(amount * 0.05, 2), round(amount * 0.09975, 2)
     d = doc([line(1, amount, "5100", ["GST", "QST"])],

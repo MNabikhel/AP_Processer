@@ -126,6 +126,7 @@ class Voucher:
     tax: float | None  # None: no tax on the pay item
     taxable: float | None
     recovered: float  # the tax JD Edwards posts itself: not in the lines
+    accrued: float = 0.0  # the PST JD Edwards accrues itself (code B, J-33): in the lines and the tax, not the gross
     po_matched: bool = False  # no G/L lines: JD Edwards distributes it from the receipts
     bank: tuple[str, str] | None = None  # (the G/L bank account as typed, its name); None: no bank account entered
     doc_type: str = STANDARD_TYPE  # the document type (VLDCT): said on the sheet when it is not PV (B-2621)
@@ -141,6 +142,9 @@ class Voucher:
     # A subcontract's progress billing (D-273): the rows' Retained Amounts, and the amount due as printed (None: none)
     retained: float = 0.0
     amount_due: float | None = None
+    # The Service/Tax date (VLDSVJ, the invoice date): JD Edwards takes the tax area's rate in force on it, the G/L
+    # date's when it is left blank (J-63, B-3130)
+    tax_date: dt.date | None = None
 
     @property
     def lines_total(self) -> float:
@@ -155,7 +159,7 @@ class Voucher:
     @property
     def balanced(self) -> bool:
         due = self.amount_due is None or round(self.lines_total - self.retained + self.added - self.amount_due, 2) == 0
-        return round(self.lines_total + self.added - self.gross, 2) == 0 and due
+        return round(self.lines_total + self.added - self.accrued - self.gross, 2) == 0 and due
 
 
 @dataclass
@@ -243,7 +247,7 @@ def vouchers(
             due=jde_voucher.sent_due(final, inv) if settings.send_due_date else None,
             po_number=str(final.get("po_number") or "").strip(), tax_code=v.tax_code, tax_area=v.tax_area,
             tax=None if tax is None else tax / 100, taxable=None if taxable is None else taxable / 100,
-            recovered=v.recoverable / 100, po_matched=v.po_matched, bank=bank,
+            recovered=v.recoverable / 100, accrued=v.accrued / 100, po_matched=v.po_matched, bank=bank,
             doc_type=jde_zfiles._doc_type(v, settings) or STANDARD_TYPE,
             pay_status="" if settings.pay_status.strip() in ("", APPROVED) else settings.pay_status.strip(),
             business_unit=jde_zfiles.header_bu(final, settings),
@@ -257,6 +261,7 @@ def vouchers(
             match_tax=keyed.tax / 100 if keyed is not None else 0.0,
             retained=keyed.retained / 100 if keyed is not None else 0.0,
             amount_due=keyed.due / 100 if keyed is not None and keyed.due is not None and keyed.retained else None,
+            tax_date=jde_formats._date(final.get("invoice_date")),
         ))  # fmt: skip
     return ready, held
 
@@ -413,10 +418,15 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
     if v.meals:
         lines = [str(n) for n, e in enumerate(v.entries, 1) if e.get("meals_tax") and e.get("kind") == "expense"]
         where = f"G/L line{'s' if len(lines) > 1 else ''} {', '.join(lines)}"
-        notes.append(
-            f"Meals: half the tax on meals ({v.meals / 100:,.2f}) is not claimed. It is inside {where}, and the tax "
-            "amount is the claimed part only: less than the area's rate on the taxable amount."
-        )
+        if v.nrta:  # on the meals' tax area (D-372): JD Edwards keeps the half itself (J-37)
+            notes.append(f"Meals: JD Edwards keeps {v.nrta / 100:,.2f} (50%) in the expense from {v.tax_area}'s "
+                         f"VAT Expense line; it is inside {where}. The tax amount is all the tax. JD Edwards works "
+                         "the half out itself: if it is a cent off, key the G/L lines to what is left to "
+                         "distribute.")  # fmt: skip
+        else:
+            notes.append(f"Meals: half the tax on meals ({v.meals / 100:,.2f}) is not claimed. It is inside {where}, "
+                         "and the tax amount is the claimed part only: less than the area's rate on the taxable "
+                         "amount.")  # fmt: skip
     if v.foreign:
         home = jde_settings.domestic_of(v.final, settings)
         rate = jde_zfiles._rate(fx_rates, v.currency, home)
@@ -430,11 +440,24 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
     if len(po) > jde_voucher.PO_WIDTH:
         notes.append(f"PO number {po} is longer than the {jde_voucher.PO_WIDTH} characters JD Edwards' purchase order "
                      "field holds: it cannot be typed there as it is.")  # fmt: skip
+    if v.accrued:  # code B on an area that holds the PST: E1 accrues it (J-33, J-34)
+        accrued = f"{v.accrued / 100:,.2f}"
+        goods = sum(e["cents"] for e in v.entries) - v.accrued
+        notes.append(f"Code {v.tax_code}: JD Edwards accrues {accrued} {v.province} PST (self-assessed): it is in the "
+                     f"G/L lines and the tax amount, not the gross. If JD Edwards shows {goods / 100:,.2f} to "
+                     f"distribute, not {(goods + v.accrued) / 100:,.2f}, it has added the PST itself: don't key it "
+                     "again, key the lines without it.")  # fmt: skip
     if jde_voucher.self_assessed_pst(v.final, settings):  # code B on an area with no PST: E1 accrues none (B-2343)
         base = self_assessed_base(v.final, v.final.get("line_items") or [], "PST")
         notes.append(f"PST to self-assess: {v.province} PST on {base:,.2f}. Tax area {v.tax_area} holds no PST, so "
                      f"code {v.tax_code} has JD Edwards accrue none: book it from AP Coder's Self-assessment report, "
                      "which lists it.")  # fmt: skip
+    exempt, pst = settings.exempt_code.strip().upper() or "E", any(t["tax_type"] == "PST" for t in v.charged)
+    if v.tax_code == exempt and v.province in jde_settings.PST_PROVINCES and not pst:  # E1 accrues none (B-3120)
+        base, owed = jde_voucher._accrued(v, v.final)
+        if owed:
+            notes.append(f"PST {owed / 100:,.2f} is owed and not charged ({v.province} PST on {base / 100:,.2f}): book "
+                         "it from AP Coder's Self-assessment report, which lists it.")  # fmt: skip
     if said := jde_review.area_mismatch(v, settings):  # the ship-to's area, another province's tax (B-2345)
         notes.append(f"{said[0].upper()}{said[1:]}.")
     return warnings, notes
@@ -448,8 +471,8 @@ def _check(v: Voucher) -> str:
     if v.amount_due is not None:  # a subcontract's progress billing (D-273): what is paid now
         said = f"{v.lines_total:,.2f} - {v.retained:,.2f} + {v.added:,.2f}"
         return f"{said} = {v.amount_due:,.2f}: balanced" if v.balanced else f"{said} is not {v.amount_due:,.2f}"
-    said = f"{v.lines_total:,.2f} + {v.added:,.2f} = {v.gross:,.2f}"
-    return f"{said}: balanced" if v.balanced else f"{v.lines_total:,.2f} + {v.added:,.2f} is not {v.gross:,.2f}"
+    added = f"{v.lines_total:,.2f} + {v.added:,.2f}" + (f" - {v.accrued:,.2f}" if v.accrued else "")
+    return f"{added} = {v.gross:,.2f}: balanced" if v.balanced else f"{added} is not {v.gross:,.2f}"
 
 
 def match_columns(v: Voucher) -> list[str]:
@@ -485,6 +508,8 @@ def _head(v: Voucher, title: str) -> list[Row]:
         [("Payment terms", LABEL), (v.terms, TEXT), ("Remark", LABEL), (v.remark, TEXT)],
         [("Due date", LABEL), (v.due, DATE), ("PO number", LABEL), (v.po_number, TEXT)],
         [("Tax explanation code", LABEL), (v.tax_code, TEXT), ("Tax rate/area", LABEL), (v.tax_area, TEXT)],
+        [("Service/Tax date", LABEL), (v.tax_date, DATE),
+         ("(the tax area's rate on this date)" if v.tax_area else "", PLAIN), ("", PLAIN)],
         [("Tax amount", LABEL), (v.tax, MONEY), ("Taxable amount", LABEL), (v.taxable, MONEY)],
         *([pay] if pay else []),
         *bank,
@@ -499,6 +524,8 @@ def _head(v: Voucher, title: str) -> list[Row]:
 def _tail(v: Voucher) -> list[Row]:
     """The check line, then the warnings and notes, each wrapped over as many rows as it needs."""
     said = "Amounts matched + tax on the rows = gross" if v.matches else "G/L lines + recovered tax = gross"
+    if v.accrued:
+        said = "G/L lines + recovered tax - PST accrued = gross"
     if v.amount_due is not None:
         said = "Amounts matched - retained + tax on the rows = amount due"
     rows: list[Row] = [[("Check", LABEL), (said, PLAIN), (v.lines_total, MONEY), (_check(v), PLAIN)]]

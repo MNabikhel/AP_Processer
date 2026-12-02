@@ -109,6 +109,7 @@ A block follows the screen's order: the header, the pay item, the G/L distributi
 | Due date | printed or worked out from the printed terms; blank: JD Edwards works it out | *Due Date* |
 | PO number | as text, with its leading zeros; a note says when it is longer than the field's 8 characters | the purchase order, on the G/L distribution |
 | Tax explanation code, Tax rate/area | from the province of supply (*Province → tax area*) | *Tax Ex*, *Tax Rate/Area* |
+| Service/Tax date | the invoice date, as the batch files send it (VLDSVJ): JD Edwards takes the tax area's rate in force on it, the G/L date's when it is left blank (J-63) | *Service/Tax Date* |
 | Tax amount, Taxable amount | the tax on the pay item: what JD Edwards posts or is told (the notes say what it holds) | *Tax Amount*, *Taxable Amount* |
 | Pay status, Business unit | only when set, as the batch files send them (VLPST, VLMCU): Settings → JD Edwards E1's pay status when it is not A (approved), and the header business unit (a company's own, D-301) | the pay item's *Pay Status*, *Business Unit* |
 | Account number | `BU.Object.Subsidiary`, typed as it is, without padding | G/L Distribution: *Account Number* |
@@ -117,7 +118,7 @@ A block follows the screen's order: the header, the pay item, the G/L distributi
 | Explanation -Remark- | the line's remark: its description, cut at 30 characters | *Explanation -Remark-* |
 | Check | G/L lines + recovered tax = gross, and the lines' total | not typed: JD Edwards' amount to distribute |
 | Warning | a GST or HST that GL accounts & tax does not recover (also a finding on the review screen) | not typed: check it first |
-| Note | what would otherwise be worked out: a provincial tax not recovered and where it is; under code C, how much of the tax amount JD Edwards recovers and how much is the sales tax inside the lines; the half of the tax on meals that is not claimed and the line it is in; a foreign voucher's currency and rate; a PO number too long | not typed |
+| Note | what would otherwise be worked out: a provincial tax not recovered and where it is; under code C, how much of the tax amount JD Edwards recovers and how much is the sales tax inside the lines; the half of the tax on meals that is not claimed and the line it is in (on a meals tax area: the half JD Edwards keeps itself); a tax at a rate no tax area has; a foreign voucher's currency and rate; a PO number too long | not typed |
 
 Every code is a text cell (a business unit `0312005561`, an object `0042`, a PO `00052316` keep their zeros), amounts
 are numbers with two decimals and dates are dates. Printed, the sheet is upright, the column names on each page. A
@@ -133,7 +134,8 @@ simply left at the base and JD Edwards works the rest out. When **no** tax is le
 not recoverable too) the voucher goes with the exempt code, as one that charges no tax, and is warned of. Under
 **code C** the tax amount is the GST and the provincial tax together: right for a tax area that holds the
 provincial tax as a sales tax (BC, SK, MB); a Quebec area on code C must hold the QST so, or use code V with a
-GST-only area as above.
+GST-only area as above. A company registered for the QST keeps it *Recoverable* (the department's set-up keeps a QST
+treatment saved on GL accounts & tax, D-373) and gives Quebec an area that holds the GST and the QST.
 
 ## How the mapping works
 
@@ -191,10 +193,47 @@ F4008 tax areas:
 | QC, the QST not recovered (Tax setup: added to the expense line) | your GST-only area | V | gross - GST (the QST stays in the expense lines, D-210) |
 | BC, SK, MB (GST + seller-charged PST) | `BC-GSTPST`, … | C | gross - GST (the PST stays in the expense lines) |
 | AB, NT, NU, YT (GST) | `AB-GST`, … | V | gross - GST |
-| BC, SK, MB with no PST charged, every line owing it | same area | B (self-assessed PST) | gross - GST; E1 accrues the PST |
+| BC, SK, MB with no PST charged, every line owing it | same area | B (self-assessed PST) | gross - GST + the PST E1 accrues (J-34) |
 | BC, SK, MB with no PST charged, every line PST-exempt | same area | E | gross (the GST on its own G/L line) |
+| BC, SK, MB with no PST charged, every line PST-exempt, on an area that holds no PST (one shared with other provinces, B-3128) | same area | the map's V or C | gross - GST |
+| The GST alone where the area holds more (BC, SK, MB every line PST-exempt; QC, the QST not due or kept in the expense, once F4008 says its area holds the QST; an HST province), a GST-only tax area set (D-368) | the GST-only tax area | V | gross - GST |
+| BC, SK, MB with nothing charged, every line owing the PST, a use tax area set (D-362) | the province's use tax area | U (use tax) | gross + the PST E1 accrues (J-36) |
+| An invoice all of meals (GST or HST alone), a meals tax area set for the province and loaded from F4008 with one rate line and 50% VAT Expense (D-372) | the meals tax area | V | gross - the half claimed (the other half, VLNRTA, inside the lines) |
 | No tax charged | same area | E (exempt) | gross |
 | Outside Canada | blank | blank | gross (a US sales tax is part of the expense lines) |
+
+**The tax area must hold the taxes on the pay item** (B-3129): under V or C, a voucher is held back
+(`JDE_TAX_AREA`) when its area holds a tax the pay item doesn't carry (the GST alone on an area that holds the QST or
+the PST too: JD Edwards would share the tax amount out between them, J-39), or the pay item carries one the area
+doesn't hold (a QST recovered on a GST-only area). What an area holds comes from JD Edwards' tax areas loaded on JD
+Edwards files (F4008), else from the law and the tax map: an area shared by provinces holds the GST alone; one a single
+province's supplies go to may be its GST-only area, so its PST or QST is checked only once F4008 is loaded (D-367).
+Codes B and U are never held for it: their area's extra tax is the PST JD Edwards accrues. With a **GST-only tax
+area** set on the tax areas card (D-368), a pay item of the GST alone goes there with code V instead of being held.
+
+**The tax must be the area's rate on the invoice date** (D-371, J-63, T-01, T-14): under V or C with tax amounts, the
+pay item's whole tax (a meals' half counted in) is checked against its area's rate of the taxable amount on the invoice
+date, a cent a tax line and one more of rounding. A tax at the same area's rate before or after a rate change (Nova
+Scotia's 15% on an invoice dated after 1 April 2025) is held (JDE_TAX_RATE) with words that say the rate was right
+before the change: key it by hand with the Service/Tax date of the supply if the tax was due then, else ask the
+supplier for a corrected invoice. Only a change within a year of the invoice date counts so (B-3139): a rate of years
+before is compared with the other areas, as below. A tax at the rate of another area of the tax map that holds the same taxes (13% HST
+on goods delivered in Alberta, the GST alone on goods delivered in Ontario with no GST-only area set) is held too: check
+the ship-to, or ask for a corrected invoice. A rate no area has (part of a PST, an odd rate) is a warning on the review
+screen (JDE_TAX_AREA_MISMATCH) and a note on the sheet, the voucher sent as charged. Never checked: a credit, a
+PO-matched voucher (Voucher Match says its rows' rate), codes B, U and E, a US company's voucher. With the gross amount
+only, B-921's check holds it instead.
+
+**Meals on a tax area that keeps half** (D-372, J-04, J-37, T-05): give a province a meals tax area in Settings → JD
+Edwards E1 → tax areas (*Meals: a tax area that keeps half the tax*), one JD Edwards' tax areas (F4008, loaded on JD
+Edwards files) hold with a single rate line and a VAT Expense line of 50%. An invoice whose every taxed line is a
+meals line, its tax the GST or the HST alone, under code V, goes there: the tax amount is all the tax, VLNRTA (VLFNRT
+in a foreign currency) the sum of the meals lines' halves, the G/L lines the goods and that half. Example: AB, 320.00
+of meals + GST 16.00 on a meals area: VLATXA 320.00, VLATXN 0.00, VLSTAM 16.00, VLNRTA 8.00, F0911Z1 328.00; on the
+keying sheet the meals area, tax 16.00, "328.00 + 8.00 = 336.00". A voluntary tip is in the non-taxable amount; a
+service charge the bill taxes is a meals line, its half in VLNRTA. A mixed invoice, Quebec's meals (two taxes on the
+area), the setting blank, or the area not loaded with that share: the half stays in the lines and the tax amount is
+the claimable half, as before. The VLNRTA and VLFNRT columns are in the batch files only with the setting.
 
 A line marked **Exempt** or **Zero-rated** (its tax code, D-64) says so line by line in *match header* mode: its pay
 item carries the exempt code (Settings → JD Edwards, default E) in VLEXR1, with no tax on it, and so does its G/L
@@ -205,8 +244,26 @@ line's VNEXR1 when the distribution's tax columns are on. The other lines keep t
 **Self-assessment** report (Month-end) by journal entry. An invoice whose explanation code already has E1 accrue the
 use tax (B, the self-assessed code) must not be booked again from that report, or the PST is accrued twice: the dry
 run says so on such a voucher, and once exported the Self-assessment report marks it "JD Edwards accrues this one
-(code B): don't book it again from this report". Code B accrues the PST on the whole voucher, so it is used only
-when every line owes the PST: an invoice with some lines PST-exempt and others not is held back (B-922).
+(its tax explanation code): don't book it again from this report". Code B accrues the PST on the whole voucher, so it
+is used only when every line owes the PST: an invoice with some lines PST-exempt and others not is held back (B-922).
+A voucher keyed with the exempt code whose PST is owed and not charged says so on the keying sheet, with the amount to
+book from that report (B-3120).
+
+**Code B on an area that holds the PST** (Oracle's B, J-33, J-34): the tax amount (VLSTAM) is the GST and the PST E1
+accrues, the gross (VLAG, sent: the three amounts no longer add up to it, J-08) the goods and the GST, and the G/L
+lines the goods and the PST, shared over the lines that owe it by their net amounts. The PST is the Self-assessment
+report's: its rate on what the report says it is owed on. Example: BC, 4,000.00 + GST 200.00: VLAG 4,200.00, VLATXA
+4,000.00, VLATXN 0.00, VLSTAM 480.00, F0911Z1 4,280.00; on the keying sheet "4,280.00 + 200.00 - 280.00 = 4,200.00".
+With one pay item a line (*match header*), each pay item takes its line's share. On a GST-only area shared by provinces
+(the prototype's) E1 accrues nothing, and the voucher is keyed as before (B-2343). With the tax coded to G/L accounts
+there is no code B; a PO-matched voucher's tax is worked out by Voucher Match on its rows.
+
+**Code U for a PST self-assessed** (D-362, J-35, J-36): give a PST province a tax area that holds its PST alone in
+Settings → JD Edwards E1 → tax areas (*PST not charged: accrued by JD Edwards*), and a supply there charged nothing,
+the PST owed on every line, goes with the use tax code on it: the gross and the taxable amount the goods, the tax
+amount the PST, the G/L lines the goods and the PST, and the Self-assessment report says JD Edwards accrues it.
+Example: BC, 3,000.00: VLAG 3,000.00, VLATXA 3,000.00, VLATXN 0.00, VLSTAM 210.00, F0911Z1 3,210.00; on the keying
+sheet "3,210.00 + 0.00 - 210.00 = 3,000.00". With no area set (the default) it goes with the exempt code, as before.
 
 ### Why the distribution balances (and when it does not)
 
@@ -215,14 +272,17 @@ part must already be in the G/L distribution:
 
 * **V** (VAT): all the tax is recoverable and posted by E1 → distribution = gross - tax.
 * **C** (VAT + sales tax): GST/HST posted by E1, PST expensed → distribution = gross - GST/HST, PST inside.
-* **B** (VAT + use tax): GST/HST posted by E1, the PST accrued by E1 → distribution = gross - GST/HST.
+* **B** (VAT + use tax): GST/HST posted by E1, the PST accrued by E1 → distribution = gross - GST/HST + the PST
+  accrued (on an area that holds the PST; on a GST-only area E1 accrues none: gross - GST/HST).
+* **U** (use tax, a PST self-assessed with nothing charged, D-362): the PST accrued by E1 → distribution = gross + the
+  PST accrued.
 * **E** / blank: no tax handling → distribution = gross.
 
 AP Coder's own GL distribution has the same structure: recoverable taxes (Tax setup → *Recoverable*) are
 separate lines, non-recoverable taxes are added to the expense lines or to their own expense line. The
 F0911Z1 lines are **AP Coder's distribution without the recoverable-tax lines**, and the check is
 
-    sum(F0911Z1 amounts) = gross - (tax charged of the types the code recovers)
+    sum(F0911Z1 amounts) = gross - (tax charged of the types the code recovers) + (the PST E1 accrues)
 
 A difference means AP Coder's Tax setup and the E1 code disagree (e.g. PST set up as recoverable but the
 province uses code C): E1 would post the PST twice or not at all, so the invoice is left out with an
@@ -304,9 +364,9 @@ purchase order*. What can't be keyed so is on the "Not ready" sheet with why.
 D-273, D-274; off until the JD Edwards team confirms them: *Subcontract progress billings* in Settings). Report 6 (F4311) is queried for JD Edwards' OP and OS and your
 company's own order types that invoices bill, joined to its order header (F4301) for the retainage percent (*Retainage
 %*, PHPCRT, Percent - Retainage; also read as PDPCRT, "Retention %", "Holdback %", PCRT; never the Retainage Rule
-PDRTNR, a code), its retainage flag (*Retainage Flag*, PHRETI: Y, its lump sums are matched by their amount as a
-subcontract's are; what is held back still comes from the percent, and a flagged order with no percent loaded is
-PO_RETAINAGE_UNKNOWN, its voucher held for a person) and its hold code (*Order Hold*, PHHOLD: an order
+PDRTNR, a code), its retainage flag (*Retainage Flag*, PHRETI: JD Edwards only shows it, so it makes no order a
+subcontract, D-363; a flagged order with no percent loaded is PO_RETAINAGE_UNKNOWN, its voucher held for a person)
+and its hold code (*Order Hold*, PHHOLD: an order
 on hold is PO_ON_HOLD). Card 6 closes the open orders of its file's companies and order types that the file doesn't
 list only when you tick "This file is the whole pull" (its preview says how many), as a pull too big for one file
 (an export's row limit) loads one part at a time. Load all, with every part, closes them; a line the file marks
@@ -329,6 +389,23 @@ The batch files can't carry a Retained Amount yet (F0411Z1T has none until the J
 PO-matched billing that holds something back is held from them, their dry run and the API ("retains 4,500.00: the
 batch files can't carry the Retained Amount yet …: key it from the keying sheet"), and keyed from the keying sheet
 with its Retained Amount (B-2950).
+
+**Receipts (3-way, D-281).** With *Match to* set to receipts, what a PO line received is checked: from JD Edwards'
+receivers (F43121) when they are loaded, else the order line's Quantity Received (PDUREC). A query of F43121 gives
+its match type (MATC), order (DOCO, DCTO, KCOO, SFXO), line (LNID), number of lines (NLIN), receipt document (DOC,
+DCT, KCO), quantity and amount received (UREC, AREC), what is open (UOPN, AOPN), the date received (RCDJ), the
+supplier's invoice (VINV), the unit cost (PRRC), the currency (CRCD) and the date updated (UPMJ), titled by field or
+by the data dictionary. Rows of match type 1 are receipts, type 4 reversed receipts taken off their line; the
+others (a voucher's match) are left out. Each row is kept by F43121's key (J-29), so loading a pull again replaces
+its rows, and a file lacking a field of the key (MATC, DOCO, DCTO, KCOO, SFXO, LNID, NLIN, DOC) is refused (B-3125).
+A change order's receipts (suffix 001) count only for its own lines. A line ordered by amount (no quantity, or a
+quantity of 1 its receipts give by amount) is compared by the amount received, within the *amount tolerance* of the
+Purchase orders page (1.00 by default; it is also how far a line's amount may be above its quantity at the PO price,
+beside 2%); AREC is in the company's own currency, so on an order in another currency such a line is checked by the
+order line's Quantity Received as before. They are loaded on **Setup → JD Edwards files**, card 10 (*Receipts*: check
+the file, then Load; a receipt loaded again replaces itself, the others are kept), as a sheet of the one workbook
+(Load all, after the PO lines), and by `jde import` (`F43121_*.csv`, table `receivers`); the loader is
+`coding/receipts.py` `load_receivers`.
 
 ### PO numbers longer than 8 characters
 
@@ -358,6 +435,8 @@ Blocking problems, per invoice:
   key by hand (tax area, taxable and tax amounts, its lines). Two provinces of one federal rate (Alberta and British
   Columbia) cannot be told from the lines and are not held (B-2152);
 * currency not set up; province unknown while Canadian tax was charged; a tax code AP Coder cannot balance;
+* a tax area that doesn't hold the pay item's taxes (JDE_TAX_AREA, B-3129), or a tax at the rate of the same area on
+  another date or of another area (JDE_TAX_RATE, D-371);
 * **duplicates**: the same supplier (address number, or vendor name) and invoice number (compared the way
   people mean them: `INV-00123` = `#123`) twice in the batch, already in a live export batch, or in the
   imported ERP invoice register (Exports → *Invoices already in the ERP*). A credit note does not duplicate
@@ -390,6 +469,7 @@ document type that is not 2 characters, a domestic currency that is not a 3-lett
 | VLATXA | Taxable amount | *tax amounts* mode, domestic |
 | VLATXN | Non-taxable amount | *tax amounts* mode, domestic |
 | VLSTAM | Tax amount (all Canadian tax charged) | *tax amounts* mode, domestic |
+| VLNRTA | The share of the tax not recoverable: on a meals tax area, the meals lines' halves (D-372) | only with meals tax areas set; domestic |
 | VLTXA1 | Tax area | province table |
 | VLEXR1 | Tax explanation code (V, C, B, E) | province table / self-assessed / exempt |
 | VLCRRM | `D` domestic, `F` foreign | |
@@ -399,6 +479,7 @@ document type that is not 2 characters, a domestic currency that is not a 3-lett
 | VLCTXA | Foreign taxable amount | *tax amounts* mode, foreign |
 | VLCTXN | Foreign non-taxable amount | *tax amounts* mode, foreign |
 | VLCTAM | Foreign tax amount | *tax amounts* mode, foreign |
+| VLFNRT | Foreign share not recoverable (as VLNRTA) | only with meals tax areas set; foreign |
 | VLPTC | Payment terms code: the printed terms' code in the payment terms table, else the default code (blank on a credit memo) | blank: the supplier's terms (D-91) |
 | VLDDJ | Due date (Julian): printed or worked out; the invoice date for a credit | setting can leave it blank |
 | VLPST | Pay status (default `A`) | |
@@ -606,7 +687,10 @@ settings* on in Settings → About); a test checks that each one stays covered.
 * Vouchers revised after posting, for the voucher list (D-347): whether a voucher's own A/P ledger row (F0411) keeps
   its old gross when the gross is changed, the PE row holding the change, or takes the new gross (Oracle's guide
   says which for a void only: the own row goes to 0.00); and which code the Void Flag (RPVOD) holds on a void.
-  Until then a changed gross is the rows added up, unless that gives the bill the other sign than its own row.
+  Until then a changed gross is the rows added up, unless that gives the bill the other sign than its own row; a
+  Void Flag of N, 0, NO, FALSE or blank is no void and any other mark is one, and a list whose vouchers read mostly
+  as voided says so before it loads (B-3115). With RPVOD in the list, rows of a pay item adding up to 0.00 are no
+  void by themselves (a gross cut to half reads so too): only the flag or an own row at 0.00 void it (B-3116).
 
 ## Past invoice coding: the Transaction Journal (R09321)
 
@@ -734,6 +818,82 @@ python -m ap_coder chart settings --never-offered "*.7701, 4110" --home-business
 
 `python -m ap_coder chart show` says what is imported, the settings, and what is held back and why; `chart rebuild`
 works the GL accounts and cost centers out again from the chart as it is.
+
+## Loading a pull from the command line (`jde import`, D-365)
+
+A pull of JD Edwards' tables (the build sheet's reports saved as CSV, a long one in parts of up to 10,000 rows, and
+workbooks) is loaded in one go from the console or a scheduled task, each report through the loader its card on the
+JD Edwards files page uses (`ap_coder/ops/jde_loads.py`), nothing of the API used:
+
+```
+python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upsert|replace] [--by-company]
+                                                 [--yes] [--dry-run] [--json] [--chunk-rows N]
+```
+
+* **Telling the files.** Each file (each sheet of a workbook) is told by its column names; the JD Edwards table its name
+  starts with (`F0901`, `F0006`, `F0014`, `F4008`, `F0010`, `F0008`, `F0012`, `F0101`, `F0411`, `F0911`, `F4311`,
+  `F43121`) only breaks a tie or names one the columns don't, and it loads only with every column it needs. The parts
+  of one table are one table, in the order of their names; a file that is a copy of another (the same content under
+  another name) is loaded once and said (B-3133), and a `*` or `?` the shell left as typed (Windows' cmd) is expanded by
+  the command (B-3134). Tables: `companies fiscal aai chart units terms tax suppliers vouchers journal pos receivers`
+  (`jde --help` names them).
+* **Order.** As the workbook's Load all: companies, fiscal date patterns, AAIs, chart, business units, terms, tax
+  areas, suppliers, vouchers, past coding, purchase orders, receipts. A table that fails is said with how much of it was loaded; the tables loaded before
+  it stay loaded, and the rest are loaded.
+* **Memory.** The voucher list (grouped by company, document type and document: J-29), the G/L lines (and their G/L
+  date) and the supplier master (by number) are read a row at a time and loaded in chunks of `--chunk-rows` (5,000) at
+  most, cut only where a group ends. The rows are read once first to count them and see that each group's rows are
+  together: a group whose rows come again further on refuses that table before anything of it is written ("sort the pull
+  by ..."). Each chunk of G/L lines is a journal file of its own, "FILE (rows a-b)": loading the same pull again adds
+  nothing, and a void in a later chunk, file or run takes the original out of the learning (B-3107), a chunk of voids
+  alone too (B-3131). The purchase order lines are one load across their files (an order's lines replace its own), so
+  they take memory as their lines; the chart and the business units are read within the chart reader's bounds. The
+  receipts (F43121) are kept by the table's whole key (J-29), a row loaded again replacing itself, so their rows need no
+  order: they are loaded `--chunk-rows` at a time wherever the count falls.
+* **Modes.** `upsert` (the default) adds and updates and never closes or deletes. `replace` makes the pull the whole of
+  each table it has: the open orders of its companies and order types it no longer lists are closed (D-361), the voucher
+  list is emptied first (with `--by-company`, only the vouchers of the pull's companies), every journal file is
+  forgotten first; suppliers are refused (never deleted), and so are the G/L lines with `--by-company` (a journal file
+  holds several companies' vouchers). The receipts: `upsert` adds and replaces by their key, `replace` clears them first
+  (with `--by-company`, only those of the pull's orders' companies). The companies, fiscal date patterns, AAIs, payment
+  terms and tax areas are replaced whole either way; the chart and the business units load as their cards do.
+* **What a replace refuses**, emptying nothing: a voucher list or G/L lines with no row (a query that found nothing,
+  B-3124); and, since a CSV pull has no totals row for the page's cut-short guard to read (B-2434), a pull with fewer
+  than half the vouchers (the G/L lines: documents; the receivers: rows) kept now for the companies it covers (of every
+  company when the replace empties every company's: without `--by-company`, and the past coding always, B-3138), saying
+  the two counts, unless `--yes` is given (D-369). The printed Transaction Journal has no document numbers, so the past
+  coding is compared by its G/L lines' documents only.
+* **`--dry-run`** tells and counts every file and writes nothing (the database is opened only to compare a replace with
+  what is kept, and only when it is up to date); **`--json`** says `{ok, tables: {TABLE: {files, read, imported,
+  skipped, warnings}}, unknown}`. Exit code 0 when every table was loaded, 1 when one could not be, 2 when no file is a
+  report it loads (or the options do not go together).
+* A report the command does not load yet is added to `jde_import.REPORTS` (a key, its table's name, its file name
+  prefixes, its loader) and its place in `ORDER`.
+
+The same CSV files chosen together on **Setup → JD Edwards files**, in the box of the one workbook (up to 24 files, 200
+MB in all), are shown a row a file and loaded by Load all through this command's own `discover` and `run`, upsert
+(D-376).
+
+The made-up company's pull: `python -m ap_coder.bench.jde_exports OUT --pull [--part-rows N]`.
+
+### The AAIs and the fiscal date patterns (cards 11 and 12)
+
+**AAIs (F0012, D-374).** Card 11 reads the item, company, business unit, object, subsidiary and description (KGITEM,
+KGCO, KGMCU, KGOBJ, KGSUB, KGDL01; or their titles) and keeps them whole. Oracle names the items (J-46): PC the trade
+payable, PCyyyy the payable of G/L offset yyyy (J-45), PCRETN the retainage payable, PT and PTyyyy the taxes, PB the
+bank. The card offers each object, one click each, for the lists of the lines JD Edwards adds to a voucher itself
+(`core/chart.CONTROL_KEYS`, D-269, D-350): PC's as A/P trade payable, PCRETN's as retainage payable, PT's and PTyyyy's
+as sales tax, and PCyyyy's as intercompany payable for the offsets the suppliers of the group carry (card 3's G/L offset
+classes and search types, D-353) or one a person ticks. A click adds the object to the list saved, the others kept;
+nothing is saved at load. PB is read and never offered (the G/L bank account is Settings', D-66).
+
+**Fiscal date patterns (F0008, D-375).** Card 12 reads each pattern's year (DTPN, DFYJ) and the last day of each of its
+14 periods (D01J to D14J, J-61). The companies (card 9) keep their pattern (DTPN; blank is R) and the day their year
+begins (DFYJ), and A/P's current period and the day its year begins (blank: the G/L's, J-62), read only under the titles
+`coding/companies.py` `COMPANY_ALIASES` lists: their field names and data dictionary titles are not on Oracle's public
+pages, so a file without them offers nothing, never a guess. With both loaded, card 12 offers each company's open
+period, the first to the last day of its A/P current period, for Settings → JD Edwards E1's company values (D-301), one
+click each.
 
 ## Through the API (AIS Server, D-104)
 

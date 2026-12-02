@@ -31,7 +31,12 @@ advice: a company's tax team has the last word.
     <https://news.novascotia.ca/en/2024/10/23/nova-scotias-hst-drop-2025>
   - AP Coder: the rate is looked up by the invoice date (`data/canada_tax_rates.csv`; `core/tax_setup.py`
     `TaxRateTable`, `rate_for`; `coding/tax.py` `_tax_line_rate`). A deposit paid before April 1 on a later invoice
-    stays at 15% and gets a `TAX_RATE_NONSTANDARD` warning, which a person dismisses.
+    stays at 15% and gets a `TAX_RATE_NONSTANDARD` warning, which a person dismisses. The keying sheet says the
+    Service/Tax date to key (the invoice date), as JD Edwards takes the tax area's rate on that date (J-63). A JD
+    Edwards voucher dated after the change and charging 15% is held with words that say 15% was the rate until 31
+    March 2025, to key by hand with the supply's Service/Tax date if the tax was due before (`erp/jde_voucher.py`
+    `_check_area_rate`, check code JDE_TAX_RATE, D-371); a change more than a year from the invoice date is no
+    transition (B-3139).
 - **T-02** · confirmed · The rates: GST 5% (AB, NT, NU, YT); BC 5% + 7% PST; MB 5% + 7% RST; SK 5% + 6% PST; QC 5%
   + 9.975% QST; HST 13% in ON, 14% in NS, 15% in NB, NL and PE. NB and NL went to 15% on 1 July 2016, PE on
   1 October 2016. No other general rate changed in 2024 to 2026.
@@ -85,7 +90,8 @@ advice: a company's tax team has the last word.
     <https://www.publicationsduquebec.gouv.qc.ca/fileadmin/produits_en_ligne/Fiscalite/pdf/T0_1A457_1T1R1BULB.pdf>
   - AP Coder: halves the tax of each line coded to a meals account (`coding/tax.py` `meals_parts`, `half_down`;
     D-90), the ITC report too (`coding/taxreturn.py`); which accounts are meals accounts is each company's (GL accounts
-    & tax). Not yet: the review screen's note (`coding/tax.py` `MEALS_NOTE`) does not name meals at a remote or
+    & tax). A JD Edwards voucher all of meals on a meals tax area (`erp/jde_voucher.py` `_meals_area`, D-372) sends the
+    sum of each meals line's half as the share JD Edwards keeps (VLNRTA), a taxed service charge's included. Not yet: the review screen's note (`coding/tax.py` `MEALS_NOTE`) does not name meals at a remote or
     special work site, whose tax is all claimable.
 - **T-06** · contradicted in part · A voluntary tip is not paid for the supply and carries no GST/HST or QST. A
   gratuity the bill imposes or suggests (a service charge, a set percent for a large party) is part of the price and
@@ -105,8 +111,10 @@ advice: a company's tax team has the last word.
     <https://www.revenuquebec.ca/en/businesses/consumption-taxes/gsthst-and-qst/special-cases-gsthst-and-qst/suppliers-outside-quebec/qst-registration-for-suppliers-outside-quebec/>
     (via search); <https://www.ey.com/en_ca/tax/tax-alerts/2021/tax-alert-2021-no-01>
   - AP Coder: a setting (GL accounts & tax → QST: recoverable by default, `core/tax_setup.py` `DEFAULT_TREATMENTS`;
-    the department set-up keeps it in the expense, `erp/jde_prototype.py` `use_prototype`, D-210); ITRs are reported
-    apart from ITCs (`coding/taxreturn.py` `GROUPS`). Not yet: one setting for every JD Edwards company.
+    the department set-up keeps it in the expense, `erp/jde_prototype.py` `use_prototype`, D-210, unless a person saved
+    the Tax setup on GL accounts & tax, whose QST treatment it keeps, D-373; `docs/PROTOTYPE.md` says a QST-registered
+    company sets it recoverable and gives Quebec an area that holds the QST); ITRs are reported apart from ITCs
+    (`coding/taxreturn.py` `GROUPS`). Not yet: one setting for every JD Edwards company.
 - **T-08** · confirmed · PST has no input tax credit: a PST paid is a cost. The GST on a taxable supply is claimable
   whether or not PST applies (ETA s.169).
   - Sources: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/small-business-guide>;
@@ -130,7 +138,9 @@ advice: a company's tax team has the last word.
     <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/charge-collect/pst-real-property-contractors/contractors-paying-pst>;
     <https://www2.gov.bc.ca/gov/content/taxes/tim/pst/parts/pt-2> (via search)
   - AP Coder: the Self-assessment report, line by line (`coding/taxreturn.py` `self_assessment`,
-    `self_assessed_base`); a PST JD Edwards accrues itself is marked so it is not booked twice (`JDE_ACCRUES`, B-716).
+    `self_assessed_base`); a PST JD Edwards accrues itself (code B on an area that holds it, or code U on a PST use
+    tax area, D-362) is marked so it is not booked twice (`JDE_ACCRUES`, B-716), its tax amount that same base at the
+    same rate (`erp/jde_voucher.py` `_accrued`).
     Self-assessment does not depend on whether the GST was charged: which JD Edwards code carries it is a coding
     choice (JDE_E1_FACTS.md, J-33, J-35).
 - **T-10** · confirmed (via search) · In Saskatchewan, PST not charged on what a business uses (equipment, services,
@@ -178,9 +188,10 @@ advice: a company's tax team has the last word.
     <https://www.revenuquebec.ca/en/businesses/consumption-taxes/gsthst-and-qst/basic-rules-for-applying-the-gsthst-and-qst/place-of-supply/>
     (via search)
   - AP Coder: `coding/tax.py` `supply_source` takes the ship-to printed, else the site cost center's province, else
-    the company's, else the supplier's (D-61); `ITC_AT_RISK` says when a tax charged cannot be claimed. Not yet: a
-    general service (consulting, IT) billed to a head office but coded to a site in an HST province is checked by the
-    site's province (`_hst_where_it_applies`), a warning a person may dismiss.
+    the company's, else the supplier's (D-61); `ITC_AT_RISK` says when a tax charged cannot be claimed. A JD Edwards
+    voucher whose tax is another tax area's rate (an HST on a supply in Alberta) is held (check code JDE_TAX_RATE,
+    D-371). Not yet: a general service (consulting, IT) billed to a head office but coded to a site in an HST province
+    is checked by the site's province (`_hst_where_it_applies`), a warning a person may dismiss.
 
 ## Between companies, holdbacks and construction
 

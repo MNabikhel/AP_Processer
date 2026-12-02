@@ -104,7 +104,7 @@ folder (`C:\Users\<you>\APCoder`) is never touched.
 
 ## 3. Load your JD Edwards files (once, about 15 minutes)
 
-**Setup → JD Edwards files** takes five exports, and three more if you have them, each exactly as JD Edwards gives it:
+**Setup → JD Edwards files** takes five exports, and seven more if you have them, each exactly as JD Edwards gives it:
 no column to rename, no row to delete. *What is loaded* ticks off what is loaded.
 
 **All in one workbook.** If you query JD Edwards' tables in ReportsNow with the build sheet, put every report in one
@@ -118,7 +118,9 @@ ledger or past coding split into several sheets (by company or year) loads as on
 PO lines too: **Load all** closes each open order of their companies and order types that no part has (closed in JD
 Edwards since); card 6 does only when you tick "This file is the whole pull" (its preview says how many orders the
 file doesn't list), as a pull too big for one file loads one part at a time. **Load all** loads them in the order below;
-each card's own upload stays for one file at a time.
+each card's own upload stays for one file at a time. The same box takes a pull's CSV files chosen together (up to 24,
+200 MB in all): each file is a row of the same table, the parts of one report load as one, and **Load all** loads them
+as the folder command below does: it adds and updates, and closes no purchase order.
 
 **The whole chart, every company's** (F0901 unfiltered: millions of rows, too big for a workbook): save the
 ReportsNow query as tab-delimited text (*Unicode text* or UTF-8) and load it from `scripts\terminal.bat`:
@@ -135,6 +137,23 @@ it was, unless you add `--anyway` (on the chart card: tick that it is what JD Ed
 E1 → Accounts AP posts to, where a code JD Edwards' own list does not have waits for you to decide, and where the
 **companies in the pilot** are set: an invoice of another company is held).
 
+**A pull in many files** (each report saved as CSV, a long one in parts of up to 10,000 rows such as
+`F0911_00210_P01.csv`, `F0911_00210_P02.csv`): put them in one folder and load it from `scripts\terminal.bat`:
+
+```
+python -m ap_coder jde import "C:\JDE pull" --dry-run
+python -m ap_coder jde import "C:\JDE pull"
+```
+
+The first line only says what each file is and how many rows it has; the second loads them, in the order below, each
+as its card would. The parts of one report are one load, a voucher cut across two parts read whole; sort a long
+report by company, document type and document number (the G/L lines by G/L date too), or it is refused, nothing of
+it loaded. Loading adds and updates and never closes or deletes; when the folder is the whole pull, add
+`--mode replace` to close the purchase orders it no longer lists and load the voucher list and the past coding afresh
+(`--by-company`: the voucher list of the pull's companies only); a replace with fewer than half the vouchers kept
+now is refused, saying both counts, until you add `--yes`. A report that fails is said, and the ones loaded
+before it stay loaded. `--only vouchers journal` loads only those (`python -m ap_coder jde --help` lists them).
+
 | # | File | What it gives AP Coder | From JD Edwards |
 |---|---|---|---|
 | 1 | Chart of accounts (Excel) | every account string a line may be coded to, and which can be posted to | account master |
@@ -145,6 +164,9 @@ E1 → Accounts AP posts to, where a code JD Edwards' own list does not have wai
 | 6 | Open purchase order lines (Excel) | the lines an invoice quoting a PO is matched to; a subcontract's retainage percent (Retainage %) for its progress billings | Work With Order Details, or F4311 from ReportsNow joined to its order header F4301 (order types OP and OS, and your company's own order types that invoices bill) |
 | 7 | Payment terms (optional) | what each supplier's terms code means (N: Net 30), for the due date | F0014 from ReportsNow |
 | 8 | Tax areas (optional) | JD Edwards' tax areas and rates, compared with the ones Settings gives each province | F4008 from ReportsNow |
+| 10 | Receipts (optional) | what each PO line received, receipt by receipt, for an invoice matched to receipts (3-way); a file loaded again replaces its own receipts | F43121 from ReportsNow (match types 1 and 4), its whole key: match type, order number, type, company and suffix, line, number of lines, receipt document |
+| 11 | AAIs (optional) | the payable and tax objects JD Edwards posts a voucher's own lines to, offered with one click each | F0012 from ReportsNow: item, company, business unit, object, subsidiary, description, every company's (00000's too) |
+| 12 | Fiscal date patterns (optional) | with the companies' A/P current period, each company's open period, offered with one click | F0008 from ReportsNow: the pattern, the day its year begins, the last day of each period |
 
 With box 6 loaded, tick **PO-matched vouchers** (Settings → JD Edwards E1) only if you key an invoice on a PO by
 matching the PO or its receipts in JD Edwards (Voucher Match); left off, as it starts, each voucher is keyed with its
@@ -197,21 +219,33 @@ codes take an invoice line (blank, and L, U and X ticked: a line coded to an L a
 type, one coded to a U account for its units, under the line, filled from the PO or the past coding when they can be;
 one coded to an X account keeps no subledger) and
 lists the control accounts the past coding gives (the payable and tax objects), never suggested; add any other there
-(retainage payable, for example).
+(retainage payable, for example), or take them from the AAIs (below).
 
-Two things the files do not say are offered on the page, each with one click:
+What the files do not say, or say for you to choose, is offered on the page, each with one click:
 
 - a chart does not say which accounts are meals accounts, so the top of the page has a **Meals accounts** line that
   names the accounts that read like meals; **Mark these ... as meals accounts** ticks them. Until one is ticked, the
   GST/HST of a meal is claimed in full, not by half;
 - once the business units are loaded, **Use company ...** under them makes the company they belong to JD Edwards'
-  company number, which every voucher and the keying sheet carry.
+  company number, which every voucher and the keying sheet carry;
+- once the AAIs are loaded (card 11), each payable and tax object they give is offered: **Use as A/P trade payable**
+  (item PC), **retainage payable** (PCRETN), **sales tax** (PT and PTyyyy), and **intercompany payable** for the G/L
+  offset your group's suppliers carry (the offset classes typed on card 3) or one you tick. The bank (PB) is never
+  offered: the G/L bank account is in Settings;
+- once the fiscal date patterns (card 12) and the companies with their pattern and A/P current period (card 9) are
+  loaded, each company's open period (the first to the last day of its A/P period) is offered: **Use as its open
+  period** sets it in Settings → JD Edwards E1. The A/P current period and the year it is of are read only under the
+  titles JD Edwards' data dictionary gives them (Period Number - Accounts Payable, Date - Fiscal Year Begins - A/P);
+  a file without them offers nothing, and card 12 says which column is missing.
 
 **Setup → GL accounts & tax → Sales tax accounts** needs nothing for keying by hand: a new installation is already
 set the usual way, GST and HST *Recoverable*, PST and QST *Not recoverable: add to each expense line's GL*. The
 GST/HST that is recovered goes on the voucher's pay item (tax explanation code V) and JD Edwards posts it itself, so
-it needs no GL account here; PST or QST stays in the line's expense. Then set **Settings → Review → Your province**
-(where goods are delivered to you): the tax check uses it for an invoice that prints no ship-to or bill-to. In the
+it needs no GL account here; PST or QST stays in the line's expense. A company registered for the QST (it recovers
+the QST as input tax refunds) sets QST *Recoverable* here and saves, which the keying set-up then keeps, and gives
+Quebec a tax area of its own that holds the GST and the QST (**Settings → JD Edwards E1 → tax areas**): on the
+GST-only area other provinces share, a voucher carrying a QST is held, as JD Edwards would take it as GST. Then set
+**Settings → Review → Your province** (where goods are delivered to you): the tax check uses it for an invoice that prints no ship-to or bill-to. In the
 same card, type **Your company's names** (the legal name and any other name invoices are addressed to, one a line):
 a name printed there is the customer, never read as the supplier. JD Edwards' companies, once loaded, count too and
 are listed under the box: an invoice one of them sends another offers that company under the **Supplier** box, to pick.

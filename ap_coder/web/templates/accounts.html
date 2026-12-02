@@ -166,6 +166,21 @@
   </fieldset></form>
 </section>
 <section class="card">
+  <h4>Closely related election</h4>
+  <p class="muted">Two companies of a group that filed a closely related election (form RC4616) charge each other no
+    GST/HST: the Excise Tax Act (s.156) treats their supplies as free. List those suppliers' numbers here, one a line:
+    their invoices aren't told to charge GST/HST, and any they do charge is said, as it isn't payable and can't be
+    claimed. The election is GST/HST only: their PST is still checked. Quebec's QST has its own election (form
+    FP-4616-V): list those suppliers in the second box too.</p>
+  <form{% if edit %} method="post" action="/accounts/intercompany"{% endif %} class="stack" data-busy="Saving…"><fieldset class="ro-fieldset"{% if not edit %} disabled{% endif %}>
+    <label class="field">Suppliers in a closely related election (ETA s.156), one supplier number a line
+      <textarea name="elected" rows="3" placeholder="the supplier number, as in the vendor master">{{ elected }}</textarea></label>
+    <label class="field">Suppliers in the QST's election too (form FP-4616-V), optional
+      <textarea name="elected_qst" rows="2">{{ elected_qst }}</textarea></label>
+    {% if edit %}<button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save election lists</button>{% endif %}
+  </fieldset></form>
+</section>
+<section class="card">
   <h4>Rates in force today</h4>
   <p class="muted small" title="{{ rates_help }}">From {{ rates_source }}.</p>
   <div class="table-wrap">

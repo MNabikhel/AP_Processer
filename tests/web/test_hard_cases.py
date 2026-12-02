@@ -421,8 +421,8 @@ def test_q_a_meals_line(chart_company, chart_company_client, drop, hard):
     page = ReviewPage(chart_company_client, drop(hard["odd_line"][1]).id)
     page.set_account(2, meals.string)
     assert page.check()["allow"] and page.lines[1].account == meals.string
-    assert meals_note("AB") == ("Meals: 50% of the GST/HST is claimable. Billed to a client or a staff event? Use "
-                                "the other account.")  # fmt: skip
+    assert meals_note("AB") == ("Meals: 50% of the GST/HST is claimable. Billed to a client, a staff event, or meals "
+                                "at a remote or special work site (a camp)? Use the other account.")  # fmt: skip
     assert meals_note("AB") in page.text
     assert page.approve()["ok"]
     posted = store.get_invoice(page.id)["final_output"]["gl_distribution"]

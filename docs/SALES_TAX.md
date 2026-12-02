@@ -36,8 +36,8 @@ Line amounts are before tax. For each tax of the place of supply, a line is in o
 - **not due**: the line is exempt or zero-rated from it (a BC bookkeeping service is "GST only · PST exempt"), or
   the whole line carries no tax (Exempt, Zero-rated, out of scope);
 - **due, not charged**: neither. The tax is owed and the vendor did not collect it: an out-of-province or unregistered
-  vendor, or a line it missed. A provincial tax is then **self-assessed** by you (BC PSTA s.49, Bulletin PST 400; the
-  Saskatchewan PST and Manitoba RST acts and the QST Act likewise).
+  vendor, or a line it missed. A provincial tax is then **self-assessed** by you (BC PSTA s.37 and s.49, Bulletins
+  PST 310 and PST 501; the Saskatchewan PST and Manitoba RST acts and the QST Act likewise).
 
 Each line has one **tax code**, chosen in its dropdown on the review screen, that says these states in plain words:
 
@@ -110,7 +110,8 @@ What the checks say about the codes:
 - The **Self-assessment** report works line by line: the lines a PST or QST is due on and not charged, at the official
   rate. It is booked from the report by journal entry; an invoice exported to JD Edwards with a code that has E1 accrue
   the use tax (B) must not be booked again from it: the dry run warns, and the report marks each such invoice "JD
-  Edwards accrues this one (code B): don't book it again from this report" (also in its CSV, Note column).
+  Edwards accrues this one (its tax explanation code): don't book it again from this report" (also in its CSV, Note
+  column).
 - *The Tax check doesn't add up*: a line is named when its amount is the difference; when another choice of lines
   would make the tax, "pick which lines carry PST"; only when no choice of lines can, "the vendor's tax looks wrong"
   ("tax charged in error can't be claimed" is said of GST, HST and QST only: PST is never claimed). While some lines
@@ -140,6 +141,15 @@ The rates are in `data/canada_tax_rates.csv`, with the dates they apply from, ch
 GST 5%; HST 13% in Ontario, 15% in New Brunswick, Newfoundland and Labrador and Prince Edward Island, and 14% in Nova
 Scotia from April 1, 2025 (15% before); BC PST 7%, Saskatchewan PST 6%, Manitoba RST 7%; Quebec QST 9.975%. An
 invoice is checked at the rates in force on its date.
+
+## Companies of your group: the closely related election
+
+Two companies of a group that filed a closely related election (ETA s.156, form RC4616) charge each other no GST/HST:
+their supplies are treated as made for nothing. List those suppliers' numbers on **GL accounts & tax** (one a line,
+as in the vendor master): their invoices are not told that no tax was charged, and GST/HST they do charge is said
+(INTERCOMPANY_TAX_NOT_PAYABLE), as it isn't payable and can't be claimed; the Sales tax report lists the claim to
+check. The election is GST/HST only: their PST is still checked. Quebec's QST has its own election (form FP-4616-V),
+listed in a second box. A company of the group without an election charges GST/HST as any supplier does.
 
 ## Registration numbers
 

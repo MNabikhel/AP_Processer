@@ -831,7 +831,7 @@ def _solved_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str]
         rate = None
         one_rate = len({round(float(_get(t, "rate") or 0), 6) for t in taxes}) == 1
         printed_rate = round(float(_get(taxes[0], "rate") or 0), 6)
-        lawful = printed_rate in LAWFUL_OTHER_RATES.get((tax_type, province), ())  # BC PST 10% on liquor
+        lawful = printed_rate in LAWFUL_OTHER_RATES.get((tax_type, province), ())  # BC PST 8% on a stay, 10% on liquor
         if rate_for is not None and tax_type != "OTHER" and one_rate and not lawful:
             rate = rate_for(tax_type, province)
         rate = rate or printed_rate

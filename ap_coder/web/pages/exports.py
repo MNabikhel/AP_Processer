@@ -47,6 +47,7 @@ from ap_coder.erp import (
     stamp,
 )
 from ap_coder.erp.import_specs import ERP_REGISTER, VOUCHERS
+from ap_coder.ops.jde_loads import jde_vouchers, load_vouchers, named_vouchers
 from ap_coder.web import account_lines
 from ap_coder.web.core import (
     by_currency,
@@ -305,13 +306,14 @@ def ready_problems(store: Store, invoice_ids: list[int], files: bool = True) -> 
     # (checked by the very settings it is kept for, not read again: B-2075), with JD Edwards' companies as a batch
     # made reads them (each one's currency, B-2697)
     text, table = store.get_setting(jde_settings.SETTING_KEY), store.get_setting(companies.COMPANIES_SETTING)
+    areas = store.get_setting(jde_settings.TAX_AREAS_SETTING)  # (what each tax area holds: D-367)
 
     def work() -> list[dict[str, Any]]:
         invoices = store.get_invoices(invoice_ids)
-        problems = jde_problems(store, invoices, jde_settings.from_texts(text, table), files)
+        problems = jde_problems(store, invoices, jde_settings.from_texts(text, table, areas), files)
         return problem_rows(store, problems, invoices)
 
-    asked = (invoice_ids, text, table, dt.date.today().isoformat(), store.rates_stamp(), files)
+    asked = (invoice_ids, text, table, areas, dt.date.today().isoformat(), store.rates_stamp(), files)
     return store.shared_answer("jde_ready", work, version=READY_FORMAT,
                                changes=("register", "vendors", "purchase_orders"), asked=asked)  # fmt: skip
 
@@ -782,53 +784,6 @@ async def register_import(request: Request) -> JSONResponse:
     return await run_in_threadpool(_register_import, request, form)  # a large company's list: 600,000 rows
 
 
-def jde_vouchers(store: Store, df: Any) -> tuple[list[dict[str, Any]], dict[str, Any]] | None:
-    """JD Edwards' voucher list (Supplier Ledger Inquiry's grid, one row per pay item) read as it comes: (the
-    register's vouchers, what was read), its suppliers named from the vendor master by their number; None when the
-    file is any other list, whose columns are picked (B-2084)."""
-    columns = registers.voucher_columns(list(df.columns))
-    if not columns:
-        return None
-    return named_vouchers(store, df.to_dict("records"), columns)
-
-
-def named_vouchers(store: Store, records: list[dict[str, Any]],
-                   columns: dict[str, str]) -> tuple[list[dict[str, Any]], dict[str, Any]]:  # fmt: skip
-    """The voucher list's pay items (``records``, in its ``columns``: ``registers.voucher_columns``) as the
-    register's vouchers and what was read, their suppliers named from the vendor master by their number, each
-    company's own currency JD Edwards' companies' (report 9, D-267)."""
-    names = {v["erp_id"]: v["display_name"] for v in store.master_vendors() if v.get("erp_id")}
-    home = {code: c.currency for code, c in companies.companies(store).items() if c.currency}
-    return registers.vouchers_from_pay_items(records, columns, names, home)
-
-
-CUT_SHORT_REPLACE = (
-    "Not loaded with Replace: this list's totals row is missing or is not the sum of its rows, so the file may be cut "
-    "short, and Replace would take off the list every voucher it does not show. Export the whole list again (its "
-    "totals row last), or load it without Replace. The list is as it was."
-)
-
-
-def load_vouchers(store: Store, rows: list[dict[str, Any]], read: dict[str, Any], *, replace: bool,
-                  whole: bool) -> tuple[str, int]:  # fmt: skip
-    """JD Edwards' voucher list into the register, as Exports and JD Edwards files' card 5 both load it (B-2435):
-    its vouchers added (``replace``: the register is these and nothing else, refused for a list that may be cut
-    short, B-2434), and out of it the vouchers the list shows at 0.00 (voided in JD Edwards since an earlier list
-    gave them) and, when the list is whole and the person says the grid was not filtered (``whole``), the vouchers
-    of the period it covers that it no longer shows (B-2164). (why nothing was loaded, "" when it was; how many
-    vouchers an earlier list gave were taken off.)"""
-    if replace and not read["complete"]:
-        return CUT_SHORT_REPLACE, 0
-    covers = read["covers"] if whole and read["complete"] else {}
-    if rows:
-        store.import_erp_vouchers(rows, replace_all=replace, actor=current_reviewer())
-    left = store.erp_vouchers_left(read["voided"], covers, [row["key"] for row in rows])
-    if not rows and not left:  # "Replace" would empty the list the duplicate checks look in (B-1405)
-        said = registers.vouchers_said(read)
-        return f"No voucher of this list can be kept: nothing was loaded, the list is as it was. {said}", 0
-    return "", left
-
-
 def vouchers_left_said(left: int, whole: bool, read: dict[str, Any]) -> str:
     """What a voucher list's load took off the list (``load_vouchers``), in the same words on both pages."""
     if left:
@@ -843,7 +798,8 @@ def _vouchers_import(request: Request, form: Any, token: str, rows: list[dict[st
                      read: dict[str, Any]) -> JSONResponse:  # fmt: skip
     """JD Edwards' voucher list into the register (``load_vouchers``), saying what was read and what left it."""
     store, said, whole = get_store(request), registers.vouchers_said(read), bool(form.get("whole"))
-    refusal, left = load_vouchers(store, rows, read, replace=bool(form.get("replace")), whole=whole)
+    refusal, left = load_vouchers(store, rows, read, replace=bool(form.get("replace")), whole=whole,
+                                 actor=current_reviewer())  # fmt: skip
     if refusal:
         return refuse(refusal)
     drop_upload(token)

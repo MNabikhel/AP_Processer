@@ -59,6 +59,20 @@ def test_three_receipts_are_one_voucher_of_their_lines_each_with_its_own_receipt
     assert all(check.ok for check in taxes.check) and not any(line.notes for line in taxes.lines if not line.tip)
 
 
+def test_a_gratuity_its_receipt_taxes_keeps_its_share_of_the_tax_on_the_claim(reference):
+    """B-3095 (T-06): a diner's 18% gratuity charged GST with the meal (1.65 is 5% of 33.04, not of 28.00) is a
+    service charge, not a tip: on its receipt and on the claim it takes its share of the receipt's tax."""
+    lunch = _receipt("Riverbend Diner", "2026-05-05",
+                     [_line(1, "Lunch special", 24.0), _line(2, "Coffee", 4.0), _line(3, "Gratuity 18%", 5.04)],
+                     ("GST", "", 0.05, 1.65), 34.69)  # fmt: skip
+    claim, _ = claim_coding([Receipt("a.jpg", FUEL), Receipt("b.jpg", lunch), Receipt("c.jpg", ROOM)], reference.tax)
+    assert claim.line_items[3].taxes_read == {"GST": 0.25}
+    taxes = invoice_taxes(claim, reference.tax)
+    assert [(line.tip, line.taxes[0].amount) for line in taxes.lines] == [
+        (False, 3.0), (False, 1.2), (False, 0.2), (False, 0.25), (False, 23.4)]  # fmt: skip
+    assert all(check.ok for check in taxes.check) and not any(line.notes for line in taxes.lines)
+
+
 def test_a_receipt_whose_lines_do_not_add_up_is_one_line_for_its_amount_before_tax(reference):
     odd = _receipt("Corner Hardware", "2026-05-07", [_line(1, "Screws", 8.0), _line(2, "Glue", 3.0)],
                    ("GST", "", 0.05, 1.0), 21.0, subtotal=20.0)  # fmt: skip

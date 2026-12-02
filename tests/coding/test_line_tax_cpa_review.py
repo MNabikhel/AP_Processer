@@ -135,6 +135,20 @@ def test_bc_pst_on_liquor_at_10_percent_adds_up_b705(reference):
     assert [tax_code_of(li) for li in liquor.line_items] == ["GST+PST"]
 
 
+def test_bc_pst_on_a_hotel_stay_at_8_percent_is_lawful(reference):
+    """B-3092: BC charges 8% PST on short-term accommodation (BC, PST on accommodation), but only liquor's 10% was a
+    lawful rate besides 7%: every BC hotel bill was TAX_RATE_NONSTANDARD. A 9% PST on a stay still is."""
+    hotel = _invoice(
+        "BC", [("Room, 2 nights", 300.0)], [("GST", "", 0.05, 300.0, 15.0), ("PST", "BC", 0.08, 300.0, 24.0)]
+    )
+    assert math_check(hotel, reference.tax)["ok"] and not _found(hotel, reference, "TAX_RATE_NONSTANDARD")
+    assert [tax_code_of(li) for li in hotel.line_items] == ["GST+PST"]
+    wrong = _invoice(
+        "BC", [("Room, 2 nights", 300.0)], [("GST", "", 0.05, 300.0, 15.0), ("PST", "BC", 0.09, 300.0, 27.0)]
+    )
+    assert _found(wrong, reference, "TAX_RATE_NONSTANDARD")
+
+
 # --- B-706: no pick presented as a reading when the amounts can't say ------------------------------------------------
 
 
@@ -215,7 +229,9 @@ def test_an_alberta_vendor_not_charging_pst_in_bc_is_self_assessed_b708(referenc
                       [("GST", "", 0.05, 1500.0, 75.0)], supplier="AB")  # fmt: skip
     assert [tax_code_of(li) for li in coding.line_items] == ["GST", "GST", "GST"]
     found = _found(coding, reference, "PROVINCIAL_TAX_NOT_CHARGED")
-    assert len(found) == 1 and "every line (1,500.00)" in found[0].message and "BC PSTA s.49" in found[0].message
+    assert (
+        len(found) == 1 and "every line (1,500.00)" in found[0].message and "BC PSTA s.37 and s.49" in found[0].message
+    )
     row = next(r for r in math_check(coding, reference.tax)["rows"] if r["kind"] == "selfassess")
     assert row["expected"] == "105.00" and row["ok"]
 
@@ -594,7 +610,10 @@ def test_the_self_assessment_report_marks_invoices_jd_edwards_accrues_with_code_
     jde_settings.save(store, jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX))
     day = dt.date.fromisoformat(final["invoice_date"])
     items = {s.invoice_id: s for s in taxreturn.self_assessment(store, day, day)}
-    assert "JD Edwards accrues this one (code B): don't book it again from this report" == items[ids[0]].note
+    assert (
+        "JD Edwards accrues this one (its tax explanation code): don't book it again from this report"
+        == items[ids[0]].note
+    )
     # approved, not exported yet: JD Edwards will accrue it once it is (B-928)
     assert items[ids[1]].note == taxreturn.JDE_WILL_ACCRUE
     assert b"JD Edwards accrues this one" in taxreturn.self_assessment_csv(list(items.values()), day, day)

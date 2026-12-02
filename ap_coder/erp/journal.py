@@ -42,6 +42,7 @@ from typing import Any
 from ..core.chart import SEPARATOR, clean, code_of, join_account, split_account, split_code
 from ..core.csvio import sniff_delimiter
 from ..core.headers import header_key, jde_names, match_columns
+from ..core.keys import company_code
 from ..core.parsing import infer_day_first, parse_amount, parse_date
 from ..core.ui import plural
 
@@ -515,7 +516,8 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
         draft = drafts.get(key)
         if draft is None:
             date = _gl_date(_cell(row, where["gl_date"]), day_first=day_first)
-            draft = drafts[key] = _Draft(n, key[1], key[0], date.isoformat() if date else "", document=key[2])
+            company = _cell(row, where["company"])  # (as the file writes it: the voucher's identity, D-266)
+            draft = drafts[key] = _Draft(n, key[1], company, date.isoformat() if date else "", document=key[2])
         units = parse_amount(_cell(row, where["units"])) if _cell(row, where["units"]) else None
         draft.lines.append(Line(n, join_account(business_unit, code), business_unit, obj, subsidiary,
                                 _cell(row, where["description"]), cents / 100, _cell(row, where["remark"]),
@@ -533,8 +535,10 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
 
 
 def _document(row: list[str], where: dict[str, int]) -> tuple[str, str, str]:
-    """The document a row of the table is of: its company, type and number."""
-    return _cell(row, where["company"]), _cell(row, where["doc_type"]), _cell(row, where["document"])
+    """The document a row of the table is of: its company (as ``company_code`` writes it), type and number (without
+    its leading zeros), so a file writing 1 and 0007002 names the document another writes 00001 and 7002 (B-3119)."""
+    number = _cell(row, where["document"])
+    return company_code(_cell(row, where["company"])), _cell(row, where["doc_type"]), number.lstrip("0") or number
 
 
 def _totals(vouchers: tuple[Voucher, ...], seen: _Seen) -> Totals:

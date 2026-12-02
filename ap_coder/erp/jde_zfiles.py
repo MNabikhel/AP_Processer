@@ -22,6 +22,7 @@ from .jde_settings import (
     ACCOUNT_ANI,
     AMOUNT_GL,
     AMOUNT_GROSS,
+    AMOUNT_TAX,
     IMPLIED,
     MATCH_HEADER,
     REMARKS_TYPED,
@@ -69,6 +70,7 @@ MATCH_COLUMNS = [
     "SBL", "SBLT",
 ]  # fmt: skip
 
+NRTA_COLUMNS = ("VLNRTA", "VLFNRT")  # the share not recoverable, domestic and foreign (J-37): with meals_areas only
 HEADER_FILE, DIST_FILE, MATCH_FILE = "F0411Z1.csv", "F0911Z1.csv", "F0411Z1T.csv"
 # The text columns filled from invoice text, at their Z-table widths.
 TEXT_WIDTHS = {"VLVINV": 25, "VLRMK": 30, "VNEXA": 30, "VNEXR": 30, "DSC1": 30}
@@ -172,7 +174,7 @@ def voucher_rows(
     if uses_glba(settings):  # the G/L bank account of the Pay from account (D-66; its company's, D-301); blank: AAI PB
         common["VLGLBA"] = glba(final, settings)
 
-    def amounts(gross: int, stam: int, atxa: int, code: str | None = None) -> dict[str, Any]:
+    def amounts(gross: int, stam: int, atxa: int, code: str | None = None, accrued: int = 0) -> dict[str, Any]:
         out: dict[str, Any] = {}
         prefix = ("VLACR", "VLCTXA", "VLCTXN", "VLCTAM") if v.foreign else ("VLAG", "VLATXA", "VLATXN", "VLSTAM")
         if settings.amount_mode in (AMOUNT_GROSS, AMOUNT_GL):  # with the tax on G/L lines, E1 takes no tax amount
@@ -184,25 +186,18 @@ def voucher_rows(
         elif (v.tax_code if code is None else code) in ("E", "", exempt) or not stam:
             out.update({prefix[1]: _amount(0, settings, v.decimals), prefix[2]: _amount(gross, settings, v.decimals),
                         prefix[3]: _amount(0, settings, v.decimals)})  # fmt: skip
-        else:
+        else:  # the PST E1 accrues (B, U) is in the tax amount, not in the gross: so the gross is sent (J-08, J-33)
             out.update({prefix[1]: _amount(atxa, settings, v.decimals),
-                        prefix[2]: _amount(gross - atxa - stam, settings, v.decimals),
-                        prefix[3]: _amount(stam, settings, v.decimals)})  # fmt: skip
+                        prefix[2]: _amount(gross - atxa - stam + accrued, settings, v.decimals),
+                        prefix[3]: _amount(stam, settings, v.decimals),
+                        **({prefix[0]: _amount(gross, settings, v.decimals)} if accrued else {})})  # fmt: skip
         return out
 
     extras = dict(settings.po_extra_columns) if settings.po_matched else {}
     exempt = settings.exempt_code.strip().upper()
     use = settings.use_tax_code.strip().upper() if us_keyed(final, settings) else None  # (a US company's, D-312)
-    # Each distribution line's own explanation code (D-64): a line marked exempt or zero-rated, on an invoice whose
-    # code handles tax, is the exempt code when nothing of the tax is put on it; the others keep the invoice's.
-    items = final.get("line_items") or []
-    kinds = sorted({t["tax_type"] for t in v.charged})
-    basis, behind = legacy_basis(items, final.get("tax_lines") or []), entry_lines(v.entries, items)
-    stated = [li is not None and not (li.get("taxes_applied") or [])
-              and (li.get("tax_status") in EXEMPT_STATUSES
-                   or (bool(kinds) and not li.get("tax_status") and set(kinds) <= set(exempt_of(li, basis))))
-              for li in behind]  # fmt: skip
-    line_codes = [exempt if no_tax and v.tax_code not in ("", exempt) else v.tax_code for no_tax in stated]
+    behind = entry_lines(v.entries, final.get("line_items") or [])
+    line_codes = _line_codes(v, final, behind, exempt)
     if v.po_matched:
         header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa), **extras}
         return [header], [], _match_rows(v, keys, common, settings, matched)
@@ -262,18 +257,23 @@ def voucher_rows(
         own = _claimed_shares(v) if v.meals else None
         if own is not None:  # the distribution's own shares, not split again with other cents (B-867)
             shares = own
-        stams = [s if v.expensed else s + _units(e.get("non_recoverable_tax"), v.decimals) - m
-                 for e, s, m in zip(v.entries, shares, meals, strict=True)]  # fmt: skip
+        # The PST E1 accrues (code B on an area that holds it): each line's share in its tax amount, not its gross.
+        accrued = [int(e.get("accrued") or 0) for e in v.entries]
+        # (on the meals' tax area, a line's tax amount is all its tax: D-372)
+        stams = [(s if v.expensed else s + _units(e.get("non_recoverable_tax"), v.decimals) - m) + u + (v.nrta and m)
+                 for e, s, m, u in zip(v.entries, shares, meals, accrued, strict=True)]  # fmt: skip
         stams[max(range(len(base)), key=lambda i: abs(base[i]))] += v.stam - sum(stams)
-        grosses = [e["cents"] + s for e, s in zip(v.entries, shares, strict=True)]
+        grosses = [e["cents"] - u + s for e, s, u in zip(v.entries, shares, accrued, strict=True)]
         # An exempt line's pay item says so (its own VLEXR1) only when no tax is put on it.
         line_codes = [c if c != exempt or not s else v.tax_code for c, s in zip(line_codes, stams, strict=True)]
         headers = [
-            {**common, "VLEDLN": n, "VLEXR1": line_codes[n - 1], **amounts(g, s, a, line_codes[n - 1]), **extras}
-            for n, (g, s, a) in enumerate(zip(grosses, stams, atxas, strict=True), 1)
-        ]
+            {**common, "VLEDLN": n, "VLEXR1": line_codes[n - 1], **amounts(g, s, a, line_codes[n - 1], u),
+             **_nrta(v, settings, m), **extras}
+            for n, (g, s, a, u, m) in enumerate(zip(grosses, stams, atxas, accrued, meals, strict=True), 1)
+        ]  # fmt: skip
         return headers, [dist_row(n, e) for n, e in enumerate(v.entries, 1)], []
-    header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa), **extras}
+    header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa, accrued=v.accrued),
+              **_nrta(v, settings, v.nrta), **extras}  # fmt: skip
     return [header], [dist_row(n, e) for n, e in enumerate(v.entries, 1)], []
 
 
@@ -341,6 +341,27 @@ def _ledger(line: dict[str, Any], account: GlMap) -> dict[str, str]:
     else:
         sbl, sblt = account.sbl, account.sblt
     return {"VNSBL": sbl, "VNSBLT": sblt, "VNU": _plain(line.get("units"), 4) if line.get("units") else ""}
+
+
+def _line_codes(v: _Voucher, final: dict[str, Any], behind: list[dict[str, Any] | None], exempt: str) -> list[str]:
+    """Each distribution line's own explanation code (D-64): a line marked exempt or zero-rated, on an invoice whose
+    code handles tax, is the exempt code when nothing of the tax is put on it; the others keep the invoice's.
+    ``behind``: the invoice line behind each (``exports.entry_lines``)."""
+    kinds = sorted({t["tax_type"] for t in v.charged})
+    basis = legacy_basis(final.get("line_items") or [], final.get("tax_lines") or [])
+    stated = [li is not None and not (li.get("taxes_applied") or [])
+              and (li.get("tax_status") in EXEMPT_STATUSES
+                   or (bool(kinds) and not li.get("tax_status") and set(kinds) <= set(exempt_of(li, basis))))
+              for li in behind]  # fmt: skip
+    return [exempt if no_tax and v.tax_code not in ("", exempt) else v.tax_code for no_tax in stated]
+
+
+def _nrta(v: _Voucher, settings: JdeSettings, cents: int) -> dict[str, Any]:
+    """On the meals' tax area (D-372), a pay item's tax amount is all its tax: the half JD Edwards keeps in the expense
+    is VLNRTA, VLFNRT in a foreign currency (J-37); none on any other voucher."""
+    if not v.nrta or settings.amount_mode != AMOUNT_TAX:
+        return {}
+    return {"VLFNRT" if v.foreign else "VLNRTA": _amount(cents, settings, v.decimals)}
 
 
 def _taxable_by_tax(v: _Voucher) -> dict[str, int]:
@@ -428,7 +449,12 @@ def bank_notes(invoices: list[dict[str, Any]], settings: JdeSettings) -> dict[in
 def header_columns(settings: JdeSettings) -> list[str]:
     extra = [c for c in settings.po_extra_columns if c not in HEADER_COLUMNS] if settings.po_matched else []
     bank = ["VLGLBA"] if uses_glba(settings) and "VLGLBA" not in extra else []
-    return HEADER_COLUMNS + bank + extra
+    columns = HEADER_COLUMNS + bank + extra
+    if settings.meals_areas:  # the meals' half JD Edwards keeps (D-372): after the tax amount, in either currency
+        columns = [c for c in columns if c not in NRTA_COLUMNS]
+        for after, column in zip(("VLSTAM", "VLCTAM"), NRTA_COLUMNS, strict=True):
+            columns.insert(columns.index(after) + 1, column)
+    return columns
 
 
 def _csv(columns: list[str], rows: list[dict[str, Any]]) -> bytes:

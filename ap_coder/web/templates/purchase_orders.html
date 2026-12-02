@@ -41,6 +41,19 @@
   {% endif %}
 </details>
 
+<details class="card expander" id="tolerance">
+  <summary><span class="ms" aria-hidden="true">tune</span>Amount tolerance: ${{ tolerance }}</summary>
+  <p class="muted">A line's amount may be this many dollars (and 2%) above its quantity at the PO price before it is
+    flagged, and a line ordered by amount may be billed this much above what JD Edwards' receipts say it received.</p>
+  {% if can("/purchase-orders/tolerance") %}
+  <form method="post" action="/purchase-orders/tolerance" class="row">
+    <label>Tolerance in dollars <input type="number" name="tolerance" value="{{ tolerance }}" step="0.01" min="0" required></label>
+    <button class="btn" type="submit"><span class="ms" aria-hidden="true">save</span>Save</button>
+  </form>
+  {% else %}<p class="muted">{{ imports.done_by("Someone who may change the setup sets it.", "The tolerance is set") }}</p>
+  {% endif %}
+</details>
+
 {% if not pos %}
 <section class="card">{{ ui.empty_state("No purchase orders yet", "Import your open POs to check invoices against what was ordered and received.") }}</section>
 {% else %}

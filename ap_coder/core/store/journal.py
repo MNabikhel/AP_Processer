@@ -71,10 +71,13 @@ _INSERT_VOUCHER = (f"INSERT INTO journal_vouchers ({', '.join(_VOUCHER_COLUMNS)}
 _INSERT_LINE = (f"INSERT INTO journal_lines ({', '.join(_LINE_COLUMNS)}) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
 _FLAGS = ("affiliate", "credit", "balanced", "both_columns")
+# A void's company (``company_code``'s) is a voucher's (as its file wrote it: "1", "00001"), as company_code compares
+# them (B-3119). Of the void x and the voucher {v}.
+_SAME_COMPANY = "ltrim(x.company, '0') = upper(ltrim({v}.company, '0')) AND (x.company = '') = ({v}.company = '')"
 # A voucher of a document a finished file voids (B-3107).
-_VOIDED = """journal_vouchers.document != '' AND EXISTS (SELECT 1 FROM journal_voids x JOIN journal_files f
+_VOIDED = f"""journal_vouchers.document != '' AND EXISTS (SELECT 1 FROM journal_voids x JOIN journal_files f
         ON f.id = x.file_id AND f.done = 1 WHERE x.document = journal_vouchers.document
-        AND x.company = journal_vouchers.company AND x.doc_type = journal_vouchers.doc_type)"""
+        AND {_SAME_COMPANY.format(v="journal_vouchers")} AND x.doc_type = journal_vouchers.doc_type)"""
 # Which of a voucher's copies count: those of the finished file that holds the most of them, the earliest on a tie;
 # none of a document a finished file voids. Of the vouchers of file ? and of the documents it voids.
 _RECOUNT = f"""UPDATE journal_vouchers SET counted = CASE WHEN file_id = (
@@ -252,7 +255,7 @@ class JournalMixin:
                                       (source_hash,)).fetchone()  # fmt: skip
                 if loaded is not None:
                     return {**result, "file_id": loaded["id"], "skipped": {SAME_FILE: len(vouchers)}}
-                if not vouchers:
+                if not vouchers and not journal.voided:  # (a file of voids alone keeps them, B-3107)
                     raise ValueError(NO_VOUCHER)
                 # What a load that stopped half way left: this file's, and any that began long ago.
                 long_ago = (dt.datetime.now() - STOPPED_AFTER).isoformat(timespec="seconds")
@@ -321,8 +324,8 @@ class JournalMixin:
         before = conn.execute(count).fetchone()[0]
         unlearned = conn.execute(
             "SELECT COUNT(*) FROM journal_vouchers v WHERE v.counted = 1 AND v.document != '' AND EXISTS (SELECT 1 "
-            "FROM journal_voids x WHERE x.file_id = ? AND x.document = v.document AND x.company = v.company AND "
-            "x.doc_type = v.doc_type)", (file_id,)).fetchone()[0]  # fmt: skip
+            f"FROM journal_voids x WHERE x.file_id = ? AND x.document = v.document AND {_SAME_COMPANY.format(v='v')} "
+            "AND x.doc_type = v.doc_type)", (file_id,)).fetchone()[0]  # fmt: skip
         if not conn.execute("UPDATE journal_files SET done = 1 WHERE id = ? AND done = 0", (file_id,)).rowcount:
             self._forget_files(conn, [file_id])
             return None
@@ -377,6 +380,19 @@ class JournalMixin:
                 self._journal_changed(conn)
                 self._log(conn, "journal_forgotten", actor=actor, detail={"files": names, "vouchers": removed})
         return removed
+
+    def journal_voucher_count(self, companies: Iterable[str] | None = None) -> int:
+        """How many vouchers the journal counts (each once, none voided) of these companies ("210" or "00210"); None:
+        of every company."""
+        if companies is None:
+            with self._conn() as conn:
+                return int(conn.execute("SELECT COUNT(*) FROM journal_vouchers WHERE counted = 1").fetchone()[0])
+        wanted = sorted({company_code(company).lstrip("0") for company in companies if str(company).strip()})
+        with self._conn() as conn:
+            return int(conn.execute(
+                "SELECT COUNT(*) FROM journal_vouchers WHERE counted = 1 AND " + _in_list("upper(ltrim(company, '0'))"),
+                (json.dumps(wanted),),
+            ).fetchone()[0])  # fmt: skip
 
     def journal_files(self) -> list[dict[str, Any]]:
         """The files loaded, the latest first: {"id", "name", "hash", "loaded_at" (ISO, to the second), "loaded_by",

@@ -20,6 +20,7 @@ from ..chart import SKIP_WORDS_SAVED as SKIP_WORDS  # noqa: F401  (the default a
 from ..chart import SKIP_WORDS_SETTING  # noqa: F401  (imported from here by the Vendors page)
 from ..keys import ADDED_HERE, norm_tax_number, same_tax_number
 from ..memory import vendor_key
+from ..tax_setup import ELECTED_QST_SETTING, ELECTED_SETTING, supplier_number
 from ._base import (
     _ACTIVE_IN,
     ACTIVE_STATUSES,
@@ -336,6 +337,12 @@ class VendorsMixin:
         """The company's own names, as suppliers print them in the bill-to (Settings → Review, one a line): the
         customer's, never an invoice's supplier (B-2642)."""
         return [name.strip() for name in self.get_setting("our_names").splitlines() if name.strip()]
+
+    def intercompany_elected(self, qst: bool = False) -> frozenset[str]:
+        """The supplier numbers in a closely related election with us (GL accounts & tax, one a line, T-16): ETA
+        s.156's, or with ``qst`` the QST's own (form FP-4616-V); as JD Edwards' numbers ("020001" is 20001)."""
+        text = self.get_setting(ELECTED_QST_SETTING if qst else ELECTED_SETTING)
+        return frozenset(supplier_number(line) for line in text.splitlines() if line.strip())
 
     def site_provinces(self) -> dict[str, str]:
         """{cost center: province} for sites in other provinces than ours (Settings → Review: "CC400=BC" per line)."""

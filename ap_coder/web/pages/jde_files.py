@@ -15,7 +15,10 @@ one place, in the order they depend on each other.
    ``Store.import_erp_vouchers``), added to those loaded;
 6. the open purchase order lines (as on Purchase orders, which Simple screens hide: ``load_orders``), 7. the
    payment terms (F0014) and 8. the tax areas (F4008), both optional (``load_table``, D-266); 9. the companies
-   (F0010, optional: ``coding/companies``, D-267).
+   (F0010, optional: ``coding/companies``, D-267); 10. the receipts of the PO lines (the receivers, F43121, optional:
+   ``coding/receipts.load_receivers``, each kept by the table's key, J-29), for the 3-way match (D-364); 11. the
+   AAIs (F0012, optional: ``erp/jde_aai``) and 12. the fiscal date patterns (F0008, optional: ``coding/companies``),
+   each kept whole.
 
 All of them in one workbook, a sheet each, are loaded by one click (``pages/jde_workbook.py``).
 
@@ -28,8 +31,9 @@ missing); a file that is another report this page loads says which card it goes 
 (D-300). Each card says which JD Edwards report to export and its columns, and gives a blank template of them. The
 chart and the business units are replaced whole by their file. Two things the files cannot say are offered with one
 click each, never set alone: the meals accounts (the accounts whose names read like meals: ``_meals``) and JD
-Edwards' company number (the one company of the business units: ``_company_offer``). In server mode loading is an
-Admin's (web/roles.py).
+Edwards' company number (the one company of the business units: ``_company_offer``), and the payable and tax objects
+the AAIs give (``jde_aai.offers``, ``aai_use``) and each company's open period (``companies.open_periods``,
+``fiscal_use``). In server mode loading is an Admin's (web/roles.py).
 """
 
 from __future__ import annotations
@@ -44,19 +48,14 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from ap_coder.coding import companies, vendor_info
-from ap_coder.coding import po as po_mod
+from ap_coder.coding import companies, receipts, vendor_info
 from ap_coder.coding.terms import (
     BLANK_CODE,
-    JDE_TERMS_ALIASES,
-    JDE_TERMS_SETTING,
-    jde_table,
     jde_unsupported,
     jde_words,
 )
 from ap_coder.coding.vendors import left_out_types, master_columns, master_rows
 from ap_coder.core import chart, chart_file, ui
-from ap_coder.core.headers import match_columns
 from ap_coder.core.permissions import SETTINGS
 from ap_coder.core.reference_data import reads_like_meals
 from ap_coder.core.store import Store
@@ -64,17 +63,34 @@ from ap_coder.core.store.chart import ChartCutShort
 from ap_coder.core.store.vendor_master import (
     INTERCOMPANY_CLASSES_SETTING,
     INTERCOMPANY_TYPES_SETTING,
-    JDE_FILES,
     NEVER_TYPES_SETTING,
     RETIRED_TYPES_SETTING,
     SUBLEDGER_HOLD_SETTING,
     listed,
     name_marker,
 )
-from ap_coder.erp import import_specs, jde_settings, journal, registers
+from ap_coder.erp import import_specs, jde_aai, jde_settings, journal, registers
 from ap_coder.erp.import_specs import SPECS, ImportSpec
 from ap_coder.erp.journal import looks_like_journal
 from ap_coder.ops import chart_cmd, journal_cmd
+from ap_coder.ops.jde_loads import (
+    CARDS,
+    TABLE_EVENT,
+    TABLE_MANY,
+    TABLE_WHAT,
+    _duplicates_said,
+    _info_of_master,
+    _order_rows,
+    _table_of,
+    companies_said,
+    gl_lines_csv,
+    jde_vouchers,
+    load_orders,
+    load_supplier_master,
+    load_table,
+    load_vouchers,
+    named_vouchers,
+)
 from ap_coder.web import files
 from ap_coder.web.access import has
 from ap_coder.web.core import current_store, done, get_store, one_connection, page_router, refuse, render, reviewer
@@ -92,7 +108,7 @@ from ap_coder.web.files import (
     receive_sheet,
 )
 from ap_coder.web.pages import learning
-from ap_coder.web.pages.exports import jde_vouchers, load_vouchers, named_vouchers, vouchers_left_said
+from ap_coder.web.pages.exports import vouchers_left_said
 
 router = page_router()  # each plain handler: one connection a request
 
@@ -104,25 +120,12 @@ LOOK_KIND = "jde-files-look"  # a chart or business unit file's first rows and c
 VOUCHERS_KIND = "jde-files-vouchers"  # the voucher list as read at its upload, for its summary and its load
 ORDER = ("Load them in this order: the chart of accounts and the business units first, because the suppliers, the "
          "past invoice coding and the vouchers are checked against them; then the suppliers; then the past invoice "
-         "coding; then the invoices already in JD Edwards, its voucher list; then the open purchase order lines, if "
-         "you use them. The payment terms, the tax areas and the companies are optional, at any time (with several "
-         "companies, load them first). All of them in one workbook, a sheet each, are loaded in the right order by one "
-         "click.")  # fmt: skip
-# Each card: its title, and the reports loaded on it (``import_specs.SPECS``), in the order the page names them.
-CARDS = {
-    "chart": ("Chart of accounts", ("chart",)),
-    "units": ("Business units", ("units",)),
-    "suppliers": ("Suppliers", ("supplier_master", "vendor_info")),
-    "journal": ("Past invoice coding", ("journal", "gl_lines")),
-    "vouchers": ("Invoices already in JD Edwards", ("vouchers",)),
-    "orders": ("Open purchase order lines", ("purchase_orders",)),
-    "terms": ("Payment terms", ("payment_terms",)),
-    "areas": ("Tax areas", ("tax_areas",)),
-    "companies": ("Companies", ("companies",)),
-}
+         "coding; then the invoices already in JD Edwards, its voucher list; then the open purchase order lines and "
+         "their receipts, if you use them. The payment terms, the tax areas and the companies are optional, at any "
+         "time (with several companies, load them first). All of them in one workbook, a sheet each, are loaded in "
+         "the right order by one click.")  # fmt: skip
 # (D-266: the reports a company may not have, never the next to load)
-OPTIONAL = ("orders", "terms", "areas", "companies")
-TABLE_EVENT = "jde_table_loaded"  # the payment terms or the tax areas loaded: {"table", "rows"}
+OPTIONAL = ("orders", "terms", "areas", "companies", "receivers", "aai", "fiscal")
 NOT_XLSX = "Upload the export as JD Edwards saves it, an Excel workbook (.xlsx)."
 GONE = files.GONE  # (one message for an upload no longer kept, on every page)
 LOADED_KIND = "jde-files-loaded"  # an upload's token once its file is loaded: a second Load says so (B-2416)
@@ -419,7 +422,8 @@ def _master_problem(judged: dict[str, Any], df: Any, sheets: list[str]) -> str:
 def _keep_vouchers(name: str, content: bytes) -> tuple[str, str]:
     """(token, "") of an uploaded voucher list, read once (a year's list as .xlsx: 8 s) and kept as read for its
     summary and its load (B-2441): its column names, rows and first rows, the pay items in the columns the voucher
-    reader uses, and what it reads of them; ("", why) when the file cannot be read as a sheet."""
+    reader uses, what it reads of them and what to check first when most of it reads as voided (B-3115); ("", why)
+    when the file cannot be read as a sheet."""
     try:
         df, _sheets = files.read_sheet(name, content, specs=[SPECS[key] for key in CARDS["vouchers"][1]])
     except SheetError as exc:
@@ -432,6 +436,7 @@ def _keep_vouchers(name: str, content: bytes) -> tuple[str, str]:
     read = {"name": name, "headers": headers, "count": len(df), "columns": columns, "head": head,
             "items": df[used].values.tolist() if used else [],
             "said": registers.vouchers_said(found[1]) if found else "",
+            "doubt": found[1].get("voids_doubted", "") if found else "",
             "kept": len(found[0]) if found else 0}  # fmt: skip
     kept = json.dumps(read, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     return current_store().keep_ephemeral(VOUCHERS_KIND, kept, SAID_TTL, keep=4), ""
@@ -452,7 +457,7 @@ def _vouchers_look(store: Store, token: str) -> dict[str, Any]:
     look["sample"] = import_specs.preview([read["headers"], *read["head"]], 0, look["check"].found.values())
     if look["problem"] or not read["count"] or not read["columns"]:
         return {**look, "problem": look["problem"] or NO_ROWS}
-    return {**look, "said": read["said"], "kept": read["kept"],
+    return {**look, "said": read["said"], "kept": read["kept"], "doubt": read.get("doubt", ""),
             "problem": "" if read["kept"] else "No voucher of this list can be kept."}  # fmt: skip
 
 
@@ -526,6 +531,14 @@ def _company_offer(store: Store, units: list[chart.BuRow]) -> str:
     return "" if company in (settings.company, settings.company_code) else company
 
 
+# What each card's rows are called. Each opens its rows (pages/jde_loaded.py, D-221); the three a person may change say
+# how many rows were. The purchase orders are on their own page; the payment terms and tax areas are listed on their
+# card.
+ROWS_OF = {"chart": "accounts", "units": "business units", "suppliers": "suppliers", "journal": "lines",
+           "vouchers": "vouchers", "orders": "purchase orders", "terms": "terms codes", "areas": "tax areas",
+           "companies": "companies", "receivers": "receipts", "aai": "AAIs", "fiscal": "fiscal years"}  # fmt: skip
+
+
 def page_context(store: Store, q: Any) -> dict[str, Any]:
     (accounts, chart_units), units, pairs = store.chart_counts(), store.business_units(), store.account_pairs()
     settings = store.chart_settings()
@@ -542,22 +555,14 @@ def page_context(store: Store, q: Any) -> dict[str, Any]:
         "terms": len(terms_table),
         "areas": len(areas_table),
         "companies": len(company_table),
+        "receivers": store.receipt_count(),
+        "aai": len(aais := jde_aai.loaded(store)),
+        "fiscal": len(companies.fiscal_patterns(store)),
     }
-    # Each opens its rows (pages/jde_loaded.py, D-221); the three a person may change say how many rows were. The
-    # purchase orders are on their own page; the payment terms and tax areas are listed on their card.
-    rows_of = {
-        "chart": "accounts",
-        "units": "business units",
-        "suppliers": "suppliers",
-        "journal": "lines",
-        "vouchers": "vouchers",
-        "orders": "purchase orders",
-        "terms": "terms codes",
-        "areas": "tax areas",
-        "companies": "companies",
-    }
+    rows_of = ROWS_OF
     see = {"orders": "/purchase-orders", "terms": _url("terms"), "areas": _url("areas"),
-           "companies": _url("companies")}  # fmt: skip
+           "companies": _url("companies"), "receivers": _url("receivers"), "aai": _url("aai"),
+           "fiscal": _url("fiscal")}  # fmt: skip
     edits = store.hand_edits()
     by_hand = {"chart": len(edits["chart_accounts"]), "units": len(edits["business_units"]),
                "suppliers": len(edits["vendors"])}  # fmt: skip
@@ -583,6 +588,9 @@ def page_context(store: Store, q: Any) -> dict[str, Any]:
         "terms": _last(store, TABLE_EVENT, "payment_terms"),
         "areas": _last(store, TABLE_EVENT, "tax_areas"),
         "companies": _last(store, TABLE_EVENT, "companies"),
+        "receivers": _last(store, "receipts_imported"),
+        "aai": _last(store, TABLE_EVENT, "aai"),
+        "fiscal": _last(store, TABLE_EVENT, "fiscal"),
     }
     tax_ids = store.vendor_info_count(tax_ids=True)  # (a lean suppliers report gives none: B-3099)
     gl = store.list_accounts("gl_accounts")  # (read once: B-2436)
@@ -641,6 +649,9 @@ def page_context(store: Store, q: Any) -> dict[str, Any]:
             store,
         ),
         "workbook": _workbook_look(store, q["workbook"]) if q.get("workbook") else None,
+        "aai_offers": jde_aai.offers(store, aais) if aais else [],
+        "aai_others": jde_aai.others(store, aais) if aais else {},
+        "periods": companies.open_periods(store),
         **journals,
     }
 
@@ -677,6 +688,10 @@ def _load_words(card: str, look: dict[str, Any] | None, loaded: int, by_hand: in
         button = f"Load {ui.plural(look.get('kept', 0), 'line')} of {ui.plural(look.get('orders', 0), 'order')}"
         then = (f"Added to the {ui.plural(loaded, 'open purchase order')} loaded now: an order in this file replaces "
                 "its lines, the others are kept.")  # fmt: skip
+    elif card == "receivers":
+        button = f"Load {ui.plural(look.get('kept', 0), 'receipt')}"
+        then = (f"Added to the {ui.plural(loaded, 'receipt')} loaded now: a receipt in this file replaces itself, "
+                "the others are kept.")  # fmt: skip
     elif card in TABLE_CARDS:
         button = f"Load {ui.plural(look.get('kept', 0), TABLE_WHAT[card], TABLE_MANY.get(card, ''))}"
         then = f"Replaces the {ui.plural(loaded, 'row')} loaded now: the table is taken whole from this file."
@@ -978,7 +993,7 @@ def _suppliers_load(request: Request, token: str, typed: dict[str, str | None] |
             hold = "1" if typed.get("hold_inactive") else ""
             if hold != store.get_setting(SUBLEDGER_HOLD_SETTING):
                 store.set_setting(SUBLEDGER_HOLD_SETTING, hold, actor=reviewer())
-        said = load_supplier_master(store, df)
+        said = load_supplier_master(store, df, reviewer())
         drop_upload(token)
         _loaded(token)
         return _said(request, "suppliers", said)
@@ -986,78 +1001,10 @@ def _suppliers_load(request: Request, token: str, typed: dict[str, str | None] |
     return _said(request, "suppliers", said + _duplicates_said(result))
 
 
-def _duplicates_said(result: dict[str, Any]) -> list[str]:
-    dupes = result["duplicates"]
-    if not dupes:
-        return []
-    return [f"{ui.plural(len(dupes), 'supplier')} {'appears' if len(dupes) == 1 else 'appear'} more than once in the "
-            "file under similar names (merged here; one on hold keeps the supplier on hold): "
-            + "; ".join(" / ".join(names) for names in dupes[:8]) + "."]  # fmt: skip
-
-
-def _info_of_master(df: Any, never: list[str]) -> tuple[dict[str, str], list[dict[str, str]]]:
-    """({field: header} of the vendor information a supplier master sheet carries, its rows as the vendor information
-    list's: ``vendor_info.rows_of``, ``never`` the search types never taken); ({}, []) for the supplier master's grid,
-    which carries none (D-266)."""
-    headers = [str(c) for c in df.columns]
-    found, columns = vendor_info.in_master(headers), master_columns(headers)
-    if not found or "erp_id" not in columns:
-        return {}, []
-    where = {"erp_id": headers.index(columns["erp_id"]), "vendor_name": headers.index(columns["vendor_name"]),
-             **{field: headers.index(header) for field, header in found.items()}}  # fmt: skip
-    return found, vendor_info.rows_of(df.itertuples(index=False, name=None), where, never)[0]
-
-
-def load_supplier_master(store: Store, df: Any) -> list[str]:
-    """Load a supplier master sheet (``df``, every column it needs: the card's or the workbook's) by supplier number,
-    and what it says, a line each. One that carries the vendor information too (the build sheet's suppliers report,
-    D-266) is loaded as both, in one go: each supplier's hold, and its tax ID, currency, terms and address."""
-    records, columns = df.to_dict("records"), master_columns(list(df.columns))
-    never = store.never_search_types()
-    rows, left_types = master_rows(records, columns, never), left_out_types(records, columns, never)
-    found, info = _info_of_master(df, never)
-    if info and "tax_id" in info[0]:
-        result = store.import_vendor_info(vendor_info.with_master(rows, info), info, actor=reviewer())
-        said = [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated, each with its payment hold. "
-                f"Tax IDs kept for {sum(1 for row in info if row['tax_id']):,} of them, with their currencies, terms "
-                "and addresses."]  # fmt: skip
-    elif info:  # (a lean report: what it has no column for is kept as the other supplier export gave it, B-3081)
-        result = store.import_vendor_info(vendor_info.with_master(rows, info), info, actor=reviewer())
-        gave = [words for field, words in (("terms", "payment terms"), ("currency", "currency"),
-                                           ("address1", "address"), ("postal_code", "postal code"),
-                                           ("email", "e-mail"), ("state", "province or state"), ("country", "country"),
-                                           ("tax_area", "tax area"), ("gl_class", "G/L offset class"),
-                                           ("pay_instrument", "payment instrument")) if field in found]  # fmt: skip
-        said = [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated, each with its payment hold and "
-                f"its {' and '.join([', '.join(gave[:-1]), gave[-1]] if len(gave) > 1 else gave)}; what the file has "
-                "no column for is kept as the other supplier export gave it."]  # fmt: skip
-    else:
-        result = store.import_vendor_master(rows, actor=reviewer(), by_erp_id=True, where=JDE_FILES)
-        said = [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated."]
-    retired, subledger = store.retired_search_types(), store.holds_subledger_inactive()
-    if held := sum(1 for row in rows if (subledger and row["inactive"]) or row["search_type"] in retired):  # D-352
-        why = [*(["subledger inactive code I"] if subledger else []), *([f"search type {', '.join(retired)}"]
-                                                                        if retired else [])]  # fmt: skip
-        said.append(f"Held: {ui.plural(held, 'supplier')} JD Edwards has as inactive ({', or '.join(why)}).")
-    if not subledger and (inactive := sum(1 for row in rows if row["inactive"])):
-        said.append(f"Subledger inactive (code I): {ui.plural(inactive, 'supplier')}, not held, as the box to hold "
-                    "them is not ticked; the code is shown on What is loaded.")  # fmt: skip
-    types, classes = store.intercompany_codes()
-    if group := sum(1 for row in info if row.get("gl_class") in classes or row.get("search_type") in types):  # D-353
-        said.append(f"Companies of the group: {ui.plural(group, 'supplier')}, by their search type or G/L offset "
-                    "class.")  # fmt: skip
-    if people := left_types.get("E"):  # (D-349)
-        said.append(f"Left out: {ui.plural(people, 'row')} of search type E (employees): AP Coder takes no employees.")
-    for kind, count in left_types.items():
-        if kind != "E":
-            said.append(f"Left out: {ui.plural(count, 'row')} of search type {kind}, never taken.")
-    return said + _duplicates_said(result)
-
-
 # --- 6 to 9: the open purchase order lines, the payment terms, the tax areas (D-266), the companies (D-267) ----------
 
 # read as a sheet with every column of its report: no column is picked
-TABLE_CARDS = ("orders", "terms", "areas", "companies")
+TABLE_CARDS = ("orders", "terms", "areas", "companies", "receivers", "aai", "fiscal")
 
 
 def tax_areas_of(store: Store) -> dict[str, dict[str, Any]]:
@@ -1078,123 +1025,6 @@ def _by_company(df: Any, column: str | None) -> str:
     if len(counts) < 2:
         return ""
     return "Rows by company: " + ", ".join(f"{company} {count:,}" for company, count in sorted(counts.items())) + "."
-
-
-def _order_rows(store: Store, df: Any) -> tuple[list[dict[str, Any]], int]:
-    """The open purchase order lines of a sheet (``po.rows_from_records``), each PO's closed lines left out
-    (``po.open_lines``), and how many rows had no PO number or description. An order in a foreign currency is read in
-    it when the sheet has its foreign columns: a row with no base currency (a query of F4311 has none) takes its order
-    company's (report 9, else Settings, JD Edwards E1: PO-LIN-30)."""
-    columns = po_mod.map_columns([str(c) for c in df.columns])
-    statuses = jde_settings.po_statuses(jde_settings.load(store))  # (a company's own closing statuses: PO-LIN-27)
-    rows, skipped = po_mod.rows_from_records(df.to_dict("records"), columns, jde_settings.currencies_of(store),
-                                             statuses)  # fmt: skip
-    return po_mod.open_lines(rows), skipped
-
-
-def load_orders(store: Store, frames: list[Any], close_missing: bool = False) -> list[str]:
-    """Load the open purchase order lines of one sheet or several (split by company or year, D-266) as one file: an
-    order in them replaces its lines, a line given twice counts once (a line: its order suffix and line number, a change
-    order's line 1.000 another than its order's own). ``close_missing``: they are the whole pull (card 6's tick box,
-    Load all's every sheet), so an open order of their companies and order types that they don't have is closed.
-    ``ValueError`` when no line can be read."""
-    rows: dict[tuple[str, ...], dict[str, Any]] = {}
-    skipped = 0
-    for df in frames:
-        read, left = _order_rows(store, df)
-        skipped += left
-        for row in read:
-            rows[(row["order_company"], row["order_type"], row["po_number"], row["order_suffix"], row["erp_line"] or
-                  str(row["line_number"] or len(rows)))] = row  # fmt: skip
-    if not rows:
-        raise ValueError(f"No row has a PO number and a description ({ui.plural(skipped, 'row')} skipped): nothing "
-                         "was loaded, the purchase orders are as they were.")  # fmt: skip
-    # (the whole pull: an order of the companies and order types loaded that the file no longer has is closed, as it
-    # closed in JD Edwards and aged out of report 6, gate PO-LIN-27; a part of a pull closes none, D-344)
-    result = store.import_purchase_orders(list(rows.values()), actor=reviewer(), close_missing=close_missing)
-    said = (
-        f"Open purchase order lines: {result['added']} added, {result['updated']} updated "
-        f"({ui.plural(result['orders'], 'order')} with {ui.plural(result['lines'], 'line')})"
-        + (f"; {ui.plural(result['closed'], 'order')} no longer in the file closed" if result.get("closed") else "")
-    )
-    return [said + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description, or a text line)." if skipped
-                    else ".")]  # fmt: skip
-
-
-def _table_of(card: str, df: Any) -> tuple[dict[str, dict[str, Any]], int]:
-    records = df.to_dict("records")
-    headers = [str(c) for c in df.columns]
-    if card == "terms":
-        return jde_table(records, match_columns(headers, JDE_TERMS_ALIASES))
-    if card == "companies":
-        return companies.company_table(records, match_columns(headers, companies.COMPANY_ALIASES))
-    return jde_settings.tax_area_table(records, match_columns(headers, jde_settings.TAX_AREA_ALIASES))
-
-
-TABLE_WHAT = {"terms": "terms code", "areas": "tax area", "companies": "company"}
-TABLE_MANY = {"companies": "companies"}
-TABLE_SETTING = {"terms": JDE_TERMS_SETTING, "areas": jde_settings.TAX_AREAS_SETTING,
-                 "companies": companies.COMPANIES_SETTING}  # fmt: skip
-
-
-def companies_said(table: dict[str, dict[str, Any]], store: Store | None = None) -> list[str]:
-    """Each company of report 9 as its card says it: its name, currency and country, and whether it is checked for
-    Canadian tax and why (``companies.worked_out``; with ``store``, as Settings may have turned it on or off:
-    ``companies.canadian``, D-267)."""
-    out = []
-    for code, row in sorted(table.items()):
-        checked, why = (
-            companies.canadian(store, code)
-            if store is not None and len(table) > 1
-            else companies.worked_out(companies.Company(code, row["name"], row["currency"], row["country"]))
-        )
-        out.append(
-            f"{code} {row['name']} · {row['currency'] or 'no currency'}, {row['country'] or 'no country'}: "
-            + ("checked for Canadian tax" if checked else "not checked for Canadian tax")
-            + f" ({why})"
-        )
-    return out
-
-
-def load_table(store: Store, card: str, df: Any) -> list[str]:
-    """Load JD Edwards' payment terms (``card`` "terms"), tax areas ("areas") or companies ("companies") of a sheet,
-    replacing those loaded, and what that says. ``ValueError`` when no row can be read."""
-    table, left = _table_of(card, df)
-    what = TABLE_WHAT[card]
-    if not table:
-        raise ValueError(f"No {what} of this file can be read: nothing was loaded.")
-    key = TABLE_SETTING[card]
-    store.set_setting(key, json.dumps(table, sort_keys=True), actor=reviewer())
-    store.log_event(TABLE_EVENT, actor=reviewer(), detail={"table": SPECS[CARDS[card][1][0]].key, "rows": len(table)})
-    why = "no company or name, or JD Edwards' default company 00000" if card == "companies" else \
-        f"no {what}, or no rate or days that read"  # fmt: skip
-    out = f", {ui.plural(left, 'row')} left out ({why})." if left else "."
-    said = [f"{CARDS[card][0]}: {ui.plural(len(table), what, TABLE_MANY.get(card, ''))} loaded{out}"]
-    if card == "companies":
-        said += companies_said(table)
-        if len(table) > 1:
-            said.append("Each invoice is now told which company it is for; one nothing decides is held for a person "
-                        "to pick.")  # fmt: skip
-    elif card == "terms":
-        worked = [code for code, row in sorted(table.items()) if not jde_unsupported(row)]
-        if worked:
-            said.append(
-                "A supplier's terms code now counts as its terms: "
-                + "; ".join(f"{code or BLANK_CODE} {jde_words(table[code])}" for code in worked[:6])
-                + ("…" if len(worked) > 6 else ".")
-            )
-        if apart := [
-            f"{code or BLANK_CODE}: {jde_unsupported(table[code])}" for code in sorted(set(table) - set(worked))
-        ]:
-            more = f"; and {len(apart) - 6} more (listed on the card)" if len(apart) > 6 else ""
-            said.append(f"Not worked out as JD Edwards does, so an invoice of these is due by the days to pay "
-                        f"(Settings → Review) and says to check its due date: {'; '.join(apart[:6])}"
-                        f"{more}.")  # fmt: skip
-    else:
-        said += jde_settings.tax_areas_compared(table, jde_settings.load(store)) or [
-            "Every tax area Settings gives a province is one of JD Edwards', at the rate of its taxes."
-        ]
-    return said
 
 
 def _table_look(store: Store, card: str, token: str) -> dict[str, Any]:
@@ -1231,6 +1061,15 @@ def _table_look(store: Store, card: str, token: str) -> dict[str, Any]:
             "said": said,
             "problem": "" if rows else "No row has a PO number and a description: nothing can be loaded.",
         }
+    if card == "receivers":
+        rows, skipped = receipts.rows_from_records(df.to_dict("records"), look["check"].found)
+        said = [f"{ui.plural(len(rows), 'receipt')} to load (receipts and reversed receipts)"
+                + (f"; {ui.plural(skipped, 'row')} of another match type, or without an order or line, left out."
+                   if skipped else ".")]  # fmt: skip
+        said += [line for line in [_by_company(df, look["check"].found.get("order_company"))] if line]
+        return {**look, "kept": len(rows), "said": said,
+                "problem": "" if rows else "No row is a receipt or a reversed receipt (match type 1 or 4) with an "
+                "order number and a line: nothing can be loaded."}  # fmt: skip
     table, left = _table_of(card, df)
     said = [
         f"{ui.plural(len(table), TABLE_WHAT[card], TABLE_MANY.get(card, ''))} to load"
@@ -1272,12 +1111,70 @@ def _table_load(request: Request, card: str, token: str, close_missing: bool = F
         return refuse(look["problem"])
     _upload, df, _sheets = _card_sheet(card, token)
     try:
-        said = load_orders(store, [df], close_missing) if card == "orders" else load_table(store, card, df)
+        said = (load_orders(store, [df], close_missing, reviewer()) if card == "orders"
+                else receipts.load_receivers(store, df, reviewer()) if card == "receivers"
+                else load_table(store, card, df, reviewer()))  # fmt: skip
     except ValueError as exc:
         return refuse(str(exc))
     drop_upload(token)
     _loaded(token)
     return _said(request, card, said)
+
+
+# --- 11: what the AAIs offer, each with one click (never set alone) --------------------------------------------------
+
+
+@router.post(HERE + "/aai/use")
+def aai_use(request: Request, kind: str = Form(""), object: str = Form("")) -> JSONResponse:  # noqa: A002
+    """Save one object the AAIs offer (``jde_aai.offers``) as the payable or tax object it is offered as, the objects
+    saved before kept."""
+    store = get_store(request)
+    offer = next((o for o in jde_aai.offers(store) if (o.kind, o.object) == (kind, object)), None)
+    if offer is None:
+        return refuse("The AAIs loaded do not offer that object now: nothing was changed.")
+    jde_aai.use(store, offer.kind, [offer.object], actor=reviewer())
+    return _said(request, "aai", [f"Object {offer.object} ({', '.join(offer.items)}) is saved among the "
+                                  f"{offer.words} objects: it is never suggested for a coding line, and the past "
+                                  "coding's lines to it are read as JD Edwards' own. Learning lists the objects "
+                                  "saved."])  # fmt: skip
+
+
+@router.post(HERE + "/aai/intercompany")
+def aai_intercompany(request: Request, offset: list[str] = Form([])) -> JSONResponse:  # noqa: B008
+    """Save the objects of the G/L offsets a person ticked as the companies of the group's (``jde_aai.others``) as
+    intercompany payable objects."""
+    store = get_store(request)
+    others = jde_aai.others(store)
+    if not offset or any(code not in others for code in offset):
+        return refuse("Tick the G/L offsets of the companies of your group the AAIs list: nothing was changed.")
+    objects = list(dict.fromkeys(obj for code in offset for obj in others[code]))
+    jde_aai.use(store, jde_aai.INTERCOMPANY, objects, actor=reviewer())
+    return _said(request, "aai", [f"Object {', '.join(objects)} of G/L offset {', '.join(offset)} saved among the "
+                                  "intercompany payable objects. Learning lists the objects saved."])  # fmt: skip
+
+
+# --- 12: each company's open period, from its fiscal date pattern (D-301), with one click ----------------------------
+
+
+@router.post(HERE + "/fiscal/use")
+def fiscal_use(request: Request, company: str = Form("")) -> JSONResponse:
+    """Make the open period the fiscal date patterns offer a company (``companies.open_periods``) its own in Settings
+    (JD Edwards E1, the companies' own values: D-301), its other values kept."""
+    store = get_store(request)
+    offer = next((o for o in companies.open_periods(store)[0] if o["company"] == company), None)
+    if offer is None:
+        return refuse("The companies and fiscal date patterns loaded do not offer that company an open period now: "
+                      "nothing was changed.")  # fmt: skip
+    settings = jde_settings.load(store)
+    values = {code: dict(own) for code, own in settings.company_values.items()}
+    values.setdefault(company, {}).update(open_from=offer["open_from"], open_to=offer["open_to"])
+    wanted = dataclasses.replace(settings, company_values=jde_settings.clean_company_values(values))
+    if problems := jde_settings.settings_problems(wanted):
+        return refuse(f"Not saved: {problems[0]}")
+    jde_settings.save(store, wanted, actor=reviewer())
+    return _said(request, "fiscal", [f"Company {company}'s open period is now {offer['open_from']} to "
+                                     f"{offer['open_to']} ({offer['why']}): its vouchers' G/L dates are checked "
+                                     "against it. It is changed in Settings, under JD Edwards E1."])  # fmt: skip
 
 
 # --- All the reports in one workbook (D-266: pages/jde_workbook.py) -------------------------------------------------
@@ -1290,21 +1187,6 @@ def _workbook_look(store: Store, token: str) -> dict[str, Any] | None:
 
 
 # --- 4: the past invoice coding (the Transaction Journal) -----------------------------------------------------------
-
-
-def gl_lines_csv(content: bytes, name: str, sheet: str = "") -> bytes | None:
-    """The G/L lines of the vouchers as a table (D-266) in a workbook's sheet ``sheet`` (else the first that is
-    them), as the CSV the journal's reader reads (``journal.sheet_csv``, its rows from the header on, a row at a time
-    within the workbook reader's bounds); None when no sheet is them or the workbook cannot be read."""
-    try:
-        for title, head in chart_file.sheet_heads(content, name):
-            at = journal.flat_header([_cells(row) for row in head])[1]
-            if at is not None and sheet in ("", title):
-                rows = chart_file.read_rows(content, name, title)
-                return journal.sheet_csv(row for n, row in enumerate(rows) if n >= at)
-    except chart.ChartError:
-        return None
-    return None
 
 
 @router.post(HERE + "/journal/upload")
@@ -1388,7 +1270,7 @@ def _vouchers_load(request: Request, token: str, replace: bool, whole: bool) -> 
     used = list(dict.fromkeys(kept["columns"].values()))
     items = [dict(zip(used, item, strict=True)) for item in kept["items"]]
     rows, read = named_vouchers(store, items, kept["columns"])
-    refusal, left = load_vouchers(store, rows, read, replace=replace, whole=whole)
+    refusal, left = load_vouchers(store, rows, read, replace=replace, whole=whole, actor=reviewer())
     if refusal:
         return refuse(refusal)
     current_store().drop_ephemeral(VOUCHERS_KIND, token)

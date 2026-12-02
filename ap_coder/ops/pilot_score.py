@@ -234,7 +234,8 @@ def posted_vouchers(
                      "same supplier and invoice number are taken as one voucher only when their date and sign agree, "
                      "and a row repeated as it is counts as a second voucher. Add RPDOC, RPDCT, RPKCO and RPSFX to "
                      "the export for an exact count.")  # fmt: skip
-    voided, voided_whole = _voided_rows(vouchers, columns)
+    voided, voided_whole, doubt = _voided_rows(vouchers, columns)
+    notes += [doubt] if doubt else []
     if voided_whole:
         were = "was" if voided_whole == 1 else "were"
         notes.append(f"{ui.plural(voided_whole, 'voucher')} voided in JD Edwards (a void flag, or adjusted to 0.00) "
@@ -315,28 +316,32 @@ def posted_vouchers(
     return out, notes
 
 
-def _voided_rows(vouchers: list[dict[str, Any]], columns: dict[str, str]) -> tuple[set[int], int]:
-    """(the rows, by their place, of the pay items voided in JD Edwards, how many vouchers were voided whole), read as
+def _voided_rows(vouchers: list[dict[str, Any]], columns: dict[str, str]) -> tuple[set[int], int, str]:
+    """(the rows, by their place, of the pay items voided in JD Edwards, how many vouchers were voided whole, what to
+    check when most read as voided by the void flag: ``registers.voids_doubted``), read as
     JD Edwards' voucher list reads them (``registers.voided_pay_items``): the pay items of a document, or of a
     supplier's invoice number when the export has no document number. None without the void flag, the adjusting
     document type or the pay item extension."""
     if not {"pay_ext", "adjusting_doc_type", "void_flag"} & set(columns):
-        return set(), 0
+        return set(), 0, ""
     groups: dict[str, list[tuple[int, dict[str, str]]]] = defaultdict(list)
     for n, rec in enumerate(vouchers):
         get = _getter(rec, columns)
         who = _an8(get("an8")) or vendor_key(get("vendor_name"))
         key = _doc_key(get) or f"{who}|{norm_invoice_number(get('invoice_number'))}"
+        flag = {"void_flag": get("void_flag")} if "void_flag" in columns else {}  # (a file without it: B-3116)
         groups[key].append((n, {"pay_item": get("pay_item").lstrip("0"), "pay_ext": get("pay_ext"),
-                                "adjusting_doc_type": get("adjusting_doc_type").upper(),
-                                "void_flag": get("void_flag"), "gross": get("gross")}))  # fmt: skip
-    rows, whole = set(), 0
+                                "adjusting_doc_type": get("adjusting_doc_type").upper(), **flag,
+                                "gross": get("gross")}))  # fmt: skip
+    rows, whole, touched = set(), 0, 0
     for members in groups.values():
         items = [item for _, item in members]
         gone = registers.voided_pay_items(items)
         rows |= {n for n, item in members if item["pay_item"] in gone}
         whole += bool(gone) and all(item["pay_item"] in gone for item in items)
-    return rows, whole
+        touched += bool(gone)
+    listed = len(groups) - ("|" in groups)  # (the grid's totals row: no supplier, invoice or document)
+    return rows, whole, registers.voids_doubted(touched, listed) if "void_flag" in columns else ""
 
 
 def _attach_lines(vouchers: list[Posted], rows: list[dict[str, Any]], implied: bool, domestic: str) -> list[str]:

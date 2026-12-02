@@ -112,3 +112,19 @@ def test_a_register_made_before_the_document_and_batch_were_kept_gets_them(tmp_p
     store.import_erp_vouchers([{**listed, "key": "08801-PV-700177", "document": "700177", "batch": "5550009"}])
     assert [v["document"] for v in store.erp_vouchers_of("Acme Ltd", "B-1", 10.0)] == ["700101", "700177"]
     assert store.erp_register_repeats() == 1
+
+
+def test_clearing_the_register_by_company_takes_off_only_those_companies_vouchers(tmp_path):
+    """``jde import --mode replace --by-company`` (D-365): the vouchers of the pull's companies leave, a bill with
+    its last voucher; another company's vouchers and a register file's bills stay, whichever way the company is
+    written ("210" or "00210")."""
+    store = Store(tmp_path / "ap.db")
+    store.import_erp_register([{"vendor_name": "Filed Ltd", "invoice_number": "F-1", "total": 5.0}])
+    store.import_erp_vouchers([_voucher("00210-PV-1-001"), _voucher("00211-PV-1-001"),
+                               _voucher("210-PV-2-001", number="A-2")])  # fmt: skip
+    assert store.erp_register_count() == 3
+    store.clear_erp_register("ap", companies=["210"])
+    bills = {bill["invoice_number"]: bill["companies"] for bill in store.erp_register(companies=True)}
+    assert bills == {"F-1": [], "A-1": ["00211"]}
+    store.clear_erp_register("ap")
+    assert store.erp_register_count() == 0

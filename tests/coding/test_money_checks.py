@@ -151,7 +151,8 @@ def test_a_meal_is_never_steered_to_the_100_percent_account_on_a_weak_match(tmp_
     reference = load_reference_data(chart, None, DATA / "tax_gl_mapping.csv")
     (top, *_rest) = suggest_gl("Client dinner – food (8 guests)", "Maple Leaf Bistro Inc.", [], reference)
     assert top.gl_code == "6320" and not top.auto
-    assert any("6325" in r for r in top.reasons)  # the other account said, for a client's or a staff event
+    # the other account said, for a client's, a staff event or a remote work site's meals (T-05)
+    assert any("6325" in r and "remote or special work site" in r for r in top.reasons)
     # Coded to the 100% account by AP for this vendor before: strong evidence, kept
     feedback = [
         {

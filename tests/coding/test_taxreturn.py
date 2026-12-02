@@ -164,8 +164,8 @@ def test_small_invoices_need_no_number(tmp_path):
 
 
 def test_registration_number_needed_from_100_dollars_since_2021(tmp_path):
-    """Since April 21, 2021 (Budget 2021's amendment of the ITC information rules), the supplier's registration number
-    is needed on an invoice of $100 or more (it was $30)."""
+    """Since April 20, 2021 (the ITC information rules as amended by S.C. 2024, c. 15, s. 142, deemed in force that
+    day), the supplier's registration number is needed on an invoice of $100 or more (it was $30)."""
     store = Store(tmp_path / "t.db")
     load_sample_setup(store)
     doc = json.loads((SAMPLES / "ground_truth" / "chinook_AB_GST_CCO-26-10418.json").read_text(encoding="utf-8"))
@@ -179,7 +179,25 @@ def test_registration_number_needed_from_100_dollars_since_2021(tmp_path):
         store.create_export_batch([invoice_id], "csv")
     issues = {c.invoice_number: c.issues for c in taxreturn.build(store, *YEAR).claims}
     assert issues == {"S-0": [], "S-1": [taxreturn.NO_GST_NUMBER]}  # $84: needs no number since 2021, did before
-    assert taxreturn.document_threshold("2021-04-21") == 100.0 and taxreturn.document_threshold("2021-04-20") == 30.0
+    assert taxreturn.document_threshold("2021-04-20") == 100.0 and taxreturn.document_threshold("2021-04-19") == 30.0
+
+
+def test_an_invoice_of_20_april_2021_takes_the_100_dollar_threshold(tmp_path):
+    """B-3089: the $100 threshold started a day late. S.C. 2024, c. 15 (Bill C-59), s. 142(4) deems the new thresholds
+    in force on April 20, 2021, not April 21: an $84 invoice of that day with no GST/HST number was a claim at risk."""
+    store = Store(tmp_path / "t.db")
+    load_sample_setup(store)
+    doc = json.loads((SAMPLES / "ground_truth" / "chinook_AB_GST_CCO-26-10418.json").read_text(encoding="utf-8"))
+    doc.update(gst_hst_registration_number="", subtotal=80.0, tax_total=4.0, grand_total=84.0,
+               tax_lines=[{"tax_type": "GST", "province": "", "rate": 0.05, "taxable_amount": 80.0, "tax_amount": 4.0}],
+               line_items=[{**doc["line_items"][0], "quantity": 1, "unit_price": 80.0, "amount": 80.0}])  # fmt: skip
+    for date in ("2021-04-20", "2021-04-19"):
+        d = {**doc, "invoice_number": date, "invoice_date": date}
+        invoice_id = store.add_invoice(tmp_path / f"{date}.pdf", d, {})
+        store.approve_invoice(invoice_id, d, "Jane")
+        store.create_export_batch([invoice_id], "csv")
+    issues = {c.invoice_number: c.issues for c in taxreturn.build(store, *YEAR).claims}
+    assert issues == {"2021-04-20": [], "2021-04-19": [taxreturn.NO_GST_NUMBER]}
 
 
 def test_demo_and_default_period(tmp_path, demo_template):

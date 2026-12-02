@@ -9,7 +9,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import asdict, dataclass, field, replace
 from typing import Any
 
@@ -330,6 +330,17 @@ class JdeSettings:
     tax_map: dict[str, TaxArea] = field(default_factory=default_tax_map)
     self_assessed_code: str = "B"
     exempt_code: str = "E"
+    # {PST province: the tax area that holds its PST alone} (D-362): a supply there charged nothing, the PST owed on
+    # every line, goes with the use tax code (U) on it, JD Edwards accruing the PST (J-35). None: the exempt code, the
+    # PST booked from the Self-assessment report.
+    pst_use_tax_areas: dict[str, str] = field(default_factory=dict)
+    # The tax area that holds the GST alone (D-368): a voucher whose pay item carries the GST alone, on an area that
+    # holds more (the PST or the QST too, or the HST), goes with code V on it. "": none, such a voucher goes as before.
+    gst_only_area: str = ""
+    # {province: the tax area its meals go on} (D-372): an area of one rate line that keeps 50% in the expense on its
+    # VAT Expense line (J-04, J-37), so a voucher all of meals goes with the full tax and JD Edwards keeps the half
+    # (VLNRTA). None: the half stays in the G/L lines, the tax amount the claimable half (D-90).
+    meals_areas: dict[str, str] = field(default_factory=dict)
     dist_tax_columns: bool = False
     an8_overrides: dict[str, str] = field(default_factory=dict)  # vendor key → address number
     # Pay from account code (our bank accounts, D-66) → VLGLBA, the G/L bank account E1 pays the voucher from, as the
@@ -342,6 +353,9 @@ class JdeSettings:
     # JD Edwards' companies' currencies, {company: currency, "" none given} (report 9: ``companies.companies``): read
     # with the settings (``load``), never saved; a company's own is its vouchers' domestic currency (``domestic_of``).
     company_currencies: dict[str, str] = field(default_factory=dict)
+    # JD Edwards' tax areas as loaded on JD Edwards files (F4008, ``TAX_AREAS_SETTING``: ``tax_area_table``'s): read
+    # with the settings (``load``), never saved; what an area holds on a day: ``jde_tax_areas`` (D-367).
+    tax_areas: dict[str, Any] = field(default_factory=dict)
     # With several companies (D-301): {company: {"open_from", "open_to", "default_bu", "header_bu": its own,
     # "bank_glba": {Pay from code: its VLGLBA}}}, only what is set; its vouchers take them, else the values above
     # (``of_company``).
@@ -358,6 +372,7 @@ class JdeSettings:
     def to_json(self) -> str:
         saved = asdict(self)
         saved.pop("company_currencies")  # (report 9's, never saved)
+        saved.pop("tax_areas")  # (F4008's, never saved)
         return json.dumps(saved, sort_keys=True)
 
     @classmethod
@@ -370,7 +385,7 @@ class JdeSettings:
         if not isinstance(data, dict):
             data = {}
         base = cls()
-        known = set(asdict(base)) - {"company_currencies"}
+        known = set(asdict(base)) - {"company_currencies", "tax_areas"}
         values: dict[str, Any] = {k: v for k, v in data.items() if k in known and k not in ("gl_map", "tax_map")}
         out = cls(**{**{k: getattr(base, k) for k in known if k not in ("gl_map", "tax_map")}, **values})
         out.gl_map = [
@@ -406,6 +421,9 @@ class JdeSettings:
             code = str(getattr(out, name) or "").strip().upper()
             setattr(out, name, code if re.fullmatch(r"[A-Z0-9]{1,2}", code) else getattr(base, name))
         out.use_tax_rates = clean_rates(out.use_tax_rates)
+        out.pst_use_tax_areas = use_tax_areas(out.pst_use_tax_areas)
+        out.gst_only_area = area_name(out.gst_only_area)
+        out.meals_areas = province_areas(out.meals_areas, PROVINCES)
         if not isinstance(out.an8_overrides, dict):
             out.an8_overrides = {}
         # Vendor keys saved under older vendor-matching rules, as today's rules give them ("energir sec" -> "energir").
@@ -521,6 +539,26 @@ def clean_rates(given: Any) -> dict[str, float]:
     return out
 
 
+def area_name(given: Any) -> str:
+    """A tax area's name as saved, read: in capitals, 10 characters (VLTXA1); "" for none or anything not a name."""
+    return given.strip().upper()[:10] if isinstance(given, str) else ""
+
+
+def use_tax_areas(given: Any) -> dict[str, str]:
+    """``JdeSettings.pst_use_tax_areas`` as saved, read: {PST province: its tax area in capitals, 10 characters}."""
+    return province_areas(given, PST_PROVINCES)
+
+
+def province_areas(given: Any, provinces: Iterable[str]) -> dict[str, str]:
+    """{province: tax area} as saved, read: each of ``provinces`` given an area, in capitals, 10 characters."""
+    out: dict[str, str] = {}
+    for province, area in (given if isinstance(given, dict) else {}).items():
+        province, area = str(province).strip().upper(), str(area or "").strip().upper()[:10]
+        if province in provinces and area:
+            out[province] = area
+    return out
+
+
 def of_company(settings: JdeSettings, company: Any) -> JdeSettings:
     """The settings ``company``'s vouchers are keyed with (D-301): its own open period (both days, when either is
     set), default and header business units and G/L bank accounts (a Pay from account it has none for: Settings'),
@@ -597,22 +635,31 @@ def currencies_of(store: Any) -> Callable[[Any], str]:
 def load(store: Any) -> JdeSettings:
     from ..coding.companies import COMPANIES_SETTING
 
-    return from_texts(store.get_setting(SETTING_KEY), store.get_setting(COMPANIES_SETTING))
+    return from_texts(store.get_setting(SETTING_KEY), store.get_setting(COMPANIES_SETTING),
+                      store.get_setting(TAX_AREAS_SETTING))  # fmt: skip
 
 
-def from_texts(text: str | None, companies: str | None) -> JdeSettings:
+def from_texts(text: str | None, companies: str | None, areas: str | None = None) -> JdeSettings:
     """The settings saved as ``text``, with JD Edwards' companies of report 9 as loaded (``companies``, the text of
-    its setting): each one's currency. What a check kept for the very texts it read is worked out with (B-2075,
-    B-2697)."""
+    its setting): each one's currency; and its tax areas (F4008) as loaded (``areas``, the text of theirs). What a
+    check kept for the very texts it read is worked out with (B-2075, B-2697)."""
     from ..coding.companies import loaded
 
     settings = JdeSettings.from_json(text)
     settings.company_currencies = {c.code: c.currency for c in loaded(companies or "")}
+    try:
+        table = json.loads(areas or "{}")
+    except ValueError:
+        table = {}
+    settings.tax_areas = (
+        {str(k).upper(): v for k, v in table.items() if isinstance(v, dict)} if isinstance(table, dict) else {}
+    )
     return settings
 
 
 # What a save may hold and still be no JD Edwards setup (``set_up``): the keying set-up keeps them as they are.
-NO_SETUP = ("an8_overrides", "terms_codes", "payment_terms_code", "answers", "bank_glba", "company_currencies")
+NO_SETUP = ("an8_overrides", "terms_codes", "payment_terms_code", "answers", "bank_glba", "company_currencies",
+            "tax_areas")  # fmt: skip
 
 
 def set_up(settings: JdeSettings) -> bool:

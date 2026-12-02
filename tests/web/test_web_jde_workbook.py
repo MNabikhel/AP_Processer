@@ -6,6 +6,7 @@ reports the build sheet added (the G/L lines, the open PO lines, the payment ter
 from __future__ import annotations
 
 import io
+import json
 import re
 
 import openpyxl
@@ -193,8 +194,13 @@ def test_a_workbook_titled_as_reportsnow_titles_it_loads_as_the_build_sheets_tit
 
 
 def test_a_workbook_that_is_none_and_other_files_are_said_in_plain_words(client):
-    answer = client.post("/jde-files/workbook/upload", files={"file": ("reports.csv", b"a,b\n1,2\n")}, headers=PAGE)
+    answer = client.post("/jde-files/workbook/upload", files={"file": ("reports.txt", b"a,b\n1,2\n")}, headers=PAGE)
     assert answer.status_code == 400 and "a sheet for each report" in answer.json()["error"]
+    # (a CSV file is a pull's: one of no report is shown with why, never loaded, D-376)
+    token = _token(client.post("/jde-files/workbook/upload", files={"file": ("reports.csv", b"a,b\n1,2\n")},
+                               headers=PAGE), "workbook")  # fmt: skip
+    page = client.get(f"/jde-files?workbook={token}").text
+    assert "None of these files can be loaded" in page and "Load all:" not in page
     book = openpyxl.Workbook()
     book.active.append(["Vendor", "Amount"])
     book.active.append(["Acme", 12])
@@ -392,3 +398,146 @@ def test_card_6_closes_the_orders_a_file_no_longer_lists_only_when_told_it_is_th
                                       headers=PAGE))  # fmt: skip
     assert store.purchase_order("00123-OP-12345680")["status"] == "closed" and store.open_po_count() == 1
     assert "1 order no longer in the file closed" in page
+
+
+def _receipts_book(truth, *drop: str) -> bytes:
+    """The open PO lines and their receipts (F43121, the build sheet's receivers) on two sheets, the receipts without
+    the columns ``drop``."""
+    rows = made.pull_rows(truth)
+    titles = made._titles("receivers")
+    keep = [n for n, title in enumerate(titles) if title not in drop]
+    receipts = [[row[n] for n in keep] for row in rows["receivers"]]
+    return made._book([("Open POs", made._titles("purchase_orders"), rows["purchase_orders"], None),
+                       ("Receipts", [titles[n] for n in keep], receipts, None)])  # fmt: skip
+
+
+def test_the_receivers_are_surveyed_and_loaded_with_load_all_and_on_their_own_card(client, store, truth):
+    """JD Edwards' receivers (F43121): a workbook's sheet of them is told as the receipts and loaded by Load all,
+    after the PO lines; card 10 shows a file of them, then loads it, a receipt loaded again replacing itself (J-29);
+    one without the order suffix is refused naming it, with no Load."""
+    receipts = made.pull_rows(truth)["receivers"]
+    token, page = _upload(client, _receipts_book(truth))
+    shown = _summary(page)
+    assert "Receipts (receivers)" in shown["Receipts"] and "Loads" in shown["Receipts"], shown
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert store.receipt_count() == len(receipts) and store.receipts_of(store.purchase_order(str(receipts[0][1])))
+    shown, page = _card(client, "receivers", "receivers/upload-table", "receivers/load-table",
+                        _sheet_of(_receipts_book(truth), "Receipts"), "receipts.xlsx")  # fmt: skip
+    assert f"{len(receipts)} receipts to load" in shown and 'id="receivers"' in page, shown
+    assert f"Receipts: 0 added, {len(receipts)} updated" in page and store.receipt_count() == len(receipts)
+    lacking = _sheet_of(_receipts_book(truth, "Order Suffix"), "Receipts")
+    answer = client.post("/jde-files/receivers/upload-table", files={"file": ("r.xlsx", lacking)}, headers=PAGE)
+    token = _token(answer, "receivers")
+    shown = client.get(f"/jde-files?receivers={token}").text
+    assert "Order Suffix" in shown and 'action="/jde-files/receivers/load-table"' not in shown
+
+
+def _aai_csv(rows: list[list[str]]) -> bytes:
+    lines = [",".join(made._titles("aai")), *(",".join(row) for row in rows)]
+    return ("\r\n".join(lines) + "\r\n").encode("utf-8-sig")
+
+
+def test_the_aais_card_offers_each_payable_and_tax_object_and_saves_none_until_clicked(client, store):
+    """JD Edwards' AAIs (F0012, card 11, J-46): made-up items PC 4110, PCZIC 4120, PCRETN 4130, PTZGST 2310 and PB
+    1110. Loaded, each object is offered on the card and nothing is saved (D-374); a click saves one, the others still
+    offered; PCZIC is ticked as a company of the group's; the bank (PB) is never offered."""
+    rows = [["PC", "00000", "", "4110", "", "Trade", "1"], ["PCZIC", "00000", "", "4120", "", "Group", "2"],
+            ["PCRETN", "00000", "", "4130", "", "Retainage", "3"], ["PTZGST", "00000", "", "2310", "", "GST", "4"],
+            ["PB", "00000", "1", "1110", "", "Bank", "5"]]  # fmt: skip
+    shown, page = _card(client, "aai", "aai/upload-table", "aai/load-table", _aai_csv(rows), "F0012.csv")
+    assert "5 AAIs to load" in shown and "AAIs: 5 AAIs loaded" in page, shown
+    offers = page.split('id="aai-offers"', 1)[1].split("</section>", 1)[0]
+    for obj, words in (("4110", "A/P trade payable"), ("4130", "retainage payable"), ("2310", "sales tax")):
+        assert f'name="object" value="{obj}"' in offers and f"Use as {words}" in offers, (obj, offers)
+    assert 'name="offset" value="ZIC"' in offers and "1110" not in offers
+    assert store.journal_objects() == {"trade": (), "intercompany": (), "retainage": (), "tax": ()}
+    page = follow(client, client.post("/jde-files/aai/use", data={"kind": "trade", "object": "4110"}, headers=PAGE))
+    assert store.journal_objects()["trade"] == ("4110",) and "Object 4110 (PC of company 00000)" in page
+    assert 'value="4110"' not in page.split('id="aai-offers"', 1)[1].split("</section>", 1)[0]
+    refused = client.post("/jde-files/aai/use", data={"kind": "trade", "object": "1110"}, headers=PAGE)
+    assert refused.status_code >= 400 and store.journal_objects()["trade"] == ("4110",)
+    follow(client, client.post("/jde-files/aai/intercompany", data={"offset": ["ZIC"]}, headers=PAGE))
+    assert store.journal_objects() == {"trade": ("4110",), "intercompany": ("4120",), "retainage": (), "tax": ()}
+
+
+def _csv(head: list[str], rows: list[list[str]]) -> bytes:
+    return ("\r\n".join(",".join(row) for row in [head, *rows]) + "\r\n").encode("utf-8-sig")
+
+
+def test_the_fiscal_patterns_card_offers_each_companys_open_period_and_sets_none_until_clicked(client, store):
+    """F0008 on card 12 with the companies on card 9 (their pattern, A/P current period and its year by the data
+    dictionary's titles): company 00210 on pattern R of the year beginning 2025-04-01, A/P period 3, is offered
+    2025-06-01 to 2025-06-30, and Settings' company values change only when it is clicked (D-301). Without the A/P
+    period column the card says why and offers nothing."""
+    ends = ["2025-04-30", "2025-05-31", "2025-06-30", *(f"2025-{m:02d}-28" for m in range(7, 13)), "2026-01-31",
+            "2026-02-28", "2026-03-31", "2026-03-31", "2026-03-31"]  # fmt: skip
+    _card(client, "fiscal", "fiscal/upload-table", "fiscal/load-table",
+          _csv(made._titles("fiscal"), [["R", "2025-04-01", *ends]]), "F0008.csv")  # fmt: skip
+    head = ["Company", "Name", "Currency Code - From", "Country", "Fiscal Date Pattern", "Date - Fiscal Year Begins"]
+    rows = [["210", "MADE-UP HOLDINGS", "CAD", "CA", "R", "2025-04-01"], ["211", "MADE-UP US", "USD", "US", "", ""]]
+    _shown, page = _card(client, "companies", "companies/upload-table", "companies/load-table", _csv(head, rows),
+                         "F0010.csv")  # fmt: skip
+    assert "no column of the A/P current period" in page and 'id="fiscal-offers"' not in page
+    ap = ["Period Number - Accounts Payable", "Date - Fiscal Year Begins - A/P"]
+    _shown, page = _card(client, "companies", "companies/upload-table", "companies/load-table",
+                         _csv([*head, *ap], [[*rows[0], "3", ""], [*rows[1], "3", ""]]), "F0010.csv")  # fmt: skip
+    offers = page.split('id="fiscal-offers"', 1)[1].split("</section>", 1)[0]
+    assert "<b>00210</b> MADE-UP HOLDINGS · 2025-06-01 to 2025-06-30" in offers and "00211" not in offers, offers
+    assert not jde_settings.load(store).company_values
+    page = follow(client, client.post("/jde-files/fiscal/use", data={"company": "00210"}, headers=PAGE))
+    assert jde_settings.load(store).company_values == {"00210": {"open_from": "2025-06-01", "open_to": "2025-06-30"}}
+    assert "open period is now 2025-06-01 to 2025-06-30" in page and 'id="fiscal-offers"' not in page
+    refused = client.post("/jde-files/fiscal/use", data={"company": "00211"}, headers=PAGE)
+    assert refused.status_code >= 400
+
+
+def _pull_csv(key: str, rows: list[list]) -> bytes:
+    text = io.StringIO()
+    import csv
+
+    writer = csv.writer(text, lineterminator="\r\n")
+    writer.writerow(made._titles(key))
+    writer.writerows([made._csv_cell(cell) for cell in row] for row in rows)
+    return text.getvalue().encode("utf-8-sig")
+
+
+def _upload_csvs(client, named: list[tuple[str, bytes]]):
+    answer = client.post("/jde-files/workbook/upload", files=[("file", (name, data)) for name, data in named],
+                         headers=PAGE)  # fmt: skip
+    token = _token(answer, "workbook")
+    return token, client.get(f"/jde-files?workbook={token}").text
+
+
+def test_several_csv_files_in_one_upload_are_surveyed_a_row_a_file_and_loaded_with_load_all(client, store, truth):
+    """Three CSV files of a pull in one upload (the payment terms, the tax areas, the AAIs) are each told by their
+    columns and shown as a row of the workbook's table, then loaded by Load all as ``jde import`` loads a folder
+    (D-376)."""
+    rows = made.pull_rows(truth)
+    named = [("F0014_00210_P01.csv", _pull_csv("payment_terms", rows["payment_terms"])),
+             ("F4008_00210_P01.csv", _pull_csv("tax_areas", rows["tax_areas"])),
+             ("F0012_00210_P01.csv", _pull_csv("aai", rows["aai"])), ("notes.csv", b"Note\r\nnothing\r\n")]  # fmt: skip
+    token, page = _upload_csvs(client, named)
+    shown = _summary(page)
+    assert list(shown) == sorted(name for name, _data in named), shown  # (in the order of their names)
+    for name, key in zip([n for n, _d in named], ("payment_terms", "tax_areas", "aai"), strict=False):
+        assert import_specs.SPECS[key].title in shown[name] and "Loads" in shown[name], (name, shown[name])
+    assert "Not loaded" in shown["notes.csv"] and "Load all: 3 files" in page and not store.jde_terms_table()
+    page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    said = page.split('id="workbook-said"', 1)[1].split("</div></div>", 1)[0]
+    assert "Loaded 3 reports of 4 CSV files" in said, said
+    assert set(store.jde_terms_table()) == {code for code, *_rest in made.TERMS_TABLE}
+    assert len(json.loads(store.get_setting("jde_aais"))) == len(rows["aai"])
+
+
+def test_two_parts_of_the_open_po_lines_in_one_upload_close_nothing_of_each_others(client, store, truth):
+    """The open PO lines in two CSV files of one upload are one load (as ``jde import`` takes a table's parts): an
+    order of either part is open after it, none closed by the other part."""
+    lines = made.pull_rows(truth)["purchase_orders"]
+    orders = sorted({row[0] for row in lines})
+    first = [row for row in lines if row[0] == orders[0]]
+    rest = [row for row in lines if row[0] != orders[0]]
+    token, page = _upload_csvs(client, [("F4311_00210_P01.csv", _pull_csv("purchase_orders", first)),
+                                        ("F4311_00210_P02.csv", _pull_csv("purchase_orders", rest))])  # fmt: skip
+    assert "Load all: 2 files" in page
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert store.open_po_count() == len(orders) > 1
