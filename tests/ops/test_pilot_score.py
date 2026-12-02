@@ -423,7 +423,7 @@ def test_the_ledger_titled_by_the_data_dictionary_is_read_as_titled_by_the_build
     """B-3067: the supplier ledger titled as ReportsNow titles it, by JD Edwards' data dictionary ("Address Book
     Number", "Name - Alpha", "Document (Voucher, Invoice, etc.)") was refused: "needs these columns: an8 or
     vendor_name"; it is read as under the build sheet's titles."""
-    values = {"RPDOC": 7003, "RPDCT": "PV", "RPKCO": "00210", "RPSFX": "001", "RPSFE": 0, "RPAN8": 1002,
+    values = {"RPDOC": 7003, "RPDCT": "PV", "RPKCO": "00210", "RPSFX": "001", "RPSFXE": 0, "RPAN8": 1002,
               "RPALPH": "ACME LTD", "RPVINV": "INV-9", "RPDIVJ": "2026-09-01", "RPDGJ": "2026-09-03",
               "RPDDJ": "2026-10-01", "RPAG": "50.00", "RPAAP": "50.00", "RPCRCD": "CAD", "RPPST": "A"}  # fmt: skip
     fields = [field for field, _title in made.BUILD_SHEET["vouchers"]]
@@ -471,3 +471,44 @@ def test_lines_are_compared_by_account_not_paired_by_their_amounts():
     assert _found(report) == [("line", "Amount on the account"), ("line", "GL account")]
     amounts = next(d for d in report["differences"] if d["field"] == "Amount on the account")
     assert (amounts["ap_coder"], amounts["jd_edwards"], amounts["note"]) == ("220.00", "200.00", "CC100.6000")
+
+
+def test_a_voided_voucher_and_a_changed_gross_are_read_as_the_voucher_list_reads_them():
+    """B-3106: ``pilot-score`` reads the same F0411 export as JD Edwards' voucher list but ignored its void flag, its
+    adjusting document type and its pay item extension: a voucher voided after posting (its own row 0.00, a PE row of
+    minus its gross) was scored as a bill of -500.00, one flagged void as a bill AP posted, and a gross cut from
+    1,300.00 to 300.00 with its own row holding 300.00 as -700.00. They are read as the register reads them
+    (``registers.voided_pay_items``, ``registers.kept_gross``): the voids left out and said, the gross 300.00."""
+    head = ["RPDOC", "RPDCT", "RPKCO", "RPSFX", "RPSFXE", "RPDCTA", "RPVOD", "RPAN8", "RPALPH", "RPVINV", "RPAG"]
+
+    def row(doc, gross, ext="000", adjusting="", void="", number=""):
+        values = [doc, "PV", "00001", "001", ext, adjusting, void, "1002", "Acme", number or f"INV-{doc}", gross]
+        return dict(zip(head, [str(v) for v in values], strict=True))
+
+    rows = [row(700, "0.00"), row(700, "-500.00", "001", "PE"), row(701, "250.00", void="X"),
+            row(702, "300.00"), row(702, "-1000.00", "001", "PE"), row(703, "80.00")]  # fmt: skip
+    posted, notes = pilot_score.posted_vouchers(rows)
+    assert sorted((p.document, p.gross) for p in posted) == [("702", 300.0), ("703", 80.0)]
+    assert any("2 vouchers voided in JD Edwards" in note for note in notes)
+    report = pilot_score.score([_ours(1, "INV-702", 300.0), _ours(2, "INV-703", 80.0)], posted, notes)
+    assert report["invoices"]["matched"] == 2 and ("not in AP Coder", "Voucher") not in _found(report)
+
+
+def test_a_changed_gross_without_the_document_number_stays_one_voucher():
+    """B-3114: B-3106 read a gross changed after posting through the register's functions, but an export without
+    RPDOC tells a voucher by its supplier, invoice number, date and sign, and a repeated pay item starts another
+    voucher: the PE row of a gross cut from 1,300.00 to 300.00 (its pay item's own, of the other sign) was scored as a
+    second voucher of -1,000.00 that AP Coder never had, and a pay item listed after it no longer joined the voucher.
+    A row adjusting a pay item joins the voucher that holds that pay item; a voucher's sign is its own rows'."""
+
+    head = ["RPSFX", "RPSFXE", "RPDCTA", "RPAN8", "RPALPH", "RPVINV", "RPDIVJ", "RPAG"]
+
+    def row(gross, ext="000", adjusting="", item="001", number="INV-801"):
+        values = [item, ext, adjusting, "1002", "Acme", number, "2026-03-02", gross]
+        return dict(zip(head, values, strict=True))
+
+    rows = [row("300.00"), row("-1000.00", "001", "PE"), row("40.00", item="002"),
+            row("80.00", number="INV-802"), row("80.00", number="INV-802")]  # fmt: skip
+    posted, _ = pilot_score.posted_vouchers(rows)
+    assert sorted((p.invoice_number, p.gross) for p in posted) == [
+        ("INV-801", 340.0), ("INV-802", 80.0), ("INV-802", 80.0)]  # fmt: skip

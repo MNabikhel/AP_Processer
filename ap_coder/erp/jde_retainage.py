@@ -2,10 +2,11 @@
 the holdback of the billing (``capture.reader.progress``, kept beside the coding), and whether its tax is charged on
 the work before the holdback or after it.
 
-In Voucher Match a subcontract line (order type OS) holds back its retainage percent of the amount matched on it; the
-voucher is the work and the tax, the supplier is paid it less the retained, and the holdback is paid out later by a
-release. So, of a billing that adds up as printed: amounts matched - retained + the tax on the rows = the amount due
-as printed, whichever base the tax is charged on (the amounts matched + the tax being the gross, as D-265 has it).
+In Voucher Match a subcontract line (order type OS, or another of Settings' order types of subcontracts) holds back
+its retainage percent of the amount matched on it; the voucher is the work and the tax, the supplier is paid it less
+the retained, and the holdback is paid out later by a release. So, of a billing that adds up as printed: amounts
+matched - retained + the tax on the rows = the amount due as printed, whichever base the tax is charged on (the
+amounts matched + the tax being the gross, as D-265 has it).
 
 * **The retained amounts follow the invoice**: each row's line's percent of its amount matched when the holdback
   printed is that (a cent a row either way, the largest row taking it); else the holdback printed, shared out over
@@ -35,7 +36,6 @@ if TYPE_CHECKING:
     from ..coding.po import MatchRow
     from .jde_voucher import _Voucher
 
-SUBCONTRACT = "OS"  # JD Edwards' order type of a subcontract (``coding.po.SUBCONTRACT``)
 SETTING = "Settings → JD Edwards E1 → Subcontract progress billings"
 
 
@@ -79,7 +79,7 @@ def retained(v: _Voucher, rows: list[MatchRow], settings: JdeSettings, tax: int,
     holds nothing back."""
     progress: dict[str, Any] = v.final.get(PROGRESS_BILLING) or {}
     held_back = _units(progress.get("holdback") or 0)
-    subcontract = any(r.on_po and (r.retainage or r.order_type.upper() == SUBCONTRACT) for r in rows)
+    subcontract = any(r.on_po and (r.retainage or r.order_type.upper() in settings.po_subcontract_types) for r in rows)
     out = Retained()
     if not subcontract and not held_back and not progress.get("release"):
         return out

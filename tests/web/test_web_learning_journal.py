@@ -77,7 +77,7 @@ def test_a_journal_is_summarised_loaded_listed_and_forgotten(store, data, truth,
     page = follow(client, loaded)
     assert "Loaded R09321.csv: 120 vouchers and 405 lines kept, 154 coding lines to learn from." in _text(page)
     assert len(store.journal_vouchers()) == len(truth.vouchers) == 120
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "retainage": (), "tax": ("2420",)}
     (event,) = store.events(actions=["journal_imported"])
     assert event["actor"] == "Pat" and event["detail"]["vouchers"] == 120
     # Listed: the file, the period, the counts, who and when, with "Forget".
@@ -122,7 +122,7 @@ def test_the_objects_can_be_changed_and_checked_again_before_loading(store, data
     assert loaded.status_code == 200
     (listed,) = store.journal_files()
     assert listed["affiliates"] == 0 and listed["objects"] == {"trade": ["2110", "2150"], "intercompany": [],
-                                                               "tax": ["2420"]}  # fmt: skip
+                                                               "retainage": [], "tax": ["2420"]}  # fmt: skip
 
 
 def test_the_same_journal_again_and_one_whose_total_differs(store, data, truth):

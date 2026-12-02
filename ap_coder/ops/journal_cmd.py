@@ -34,7 +34,9 @@ ACTOR = "the console (journal import)"
 SHOWN = 5  # the suppliers or accounts a line names before "and N more"
 # What a look at a file finds (``Look.state``) and what a load did (``load``'s first value).
 READY, DIFFERS, SAME_FILE, REFUSED, DONE = "ready", "differs", "same_file", "refused", "done"
-NAMES = {"trade": "trade payable", "intercompany": "intercompany payable", "tax": "tax"}
+NAMES = {"trade": "trade payable", "intercompany": "intercompany payable", "retainage": "retainage payable",
+         "tax": "tax"}  # fmt: skip
+GUESSED = ("trade", "intercompany", "tax")  # the kinds worked out from a file when not given or saved
 ORIGINS = {"given": "as given", "saved": "as saved with the last journal loaded",
            "guessed": "worked out from this file"}  # fmt: skip
 NOT_A_JOURNAL = ("This file is not a Transaction Journal (report R09321) saved as CSV: its first cell is not R09321 "
@@ -55,7 +57,7 @@ class Look:
     name: str
     hash: str  # the SHA-256 of the file's bytes
     journal: jr.Journal | None  # None: the file could not be read as a journal
-    objects: dict[str, tuple[str, ...]]  # {"trade", "intercompany", "tax"}: the objects it was read with
+    objects: dict[str, tuple[str, ...]]  # {"trade", "intercompany", "retainage", "tax"}: the objects it was read with
     said: tuple[str, ...]  # the summary, a line each (none when the file could not be read: ``problem`` says it)
     state: str
     problem: str = ""
@@ -77,12 +79,16 @@ def objects_of(value: Any) -> tuple[str, ...]:
 def _objects(store: Store, data: bytes, given: dict[str, Any],
              saved: dict[str, tuple[str, ...]]) -> tuple[dict[str, tuple[str, ...]], list[str]]:  # fmt: skip
     """The payable and tax objects to read the file with, and what to say of where each came from: given, saved
-    with the last journal loaded (``saved``; empty: none is), or worked out from the file (then with why)."""
+    with the last journal loaded (``saved``; empty: none is), or worked out from the file (then with why). The
+    retainage payable ones are never worked out: given, else the ones saved whatever the file, and said only when
+    there are any or they were given."""
     found: dict[str, tuple[str, ...]] = {}
     origin = {}
     for name in NAMES:
         if given.get(name) is not None:
             found[name], origin[name] = objects_of(given[name]), "given"
+        elif name not in GUESSED:
+            found[name], origin[name] = store.journal_objects()[name], "saved"
         elif saved["trade"]:
             found[name], origin[name] = saved[name], "saved"
     why: tuple[str, ...] = ()
@@ -91,11 +97,13 @@ def _objects(store: Store, data: bytes, given: dict[str, Any],
                   if t.gl_code and t.treatment == RECOVERABLE]  # fmt: skip
         payable, tax, why = jr.suggest_objects(data, mapped)
         guessed = {"trade": payable.trade, "intercompany": payable.intercompany, "tax": tax}
-        for name in NAMES:
+        for name in GUESSED:
             if name not in found:
                 found[name], origin[name] = guessed[name], "guessed"
     said = ["The payable and tax lines are JD Edwards' own, not AP's coding. They are told by their object:"]
     for name, words in NAMES.items():
+        if name not in GUESSED and not found[name] and origin[name] != "given":
+            continue
         objects = ", ".join(found[name]) or "none"
         said.append(f"  The {words} {'object' if len(found[name]) == 1 else 'objects'}: {objects} "
                     f"({ORIGINS[origin[name]]}).")  # fmt: skip
@@ -111,8 +119,8 @@ def _read(store: Store, data: bytes, given: dict[str, Any]) -> tuple[jr.Journal,
     saved = store.journal_objects()
     for use in (saved, dict.fromkeys(NAMES, ())):
         objects, taken = _objects(store, data, given, use)
-        journal = jr.read_journal(data, payable_objects=jr.PayableObjects(objects["trade"], objects["intercompany"]),
-                                  tax_objects=objects["tax"])  # fmt: skip
+        payable = jr.PayableObjects(objects["trade"], objects["intercompany"], objects["retainage"])
+        journal = jr.read_journal(data, payable_objects=payable, tax_objects=objects["tax"])
         if _trade_lines(journal, objects) or given.get("trade") is not None or not use["trade"]:
             break
     return journal, objects, taken
@@ -293,16 +301,18 @@ def _state(store: Store, digest: str, journal: jr.Journal, objects: dict[str, tu
 
 
 def look(store: Store, data: bytes, name: str, *, trade: Any = None, intercompany: Any = None,
-         tax: Any = None) -> Look:  # fmt: skip
+         tax: Any = None, retainage: Any = None) -> Look:  # fmt: skip
     """What loading the journal file ``data`` (its bytes; ``name``: the file's name) would do, nothing written.
-    ``trade``, ``intercompany``, ``tax``: the objects of the payable and tax lines, each a list (empty: none) or
-    None to take the saved ones or, with none saved, those worked out from the file."""
+    ``trade``, ``intercompany``, ``tax``, ``retainage``: the objects of the payable and tax lines, each a list
+    (empty: none) or None to take the saved ones or, with none saved, those worked out from the file (the
+    retainage payable ones never are)."""
     digest = hashlib.sha256(data).hexdigest()
     none: dict[str, tuple[str, ...]] = dict.fromkeys(NAMES, ())
     if not jr.looks_like_journal(data) and not jr.is_gl_lines(data):
         return Look(name, digest, None, none, (), REFUSED, NOT_A_JOURNAL)
     try:
-        journal, objects, taken = _read(store, data, {"trade": trade, "intercompany": intercompany, "tax": tax})
+        given = {"trade": trade, "intercompany": intercompany, "tax": tax, "retainage": retainage}
+        journal, objects, taken = _read(store, data, given)
     except ValueError as exc:
         return Look(name, digest, None, none, (), REFUSED, str(exc))
     learned = jr.coding_lines(journal)
@@ -320,14 +330,14 @@ def look(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
 
 
 def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompany: Any = None, tax: Any = None,
-         anyway: bool = False, actor: str | None = None) -> tuple[str, list[str]]:  # fmt: skip
+         retainage: Any = None, anyway: bool = False, actor: str | None = None) -> tuple[str, list[str]]:  # fmt: skip
     """Look at the journal file ``data`` (``look``) and keep it. Returns (what was done, what to say, a line each:
     the summary, then what was done or why nothing was). What was done: ``DONE`` (loaded); ``SAME_FILE`` (this very
     file is loaded already: nothing to do); ``DIFFERS`` (not loaded: the lines read do not add up to the report's
     total, and ``anyway`` was not given); ``REFUSED`` (not loaded, for the reason said). The objects a journal was
     loaded with are saved for the next one; of a file with its payable lines left out, which has no line to say them
     by, the payable objects saved stay unless given (B-2749)."""
-    seen = look(store, data, name, trade=trade, intercompany=intercompany, tax=tax)
+    seen = look(store, data, name, trade=trade, intercompany=intercompany, tax=tax, retainage=retainage)
     said = list(seen.said)
     if seen.state == SAME_FILE:
         return SAME_FILE, [*said, seen.problem]
@@ -356,6 +366,14 @@ def loaded_line(result: dict[str, Any]) -> str:
     if result["already"]:
         said += (f"; {plural(result['already'], 'voucher')} already there from another file "
                  f"({'it is' if result['already'] == 1 else 'they are'} not counted twice)")  # fmt: skip
+    if result.get("unlearned"):  # (B-3107)
+        one = result["unlearned"] == 1
+        said += (f"; {plural(result['unlearned'], 'voucher')} kept from an earlier file {'is' if one else 'are'} "
+                 f"voided in this one: {'it is' if one else 'they are'} no longer learned from")  # fmt: skip
+    if result.get("voided_before"):
+        one = result["voided_before"] == 1
+        said += (f"; {plural(result['voided_before'], 'voucher')} voided in a file loaded before: "
+                 f"{'it is' if one else 'they are'} not learned from")  # fmt: skip
     return said + "."
 
 
@@ -394,9 +412,10 @@ def add_parser(sub: Any) -> None:
                    help="import: the journal's CSV file; forget: a journal's number (journal list), or "
                    "all")  # fmt: skip
     for name, words in NAMES.items():
+        otherwise = "worked out from the file" if name in GUESSED else "none"
         p.add_argument(f"--{name}", nargs="*", default=None, metavar="OBJ",
                        help=f"import: the {words} object accounts (their lines are not AP's coding). Left out: the "
-                       "ones saved with the last journal, else worked out from the file")  # fmt: skip
+                       f"ones saved with the last journal, else {otherwise}")  # fmt: skip
     p.add_argument("--anyway", action="store_true",
                    help="import: load the file though its lines do not add up to the report's Grand Total")  # fmt: skip
     p.add_argument("--dry-run", action="store_true", help="import: say what would be loaded, and load nothing")

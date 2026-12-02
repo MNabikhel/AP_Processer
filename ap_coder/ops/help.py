@@ -540,8 +540,27 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "PO_CLOSED": CheckHelp(
         PO, "PO is closed",
-        "The purchase order quoted on the invoice has been closed.",
+        "The purchase order quoted on the invoice has been closed: by hand on the Purchase orders page, or in JD "
+        "Edwards (every line closed or cancelled, or the order no longer in the open PO lines loaded for its company "
+        "and order type). None of its lines is matched to the invoice's.",
         "Ask the buyer whether the PO should be reopened or the invoice belongs to another PO.",
+    ),
+    "PO_ON_HOLD": CheckHelp(
+        PO, "PO on hold in JD Edwards",
+        "The purchase order quoted on the invoice is on hold in JD Edwards (its header has a hold code), or a line of "
+        "it is at a next status typed in Settings → JD Edwards E1 as waiting for an approval. The buyer has not let "
+        "it be billed yet, so the invoice is never approved without a person.",
+        "Ask the buyer whether the order may be billed: once its hold is released or it is approved in JD Edwards, "
+        "load the open PO lines again; or approve the invoice yourself if the buyer confirms.",
+    ),
+    "PO_RETAINAGE_UNKNOWN": CheckHelp(
+        PO, "PO holds back retainage, its percent not loaded",
+        "The purchase order quoted on the invoice is flagged in JD Edwards as holding back retainage (its header's "
+        "retainage flag is Y), but the open PO lines loaded give it no retainage percent. What JD Edwards' Voucher "
+        "Match would hold back is not known, so the invoice is never approved without a person and its voucher waits "
+        "on the keying sheet's \"Not ready\" sheet instead of being keyed with nothing held back.",
+        "Load the open PO lines again with the order header's retainage percent (Retainage %, PHPCRT), or key the "
+        "voucher match by hand in JD Edwards with the retainage the order holds back.",
     ),
     "PO_VENDOR_MISMATCH": CheckHelp(
         PO, "PO is for another vendor",
@@ -653,8 +672,9 @@ CHECKS: dict[str, CheckHelp] = {
         PAYMENT, "JD Edwards terms code not worked out",
         "Information only: no due date and no payment terms AP Coder understands were read, and the supplier's JD "
         "Edwards terms code has a rule AP Coder does not work out as JD Edwards does (JD Edwards files → Payment "
-        "terms): a proximate date other than a day of the next month or the end of the invoice's month, a fixed or "
-        "proximate due date with net days or a discount, split payments with no days between them, more than 180 net "
+        "terms): a proximate date other than a day of the next month or of the invoice's month, the end of the "
+        "month with a discount, a fixed due date with net days or a discount, a proximate date with net days, split "
+        "payments with no days between them, more than 180 net "
         "days, a discount for more than 60 days or of 20% or more, or a code not in the table (an advanced payment "
         "term). So the due date is the invoice date plus the days to pay in Settings → Review; JD Edwards works out "
         "its own from the code.",

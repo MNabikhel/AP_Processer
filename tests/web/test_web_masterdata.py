@@ -409,7 +409,7 @@ def test_jd_edwards_supplier_master_is_imported_as_the_page_offers_it(client, st
     page, offered = imported()
     assert offered == {"vendor_name": "Alpha Name", "erp_id": "Address Number", "gst": "", "qst": "", "pst": "",
                        "province": "", "terms": "", "status": "Status", "hold": "Hold Payment Code",
-                       "default_gl": ""}  # fmt: skip
+                       "search_type": "Sch Typ", "subledger_inactive": "", "default_gl": ""}  # fmt: skip
     assert 'name="hold_codes" value="Y, 1, 2"' in page.text
     vendors = {v["erp_id"]: v for v in store.master_vendors()}
     assert {i: v["erp_hold"] for i, v in vendors.items()} == {"410001": "", "410002": "", "410005": "2", "410006": "",
@@ -548,7 +548,7 @@ def test_the_sample_vendor_master_is_imported_by_the_page_as_the_sample_loader_d
     offered = guessed(page.text)
     assert offered == {"vendor_name": "vendor_name", "erp_id": "vendor_id", "gst": "gst_hst_number", "hold": "",
                        "qst": "", "pst": "", "province": "", "terms": "payment_terms", "status": "status",
-                       "default_gl": "default_gl"}  # fmt: skip
+                       "search_type": "", "subledger_inactive": "", "default_gl": "default_gl"}  # fmt: skip
     data = {"file": page.url.params["file"], **{f"col_{f}": c for f, c in offered.items()}}
     follow(client, client.post("/vendors/master/import", data=data, headers=PAGE))
     loaded = Store(tmp_path / "loaded.db")
@@ -715,6 +715,40 @@ def test_the_po_import_takes_an_optional_currency_column(client, store):
     assert [store_po(store, n)["currency"] for n in ("PO-9201", "PO-9202")] == ["USD", ""]
     assert "2,000.00 USD" in client.get("/purchase-orders?po=9201").text
     assert "taken as CAD" in client.get("/purchase-orders?po=9202").text
+
+
+def test_a_foreign_order_without_a_base_currency_takes_its_own_amounts_on_the_purchase_orders_page(client, store):
+    """D-341, gate PO-LIN-30, the Purchase orders page as card 6: a file with an order's foreign columns and no base
+    currency reads an order in another currency than its company's (else Settings', CAD) in its foreign unit cost."""
+    sheet = ("PO,Item,Qty,Unit Cost,Currency Code,Foreign Unit Cost\nPO-9301,Anchor bolts,100,1.6667,USD,1.2345\n"
+             "PO-9302,Washers,100,1.50,CAD,0\n")  # fmt: skip
+    page = upload(client, "/purchase-orders/upload", "pos.csv", sheet.encode())
+    form = {"file": page.url.params["file"], "col_po_number": "PO", "col_description": "Item", "col_quantity": "Qty",
+            "col_unit_price": "Unit Cost", "col_currency": "Currency Code",
+            "col_foreign_unit_price": "Foreign Unit Cost"}  # fmt: skip
+    follow(client, client.post("/purchase-orders/import", data=form, headers=PAGE))
+    assert [store_po(store, n)["lines"][0]["unit_price"] for n in ("PO-9301", "PO-9302")] == [1.2345, 1.5]
+
+
+def test_the_po_import_reads_the_po_line_statuses_typed_in_jd_edwards_settings(client, store):
+    """B-3094: the company's own PO line statuses typed in Settings → JD Edwards E1 are read on the Purchase orders page
+    as on card 6 (D-344, D-345): a line at a status that closes a line (made-up 985) is closed, never matched; an
+    order at one waiting for an approval (made-up 333) is warned on."""
+    from ap_coder.erp import jde_settings
+
+    settings = jde_settings.load(store)
+    settings.po_closed_statuses, settings.po_approval_statuses = ["980", "985"], ["333"]
+    jde_settings.save(store, settings)
+    sheet = ("PO,Item,Qty,Unit Cost,Last Status,Next Status\nPO-9401,Fence posts,10,123.45,985,400\n"
+             "PO-9402,Fence posts,10,123.45,220,333\nPO-9403,Fence posts,10,123.45,220,400\n")  # fmt: skip
+    page = upload(client, "/purchase-orders/upload", "pos.csv", sheet.encode())
+    form = {"file": page.url.params["file"], "col_po_number": "PO", "col_description": "Item", "col_quantity": "Qty",
+            "col_unit_price": "Unit Cost", "col_last_status": "Last Status",
+            "col_next_status": "Next Status"}  # fmt: skip
+    follow(client, client.post("/purchase-orders/import", data=form, headers=PAGE))
+    orders = {n: store_po(store, n) for n in ("PO-9401", "PO-9402", "PO-9403")}
+    assert {n: (o["status"], o["approval_status"]) for n, o in orders.items()} == {
+        "PO-9401": ("closed", ""), "PO-9402": ("open", "333"), "PO-9403": ("open", "")}  # fmt: skip
 
 
 def store_po(store: Store, number: str) -> dict:

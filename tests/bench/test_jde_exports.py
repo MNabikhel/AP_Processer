@@ -649,3 +649,10 @@ def test_no_denied_value_is_in_the_generated_files_or_the_modules(small):
         whole = re.compile(r"(?<![A-Za-z0-9])" + re.escape(value) + r"(?![A-Za-z0-9])")
         found |= {(name, value) for name, text in texts.items() if whole.search(text)}
     assert not found, sorted(found)
+
+
+def test_the_build_sheets_open_po_lines_ask_for_oracles_own_order_types_alone():
+    """Report 6 (the open PO lines) is queried for JD Edwards' own order types, a purchase order OP and a subcontract OS
+    (Oracle's Procurement and Subcontract Management guides): a company's own order types that invoices bill are its
+    set-up, added to its own query, never named in the build sheet (D-357)."""
+    assert jde_exports.BUILD_SHEET_ORDER_TYPES == ("OP", "OS")

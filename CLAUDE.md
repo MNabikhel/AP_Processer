@@ -98,6 +98,9 @@ A package's map is its `__init__.py` docstring: read it before searching.
   two thirds fewer in a cloud one (D-106).
 - A review (a branch, a pull request) runs as the `reviewer` agent (`.claude/agents/reviewer.md`, `subagent_type:
   "reviewer"`, D-338); a release's real update test: `python scripts/release_proof.py --from TAG --to TAG`.
+- Check the facts, then build (D-355): a change resting on how JD Edwards, tax law or someone else's spec works looks
+  its claims up in `docs/JDE_E1_FACTS.md` / `docs/TAX_LAW_FACTS.md` (else their primary source) first; a large one
+  runs the saved workflow `.claude/workflows/check-then-build.js`.
 Every step re-reads the whole conversation, so fewer, fuller steps cost less:
 - Put independent lookups in one command (several `grep -n` / `sed -n A,Bp` joined with `;`), and read the lines
   around a match rather than whole files.

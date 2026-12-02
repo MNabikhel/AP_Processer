@@ -37,7 +37,8 @@ SUPPLIER_INFO = (
     ("tax_id", "Tax ID (as written)"), ("currency", "Currency"), ("address1", "Address line 1"),
     ("address2", "Address line 2"), ("address3", "Address line 3"), ("address4", "Address line 4"), ("city", "City"),
     ("state", "Province or state"), ("country", "Country"), ("postal_code", "Postal code"), ("email", "E-mail"),
-    ("business_unit", "Business unit"),
+    ("business_unit", "Business unit"), ("search_type", "Search type"), ("gl_class", "G/L offset class"),
+    ("pay_instrument", "Payment instrument"), ("subledger_inactive", "Subledger inactive code"),
 )  # fmt: skip
 
 

@@ -22,7 +22,7 @@ def test_the_company_has_its_lists_loaded_by_the_importers(chart_company):
     assert {v["erp_id"] for v in store.master_vendors()} == {str(s.number) for s in truth.suppliers}
     (journal,) = store.journal_files()
     assert journal["vouchers"] == len(truth.vouchers)
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "retainage": (), "tax": ("2420",)}
     assert store.erp_register_count() == len(truth.vouchers)
     files = {path.name for path in (chart_company.folder / "jde_exports").iterdir()}  # what a person would load
     assert {jde_exports.CHART_FILE, jde_exports.UNITS_FILE, jde_exports.SUPPLIERS_FILE, jde_exports.JOURNAL_FILE,

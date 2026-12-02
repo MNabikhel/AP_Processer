@@ -42,7 +42,7 @@ from ..core.headers import match_columns
 from ..core.memory import pair_lines, vendor_key
 from ..core.reference_data import UNASSIGNED
 from ..core.safe import csv_row, parse_amount
-from ..erp import jde_accounts, jde_settings, jde_voucher, jde_zfiles
+from ..erp import jde_accounts, jde_settings, jde_voucher, jde_zfiles, registers
 from ..erp.statements import day_first_order, read_date
 
 REPORT, DIFFERENCES, FIGURES = "pilot_score.md", "pilot_score_differences.csv", "pilot_score.json"
@@ -72,6 +72,8 @@ VOUCHER_COLUMNS: dict[str, tuple[str, ...]] = {
     "company": ("rpkco", "kco", "documentcompany", "company", "docco"),
     "tax_area": ("rptxa1", "txa1", "taxarea", "taxratearea", "taxrate/area"),
     "tax_code": ("rpexr1", "exr1", "taxexplcode", "taxexplanationcode", "taxexplanation", "taxcode"),
+    # a voided pay item and a row adjusting a posted one, as the voucher list reads them (B-3106)
+    **{f: registers.VOUCHER_ALIASES[f] for f in ("pay_ext", "adjusting_doc_type", "void_flag")},
 }  # fmt: skip
 # F0911 (G/L distribution).
 DISTRIBUTION_COLUMNS: dict[str, tuple[str, ...]] = {
@@ -232,13 +234,19 @@ def posted_vouchers(
                      "same supplier and invoice number are taken as one voucher only when their date and sign agree, "
                      "and a row repeated as it is counts as a second voucher. Add RPDOC, RPDCT, RPKCO and RPSFX to "
                      "the export for an exact count.")  # fmt: skip
+    voided, voided_whole = _voided_rows(vouchers, columns)
+    if voided_whole:
+        were = "was" if voided_whole == 1 else "were"
+        notes.append(f"{ui.plural(voided_whole, 'voucher')} voided in JD Edwards (a void flag, or adjusted to 0.00) "
+                     f"{were} left out, as the voucher list leaves them out.")  # fmt: skip
+    own: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0])  # the gross of the rows adjusting nothing, and CAD
     found: dict[str, Posted] = {}
     seen: dict[str, set[Any]] = defaultdict(set)  # without RPDOC: the pay items (or whole rows) of each voucher
     groups: dict[str, list[str]] = defaultdict(list)  # without RPDOC: the vouchers of a supplier and invoice number
     domestic_only: dict[str, int] = {"grand_total": 0, "tax_total": 0}
-    for rec in vouchers:
+    for n, rec in enumerate(vouchers):
         get = _getter(rec, columns)
-        if not get("invoice_number") and not get("gross"):
+        if n in voided or (not get("invoice_number") and not get("gross")):
             continue
         who = _an8(get("an8")) or vendor_key(get("vendor_name"))
         if not who and not get("invoice_number") and not get("document"):
@@ -253,12 +261,16 @@ def posted_vouchers(
         in_domestic |= {"tax_total"} if foreign and tax is None and "tax" in columns else set()
         tax = tax if tax is not None else (_amount(get("tax"), implied_decimals) if "tax" in columns else None)
         key = _doc_key(get)
+        adjusts = registers.adjusting({"pay_ext": get("pay_ext"), "adjusting_doc_type": get("adjusting_doc_type")})
         if not key:  # pay items of one voucher share its date and sign; a repeated pay item is another voucher
             base = f"{who}|{norm_invoice_number(get('invoice_number'))}"
             date = julian_or_date(get("invoice_date"), order_of.get("invoice_date"))
             item = get("pay_item").lstrip("0") if "pay_item" in columns else tuple(sorted(rec.items()))
-            key = next((k for k in groups[base] if found[k].invoice_date == date and item not in seen[k]
-                        and _sign(found[k].gross) * _sign(gross) >= 0), "")  # fmt: skip
+            # a row adjusting a pay item (PE) joins the voucher of that pay item, whatever its sign, and the sign of a
+            # voucher is its own rows', not their sum with the rows adjusting them (B-3114)
+            key = next((k for k in groups[base] if found[k].invoice_date == date and (
+                item in seen[k] if adjusts and "pay_item" in columns
+                else item not in seen[k] and _sign(own[k][0]) * _sign(gross) >= 0)), "")  # fmt: skip
             if not key:
                 key = base if not groups[base] else f"{base}|{len(groups[base]) + 1}"
                 groups[base].append(key)
@@ -283,7 +295,14 @@ def posted_vouchers(
             p.domestic_gross = round((p.domestic_gross or 0.0) + domestic_gross, 2)
         if tax is not None:
             p.tax = round((p.tax or 0.0) + tax, 2)
+        if not adjusts:
+            own[key][0] += gross or 0.0
+            own[key][1] += domestic_gross or 0.0
     out = list(found.values())
+    for p in out:  # a gross changed after posting, as the voucher list keeps it (B-3105)
+        p.gross = None if p.gross is None else registers.kept_gross(p.gross, round(own[p.key][0], 2))
+        if p.domestic_gross is not None:
+            p.domestic_gross = registers.kept_gross(p.domestic_gross, round(own[p.key][1], 2))
     for name, what, column in (("grand_total", "gross", "RPACR"), ("tax_total", "tax", "RPCTAM")):
         if domestic_only[name]:
             one = domestic_only[name] == 1
@@ -294,6 +313,30 @@ def posted_vouchers(
     if distribution:
         notes += _attach_lines(out, distribution, implied_decimals, domestic)
     return out, notes
+
+
+def _voided_rows(vouchers: list[dict[str, Any]], columns: dict[str, str]) -> tuple[set[int], int]:
+    """(the rows, by their place, of the pay items voided in JD Edwards, how many vouchers were voided whole), read as
+    JD Edwards' voucher list reads them (``registers.voided_pay_items``): the pay items of a document, or of a
+    supplier's invoice number when the export has no document number. None without the void flag, the adjusting
+    document type or the pay item extension."""
+    if not {"pay_ext", "adjusting_doc_type", "void_flag"} & set(columns):
+        return set(), 0
+    groups: dict[str, list[tuple[int, dict[str, str]]]] = defaultdict(list)
+    for n, rec in enumerate(vouchers):
+        get = _getter(rec, columns)
+        who = _an8(get("an8")) or vendor_key(get("vendor_name"))
+        key = _doc_key(get) or f"{who}|{norm_invoice_number(get('invoice_number'))}"
+        groups[key].append((n, {"pay_item": get("pay_item").lstrip("0"), "pay_ext": get("pay_ext"),
+                                "adjusting_doc_type": get("adjusting_doc_type").upper(),
+                                "void_flag": get("void_flag"), "gross": get("gross")}))  # fmt: skip
+    rows, whole = set(), 0
+    for members in groups.values():
+        items = [item for _, item in members]
+        gone = registers.voided_pay_items(items)
+        rows |= {n for n, item in members if item["pay_item"] in gone}
+        whole += bool(gone) and all(item["pay_item"] in gone for item in items)
+    return rows, whole
 
 
 def _attach_lines(vouchers: list[Posted], rows: list[dict[str, Any]], implied: bool, domestic: str) -> list[str]:

@@ -755,3 +755,40 @@ def test_two_voids_of_three_identical_lines_leave_one(store):
                          _miscoded(days[4], -250)])  # fmt: skip
     prior = prior_for(store, "Brightway Janitorial Ltd.")
     assert [(a.account, a.lines, a.last_date) for a in prior.accounts] == [(CARPET, 1, "2025-10-01")]
+
+
+# --- The companies in the pilot -------------------------------------------------------------------------------------
+
+
+def test_the_past_coding_of_a_company_outside_the_pilot_is_kept_but_never_learned(store):
+    """D-351: the past coding of every company is kept (D-266: what decides an invoice's company reads it), but with
+    companies in the pilot named, a voucher of another company (one the pull should have left out) taught the
+    supplier's accounts and shares, and the journal's remarks a new supplier is offered from. Only the pilot's
+    companies' vouchers, and those with no company, are learned from; the prior follows the setting at once."""
+    from dataclasses import replace
+
+    from ap_coder.erp import journal as jr
+    from ap_coder.ops import journal_cmd
+
+    load_chart(store)
+    _vendor(store, BRIGHTWAY, 740075)
+    head = ["Document Number", "Doc Type", "Doc Co", "G/L Date", "Account Number", "Amount", "Remark",
+            "Supplier Number", "Supplier Name"]  # fmt: skip
+    rows = [[6000 + n, "PV", "310", f"2025-0{n + 1}-15", JANITOR, 100.0, "cleaning", 740075, BRIGHTWAY]
+            for n in range(3)]  # fmt: skip
+    rows += [[7000 + n, "PV", "00999", f"2025-0{n + 1}-20", CARPET, 100.0, "carpets", 740075, BRIGHTWAY]
+             for n in range(5)]  # fmt: skip
+    rows += [[8000, "PV", "", "2025-07-01", COURIER, 100.0, "parcels", 740075, BRIGHTWAY]]
+    state, said = journal_cmd.load(store, jr.sheet_csv([head, *rows]), "gl.csv", trade=[], intercompany=[], tax=[])
+    assert state == journal_cmd.DONE, said
+
+    def learned():
+        prior = prior_for(store, "Brightway Janitorial Ltd.")
+        return [(a.account, a.lines) for a in prior.accounts]
+
+    assert learned() == [(CARPET, 5), (JANITOR, 3), (COURIER, 1)]
+    store.save_chart_settings(replace(store.chart_settings(), pilot=("00310",)))
+    assert learned() == [(JANITOR, 3), (COURIER, 1)]
+    remarks = {r["remark"] for r in store.journal_remarks()}
+    assert remarks == {"cleaning", "parcels"} and len(store.journal_vouchers()) == 9
+    assert store.supplier_companies("", "740075") == {"00310", "00999"}  # (the company decision reads every one)

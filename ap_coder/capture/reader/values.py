@@ -552,6 +552,10 @@ def _terms_form(t) -> str | None:  # noqa: ANN001 - a coding.terms.Terms
         if t.prox_day == t.discount_prox_day:
             return f"{rate} {t.discount_prox_day} prox"
         return f"{rate} {t.discount_prox_day} prox, Net " + (f"{t.prox_day} prox" if t.prox_day else f"{t.net_days}")
+    if t.prox_day and t.this_month:  # (a day of the invoice's own month, B-3076)
+        from ...coding.terms import _ordinal
+
+        return f"Net {_ordinal(t.prox_day)} of the month"
     if t.prox_day:
         return f"Net {t.prox_day} prox"
     if t.net_months:

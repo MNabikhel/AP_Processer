@@ -73,8 +73,9 @@ VOUCHER_ALIASES: dict[str, tuple[str, ...]] = {
     "doc_type": ("doctype", "docty", *jde_names("F0411", "RP", "DCT")),
     "company": ("docco", "documentcompany", *jde_names("F0411", "RP", "KCO")),
     "pay_item": ("payitem", "payitm", "documentpayitem", *jde_names("F0411", "RP", "SFX")),
-    # (with the pay item, a pay item's own key: a row given twice, two files of a list overlapping, counts once)
-    "pay_ext": ("payext", "payitemextensionnumber", *jde_names("F0411", "RP", "SFE")),
+    # (with the pay item, a pay item's own key: a row given twice, two files of a list overlapping, counts once;
+    # F0411's field is SFXE, and SFE is read as before)
+    "pay_ext": ("payext", "payitemextensionnumber", *jde_names("F0411", "RP", "SFXE", "SFE")),
     "an8": ("suppliernumber", "supplierno", *jde_names("F0411", "RP", "AN8"), "addressnumber", "addressbooknumber"),
     "supplier_name": (
         "suppliernumberdesc",
@@ -91,11 +92,15 @@ VOUCHER_ALIASES: dict[str, tuple[str, ...]] = {
     "foreign": ("foreignamount", "amountcurrency", *jde_names("F0411", "RP", "ACR")),
     "currency": ("currcode", "currencycode", "currency", *jde_names("F0411", "RP", "CRCD"), "currencycodefrom"),
     "batch": ("batchnumber", "batchno", *jde_names("F0411", "RP", "ICU")),
+    # A posted pay item voided or its gross changed: a row of its own adjusting it (PE, its extension one up); a void
+    # sets the pay item's own row to 0.00 (INV-CRD-05). (not "Document Type- Adjusting": the grid's column of its name)
+    "adjusting_doc_type": ("adjustdoctype", *jde_names("F0411", "RP", "DCTA")),
+    "void_flag": ("voidflag", *jde_names("F0411", "RP", "VOD")),
 }
 VOUCHER_REQUIRED = ("document", "pay_item", "an8", "invoice_number", "gross")
-NO_INVOICE_NUMBER, NO_SUPPLIER, NO_AMOUNT, NOTHING, NO_FOREIGN = (
+NO_INVOICE_NUMBER, NO_SUPPLIER, NO_AMOUNT, NOTHING, NO_FOREIGN, VOIDED = (
     "with no invoice number", "with no supplier", "with an amount that could not be read", "adding up to 0.00",
-    "with a pay item that has no foreign amount",
+    "with a pay item that has no foreign amount", "voided in JD Edwards",
 )  # fmt: skip
 HOME_CURRENCY = "CAD"  # a voucher in another currency is compared by its foreign amount, when the list gives it
 ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -116,14 +121,16 @@ def vouchers_from_pay_items(
     pay item subtracts), or the sum of their foreign amounts when it has them (a USD voucher, with its currency when
     the list gives it). Its supplier is named from the vendor master by its number (``names``: {ERP ID: name}), else
     as the list names it (cut at 30 characters). The grid's totals row (only amounts) is left out, and so is a
-    voucher with no invoice number, with no supplier, or adding up to nothing. Each voucher keeps JD Edwards'
-    document number, batch and G/L date (``Store.import_erp_vouchers``).
+    voucher with no invoice number, with no supplier, or adding up to nothing; a pay item voided in JD Edwards is
+    left out of its voucher (``voided_pay_items``: ``voided_items`` counts those of the vouchers kept), and a voucher
+    voided whole with it. Each voucher keeps JD Edwards' document number, batch and G/L date
+    (``Store.import_erp_vouchers``).
 
     What was read also says what the list could not tell (B-2165): ``by_supplier``, the list has no document company
     or type column, so a voucher is told by its document number and its supplier; ``domestic``, the vouchers in
     another currency than their company's own (``home``: {company: its currency}, JD Edwards' companies, D-267; else
     Canadian dollars) kept at their gross for want of a foreign amount: a US company's in US dollars are at their own
-    (B-2722). And what it covers (B-2164): ``voided``, the keys of the vouchers it shows adding up to nothing;
+    (B-2722). And what it covers (B-2164): ``voided``, the keys of the vouchers it shows adding up to nothing or voided;
     ``complete``, its totals row is the sum of its rows (a file cut short has none, or one that is not); ``covers``,
     {"<company>-<type>-": (the first G/L date of its rows, the last)}: the period it covers, when the person says the
     grid was not filtered."""
@@ -144,7 +151,8 @@ def vouchers_from_pay_items(
                 listed_total = parse_amount(item["gross"])
             continue
         key = (item.get("company", ""), item.get("doc_type", ""), item["document"])
-        own = (*key, item["pay_item"], item.get("pay_ext", ""))
+        # (a row adjusting a pay item is another row of it, told by its extension or its adjusting type: B-3097)
+        own = (*key, item["pay_item"], item.get("pay_ext", ""), item.get("adjusting_doc_type", "").upper())
         if (
             not by_supplier and item["pay_item"] and own in items_seen
         ):  # (the same pay item of a document again: counted once, D-266)
@@ -159,13 +167,17 @@ def vouchers_from_pay_items(
     known = {str(ident).strip().lstrip("0"): name for ident, name in names.items()}
     rows = []
     for key, items in vouchers.items():
-        row = _voucher(key, items, known, order)
+        voided = voided_pay_items(items)
+        kept = [item for item in items if item["pay_item"] not in voided]
+        row = _voucher(key, kept, known, order) if kept else VOIDED
         if isinstance(row, str):
             counted = read["skipped"].setdefault(row, [0, 0])
             counted[0], counted[1] = counted[0] + 1, counted[1] + len(items)
-            if row == NOTHING:  # voided in JD Edwards: out of the register if an earlier list gave it (B-2164)
+            if row in (NOTHING, VOIDED):  # out of the register if an earlier list gave it (B-2164, INV-CRD-05)
                 read["voided"].append("-".join(key))
             continue
+        if voided:
+            read["voided_items"] = read.get("voided_items", 0) + len(voided)
         read["vouchers"] += 1
         read["added_up"] += len(items) > 1
         read["named"] += row.pop("named")
@@ -191,6 +203,41 @@ def _covered(covers: dict[str, list[str]], key: tuple[str, str, str], day: str, 
     span[0], span[1] = min(span[0], day), max(span[1], day)
 
 
+def voided_pay_items(items: list[dict[str, str]]) -> set[str]:
+    """The pay items (``pay_item``) of a voucher's rows (also ``pay_ext``, ``adjusting_doc_type``, ``void_flag``,
+    ``gross``: as read, blank where a list lacks them) voided in JD Edwards (INV-CRD-05): a row of it flagged void
+    (any mark), or one with rows adjusting it whose own row is at 0.00 or whose rows add up to 0.00. Oracle's guide:
+    a void of a posted voucher sets the pay item's gross to 0.00 and keeps the reversal as an adjustment (adjusting
+    document type PE); a list that kept the own row's gross adds up to 0.00 instead (B-3105). An adjustment of a
+    gross that is not 0.00 changed it (``kept_gross``). Read so by the voucher list and ``pilot-score``."""
+    rows: dict[str, list[dict[str, str]]] = {}
+    for item in items:
+        rows.setdefault(item["pay_item"], []).append(item)
+    voided = set()
+    for number, own in rows.items():
+        base = [item for item in own if not adjusting(item)]
+        flagged = any(item.get("void_flag") for item in own)  # (any mark: Oracle names the flag, not its code)
+        if flagged or (base and len(base) < len(own) and (not _gross(base) or not _gross(own))):
+            voided.add(number)
+    return voided
+
+
+def adjusting(item: dict[str, str]) -> bool:
+    """A row adjusting a posted pay item (PE): told by its adjusting document type or its extension (B-3097)."""
+    return bool(item.get("adjusting_doc_type")) or bool(parse_amount(item.get("pay_ext")))
+
+
+def kept_gross(total: float, own: float) -> float:
+    """A voucher's gross from the sum of its rows (``total``) and of its rows adjusting nothing (``own``): a gross
+    changed after posting is its rows added up, unless that turns the bill to the other sign than its own rows, which
+    then hold the new gross (Oracle's guide does not say which JD Edwards keeps: B-3105)."""
+    return own if own and (total < 0) != (own < 0) else total
+
+
+def _gross(items: list[dict[str, str]]) -> float:
+    return round(sum(parse_amount(item["gross"]) or 0.0 for item in items), 2)
+
+
 def _voucher(key: tuple[str, ...], items: list[dict[str, str]], known: dict[str, str],
              order: bool | None) -> dict[str, Any] | str:  # fmt: skip
     """One voucher of its pay items, or why it is left out (NO_INVOICE_NUMBER, NO_SUPPLIER, NO_AMOUNT, NOTHING,
@@ -213,7 +260,9 @@ def _voucher(key: tuple[str, ...], items: list[dict[str, str]], known: dict[str,
     in_foreign = any(foreign)
     if in_foreign and not all(amount or not own for amount, own in zip(foreign, gross, strict=True)):
         return NO_FOREIGN
-    total = round(sum(foreign if in_foreign else gross), 2)  # type: ignore[arg-type]
+    amounts = foreign if in_foreign else gross
+    own = round(sum(a for a, item in zip(amounts, items, strict=True) if not adjusting(item)), 2)  # type: ignore[misc]
+    total = kept_gross(round(sum(amounts), 2), own)  # type: ignore[arg-type]
     if not total:
         return NOTHING
     return {"key": "-".join(key), "document": key[2], "batch": first("batch"), "currency": first("currency").upper(),
@@ -250,6 +299,9 @@ def vouchers_said(read: dict[str, Any]) -> str:
             for why, (vouchers, items) in read["skipped"].items()]  # fmt: skip
     if read.get("repeated"):
         out.append(f"{plural(read['repeated'], 'pay item')} listed twice (counted once)")
+    if read.get("voided_items"):
+        its = "its voucher kept without it" if read["voided_items"] == 1 else "their vouchers kept without them"
+        out.append(f"{plural(read['voided_items'], 'pay item')} voided in JD Edwards ({its})")
     return said + (f" Left out: {'; '.join(out)}." if out else "") + _period_said(read)
 
 

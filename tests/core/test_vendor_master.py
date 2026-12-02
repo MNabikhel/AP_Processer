@@ -290,7 +290,7 @@ def test_jd_edwards_supplier_master_imports_as_it_comes_with_no_column_picked(tm
     store = Store(tmp_path / "a.db")
     chosen = _import_export(store)
     assert chosen == {"vendor_name": "Alpha Name", "erp_id": "Address Number", "status": "Status",
-                      "hold": "Hold Payment Code"}  # fmt: skip
+                      "hold": "Hold Payment Code", "search_type": "Sch Typ"}  # fmt: skip
     vendors = _by_id(store)
     assert sorted(vendors) == [str(n) for n in range(410001, 410010)]  # the address number, a number in the file
     assert {i: v["erp_hold"] for i, v in vendors.items() if v["erp_hold"]} == {"410003": "Y", "410004": "1",
@@ -765,3 +765,175 @@ def test_a_gst_number_two_supplier_numbers_share_does_not_override_the_name_pick
     # a number one supplier has still finds it whatever the name reads
     store.import_vendor_master([{"vendor_name": "Maple Leaf Coffee", "erp_id": "2020", "gst": "555666777RT0001"}])
     assert master_vendor_id(store.vendor_ids(), "Maple Leaf Café Roasters", "555666777 RT 0001") == "2020"
+
+
+def test_a_supplier_jd_edwards_marks_inactive_is_held_until_a_list_has_it_active_again(tmp_path):
+    """D-352: a supplier whose subledger inactive code is I (JD Edwards' own; held for a company that uses the code so,
+    the setting on), or whose search type is one the company gives its retired suppliers (a setting, none by default:
+    here the made-up ZX), is held, the note saying why, and is a vendor JD Edwards stops; a later list that has it
+    active again lifts that hold, never AP's own."""
+    from ap_coder.coding.vendors import _hold_findings
+    from ap_coder.core.store.vendor_master import RETIRED_TYPES_SETTING, SUBLEDGER_HOLD_SETTING, erp_stopped
+
+    store = Store(tmp_path / "a.db")
+    store.set_setting(SUBLEDGER_HOLD_SETTING, "1")
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Subledger Inactive Code"]
+
+    def load(*rows):
+        records = [dict(zip(head, row, strict=True)) for row in rows]
+        store.import_vendor_master(master_rows(records, master_columns(head)), by_erp_id=True)
+        vendors = _by_id(store)
+        return [(vendors[n]["status"], vendors[n]["notes"]) for n in ("41001", "41002", "41003")]
+
+    first = (["41001", "ACME LTD", "V", "i"], ["41002", "ROE PAVING", "ZX", ""], ["41003", "POE INC", "V", ""])
+    held = ("on_hold", "marked inactive in the supplier master")
+    assert load(*first) == [held, ("active", ""), ("active", "")]
+    vendor = _by_id(store)["41001"]
+    assert erp_stopped(vendor) and _hold_findings(vendor, None) == [
+        ("error", "VENDOR_ON_HOLD", "this vendor is on hold in the vendor list: marked inactive in the supplier "
+         "master")]  # fmt: skip
+    store.set_setting(RETIRED_TYPES_SETTING, "zx, Q9")
+    assert store.retired_search_types() == ["ZX", "Q9"]
+    assert load(*first) == [held, held, ("active", "")]
+    store.save_vendor(vendor_key("POE INC"), "POE INC", ON_HOLD, notes="AP's own hold")
+    again = (["41001", "ACME LTD", "V", ""], ["41002", "ROE PAVING", "V", ""], ["41003", "POE INC", "V", ""])
+    assert load(*again) == [("active", ""), ("active", ""), ("on_hold", "AP's own hold")]
+
+
+def test_a_company_of_the_group_is_marked_by_its_offset_class_or_search_type_as_the_settings_list_them(tmp_path):
+    """D-353: the suppliers report's G/L offset class (F0401's APC), payment instrument (PYIN) and search type are kept
+    with each supplier; a supplier is a company of the group when its class or its search type is one the company
+    lists for them (settings, none by default: here the made-up ZZIC and Q9), and says which."""
+    from ap_coder.coding import vendor_info
+    from ap_coder.core.store.vendor_master import INTERCOMPANY_CLASSES_SETTING, INTERCOMPANY_TYPES_SETTING
+
+    store = Store(tmp_path / "a.db")
+    head = ["Address Number", "Alpha Name", "Sch Typ", "G/L Offset", "Payment Instrument", "Country"]
+    values = (["41001", "MAPLE GROUP SERVICES LTD", "V", "zzic", "T", "CA"],
+              ["41002", "ROE HOLDINGS", "Q9", "", "C", "CA"], ["41003", "ACME LTD", "V", "", "", "CA"])  # fmt: skip
+    records = [dict(zip(head, row, strict=True)) for row in values]
+    found = vendor_info.in_master(head)
+    assert {found["gl_class"], found["pay_instrument"], found["search_type"]} == {"G/L Offset", "Payment Instrument",
+                                                                                   "Sch Typ"}  # fmt: skip
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in found.items()}}
+    info, _left = vendor_info.rows_of([tuple(row) for row in values], where)
+    store.import_vendor_info(vendor_info.with_master(master_rows(records, master_columns(head)), info), info)
+    kept = [store.vendor_info(n) for n in ("41001", "41002", "41003")]
+    assert [(i["gl_class"], i["pay_instrument"], i["search_type"]) for i in kept] == [
+        ("ZZIC", "T", "V"), ("", "C", "Q9"), ("", "", "V")]  # fmt: skip
+    numbers = ("41001", "41002", "41003", "99999")
+    assert [store.intercompany(n) for n in numbers] == ["", "", "", ""]  # (none listed)
+    store.set_setting(INTERCOMPANY_CLASSES_SETTING, "zzic")
+    store.set_setting(INTERCOMPANY_TYPES_SETTING, "q9, R7")
+    assert store.intercompany_codes() == (["Q9", "R7"], ["ZZIC"])
+    assert [store.intercompany(n) for n in numbers] == ["its G/L offset class ZZIC", "its search type Q9", "", ""]
+
+
+def test_a_supplier_held_as_inactive_stays_held_through_a_file_that_says_nothing_of_it(tmp_path):
+    """B-3098: a supplier the suppliers report held as inactive (subledger inactive code I, D-352) was made active again
+    by the next supplier file that has no such column: the vendor information list, the JD Edwards sync, a vendor list
+    on Vendors. Only a file that can say it is active (its subledger inactive code, and its search type when the
+    company lists retired ones) lifts the hold. (The subledger inactive code holds here: the setting is on.)"""
+    from ap_coder.coding import vendor_info
+    from ap_coder.core.store.vendor_master import RETIRED_TYPES_SETTING, SUBLEDGER_HOLD_SETTING
+    from ap_coder.erp.jde_sync import SUPPLIER_COLUMNS
+
+    store = Store(tmp_path / "a.db")
+    store.set_setting(SUBLEDGER_HOLD_SETTING, "1")
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Subledger Inactive Code"]
+
+    def report(*rows, head=head):
+        records = [dict(zip(head, row, strict=True)) for row in rows]
+        store.import_vendor_master(master_rows(records, master_columns(head)), by_erp_id=True)
+
+    def states():
+        vendors = _by_id(store)
+        return [(vendors[n]["status"], vendors[n]["notes"]) for n in ("41001", "41002")]
+
+    held = ("on_hold", "marked inactive in the supplier master")
+    store.set_setting(RETIRED_TYPES_SETTING, "ZX")
+    report(["41001", "ACME LTD", "V", "I"], ["41002", "ROE PAVING", "ZX", ""])
+    assert states() == [held, held]
+    where = vendor_info.positions(["Internal Supplier Number", "Company Name", "Tax ID"])
+    listed, _left = vendor_info.rows_of([("41001", "ACME LTD", "123456789RT0001"), ("41002", "ROE PAVING", "")], where)
+    store.import_vendor_info(vendor_info.master_rows(listed), listed)  # (the vendor information list)
+    assert states() == [held, held]
+    synced = [{"vendor_name": name, "erp_id": n, "gst": "", "qst": "", "pst": "", "terms": "N30", "province": ""}
+              for n, name in (("41001", "ACME LTD"), ("41002", "ROE PAVING"))]  # fmt: skip
+    store.import_vendor_master(master_rows(synced, SUPPLIER_COLUMNS), by_erp_id=True, log=False)  # (the sync)
+    assert states() == [held, held]
+    neither = ["Address Number", "Alpha Name", "Payment Terms - A/P"]
+    report(["41001", "ACME LTD", "N30"], ["41002", "ROE PAVING", "N30"], head=neither)  # (a list with neither column)
+    assert states() == [held, held]
+    report(["41001", "ACME LTD", ""], ["41002", "ROE PAVING", ""], head=["Address Number", "Alpha Name",
+                                                                       "Subledger Inactive Code"])  # fmt: skip
+    assert states() == [held, held]  # (no search type, where the company lists retired ones: it can't say)
+    report(["41001", "ACME LTD", "V", ""], ["41002", "ROE PAVING", "V", ""])
+    assert states() == [("active", ""), ("active", "")]
+    store.set_setting(RETIRED_TYPES_SETTING, "")  # (none listed: the subledger inactive code alone says)
+    report(["41001", "ACME LTD", "V", "I"], ["41002", "ROE PAVING", "V", "I"])
+    report(["41001", "ACME LTD", ""], ["41002", "ROE PAVING", "I"], head=["Address Number", "Alpha Name",
+                                                                        "Subledger Inactive Code"])  # fmt: skip
+    assert states() == [("active", ""), held]
+
+
+def test_a_supplier_whose_subledger_is_inactive_is_held_only_when_the_company_uses_the_code_so(tmp_path):
+    """D-356: JD Edwards' subledger inactive code I (F0101's SBLI) stops a number being used as a G/L subledger, not
+    its payments: a supplier at I is held only with the setting on (off by default), and a hold it gave is lifted by
+    the next load with the setting off. A retired search type the company lists holds as before (B-3098 too)."""
+    from ap_coder.core.store.vendor_master import RETIRED_TYPES_SETTING, SUBLEDGER_HOLD_SETTING
+
+    store = Store(tmp_path / "a.db")
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Subledger Inactive Code"]
+
+    def load(*rows, head=head):
+        records = [dict(zip(head, row, strict=True)) for row in rows]
+        store.import_vendor_master(master_rows(records, master_columns(head)), by_erp_id=True)
+        vendors = _by_id(store)
+        return [vendors[n]["status"] for n in ("41001", "41002")]
+
+    rows = (["41001", "ACME LTD", "V", "I"], ["41002", "ROE PAVING", "ZR", ""])
+    assert not store.holds_subledger_inactive()
+    assert load(*rows) == ["active", "active"]
+    store.set_setting(SUBLEDGER_HOLD_SETTING, "1")
+    assert store.holds_subledger_inactive() and load(*rows) == ["on_hold", "active"]
+    store.set_setting(SUBLEDGER_HOLD_SETTING, "")
+    store.set_setting(RETIRED_TYPES_SETTING, "ZR")
+    assert load(*rows) == ["active", "on_hold"]
+    no_type = ["Address Number", "Alpha Name", "Subledger Inactive Code"]
+    assert load(["41001", "ACME LTD", "I"], ["41002", "ROE PAVING", ""], head=no_type) == ["active", "on_hold"]
+
+
+def test_a_persons_tax_number_kept_by_an_earlier_build_is_cleared_when_a_load_drops_it(tmp_path):
+    """B-3109 (D-346): a person's tax number kept before AP Coder dropped them stayed, as an empty value never replaces
+    a kept one. A load that drops a supplier's tax ID by the rule now clears the same number (its digits) where it is
+    kept: the vendor's GST/HST number and the vendor information's tax ID. A different number, learned from an
+    invoice, stays; so does every other supplier's."""
+    from ap_coder.coding import vendor_info
+
+    store = Store(tmp_path / "a.db")
+    store.import_vendor_master([{"vendor_name": "DOE, JANE", "erp_id": "41001", "gst": "046 454 286"},
+                                {"vendor_name": "ROE PAVING", "erp_id": "41002", "gst": "123456789RT0001"},
+                                {"vendor_name": "POE, JOHN", "erp_id": "41003", "gst": "130692544"}],
+                               by_erp_id=True)  # fmt: skip
+    head = ["Address Number", "Alpha Name", "Tax ID", "Person/Corporation Code", "Country"]
+    values = (["41001", "DOE, JANE", "046-454-286", "P", "CA"], ["41002", "ROE PAVING", "987654321", "", "CA"],
+              ["41003", "POE, JOHN", "130692544", "C", "CA"])  # fmt: skip
+    records = [dict(zip(head, row, strict=True)) for row in values]
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in vendor_info.in_master(head).items()}}
+    info, _left = vendor_info.rows_of([tuple(row) for row in values], where)
+    store.import_vendor_info(vendor_info.with_master(master_rows(records, master_columns(head)), info), info)
+    vendors = _by_id(store)
+    assert [vendors[n]["expected_gst"] for n in ("41001", "41002", "41003")] == ["", "123456789RT0001", "130692544"]
+    assert [store.vendor_info(n)["tax_id"] for n in ("41001", "41002", "41003")] == ["", "", "130692544"]
+    # the vendor information list (no person/corporation code: nine digits alone are kept as none)
+    store.import_vendor_master([{"vendor_name": "POE, JOHN", "erp_id": "41003", "gst": "130 692 544"}], by_erp_id=True)
+    where = vendor_info.positions(["Internal Supplier Number", "Company Name", "Tax ID"])
+    listed, _left = vendor_info.rows_of([("41003", "POE, JOHN", "130692544")], where)
+    store.import_vendor_info(vendor_info.master_rows(listed), listed)
+    assert _by_id(store)["41003"]["expected_gst"] == "" and store.vendor_info("41003")["tax_id"] == ""
+    # a supplier grid with JD Edwards' Tax ID column, imported on Vendors
+    store.import_vendor_master([{"vendor_name": "DOE, JANE", "erp_id": "41001", "gst": "046454286"}], by_erp_id=True)
+    grid = [{"Address Number": "41001", "Alpha Name": "DOE, JANE", "Tax ID": "046454286"}]
+    store.import_vendor_master(master_rows(grid, master_columns(list(grid[0]))), by_erp_id=True)
+    assert _by_id(store)["41001"]["expected_gst"] == ""

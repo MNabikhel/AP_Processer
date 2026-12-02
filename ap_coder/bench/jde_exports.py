@@ -200,7 +200,7 @@ _WRITTEN = dt.datetime(2025, 1, 14, 9, 41, 7)  # every file's "written" time, so
 BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
     "chart": (("GMCO", "Company"), ("GMMCU", "Business Unit"), ("GMOBJ", "Object Account"), ("GMSUB", "Subsidiary"),
               ("GMDL01", "Account Description"), ("GMLDA", "L D"), ("GMPEC", "P E"), ("GMAID", "Account ID"),
-              ("GMCRCD", "Currency Code")),
+              ("GMCRCD", "Currency Code"), ("GMFMOD", "Model/Consolidated")),
     "units": (("MCMCU", "Job Number"), ("MCDL01", "Job Name"), ("MCCO", "Co"), ("MCSTYL", "BU Ty"),
               ("MCPECC", "Job Sts"), ("MCLDM", "LOD"), ("MCADDS", "State")),
     "supplier_master": (("ABAN8", "Address Number"), ("ABALPH", "Alpha Name"), ("ABTAX", "Tax ID"),
@@ -208,21 +208,26 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
                         ("A6CRRP", "Cur Cod"), ("A6TRAP", "Payment Terms - A/P"), ("A6TXA2", "Tax Rate/Area"),
                         ("A6EXR2", "Tax Expl"), *((f"ALADD{n}", f"Address Line {n}") for n in range(1, 5)),
                         ("ALCTY1", "City"), ("ALADDS", "State"), ("ALADDZ", "Postal Code"), ("ALCTR", "Country"),
-                        ("EAEMAL", "JDE Email Address")),
+                        ("EAEMAL", "JDE Email Address"), ("ABTAXC", "Person/Corporation Code"),
+                        ("ABSBLI", "Subledger Inactive Code"), ("A6APC", "G/L Offset"),
+                        ("A6PYIN", "Payment Instrument")),
     "vouchers": (("RPDOC", "Document Number"), ("RPDCT", "Doc Type"), ("RPKCO", "Doc Co"), ("RPSFX", "Pay Item"),
-                 ("RPSFE", "Pay Ext"), ("RPAN8", "Supplier Number"), ("RPALPH", "Supplier Number Desc"),
+                 ("RPSFXE", "Pay Ext"), ("RPAN8", "Supplier Number"), ("RPALPH", "Supplier Number Desc"),
                  ("RPVINV", "Invoice Number"), ("RPDIVJ", "Invoice Date"), ("RPDGJ", "G/L Date"),
                  ("RPDDJ", "Due Date"), ("RPAG", "Gross Amount"), ("RPAAP", "Open Amount"),
                  ("RPACR", "Foreign Amount"), ("RPCRCD", "Curr Code"), ("RPICU", "Batch Number"),
                  ("RPPST", "Pay Stat"), ("RPPO", "Purchase Order"), ("RPPDCT", "PO Doc Type"),
-                 ("RPPKCO", "Doc Co (PO)"), ("RPMCU", "Business Unit")),
+                 ("RPPKCO", "Doc Co (PO)"), ("RPMCU", "Business Unit"), ("RPDCTA", "Adjust Doc Type"),
+                 ("RPVOD", "Void Flag")),
     "gl_lines": (("GLDOC", "Document Number"), ("GLDCT", "Doc Type"), ("GLKCO", "Doc Co"), ("GLDGJ", "G/L Date"),
                  ("GLJELN", "Line Number"), ("GLANI", "Account Number"), ("GMDL01", "Account Description"),
                  ("GLAA", "Amount"), ("GLEXA", "Explanation"), ("GLEXR", "Remark"), ("GLAN8", "Supplier Number"),
                  ("ABALPH", "Supplier Name"), ("GLVINV", "Invoice Number"), ("GLPO", "Purchase Order"),
-                 ("GLCRCD", "Curr Code"), ("GLSBL", "Subledger"), ("GLSBLT", "Sub Type"), ("GLU", "Units")),
+                 ("GLCRCD", "Curr Code"), ("GLSBL", "Subledger"), ("GLSBLT", "Sub Type"), ("GLU", "Units"),
+                 ("GLRE", "Reverse or Void"), ("GLLT", "Ledger Type")),
     "purchase_orders": (("PDDOCO", "Order Number"), ("PDDCTO", "Or Ty"), ("PDKCOO", "Order Co"),
-                        ("PDLNID", "Line Number"), ("PDAN8", "Supplier Number"), ("ABALPH", "Supplier Name"),
+                        ("PDSFXO", "Order Suffix"), ("PDLNID", "Line Number"), ("PDAN8", "Supplier Number"),
+                        ("ABALPH", "Supplier Name"),
                         ("PDDSC1", "Line Description"), ("PDDSC2", "Description Line 2"), ("PDLNTY", "Ln Ty"),
                         ("PDUOM", "UM"), ("PDUORG", "Quantity Ordered"), ("PDUOPN", "Quantity To Receive"),
                         ("PDUREC", "Quantity Received"), ("PDPRRC", "Unit Cost"),
@@ -230,17 +235,18 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
                         ("PDANI", "Account Number"), ("PDOMCU", "Cost Center"), ("PDOBJ", "Obj Acct"),
                         ("PDSUB", "Sub"), ("PDTX", "Tax Y/N"), ("PDEXR1", "Tax Expl"), ("PDTXA1", "Tax Rate/Area"),
                         ("PDLTTR", "Last Status"), ("PDNXTR", "Next Status"), ("PDCRCD", "Curr"),
-                        ("PDFRRC", "Foreign Unit Cost"), ("PDFAP", "Foreign Amount To Receive"),
+                        ("PDFRRC", "Foreign Unit Cost"), ("PDFEA", "Original Ordered Foreign Amount"),
+                        ("PDFAP", "Foreign Amount To Receive"),
                         ("PDTRDJ", "Order Date"), ("PDSBL", "Subledger"), ("PDSBLT", "Sub Type"),
-                        ("PDPCRT", "Retainage %")),
+                        ("PHPCRT", "Retainage %"), ("PHHOLD", "Order Hold"), ("PHRETI", "Retainage Flag")),
     "payment_terms": (("PNPTC", "Payment Terms Code"), ("PNPTD", "Payment Terms Description"),
                       ("PNDCP", "Discount Percent"), ("PNDCD", "Discount Days"), ("PNNDTP", "Net Days to Pay"),
                       ("PNDDJ", "Due Date"), ("PNPXDM", "Prox Date Month"), ("PNPXDD", "Prox Date Day"),
                       ("PNNSP", "Number of Split Payments"), ("PNDTPA", "Days To Pay Aging")),
-    "tax_areas": (("TATXA1", "Tax Rate/Area"), ("TADL01", "Description"),
+    "tax_areas": (("TATXA1", "Tax Rate/Area"), ("TATAXA", "Description"),
                   *((f"TATA{n}", f"Tax Authority {n}") for n in range(1, 6)),
                   *((f"TATXR{n}", f"Tax Rate {n}") for n in range(1, 6)),
-                  ("TAEFDJ", "Effective Date"), ("TAEFTJ", "Expired Date")),
+                  ("TAEFTJ", "Effective Date"), ("TAEFDJ", "Expired Date")),
     "companies": (("CCCO", "Company"), ("CCNAME", "Company Name"), ("CCCRCD", "Currency Code"), ("ALCTR", "Country")),
 }  # fmt: skip
 # The title ReportsNow gives each field of ``BUILD_SHEET`` by default: its description in JD Edwards' data dictionary
@@ -249,7 +255,7 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
 DD_TITLES: dict[str, str] = {
     "GMCO": "Company", "GMMCU": "Business Unit", "GMOBJ": "Object Account", "GMSUB": "Subsidiary",
     "GMDL01": "Description", "GMLDA": "Account Level of Detail", "GMPEC": "Posting Edit", "GMAID": "Account ID",
-    "GMCRCD": "Currency Code - From",
+    "GMCRCD": "Currency Code - From", "GMFMOD": "Model Accounts and Consolidation Flag",
     "MCMCU": "Business Unit", "MCDL01": "Description", "MCCO": "Company", "MCSTYL": "Business Unit Type",
     "MCPECC": "Posting Edit - Business Unit", "MCLDM": "Level of Detail - Bus Unit", "MCADDS": "State",
     "ABAN8": "Address Book Number", "ABALPH": "Name - Alpha", "ABTAX": "Tax ID",
@@ -257,20 +263,24 @@ DD_TITLES: dict[str, str] = {
     "A6CRRP": "Currency Code - A/P", "A6TRAP": "Payment Terms - A/P", "A6TXA2": "Tax Rate/Area 2",
     "A6EXR2": "Tax Explanation Code 2", **{f"ALADD{n}": f"Address Line {n}" for n in range(1, 5)}, "ALCTY1": "City",
     "ALADDS": "State", "ALADDZ": "Postal Code", "ALCTR": "Country", "EAEMAL": "Electronic Address",
+    "ABTAXC": "Person/Corporation Code", "ABSBLI": "Subledger Inactive Code", "A6APC": "G/L Offset",
+    "A6PYIN": "Payment Instrument",
     "RPDOC": "Document (Voucher, Invoice, etc.)", "RPDCT": "Document Type", "RPKCO": "Document Company",
-    "RPSFX": "Document Pay Item", "RPSFE": "Pay Item Extension Number", "RPAN8": "Address Book Number",
+    "RPSFX": "Document Pay Item", "RPSFXE": "Pay Item Extension Number", "RPAN8": "Address Book Number",
     "RPALPH": "Name - Alpha", "RPVINV": "Supplier Invoice Number", "RPDIVJ": "Date - Invoice - Julian",
     "RPDGJ": "Date - For G/L (and Voucher) - Julian", "RPDDJ": "Date - Net Due - Julian", "RPAG": "Amount - Gross",
     "RPAAP": "Amount - Open", "RPACR": "Amount - Currency", "RPCRCD": "Currency Code - From",
     "RPICU": "Batch Number", "RPPST": "Pay Status Code", "RPPO": "Purchase Order",
     "RPPDCT": "Document Type - Purchase Order", "RPPKCO": "Order Company (Purchase Order)", "RPMCU": "Business Unit",
+    "RPDCTA": "Document Type - Adjusting", "RPVOD": "Void Flag",
     "GLDOC": "Document (Voucher, Invoice, etc.)", "GLDCT": "Document Type", "GLKCO": "Document Company",
     "GLDGJ": "Date - For G/L (and Voucher) - Julian", "GLJELN": "Journal Entry Line Number",
     "GLANI": "Account Number - Input (Mode Unknown)", "GLAA": "Amount", "GLEXA": "Name - Alpha Explanation",
     "GLEXR": "Name - Remark Explanation", "GLAN8": "Address Book Number", "GLVINV": "Supplier Invoice Number",
     "GLPO": "Purchase Order", "GLCRCD": "Currency Code - From", "GLSBL": "Subledger - G/L",
-    "GLSBLT": "Subledger Type", "GLU": "Units",
+    "GLSBLT": "Subledger Type", "GLU": "Units", "GLRE": "Reverse or Void (R/V)", "GLLT": "Ledger Type",
     "PDDOCO": "Document (Order No, Invoice, etc.)", "PDDCTO": "Order Type", "PDKCOO": "Order Company (Order Number)",
+    "PDSFXO": "Order Suffix",
     "PDLNID": "Line Number", "PDAN8": "Address Book Number", "PDDSC1": "Description", "PDDSC2": "Description - Line 2",
     "PDLNTY": "Line Type", "PDUOM": "Unit of Measure as Input", "PDUORG": "Units - Order/Transaction Quantity",
     "PDUOPN": "Units - Open Quantity", "PDUREC": "Units - Quantity Received", "PDPRRC": "Purchasing Unit Price",
@@ -278,19 +288,22 @@ DD_TITLES: dict[str, str] = {
     "PDOMCU": "Business Unit - Object Account", "PDOBJ": "Object Account", "PDSUB": "Subsidiary",
     "PDTX": "Taxable (Y/N)", "PDEXR1": "Tax Explanation Code", "PDTXA1": "Tax Rate/Area",
     "PDLTTR": "Status Code - Last", "PDNXTR": "Status Code - Next", "PDCRCD": "Currency Code - From",
-    "PDFRRC": "Purchasing Unit Price - Foreign", "PDFAP": "Amount - Foreign Open",
+    "PDFRRC": "Purchasing Unit Price - Foreign", "PDFEA": "Amount - Foreign Extended Price",
+    "PDFAP": "Amount - Foreign Open",
     "PDTRDJ": "Date - Order/Transaction", "PDSBL": "Subledger - G/L", "PDSBLT": "Subledger Type",
-    "PDPCRT": "Percent - Retainage",
+    "PHPCRT": "Percent - Retainage", "PHHOLD": "Hold Orders Code", "PHRETI": "Retainage Indicator",
     "PNPTC": "Payment Terms Code", "PNPTD": "Description - Payment Terms", "PNDCP": "Discount %",
     "PNDCD": "Days - Discount", "PNNDTP": "Days - Net Days to Pay", "PNDDJ": "Date - Net Due",
     "PNPXDM": "Prox Date - Months", "PNPXDD": "Prox Date - Day", "PNNSP": "Number of Split Payments",
     "PNDTPA": "Days to Pay - Aging",
-    "TATXA1": "Tax Rate/Area", "TADL01": "Description", **{f"TATA{n}": f"Tax Authority {n}" for n in range(1, 6)},
-    **{f"TATXR{n}": f"Tax Rate {n}" for n in range(1, 6)}, "TAEFDJ": "Date - Effective", "TAEFTJ": "Date - Expired",
+    "TATXA1": "Tax Rate/Area", "TATAXA": "Description - Tax Area",
+    **{f"TATA{n}": f"Tax Authority {n}" for n in range(1, 6)}, **{f"TATXR{n}": f"Tax Rate {n}" for n in range(1, 6)},
+    "TAEFTJ": "Date - Effective", "TAEFDJ": "Date - Expired",
     "CCCO": "Company", "CCNAME": "Name", "CCCRCD": "Currency Code - From",
 }  # fmt: skip
-# The order types report 6 (the open PO lines, F4311) is queried for: purchase orders and, for their progress billings
-# with retainage, subcontracts (D-273; the pilot tester's query had OP alone).
+# The order types report 6 (the open PO lines, F4311) is queried for: JD Edwards' own purchase orders (OP) and, for
+# their progress billings with retainage, subcontracts (OS, D-273; the pilot tester's query had OP alone). A company's
+# own order types that invoices bill (UDC 00/DT) are added to its own query: the reader takes every order type.
 BUILD_SHEET_ORDER_TYPES = ("OP", "OS")
 # The master workbook's sheets: (title, report); two of the supplier ledger and of the G/L lines, by half year.
 MASTER_SHEETS = (("Accounts", "chart"), ("BUs", "units"), ("Suppliers", "supplier_master"),
@@ -767,8 +780,9 @@ class OpenPoLine:
     tax_flag: str = "Y"  # its Tax Y/N, explanation code and rate/area as the PO has them
     tax_code: str = "V"
     tax_area: str = "CDNGST"
-    # A subcontract's line (order type OS, D-273): the percent held back of each progress billing (PDPCRT); its lump
-    # sum when it has no quantity or unit cost (``ordered`` and ``unit_cost`` 0), and what was vouchered of it
+    # A subcontract's line (order type OS, D-273): the percent held back of each progress billing (its order header's
+    # PHPCRT, F4311 having none); its lump sum when it has no quantity or unit cost (``ordered`` and ``unit_cost`` 0),
+    # and what was vouchered of it
     lump_sum: Decimal | None = None
     retainage: Decimal | None = None
 
@@ -939,7 +953,9 @@ def _master_suppliers(truth: Truth) -> list[list[Any]]:
         records.append({"ABAN8": s.number, "ABALPH": s.name, "ABTAX": row[11], "ABAT1": "V",  # paid, e-mail, ...
                         "A6HDPY": s.hold_payment, "A6CRRP": row[12], "A6TRAP": row[16],
                         **{f"ALADD{n}": row[2 + n] for n in range(1, 5)}, "ALCTY1": row[7], "ALADDS": row[8],
-                        "ALADDZ": row[10], "ALCTR": row[9], "EAEMAL": row[14]})  # fmt: skip
+                        "ALADDZ": row[10], "ALCTR": row[9], "EAEMAL": row[14],
+                        "ABTAXC": "P" if s.kind == "employee" else "C", "A6PYIN": "T" if s.number % 2 else None,
+                        "A6APC": "ZZIC" if s.kind == "affiliate" else None})  # fmt: skip
     return _rows_of("supplier_master", records)
 
 
@@ -953,7 +969,7 @@ def _master_ledger(truth: Truth, half: int) -> list[list[Any]]:
         supplier = truth.supplier(v.supplier)
         for item in v.pay_items:
             records.append({"RPDOC": v.document, "RPDCT": "PV", "RPKCO": company.number, "RPSFX": item.number,
-                            "RPSFE": 0, "RPAN8": supplier.number, "RPALPH": supplier.name,
+                            "RPSFXE": 0, "RPAN8": supplier.number, "RPALPH": supplier.name,
                             "RPVINV": v.invoice_number, "RPDIVJ": _date(v.invoice_date), "RPDGJ": _date(v.gl_date),
                             "RPDDJ": _date(item.due_date), "RPAG": _number(item.gross),
                             "RPAAP": _number(item.gross if item.status != "P" else Decimal(0)),
@@ -984,7 +1000,7 @@ def _master_gl_lines(truth: Truth, half: int) -> list[list[Any]]:
                             "GLAA": float((debit or 0) - (credit or 0)), "GLEXA": supplier.name, "GLEXR": remark,
                             "GLAN8": supplier.number if named else None, "ABALPH": supplier.name if named else None,
                             "GLVINV": v.invoice_number, "GLPO": v.purchase_order or None,
-                            "GLCRCD": v.currency})  # fmt: skip
+                            "GLCRCD": v.currency, "GLLT": "AA"})  # fmt: skip
     return _rows_of("gl_lines", records)
 
 
@@ -995,7 +1011,7 @@ def _master_po_lines(lines: Iterable[OpenPoLine]) -> list[list[Any]]:
         obj, _, sub = code.partition(".")
         received = li.received >= li.ordered > 0
         lump = li.lump_sum is not None  # (a subcontract's lump sum: no quantity, no unit cost, D-273)
-        records.append({"PDDOCO": li.order, "PDDCTO": li.order_type, "PDKCOO": li.company,
+        records.append({"PDDOCO": li.order, "PDDCTO": li.order_type, "PDKCOO": li.company, "PDSFXO": "000",
                         "PDLNID": (float(li.line), LINE_FORMAT), "PDAN8": li.supplier,
                         "ABALPH": li.supplier_name or None, "PDDSC1": li.description, "PDLNTY": "J", "PDUOM": li.uom,
                         "PDUORG": _number(li.ordered), "PDUOPN": _number(Decimal(0) if lump else li.open_quantity),
@@ -1005,13 +1021,14 @@ def _master_po_lines(lines: Iterable[OpenPoLine]) -> list[list[Any]]:
                         "PDEXR1": li.tax_code, "PDTXA1": li.tax_area, "PDLTTR": "400" if received else "220",
                         "PDNXTR": "510" if received else "400", "PDCRCD": li.currency,
                         "PDTRDJ": _date(li.order_date),
-                        "PDPCRT": _number(li.retainage) if li.retainage is not None else None})  # fmt: skip
+                        "PHPCRT": _number(li.retainage) if li.retainage is not None else None,
+                        "PHRETI": "Y" if li.retainage is not None else None})  # fmt: skip
     return _rows_of("purchase_orders", records)
 
 
 def po_lines_report_xlsx(lines: Iterable[OpenPoLine]) -> bytes:
     """The open PO lines as the build sheet's report 6 gives them (F4311 queried in ReportsNow, titled as
-    ``BUILD_SHEET`` says), its order types only (``BUILD_SHEET_ORDER_TYPES``: purchase orders and subcontracts)."""
+    ``BUILD_SHEET`` says), its order types only (``BUILD_SHEET_ORDER_TYPES``: purchase orders, subcontracts...)."""
     kept = [li for li in lines if li.order_type in BUILD_SHEET_ORDER_TYPES]
     return _workbook(_titles("purchase_orders"), _master_po_lines(kept))
 
@@ -1025,9 +1042,9 @@ def master_workbook_xlsx(truth: Truth, lines: Iterable[OpenPoLine] | None = None
     lines = open_po_lines(truth) if lines is None else lines
     terms = [{"PNPTC": code, "PNPTD": words, "PNDCP": pct, "PNDCD": days, "PNNDTP": net}
              for code, words, pct, days, net in TERMS_TABLE]  # fmt: skip
-    areas = [{"TATXA1": area, "TADL01": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
-              **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFDJ": _date(dt.date(2013, 4, 1)),
-              "TAEFTJ": _date(dt.date(2040, 12, 31))} for area, words, rates in TAX_AREA_ROWS]  # fmt: skip
+    areas = [{"TATXA1": area, "TATAXA": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
+              **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFTJ": _date(dt.date(2013, 4, 1)),
+              "TAEFDJ": _date(dt.date(2040, 12, 31))} for area, words, rates in TAX_AREA_ROWS]  # fmt: skip
     rows = {"chart": _master_chart(truth), "units": _master_units(truth), "supplier_master": _master_suppliers(truth),
             "purchase_orders": _master_po_lines(lines), "payment_terms": _rows_of("payment_terms", terms),
             "tax_areas": _rows_of("tax_areas", areas)}  # fmt: skip

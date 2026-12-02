@@ -114,8 +114,11 @@ field names such as MCU, GMMCU or F0901.GMMCU) and shown first: the report it is
 company), the columns found and any missing. A sheet that is none of the reports is listed and left alone; two
 sheets of the business units with a company in both are both left out, said. The chart in several sheets loads as
 one: every sheet read and checked, then put in place at once (a company split across sheets is loaded whole). A
-ledger or past coding split into several sheets (by company or year) loads as one, an overlap counted once. **Load
-all** loads them in the order below; each card's own upload stays for one file at a time.
+ledger or past coding split into several sheets (by company or year) loads as one, an overlap counted once. The open
+PO lines too: **Load all** closes each open order of their companies and order types that no part has (closed in JD
+Edwards since); card 6 does only when you tick "This file is the whole pull" (its preview says how many orders the
+file doesn't list), as a pull too big for one file loads one part at a time. **Load all** loads them in the order below;
+each card's own upload stays for one file at a time.
 
 **The whole chart, every company's** (F0901 unfiltered: millions of rows, too big for a workbook): save the
 ReportsNow query as tab-delimited text (*Unicode text* or UTF-8) and load it from `scripts\terminal.bat`:
@@ -139,7 +142,7 @@ E1 → Accounts AP posts to, where a code JD Edwards' own list does not have wai
 | 3 | Suppliers (Excel): two exports, loaded one after the other in either order | the supplier master's grid: supplier numbers, names, payment holds; the vendor information list: each supplier's tax ID, currency, payment terms, address and e-mail | supplier master; vendor information list |
 | 4 | Past invoice coding (CSV, or Excel) | what each supplier's lines were coded to, and their remarks, of any period (the more history, the better the suggestions); several files add up | the Transaction Journal, saved as CSV; or the G/L lines of the vouchers (F0911) from ReportsNow |
 | 5 | Invoices already in JD Edwards: the voucher list (Excel) | the duplicate check, and the voucher and batch numbers; several files add up | supplier ledger inquiry, or F0411 from ReportsNow |
-| 6 | Open purchase order lines (Excel) | the lines an invoice quoting a PO is matched to; a subcontract's retainage percent (Retainage %) for its progress billings | Work With Order Details, or F4311 from ReportsNow (order types OP and OS) |
+| 6 | Open purchase order lines (Excel) | the lines an invoice quoting a PO is matched to; a subcontract's retainage percent (Retainage %) for its progress billings | Work With Order Details, or F4311 from ReportsNow joined to its order header F4301 (order types OP and OS, and your company's own order types that invoices bill) |
 | 7 | Payment terms (optional) | what each supplier's terms code means (N: Net 30), for the due date | F0014 from ReportsNow |
 | 8 | Tax areas (optional) | JD Edwards' tax areas and rates, compared with the ones Settings gives each province | F4008 from ReportsNow |
 
@@ -161,7 +164,18 @@ supplier master with its address book) is both at once. Each row goes to the sup
 number, so loading one never removes what only the other gives. The vendor information list lists the suppliers of
 every company (about 20,000): it is read in a few seconds, its last row of totals is left out, and the summary says
 how many tax IDs are business numbers. A tax ID that is a word (CHARITABLE, GOVERNMENT) or another kind of number
-(a US EIN) is kept as written and compared with nothing.
+(a foreign one) is kept as written and compared with nothing. A person's own number is never kept: the suppliers
+report's Person/Corporation Code keeps a business's tax IDs (a US EIN too) and drops a person's, and a tax ID of nine
+digits alone with no code (the vendor information list has none), whatever its spaces and dashes, is kept as none,
+a US EIN as well; the summary says how many.
+An employee (search type E) is never loaded, nor a row of the *Search types never taken* on the same card: X (JD
+Edwards' ex-employees) unless you change it; add your company's own there, and the load says how many rows of each
+type it left out. A supplier of one of the search types your company gives retired
+suppliers, if it has any, is put on hold: type them in *Search types of retired suppliers* on the suppliers report's
+card before you load it (kept for next time). JD Edwards' subledger inactive code I only stops a number being used as
+a subledger, so it holds no one unless you tick *Hold suppliers whose subledger is inactive (code I)* there, for a
+company that also uses it for suppliers no longer paid; either way it is shown on *What is loaded*.
+The boxes beside it take the search types and G/L offset classes that mark the companies of the group, if any.
 
 **See what is loaded.** Once a file is loaded, *What is loaded* at the top links to its rows: a table with a search
 box, filters, a count and *Download ... (Excel)* (codes keep their leading zeros; the *CSV* beside it is for another
@@ -179,8 +193,9 @@ Under the chart, **The chart's settings** has three boxes worth a look:
 - *Home business unit*: where a line goes when nothing says otherwise.
 
 Then **Save the settings** under them. **Settings → JD Edwards E1 → Accounts AP posts to** says which posting edit
-codes take an invoice line (blank, and L and U ticked: a line coded to an L account asks for its subledger and type,
-one coded to a U account for its units, under the line, filled from the PO or the past coding when they can be) and
+codes take an invoice line (blank, and L, U and X ticked: a line coded to an L account asks for its subledger and
+type, one coded to a U account for its units, under the line, filled from the PO or the past coding when they can be;
+one coded to an X account keeps no subledger) and
 lists the control accounts the past coding gives (the payable and tax objects), never suggested; add any other there
 (retainage payable, for example).
 

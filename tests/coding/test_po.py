@@ -1101,6 +1101,240 @@ def test_jd_edwards_statuses_close_a_line_and_a_supplier_column_of_digits_is_its
         "account_number": "Account Number", "currency": "Cur Cod"}  # fmt: skip
 
 
+def test_jd_edwards_placeholder_rows_and_text_lines_are_left_out_of_an_orders_lines():
+    """B-3070: JD Edwards' order detail (F4311) holds rows that are no order's line: a placeholder (order number 0,
+    order type "*") and an order's text lines (line type T: words, nothing ordered). Neither is loaded, never matched to
+    an invoice line or added to an order's total; they count as skipped."""
+    titles = ["Order Number", "Or Ty", "Ln Ty", "Line Number", "Line Description", "Original Ordered Amount"]
+    rows = [[0, "*", "", 0, "PLACEHOLDER", 0], ["00000000", "OP", "J", 1, "SITE FENCING", 500],
+            [12345678, "*", "J", 1, "SITE FENCING", 500], [12345678, "OP", "J", 1, "SITE FENCING", 1234.56],
+            [12345678, "OP", "t", 2, "SEE THE ATTACHED SCOPE OF WORK", 0],
+            [12345678, "OP", "N", 3, "SAFETY SIGNS", 100]]  # fmt: skip
+    records = [dict(zip(titles, row, strict=True)) for row in rows]
+    columns = map_columns(titles)
+    assert columns["line_type"] == "Ln Ty"
+    read, skipped = rows_from_records(records, columns)
+    assert [(r["po_number"], r["erp_line"], r["amount"]) for r in read] == [
+        ("12345678", "1.000", 1234.56),
+        ("12345678", "3.000", 100.0),
+    ]
+    assert skipped == 4
+
+
+def test_a_foreign_order_named_by_jd_edwards_base_currency_field_is_read_in_its_own_currency():
+    """B-3071: a query of F4311 gives the company's currency in BCRC (PDBCRC, or its data dictionary title "Currency
+    Code - Base"): an order in USD of a company in CAD has its unit cost, amount and open amount in the foreign columns,
+    never the company's amounts compared with a USD invoice."""
+    for base in ("BCRC", "PDBCRC", "F4311.PDBCRC", "Currency Code - Base"):
+        titles = ["PDDOCO", "PDDSC1", "PDCRCD", base, "PDUORG", "PDPRRC", "PDAEXP", "PDAOPN", "PDFRRC", "PDFEA",
+                  "PDFAP"]  # fmt: skip
+        records = [dict(zip(titles, row, strict=True)) for row in (
+            [12345678, "ANCHOR BOLTS", "USD", "CAD", 400, 3.4, 1360, 680, 2.5, 1000, 500],
+            [12345679, "WASHERS", "CAD", "CAD", 100, 1.5, 150, 150, 0, 0, 0])]  # fmt: skip
+        columns = map_columns(titles)
+        assert columns["base_currency"] == base
+        rows, _ = rows_from_records(records, columns)
+        assert [(r["currency"], r["unit_price"], r["amount"], r["open_amount"]) for r in rows] == [
+            ("USD", 2.5, 1000.0, 500.0), ("CAD", 1.5, 150.0, 150.0)], base  # fmt: skip
+
+
+def test_a_foreign_order_never_mixes_the_companys_amount_with_its_own_foreign_ones():
+    """B-3080: a file with some of an order's foreign columns and not all (the build sheet's report 6 had the foreign
+    unit cost and open amount, not the foreign ordered amount): a foreign order's line amount is worked out in its own
+    currency (its quantity at its foreign unit cost), never the company's amount beside its foreign unit cost and open
+    amount; the build sheet's report 6 has the foreign ordered amount too. A file with no foreign column reads the
+    amounts it has, as before."""
+    from ap_coder.bench.jde_exports import BUILD_SHEET
+
+    titles = ["PDDOCO", "PDDSC1", "PDCRCD", "PDBCRC", "PDUORG", "PDPRRC", "PDAEXP", "PDAOPN", "PDFRRC", "PDFAP"]
+    record = dict(zip(titles, [12345678, "ANCHOR BOLTS", "USD", "CAD", 100, 1.6667, 166.67, 166.67, 1.2345, 123.45],
+                      strict=True))  # fmt: skip
+    rows, _ = rows_from_records([record], map_columns(titles))
+    assert [(r["unit_price"], r["amount"], r["open_amount"]) for r in rows] == [(1.2345, 123.45, 123.45)]
+    domestic = titles[:8]
+    rows, _ = rows_from_records([{t: record[t] for t in domestic}], map_columns(domestic))
+    assert [(r["unit_price"], r["amount"], r["open_amount"]) for r in rows] == [(1.6667, 166.67, 166.67)]
+    assert "PDFEA" in {field for field, _title in BUILD_SHEET["purchase_orders"]}
+
+
+def test_an_orders_base_currency_is_its_companys_when_the_file_gives_none(tmp_path):
+    """D-341, gate PO-LIN-30: report 6 has no join to the companies (F0010), so it gives no base currency, or a blank
+    one: an order's base currency is then its order company's, as the companies loaded give it (report 9), else
+    Settings'. A USD order of a company in CAD is a foreign order (its foreign unit cost 1.2345 used); a USD order of a
+    company in USD is the company's own (its unit cost used, never the blank foreign one); on card 6 and the Purchase
+    orders page alike."""
+    import pandas as pd
+
+    from ap_coder.coding.companies import COMPANIES_SETTING
+    from ap_coder.erp import jde_settings
+    from ap_coder.web.pages.jde_files import load_orders
+
+    store = Store(tmp_path / "ap.db")
+    store.set_setting(COMPANIES_SETTING, json.dumps({
+        "00123": {"name": "MADE-UP CANADA LTD", "currency": "CAD", "country": "CA"},
+        "00456": {"name": "MADE-UP STATES INC", "currency": "USD", "country": "US"}}))  # fmt: skip
+    titles = ["Order Number", "Or Ty", "Order Co", "Line Number", "Line Description", "Curr", "Quantity Ordered",
+              "Unit Cost", "Foreign Unit Cost"]  # fmt: skip
+    rows = [
+        [12345678, "OP", "00123", 1, "ANCHOR BOLTS", "USD", 100, 1.6667, 1.2345],
+        [12345679, "OP", "00456", 1, "ANCHOR BOLTS", "USD", 100, 1.2345, None],
+        [12345680, "OP", "00999", 1, "ANCHOR BOLTS", "USD", 100, 1.6667, 1.2345],
+    ]  # (a company not loaded: CAD)
+    records = [dict(zip(titles, row, strict=True)) for row in rows]
+    expected = [("USD", 1.2345, 123.45), ("USD", 1.2345, 123.45), ("USD", 1.2345, 123.45)]
+    base_of = jde_settings.currencies_of(store)
+    for blank in (False, True):  # no base currency column; one whose cells are blank
+        mine = [{**r, "Base Curr": ""} for r in records] if blank else records
+        read, _ = rows_from_records(mine, map_columns(list(mine[0])), base_of=base_of)
+        assert [(r["currency"], r["unit_price"], r["amount"]) for r in read] == expected, blank
+    load_orders(store, [pd.DataFrame(records)])
+    assert [store.purchase_order(f"{company}-OP-{number}")["lines"][0]["unit_price"]
+            for number, company in (("12345678", "00123"), ("12345679", "00456"), ("12345680", "00999"))] == [
+                1.2345, 1.2345, 1.2345]  # fmt: skip
+
+
+def test_a_change_orders_line_never_takes_the_place_of_the_orders_own_line_of_its_number(tmp_path):
+    """B-3072: a line of an order is named by its order suffix (SFXO) and its line number: a change order's line (suffix
+    001, line 1.000) is another line than the order's own line 1.000 (suffix 000). Both are loaded and kept, each with
+    its suffix, from one sheet or two."""
+    import pandas as pd
+
+    from ap_coder.web.pages.jde_files import load_orders
+
+    titles = ["Order Number", "Or Ty", "Order Co", "Order Suffix", "Line Number", "Line Description",
+              "Original Ordered Amount", "Amount To Receive"]  # fmt: skip
+    rows = [[12345678, "OS", "00123", "000", 1, "SITE WORK", 100000, 100000],
+            [12345678, "OS", "00123", "001", 1, "EXTRA ROCK EXCAVATION", 12345.67, 12345.67],
+            [12345678, "OS", "00123", "", 2, "CONCRETE", 50000, 50000]]  # fmt: skip
+    records = [dict(zip(titles, row, strict=True)) for row in rows]
+    read, _ = rows_from_records(records, map_columns(titles))
+    assert [(r["order_suffix"], r["erp_line"]) for r in read] == [("", "1.000"), ("001", "1.000"), ("", "2.000")]
+    for sheets in ([records], [records[:1], records[1:]]):
+        store = Store(tmp_path / f"ap{len(sheets)}.db")
+        load_orders(store, [pd.DataFrame(sheet) for sheet in sheets])
+        lines = store.purchase_order("00123-OS-12345678")["lines"]
+        assert sorted((li["order_suffix"], li["erp_line"], li["description"], li["amount"]) for li in lines) == [
+            ("", "1.000", "SITE WORK", 100000.0), ("", "2.000", "CONCRETE", 50000.0),
+            ("001", "1.000", "EXTRA ROCK EXCAVATION", 12345.67)]  # fmt: skip
+
+
+_FENCING = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
+            "Quantity Ordered", "Unit Cost", "Last Status", "Next Status"]  # fmt: skip
+
+
+def _fencing_line(order, n, words, last, nxt, company="00123"):
+    """A made-up order line of report 6, JD Edwards' last and next status as given."""
+    return dict(zip(_FENCING, [order, "OP", company, "MADE-UP FENCING LTD", n, words, 10, 123.45, last, nxt],
+                    strict=True))  # fmt: skip
+
+
+def _fencing_coding(number, words):
+    """A made-up invoice quoting ``number`` with one line of ``words``: 10 at 123.45."""
+    return InvoiceCoding.model_validate({
+        "vendor_name": "MADE-UP FENCING LTD", "invoice_number": "F-1", "invoice_date": "2026-11-02",
+        "po_number": str(number), "currency": "CAD", "subtotal": 1234.5, "tax_total": 61.73, "grand_total": 1296.23,
+        "confidence_score": 0.9,
+        "line_items": [{"line_number": 1, "description": words, "quantity": 10, "unit_price": 123.45,
+                        "amount": 1234.5, "predicted_gl_code": "", "predicted_cost_center": ""}]})  # fmt: skip
+
+
+def _fencing_bill(store, number, words):
+    """(the codes found, the PO lines matched) of ``_fencing_coding``'s invoice."""
+    match = match_invoice(_fencing_coding(number, words), store)
+    return {f[1] for f in match.findings}, [m.po_line for m in match.lines if m.po_line is not None]
+
+
+def test_closed_and_cancelled_po_lines_are_never_matched_and_an_order_gone_from_a_newer_pull_is_closed(tmp_path):
+    """D-344, gate PO-LIN-27: report 6 keeps the closed lines. An order whose every line is closed (next status 999)
+    gives PO_CLOSED and none of its lines is matched; a cancelled line (last status 980) is never matched, beside an
+    open line (left out) or in an order whose every line is cancelled; a status of the company's own that closes a line,
+    typed in Settings, closes it too. An order of a company and order type in the whole of a newer pull that no longer
+    has it (it closed and aged out of the pull) is closed; another company's is left as it was, and a part of a pull
+    closes none."""
+    import pandas as pd
+
+    from ap_coder.erp import jde_settings
+    from ap_coder.web.pages.jde_files import load_orders
+
+    store = Store(tmp_path / "ap.db")
+    first = [_fencing_line(12345678, 1, "CHAIN LINK FENCE", "400", "999"),
+             _fencing_line(12345678, 2, "FENCE POSTS", "220", "999"),
+             _fencing_line(12345679, 1, "CHAIN LINK FENCE", "220", "400"),
+             _fencing_line(12345679, 2, "GATE HARDWARE", "980", "999"),
+             _fencing_line(12345680, 1, "GATE HARDWARE", "980", "999"),
+             _fencing_line(12345681, 1, "GATE HARDWARE", "985", "400"),
+             _fencing_line(12345682, 1, "FENCE POSTS", "220", "400"),
+             _fencing_line(22222222, 1, "FENCE POSTS", "220", "400", company="00456")]  # fmt: skip
+    load_orders(store, [pd.DataFrame(first)])
+    codes, matched = _fencing_bill(store, 12345678, "CHAIN LINK FENCE")
+    assert "PO_CLOSED" in codes and matched == []
+    codes, matched = _fencing_bill(store, 12345679, "GATE HARDWARE")
+    assert "PO_CLOSED" not in codes and "PO_LINE_NOT_ON_PO" in codes and matched == []
+    codes, matched = _fencing_bill(store, 12345680, "GATE HARDWARE")
+    assert "PO_CLOSED" in codes and matched == []
+    assert _fencing_bill(store, 12345681, "GATE HARDWARE") == ({"PO_MATCHED"}, [1])  # (985: not typed, open)
+    settings = jde_settings.load(store)
+    settings.po_closed_statuses = ["980", "985"]
+    jde_settings.save(store, settings)
+    load_orders(store, [pd.DataFrame(first)])
+    codes, matched = _fencing_bill(store, 12345681, "GATE HARDWARE")
+    assert "PO_CLOSED" in codes and matched == []
+    assert store.purchase_order("00123-OP-12345682")["status"] == "open"
+    load_orders(store, [pd.DataFrame(first[2:4])])  # a part of a newer pull: nothing closed (D-361)
+    assert store.purchase_order("00123-OP-12345682")["status"] == "open"
+    # the whole of a newer pull: 12345679 alone of company 00123's orders (OP)
+    load_orders(store, [pd.DataFrame(first[2:4])], close_missing=True)
+    assert {n: store.purchase_order(n)["status"] for n in ("00123-OP-12345679", "00123-OP-12345682",
+                                                           "00456-OP-22222222")} == {
+        "00123-OP-12345679": "open", "00123-OP-12345682": "closed", "00456-OP-22222222": "open"}  # fmt: skip
+    codes, matched = _fencing_bill(store, 12345682, "FENCE POSTS")
+    assert "PO_CLOSED" in codes and matched == []
+
+
+def test_an_order_on_hold_or_waiting_for_approval_is_warned_on_and_its_headers_retainage_is_read(tmp_path):
+    """D-345: report 6 joined to its order's header (F4301) gives each line the order's hold code (PHHOLD), retainage
+    percent (PHPCRT) and retainage flag (PHRETI), every order type an invoice bills (OP, OS, a company's own: made-up
+    ZB, ZM and OZ) loaded and matched alike. An order with a hold code gives PO_ON_HOLD (a warning: a person confirms it
+    may be billed); so does one whose lines' next status is one typed in Settings as waiting for an approval (made-up
+    333; none by default). The header's retainage percent is each line's; an order whose flag is Y is matched as a
+    subcontract is, whatever its type."""
+    import pandas as pd
+
+    from ap_coder.erp import jde_settings
+    from ap_coder.web.pages.jde_files import load_orders
+
+    titles = ["PDDOCO", "PDDCTO", "PDKCOO", "ABALPH", "PDLNID", "PDDSC1", "PDUORG", "PDPRRC", "PDLTTR", "PDNXTR",
+              "PHPCRT", "PHHOLD", "PHRETI"]  # fmt: skip
+    rows = [
+        [12345678, "ZB", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220", "400", 0, "ZZ", "N"],
+        [12345679, "OP", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220", "333", 0, "", "N"],
+        [12345680, "ZM", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220", "400", 10, "", "Y"],
+        [12345681, "OZ", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220", "400", 0, "", ""],
+        [12345682, "OP", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220", "400", 0, "", "Y"],
+    ]
+    records = [dict(zip(titles, row, strict=True)) for row in rows]
+    store = Store(tmp_path / "ap.db")
+    load_orders(store, [pd.DataFrame(records)])
+    codes = {number: _fencing_bill(store, number, "FENCE POSTS") for number in range(12345678, 12345683)}
+    assert codes[12345678] == ({"PO_ON_HOLD"}, [1]) and codes[12345681] == ({"PO_MATCHED"}, [1])
+    assert codes[12345679] == ({"PO_MATCHED"}, [1])  # (333: not typed as waiting for an approval)
+    on_hold = next(f for f in match_invoice(_fencing_coding(12345678, "FENCE POSTS"), store).findings
+                   if f[1] == "PO_ON_HOLD")  # fmt: skip
+    assert on_hold[0] == "warning" and "hold code ZZ" in on_hold[2]
+    orders = {n: store.purchase_order(f"00123-{kind}-{n}") for n, kind in ((12345680, "ZM"), (12345682, "OP"),
+                                                                           (12345681, "OZ"))}  # fmt: skip
+    assert [li["retainage"] for li in orders[12345680]["lines"]] == [10.0]
+    assert [po_mod.is_subcontract(orders[n]) for n in (12345680, 12345682, 12345681)] == [True, True, False]
+    settings = jde_settings.load(store)
+    settings.po_approval_statuses = ["333"]
+    jde_settings.save(store, settings)
+    load_orders(store, [pd.DataFrame(records)])
+    codes, matched = _fencing_bill(store, 12345679, "FENCE POSTS")
+    assert codes == {"PO_ON_HOLD"} and matched == [1]
+    said = next(f[2] for f in match_invoice(_fencing_coding(12345679, "FENCE POSTS"), store).findings)
+    assert "waiting for an approval" in said and "333" in said
+
+
 def _freight_invoice(**kw):
     from tests.pdfs import ONE_ROW_PO
 
@@ -1355,6 +1589,23 @@ def test_a_retainage_percent_is_read_by_any_of_its_names_as_a_percent_and_never_
     assert po_mod.is_subcontract(store.purchase_order("41"))
     assert not po_mod.is_subcontract(store.purchase_order("42"))
     assert po_mod.is_subcontract({"order_type": "OS", "lines": []})
+
+
+def test_an_order_of_a_type_typed_as_a_subcontracts_is_one_without_a_percent_or_flag(tmp_path):
+    """An order is a subcontract by its order type when the type is one of Settings' order types of subcontracts:
+    JD Edwards' OS by default, and a company's own typed beside it (made-up ZB). An order of a type not typed, with no
+    retainage percent or flag, is none (D-358)."""
+    from ap_coder.erp import jde_settings
+
+    store = Store(tmp_path / "ap.db")
+    order = {"order_type": "ZB", "lines": []}
+    assert po_mod.is_subcontract({"order_type": "OS", "lines": []}, jde_settings.subcontract_types(store))
+    assert not po_mod.is_subcontract(order, jde_settings.subcontract_types(store))
+    settings = jde_settings.load(store)
+    settings.po_subcontract_types = ["OS", "ZB"]
+    jde_settings.save(store, settings)
+    assert po_mod.is_subcontract(order, jde_settings.subcontract_types(store))
+    assert not po_mod.is_subcontract({"order_type": "OP", "lines": []}, jde_settings.subcontract_types(store))
 
 
 def _billing(po_number, *lines):

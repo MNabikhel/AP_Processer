@@ -94,8 +94,10 @@ Output `Suppliers`, one row per supplier (search type V, or the types your compa
 | --- | --- | --- |
 | `AddressNumber` | F0101.ABAN8 | the vendor's ERP ID (the voucher's VLAN8) |
 | `AlphaName` | F0101.ABALPH | the vendor's name (matched to the invoices' vendor names) |
-| `TaxId` | F0101.ABTAX | GST/HST number |
+| `TaxId` | F0101.ABTAX | GST/HST number, never a person's own number (see the next two) |
 | `AdditionalTaxId` | F0101.ABTX2 | QST number (Quebec suppliers), else PST number. CONFIRM where QST / PST numbers are kept |
+| `PersonCorporationCode` | F0101.ABTAXC | whose the tax IDs are (UDC H00/TA): a supplier whose code is not a business's (C, N, 2, 4, 5) keeps neither. Without this output, a tax ID of nine digits alone is kept as none, as it may be a person's |
+| `SearchType` | F0101.ABAT1 | the address book's search type (UDC 01/ST): a row of E (employees), or of a type set as never taken on card 3 (X by default), is left out; a retired suppliers' type typed there holds the supplier. Without this output, every row is taken |
 | `PaymentTermsCode` | F0401.A6TRAP | the terms, through Settings → JD Edwards E1's terms table when no description |
 | `PaymentTermsDescription` | F0014.PNPTD | the terms as words ("Net 30") |
 | `HoldPaymentCode` | F0401.A6HDPY | `Y`, `1` or `2`: the vendor is **on hold** in AP Coder (`Y` and `1`: payments held and new vouchers stopped; `2`: payments held). `N`, JDE's usual value, and blank: not on hold. Another code your company uses (`0`?) holds once it is listed with them (Vendors → the vendor master's import → *Hold payment codes that put a supplier on hold*). CONFIRM the codes in use |
@@ -111,14 +113,16 @@ every account), `AfterAccountId`, `MaxRows`. Output `Accounts`: `AccountId` (GMA
 (GMMCU), `ObjectAccount` (GMOBJ), `Subsidiary` (GMSUB), `Description` (GMDL01), `PostingEdit` (GMPEC),
 `LevelOfDetail` (GMLDA). AP Coder's GL code is the object, or `object.subsidiary`; an account with a subsidiary is
 added to Settings → JD Edwards E1's account mapping so the voucher sends it as that object and subsidiary. Only
-accounts with a blank posting edit are taken (CONFIRM which posting edit codes take postings). Return the posting
-accounts of the levels AP codes to (CONFIRM: level 7 and below?).
+accounts AP posts to are taken: a blank posting edit, X and any other code Settings → JD Edwards E1 → Accounts AP
+posts to names (B-3079), but not L and U, whose subledger and units AP Coder asks for only with the chart loaded
+(B-3088). Return the posting accounts of the levels AP codes to (CONFIRM: level 7 and below?).
 
 ### APC_BusinessUnits_Read: business units (F0006)
 
 Inputs `Company`, `AfterBusinessUnit`, `MaxRows`. Output `BusinessUnits`: `BusinessUnit` (MCMCU, trimmed),
 `Description` (MCDL01), `Company` (MCCO), `BusinessUnitType` (MCSTYL), `PostingEdit` (MCPECC). They are AP Coder's
-cost centers (the voucher's BU with Settings' "BU = the line's cost center").
+cost centers (the voucher's BU with Settings' "BU = the line's cost center"); those whose posting edit is blank or K
+(the budget locked, still posted to) are taken (B-3079).
 
 ### APC_OpenPOs_Read: open POs and what was received (F4311 / F43121)
 

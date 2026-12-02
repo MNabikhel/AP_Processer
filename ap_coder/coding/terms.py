@@ -125,6 +125,11 @@ _PROX_DISCOUNT = re.compile(
 )
 # After a prox discount, "net 30th" is the 30th of the next month (a plain "net 30" stays 30 days).
 _NET_ORDINAL = re.compile(r"\bn(?:et)?\s*/?\s*(\d{1,2})(?:st|nd|rd|th)\b", re.I)
+# A day of the invoice's own month, the next month's once it has come ("Net 15th of the month": JD Edwards' proximate
+# month 0, B-3076); after a discount's net, the same or a day of the next month ("2/10 Net 25th prox").
+_OF_THE_MONTH = r"(?:st|nd|rd|th)\s+(of\s+the\s+month)\b(?!\s+(?:following|after|next))"
+_MONTH_DAY = re.compile(r"\bn(?:et)?\s*/?\s*(\d{1,2})" + _OF_THE_MONTH, re.I)
+_DAY_AFTER_NET = re.compile(r"(?:st|nd|rd|th)?\s*prox(?:imo)?\b|" + _OF_THE_MONTH, re.I)
 # Weeks, counted as days before anything else is read: "2% 2 weeks net 30" is a 14-day discount.
 _IN_WEEKS = re.compile(r"(?<![\d/.,])\b(\d{1,2})\s*" + _WEEKS, re.I)
 # Net months ("Net 1 month", "net 2 mois"): calendar months from the invoice date, up to a year ("Net 12 months",
@@ -193,6 +198,13 @@ def _prox_day(text: str) -> int | None:
     return None
 
 
+def _month_day(text: str) -> int | None:
+    for m in _MONTH_DAY.finditer(text):
+        if not _INTEREST.search(_clause(text, m.start(), m.end())) and 1 <= int(m.group(1)) <= 31:
+            return int(m.group(1))
+    return None
+
+
 @dataclass(frozen=True)
 class Terms:
     net_days: int | None = None
@@ -202,6 +214,7 @@ class Terms:
     eom: bool = False  # counted from the end of the invoice's month ("Net 30 EOM")
     net_months: int | None = None  # "Net 1 month": calendar months (net_days then holds about 30 a month)
     prox_day: int | None = None  # "Net 10 prox": that day of the next month (net_days then holds about 30)
+    this_month: bool = False  # prox_day is of the invoice's own month, the next one's once it has come (B-3076)
     discount_prox_day: int | None = None  # "2/10th prox": the discount runs to that day of the next month
     # JD Edwards' rules (F0014, D-302): due on a fixed day ("Due 2026-12-31": net_days then holds 0), or in equal
     # payments that many days apart, the first at the net days ("Net 30 in 3 payments 30 days apart").
@@ -275,6 +288,10 @@ def _read_terms(text: str) -> Terms:
             pct = float(m.group(1).replace(",", "."))
             days = int(m.group(2))
             net = int(m.group(3)) if m.lastindex and m.lastindex >= 3 and m.group(3) else None
+            day = _DAY_AFTER_NET.match(text, m.end(3)) if net is not None and 1 <= net <= 31 else None
+            if day and 0 < pct < DISCOUNT_PCT_BELOW and 0 < days <= DISCOUNT_DAYS_MOST:  # "2/10 Net 25th prox"
+                return Terms(net_days=30, discount_pct=pct, discount_days=days, prox_day=net,
+                             this_month=bool(day.group(1)))  # fmt: skip
             if net is not None and re.match(r"\s*" + _MONTHS, text[m.end(3) :], re.I):
                 net = None  # "2/10 Net 1 month": a month, not 1 day (B-1460)
             if net is None and months:  # "2% 10 days, net 1 month"
@@ -295,6 +312,8 @@ def _read_terms(text: str) -> Terms:
         return Terms(net_days=net, eom=eom)
     if prox := _prox_day(text):
         return Terms(net_days=30, prox_day=prox)
+    if day := _month_day(text):
+        return Terms(net_days=30, prox_day=day, this_month=True)
     if _RECEIPT.search(text):
         return Terms(net_days=0, on_receipt=True)
     net = _net_days(text)
@@ -325,11 +344,12 @@ def terms_label(t: Terms) -> str:
     if t.discount_pct and t.discount_prox_day:
         net = f"Net {_ordinal(t.prox_day)} prox" if t.prox_day else f"Net {t.net_days}"
         return f"{t.discount_pct:g}/{_ordinal(t.discount_prox_day)} prox {net}"
+    day = f"Net {_ordinal(t.prox_day)} {'of the month' if t.this_month else 'prox'}" if t.prox_day else ""
     if t.discount_pct and t.discount_days is not None:
         net = f"Net {t.net_months} month{'s' if t.net_months > 1 else ''}" if t.net_months else f"Net {t.net_days}"
-        return f"{t.discount_pct:g}/{t.discount_days}{eom} {net}"
+        return f"{t.discount_pct:g}/{t.discount_days}{eom} {day or net}"
     if t.prox_day:
-        return f"Net {_ordinal(t.prox_day)} prox"
+        return day
     if t.net_months:
         return f"Net {t.net_months} month{'s' if t.net_months > 1 else ''}{eom}"
     if t.eom and not t.net_days:
@@ -349,8 +369,13 @@ def _date(value: Any) -> dt.date | None:
         return None
 
 
-def _prox(invoice_date: dt.date, day: int) -> dt.date:
-    """That day of the month after the invoice's, or the last day of a shorter one (Net 30 prox in January: Feb 28)."""
+def _prox(invoice_date: dt.date, day: int, this_month: bool = False) -> dt.date:
+    """That day of the month after the invoice's, or the last day of a shorter one (Net 30 prox in January: Feb 28);
+    ``this_month``: of the invoice's own month while that day is still to come (B-3076)."""
+    if this_month:
+        same = invoice_date.replace(day=min(day, calendar.monthrange(invoice_date.year, invoice_date.month)[1]))
+        if same > invoice_date:
+            return same
     next_month = _add_months(invoice_date.replace(day=1), 1)
     return next_month.replace(day=min(day, calendar.monthrange(next_month.year, next_month.month)[1]))
 
@@ -397,7 +422,7 @@ def payment(coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, vend
         if terms.fixed_due:
             due = _date(terms.fixed_due)
         elif terms.prox_day:
-            due = _prox(invoice_date, terms.prox_day)
+            due = _prox(invoice_date, terms.prox_day, terms.this_month)
         elif terms.net_months:
             due = _add_months(start, terms.net_months)
         else:
@@ -515,14 +540,15 @@ JDE_TERMS_NEEDS = ("code", "net_days")
 def jde_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tuple[dict[str, dict[str, Any]], int]:
     """(the table: {code: {"description", "discount_pct", "discount_days", "net_days"}, and the other rules' fields
     only when set: "due_date" (YYYY-MM-DD, else as written), "prox_month", "prox_day", "splits", "split_days"}, how
-    many rows were left out: no code, or net days that are no number) of the F0014 export's rows under ``columns``
-    ({field: header}). A discount as JD Edwards keeps it, a fraction (.02), is read as the percent it is (2)."""
+    many rows were left out: no code nor description, or net days that are no number) of the F0014 export's rows
+    under ``columns`` ({field: header}). A discount as JD Edwards keeps it, a fraction (.02), is read as the percent it
+    is (2). The blank code's row (JD Edwards' terms of a supplier with no code of its own) is kept under "" (B-3075)."""
     table: dict[str, dict[str, Any]] = {}
     left = 0
     for record in records:
         cell = {f: "" if record.get(h) is None else str(record.get(h)).strip() for f, h in columns.items()}
         net = parse_amount(cell.get("net_days"))
-        if not cell.get("code") or net is None:
+        if not (cell.get("code") or cell.get("description")) or net is None:
             left += any(cell.values())
             continue
         pct = parse_amount(cell.get("discount_pct")) or 0.0
@@ -541,10 +567,11 @@ def jde_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tuple[d
 
 def jde_unsupported(row: dict[str, Any]) -> str:
     """Why AP Coder does not work out a code's due date as JD Edwards does ("" when it does, D-302): it works out a
-    discount and net days, a fixed due date alone, a proximate date alone of a day of the next month or the end of
-    the invoice's month, and split payments some days apart (the first at the net days); not two of these together,
-    nor a fixed or proximate date with net days or a discount, nor more net days or a longer or larger discount than
-    a term is read as (B-2939)."""
+    discount and net days, a fixed due date alone, a proximate date of a day of the next month or of the invoice's
+    month, with a discount or not, or of the end of the invoice's month without one (B-3076), and split payments some
+    days apart (the first at the net days); not two of these together, nor a fixed date with net days or a discount,
+    nor a proximate date with net days, nor more net days or a longer or larger discount than a term is read as
+    (B-2939)."""
     net, pct, fixed = row.get("net_days") or 0, row.get("discount_pct") or 0, str(row.get("due_date") or "")
     month, day, splits, apart = (row.get(name) or 0 for name in ("prox_month", "prox_day", "splits", "split_days"))
     rules = [rule for rule, given in (("a fixed due date", fixed), ("a proximate date", month or day),
@@ -553,10 +580,14 @@ def jde_unsupported(row: dict[str, Any]) -> str:
         return f"{' and '.join(rules)} together"
     if fixed and _date(fixed) is None:
         return f"its due date “{fixed}” is not a date AP Coder reads"
-    if (fixed or month or day) and (net or pct):
-        return f"{rules[0]} with {'a discount' if pct else 'net days'}"
-    if (month or day) and not (month == 1 and 1 <= day <= 31 or month == 0 and day == 31):
+    if fixed and (net or pct):
+        return f"a fixed due date with {'a discount' if pct else 'net days'}"
+    if (month or day) and net:
+        return "a proximate date with net days"
+    if (month or day) and not (month in (0, 1) and 1 <= day <= 31):
         return f"proximate month {month}, day {day}"
+    if month == 0 and day == 31 and pct:
+        return "the end of the month with a discount"
     if splits > 1 and apart <= 0:
         return f"{splits} split payments with no days between them"
     if net > NET_DAYS_MOST:
@@ -569,13 +600,17 @@ def jde_unsupported(row: dict[str, Any]) -> str:
 
 
 def jde_words(row: dict[str, Any]) -> str:
-    """A code's terms as the words AP Coder reads ("2/10 Net 30", "Net 45", "Due on receipt", "Net 31st prox", "Due
-    end of month", "Due 2026-12-31", "Net 30 in 3 payments 30 days apart"), its rule one ``jde_unsupported`` passes."""
+    """A code's terms as the words AP Coder reads ("2/10 Net 30", "Net 45", "Due on receipt", "Net 31st prox", "1/10
+    Net 25th prox", "Net 15th of the month", "Due end of month", "Due 2026-12-31", "Net 30 in 3 payments 30 days
+    apart"), its rule one ``jde_unsupported`` passes."""
     pct, days, net = row.get("discount_pct") or 0, row.get("discount_days") or 0, row.get("net_days") or 0
     if row.get("due_date"):
         return f"Due {row['due_date']}"
     if row.get("prox_month") or row.get("prox_day"):
-        return f"Net {_ordinal(row['prox_day'])} prox" if row.get("prox_month") else "Due end of month"
+        if not row.get("prox_month") and row.get("prox_day") == 31:
+            return "Due end of month"
+        prox = f"Net {_ordinal(row['prox_day'])} {'prox' if row.get('prox_month') else 'of the month'}"
+        return f"{pct:g}/{days} {prox}" if pct and days else prox
     if (row.get("splits") or 0) > 1:
         first = f"{pct:g}/{days} Net {net}" if pct and days else f"Net {net}"
         return f"{first} in {row['splits']} payments {row['split_days']} days apart"
@@ -587,14 +622,15 @@ def jde_words(row: dict[str, Any]) -> str:
 # A supplier's JD Edwards code AP Coder does not work out as JD Edwards does: read as no terms (``parse_terms``), said.
 JDE_UNSUPPORTED = "JD Edwards terms code"
 CODE_WIDTH = 3  # a JD Edwards payment terms code (PTC) is 3 characters at most
+BLANK_CODE = "(blank)"  # the blank code, where a code is named (B-3075)
 
 
 def jde_meaning(text: Any, table: dict[str, dict[str, Any]]) -> str:
     """A supplier's terms as AP Coder reads them: a code of JD Edwards' table (``jde_table``) as the words it stands
-    for (``jde_words``); a code whose rule it does not work out, or (a table loaded) one not in it, as that
-    (``JDE_UNSUPPORTED``, D-302); anything else as written."""
+    for (``jde_words``), no code as the blank code's when the table has one (B-3075); a code whose rule it does not
+    work out, or (a table loaded) one not in it, as that (``JDE_UNSUPPORTED``, D-302); anything else as written."""
     written = str(text or "").strip()
-    row = table.get(written.upper()) if written else None
+    row = table.get(written.upper())
     if row is None and table and written and len(written) <= CODE_WIDTH:
         why = ("not in JD Edwards' payment terms loaded (F0014): an advanced payment term's due date rules (F00141, "
                "F00142) are not read")  # fmt: skip
@@ -602,7 +638,7 @@ def jde_meaning(text: Any, table: dict[str, dict[str, Any]]) -> str:
         why = jde_unsupported(row)
     else:
         return written
-    return f"{JDE_UNSUPPORTED} {written.upper()}: rule not supported ({why})" if why else jde_words(row)
+    return f"{JDE_UNSUPPORTED} {written.upper() or BLANK_CODE}: rule not supported ({why})" if why else jde_words(row)
 
 
 def jde_table_of(text: str | None) -> dict[str, dict[str, Any]]:

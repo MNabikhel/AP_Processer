@@ -244,6 +244,14 @@ QUESTIONS = [
         "P4314",
         INFO,
     ),
+    Question(
+        "info:revised_vouchers",
+        "Vouchers already entered",
+        "A posted voucher whose gross is changed: does its own A/P ledger row keep the old gross (the PE row the "
+        "change) or take the new one? And which code does the Void Flag hold on a voided voucher?",
+        "RPAG / RPDCTA / RPVOD",
+        INFO,
+    ),
     Question("domestic_currency", "Currency", "Domestic currency?", "VLCRCD", width=3),
     Question("currencies", "Currency", "Currencies AP Coder may send (comma-separated)?", "VLCRCD", LIST),
     Question(

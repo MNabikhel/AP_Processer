@@ -1541,6 +1541,10 @@ ALWAYS_A_PERSON: dict[str, str] = {
     # (kept by its business number) is not this name's.
     "VENDOR_NEW": "no invoice under this vendor name was approved before",
     "VENDOR_MATCHED_BY_TAX_NUMBER": "the vendor name is not in the vendor master, only its GST/HST number",
+    # An order its buyer has not let be billed yet (D-345): matched or not, a person confirms with the buyer
+    "PO_ON_HOLD": "its purchase order is on hold, or waiting for an approval, in JD Edwards",
+    # An order flagged for retainage with no percent loaded: what Voucher Match holds back isn't known (PO-HDR-03)
+    "PO_RETAINAGE_UNKNOWN": "its order holds back retainage but its percent isn't loaded",
     # A purchase-order exception (po.py): the PO isn't known, is closed or another vendor's, or the invoice bills
     # more, or at a higher price, than was ordered or received.
     **dict.fromkeys(
@@ -1576,8 +1580,8 @@ ALWAYS_A_PERSON_RULES: list[tuple[str, str]] = [
      "checked here (a US company, or one not both CA and CAD)"),
     ("Not in the vendor master", "once a vendor master is imported, a vendor that is not in it"),
     ("A new vendor name", "no invoice under that name approved yet, even with a touchless vendor's GST/HST number"),
-    ("Purchase order exception", "the PO is unknown, closed, another vendor's or another company's, or billed beyond "
-     "what was ordered or received"),
+    ("Purchase order exception", "the PO is unknown, closed, on hold in JD Edwards, flagged for retainage with no "
+     "percent loaded, another vendor's or another company's, or billed beyond what was ordered or received"),
     ("Tax to look at", "a PST or QST exemption learned from earlier approvals, a tax charged that the lines' tax "
      "codes don't add up to, a meals line sharing a tax with other lines, a tax at the wrong rate or of the wrong "
      "kind for the province, a tax due but not charged, or no valid GST/HST number"),

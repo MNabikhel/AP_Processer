@@ -46,15 +46,31 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ap_coder.coding import companies, vendor_info
 from ap_coder.coding import po as po_mod
-from ap_coder.coding.terms import JDE_TERMS_ALIASES, JDE_TERMS_SETTING, jde_table, jde_unsupported, jde_words
-from ap_coder.coding.vendors import master_columns, master_rows
+from ap_coder.coding.terms import (
+    BLANK_CODE,
+    JDE_TERMS_ALIASES,
+    JDE_TERMS_SETTING,
+    jde_table,
+    jde_unsupported,
+    jde_words,
+)
+from ap_coder.coding.vendors import left_out_types, master_columns, master_rows
 from ap_coder.core import chart, chart_file, ui
 from ap_coder.core.headers import match_columns
 from ap_coder.core.permissions import SETTINGS
 from ap_coder.core.reference_data import reads_like_meals
 from ap_coder.core.store import Store
 from ap_coder.core.store.chart import ChartCutShort
-from ap_coder.core.store.vendor_master import JDE_FILES, name_marker
+from ap_coder.core.store.vendor_master import (
+    INTERCOMPANY_CLASSES_SETTING,
+    INTERCOMPANY_TYPES_SETTING,
+    JDE_FILES,
+    NEVER_TYPES_SETTING,
+    RETIRED_TYPES_SETTING,
+    SUBLEDGER_HOLD_SETTING,
+    listed,
+    name_marker,
+)
 from ap_coder.erp import import_specs, jde_settings, journal, registers
 from ap_coder.erp.import_specs import SPECS, ImportSpec
 from ap_coder.erp.journal import looks_like_journal
@@ -311,12 +327,13 @@ def _report_sheet(content: bytes, name: str, card: str) -> tuple[str, str]:
     return "", ""
 
 
-def _keep_vendor_info(name: str, content: bytes) -> tuple[str, str]:
+@one_connection
+def _keep_vendor_info(request: Request, name: str, content: bytes) -> tuple[str, str]:
     """(token, "") of an uploaded workbook that is the vendor information list, read once (20,000 suppliers: about
     5 s) and kept as read for its summary and its load, with its column names and first rows; ("", why) when its
-    rows cannot be read; ("", "") for any other file."""
+    rows cannot be read; ("", "") for any other file. The search types never taken are left out as it is read."""
     try:
-        read = vendor_info.read(content, name)
+        read = vendor_info.read(content, name, never=get_store(request).never_search_types())
     except chart.ChartError as exc:
         return "", str(exc)
     if read is None:
@@ -359,14 +376,26 @@ def _suppliers_look(store: Store, token: str) -> dict[str, Any]:
     look = _look("suppliers", token, upload.name, [str(c) for c in df.columns], count=len(df))
     look["sample"] = _sample(df, look["check"].found.values())
     problem = NO_ROWS if df.empty and not look["problem"] else _master_problem(look, df, sheets)
-    rows = [] if problem else master_rows(df.to_dict("records"), master_columns(list(df.columns)))
+    records, columns = df.to_dict("records"), master_columns(list(df.columns))
+    never = store.never_search_types()
+    rows = [] if problem else master_rows(records, columns, never)
+    left_types = {} if problem else left_out_types(records, columns, never)
+    people = sum(left_types.values())
     # (the suppliers it would add: those of no supplier loaded now, by the import's own rules, nothing written)
     there = {key for key, _number in store.master_vendor_ids()}
     new = sum(1 for key in store._master_rows_merged(rows, True)[0] if key not in there) if rows else 0
-    look = {**look, "kept": len(rows), "left_out": len(df) - len(rows), "problem": problem, "new": new}
-    if not problem and (info := _info_of_master(df)[1]):  # (the supplier master with its vendor information, D-266)
+    look = {**look, "kept": len(rows), "left_out": len(df) - len(rows) - people, "employees": left_types.get("E", 0),
+            "never": {kind: count for kind, count in left_types.items() if kind != "E"},
+            "problem": problem, "new": new, "rules": {field: ", ".join(_codes(store.get_setting(key)))
+                                                      for field, key in SUPPLIER_RULES}
+                      | {"never_types": ", ".join(never)},
+            "hold_inactive": store.holds_subledger_inactive()}  # fmt: skip
+    found, info = ({}, []) if problem else _info_of_master(df, never)
+    if info:  # (the supplier master with its vendor information, D-266: its columns are used too, B-3086)
         known = {str(number).strip().lstrip("0") for _key, number in store.master_vendor_ids() if number}
         look["said"] = vendor_info.said({"rows": info, "left": {}}, known, 0)[1:]
+        check = look["check"]
+        look["check"] = dataclasses.replace(check, unused=tuple(h for h in check.unused if h not in found.values()))
     return look
 
 
@@ -555,7 +584,7 @@ def page_context(store: Store, q: Any) -> dict[str, Any]:
         "areas": _last(store, TABLE_EVENT, "tax_areas"),
         "companies": _last(store, TABLE_EVENT, "companies"),
     }
-    tax_ids = store.vendor_info_count()
+    tax_ids = store.vendor_info_count(tax_ids=True)  # (a lean suppliers report gives none: B-3099)
     gl = store.list_accounts("gl_accounts")  # (read once: B-2436)
     meals = _meals(gl) if chart_units else None
     return {
@@ -598,7 +627,11 @@ def page_context(store: Store, q: Any) -> dict[str, Any]:
         "rows_of": rows_of,
         "rows_one": {"companies": "company"},
         "terms_table": [
-            (code, row, f"rule not supported ({why})" if (why := jde_unsupported(row)) else jde_words(row))
+            (
+                code or BLANK_CODE,
+                row,
+                f"rule not supported ({why})" if (why := jde_unsupported(row)) else jde_words(row),
+            )
             for code, row in sorted(terms_table.items())
         ],
         "areas_table": sorted(areas_table.items()),
@@ -869,7 +902,7 @@ async def suppliers_upload(request: Request, file: UploadFile = File(...)) -> JS
             return refuse(TOO_BIG)
         if not content:
             return refuse(EMPTY)
-        token, problem = await run_in_threadpool(_keep_vendor_info, name, content)
+        token, problem = await run_in_threadpool(_keep_vendor_info, request, name, content)
         if token or problem:
             return refuse(problem) if problem else done(request, _shown("suppliers", token))
         await file.seek(0)
@@ -879,16 +912,38 @@ async def suppliers_upload(request: Request, file: UploadFile = File(...)) -> JS
     return done(request, _shown("suppliers", token))
 
 
+# The supplier master's own rules typed on card 3's load form, each the company's own codes with commas between them,
+# kept as a setting for this load and the next: (the form's field, the setting). The search types of retired
+# suppliers (D-352); the search types and G/L offset classes of the companies of the group (D-353); the search types
+# never taken beside the employees' E (D-349: X unless the company lists others, ``Store.never_search_types``). With
+# them, the box "Hold suppliers whose subledger is inactive (code I)" (``SUBLEDGER_HOLD_SETTING``), not ticked by
+# default.
+SUPPLIER_RULES = (("retired_types", RETIRED_TYPES_SETTING), ("group_types", INTERCOMPANY_TYPES_SETTING),
+                  ("group_classes", INTERCOMPANY_CLASSES_SETTING), ("never_types", NEVER_TYPES_SETTING))  # fmt: skip
+
+
+def _codes(text: Any) -> list[str]:
+    return [code.upper() for code in listed(text)]
+
+
 @router.post(HERE + "/suppliers/load")
-async def suppliers_load(request: Request, token: str = Form("")) -> JSONResponse:
-    return await run_in_threadpool(_suppliers_load, request, token)  # a large company's list: 20,000 vendors
+async def suppliers_load(request: Request, token: str = Form(""), retired_types: str | None = Form(None),
+                         group_types: str | None = Form(None),
+                         group_classes: str | None = Form(None), never_types: str | None = Form(None),
+                         hold_inactive: str | None = Form(None),
+                         rules: str | None = Form(None)) -> JSONResponse:  # fmt: skip
+    typed = {"retired_types": retired_types, "group_types": group_types, "group_classes": group_classes,
+             "never_types": never_types, "hold_inactive": hold_inactive, "rules": rules}  # fmt: skip
+    # (a large company's list: 20,000 vendors)
+    return await run_in_threadpool(_suppliers_load, request, token, typed)
 
 
 @one_connection
-def _suppliers_load(request: Request, token: str) -> JSONResponse:
+def _suppliers_load(request: Request, token: str, typed: dict[str, str | None] | None = None) -> JSONResponse:
     """Load the uploaded supplier list as its summary showed it. Each row goes to the supplier of its number
     (``by_erp_id``): of two suppliers by one name, each keeps its own number, hold and tax ID whatever order a list
-    is in (B-2298)."""
+    is in (B-2298). The supplier master's own rules typed on its form (``typed``: ``SUPPLIER_RULES``) are kept first,
+    for this load and the next."""
     store = get_store(request)
     kept = current_store().ephemeral(INFO_KIND, token)
     if kept is None and get_upload(token) is None:
@@ -911,6 +966,18 @@ def _suppliers_load(request: Request, token: str) -> JSONResponse:
         if problem := _master_problem(_judge("suppliers", [str(c) for c in df.columns]), df, sheets) or (
                 NO_ROWS if df.empty else ""):  # fmt: skip
             return refuse(problem)
+        typed = typed or {}
+        for field, key in SUPPLIER_RULES:
+            # (a box left empty comes as no value: on a form with the rules, it is none of them)
+            text = typed.get(field) if typed.get(field) is not None or not typed.get("rules") else ""
+            # (compared with the codes in force: the never-taken types are X until a load saves others, B-3113)
+            now = store.never_search_types() if key == NEVER_TYPES_SETTING else _codes(store.get_setting(key))
+            if text is not None and _codes(text) != now:
+                store.set_setting(key, ", ".join(_codes(text)), actor=reviewer())
+        if typed.get("rules"):  # (the form had its rules, the box among them: not ticked, not sent)
+            hold = "1" if typed.get("hold_inactive") else ""
+            if hold != store.get_setting(SUBLEDGER_HOLD_SETTING):
+                store.set_setting(SUBLEDGER_HOLD_SETTING, hold, actor=reviewer())
         said = load_supplier_master(store, df)
         drop_upload(token)
         _loaded(token)
@@ -928,32 +995,62 @@ def _duplicates_said(result: dict[str, Any]) -> list[str]:
             + "; ".join(" / ".join(names) for names in dupes[:8]) + "."]  # fmt: skip
 
 
-def _info_of_master(df: Any) -> tuple[dict[str, str], list[dict[str, str]]]:
+def _info_of_master(df: Any, never: list[str]) -> tuple[dict[str, str], list[dict[str, str]]]:
     """({field: header} of the vendor information a supplier master sheet carries, its rows as the vendor information
-    list's: ``vendor_info.rows_of``); ({}, []) for the supplier master's grid, which carries none (D-266)."""
+    list's: ``vendor_info.rows_of``, ``never`` the search types never taken); ({}, []) for the supplier master's grid,
+    which carries none (D-266)."""
     headers = [str(c) for c in df.columns]
     found, columns = vendor_info.in_master(headers), master_columns(headers)
     if not found or "erp_id" not in columns:
         return {}, []
     where = {"erp_id": headers.index(columns["erp_id"]), "vendor_name": headers.index(columns["vendor_name"]),
              **{field: headers.index(header) for field, header in found.items()}}  # fmt: skip
-    return found, vendor_info.rows_of(df.itertuples(index=False, name=None), where)[0]
+    return found, vendor_info.rows_of(df.itertuples(index=False, name=None), where, never)[0]
 
 
 def load_supplier_master(store: Store, df: Any) -> list[str]:
     """Load a supplier master sheet (``df``, every column it needs: the card's or the workbook's) by supplier number,
     and what it says, a line each. One that carries the vendor information too (the build sheet's suppliers report,
     D-266) is loaded as both, in one go: each supplier's hold, and its tax ID, currency, terms and address."""
-    rows = master_rows(df.to_dict("records"), master_columns(list(df.columns)))
-    _found, info = _info_of_master(df)
-    if info:
+    records, columns = df.to_dict("records"), master_columns(list(df.columns))
+    never = store.never_search_types()
+    rows, left_types = master_rows(records, columns, never), left_out_types(records, columns, never)
+    found, info = _info_of_master(df, never)
+    if info and "tax_id" in info[0]:
         result = store.import_vendor_info(vendor_info.with_master(rows, info), info, actor=reviewer())
         said = [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated, each with its payment hold. "
                 f"Tax IDs kept for {sum(1 for row in info if row['tax_id']):,} of them, with their currencies, terms "
                 "and addresses."]  # fmt: skip
+    elif info:  # (a lean report: what it has no column for is kept as the other supplier export gave it, B-3081)
+        result = store.import_vendor_info(vendor_info.with_master(rows, info), info, actor=reviewer())
+        gave = [words for field, words in (("terms", "payment terms"), ("currency", "currency"),
+                                           ("address1", "address"), ("postal_code", "postal code"),
+                                           ("email", "e-mail"), ("state", "province or state"), ("country", "country"),
+                                           ("tax_area", "tax area"), ("gl_class", "G/L offset class"),
+                                           ("pay_instrument", "payment instrument")) if field in found]  # fmt: skip
+        said = [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated, each with its payment hold and "
+                f"its {' and '.join([', '.join(gave[:-1]), gave[-1]] if len(gave) > 1 else gave)}; what the file has "
+                "no column for is kept as the other supplier export gave it."]  # fmt: skip
     else:
         result = store.import_vendor_master(rows, actor=reviewer(), by_erp_id=True, where=JDE_FILES)
         said = [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated."]
+    retired, subledger = store.retired_search_types(), store.holds_subledger_inactive()
+    if held := sum(1 for row in rows if (subledger and row["inactive"]) or row["search_type"] in retired):  # D-352
+        why = [*(["subledger inactive code I"] if subledger else []), *([f"search type {', '.join(retired)}"]
+                                                                        if retired else [])]  # fmt: skip
+        said.append(f"Held: {ui.plural(held, 'supplier')} JD Edwards has as inactive ({', or '.join(why)}).")
+    if not subledger and (inactive := sum(1 for row in rows if row["inactive"])):
+        said.append(f"Subledger inactive (code I): {ui.plural(inactive, 'supplier')}, not held, as the box to hold "
+                    "them is not ticked; the code is shown on What is loaded.")  # fmt: skip
+    types, classes = store.intercompany_codes()
+    if group := sum(1 for row in info if row.get("gl_class") in classes or row.get("search_type") in types):  # D-353
+        said.append(f"Companies of the group: {ui.plural(group, 'supplier')}, by their search type or G/L offset "
+                    "class.")  # fmt: skip
+    if people := left_types.get("E"):  # (D-349)
+        said.append(f"Left out: {ui.plural(people, 'row')} of search type E (employees): AP Coder takes no employees.")
+    for kind, count in left_types.items():
+        if kind != "E":
+            said.append(f"Left out: {ui.plural(count, 'row')} of search type {kind}, never taken.")
     return said + _duplicates_said(result)
 
 
@@ -986,39 +1083,42 @@ def _by_company(df: Any, column: str | None) -> str:
 def _order_rows(store: Store, df: Any) -> tuple[list[dict[str, Any]], int]:
     """The open purchase order lines of a sheet (``po.rows_from_records``), each PO's closed lines left out
     (``po.open_lines``), and how many rows had no PO number or description. An order in a foreign currency is read in
-    it when the sheet has its foreign columns and no base currency: the base is the company's (Settings, JD Edwards
-    E1), as a query of F4311 has none."""
+    it when the sheet has its foreign columns: a row with no base currency (a query of F4311 has none) takes its order
+    company's (report 9, else Settings, JD Edwards E1: PO-LIN-30)."""
     columns = po_mod.map_columns([str(c) for c in df.columns])
-    records = df.to_dict("records")
-    foreign = {"foreign_open_amount", "foreign_unit_price", "foreign_amount"} & set(columns)
-    if foreign and "base_currency" not in columns:
-        base = jde_settings.load(store).domestic_currency
-        records = [{**record, "(base currency)": base} for record in records]
-        columns["base_currency"] = "(base currency)"
-    rows, skipped = po_mod.rows_from_records(records, columns)
+    statuses = jde_settings.po_statuses(jde_settings.load(store))  # (a company's own closing statuses: PO-LIN-27)
+    rows, skipped = po_mod.rows_from_records(df.to_dict("records"), columns, jde_settings.currencies_of(store),
+                                             statuses)  # fmt: skip
     return po_mod.open_lines(rows), skipped
 
 
-def load_orders(store: Store, frames: list[Any]) -> list[str]:
+def load_orders(store: Store, frames: list[Any], close_missing: bool = False) -> list[str]:
     """Load the open purchase order lines of one sheet or several (split by company or year, D-266) as one file: an
-    order in them replaces its lines, a line given twice counts once. ``ValueError`` when no line can be read."""
+    order in them replaces its lines, a line given twice counts once (a line: its order suffix and line number, a change
+    order's line 1.000 another than its order's own). ``close_missing``: they are the whole pull (card 6's tick box,
+    Load all's every sheet), so an open order of their companies and order types that they don't have is closed.
+    ``ValueError`` when no line can be read."""
     rows: dict[tuple[str, ...], dict[str, Any]] = {}
     skipped = 0
     for df in frames:
         read, left = _order_rows(store, df)
         skipped += left
         for row in read:
-            rows[(row["order_company"], row["order_type"], row["po_number"], row["erp_line"] or
+            rows[(row["order_company"], row["order_type"], row["po_number"], row["order_suffix"], row["erp_line"] or
                   str(row["line_number"] or len(rows)))] = row  # fmt: skip
     if not rows:
         raise ValueError(f"No row has a PO number and a description ({ui.plural(skipped, 'row')} skipped): nothing "
                          "was loaded, the purchase orders are as they were.")  # fmt: skip
-    result = store.import_purchase_orders(list(rows.values()), actor=reviewer())
+    # (the whole pull: an order of the companies and order types loaded that the file no longer has is closed, as it
+    # closed in JD Edwards and aged out of report 6, gate PO-LIN-27; a part of a pull closes none, D-344)
+    result = store.import_purchase_orders(list(rows.values()), actor=reviewer(), close_missing=close_missing)
     said = (
         f"Open purchase order lines: {result['added']} added, {result['updated']} updated "
         f"({ui.plural(result['orders'], 'order')} with {ui.plural(result['lines'], 'line')})"
+        + (f"; {ui.plural(result['closed'], 'order')} no longer in the file closed" if result.get("closed") else "")
     )
-    return [said + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description)." if skipped else ".")]
+    return [said + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description, or a text line)." if skipped
+                    else ".")]  # fmt: skip
 
 
 def _table_of(card: str, df: Any) -> tuple[dict[str, dict[str, Any]], int]:
@@ -1080,10 +1180,12 @@ def load_table(store: Store, card: str, df: Any) -> list[str]:
         if worked:
             said.append(
                 "A supplier's terms code now counts as its terms: "
-                + "; ".join(f"{code} {jde_words(table[code])}" for code in worked[:6])
+                + "; ".join(f"{code or BLANK_CODE} {jde_words(table[code])}" for code in worked[:6])
                 + ("…" if len(worked) > 6 else ".")
             )
-        if apart := [f"{code}: {jde_unsupported(table[code])}" for code in sorted(set(table) - set(worked))]:
+        if apart := [
+            f"{code or BLANK_CODE}: {jde_unsupported(table[code])}" for code in sorted(set(table) - set(worked))
+        ]:
             more = f"; and {len(apart) - 6} more (listed on the card)" if len(apart) > 6 else ""
             said.append(f"Not worked out as JD Edwards does, so an invoice of these is due by the days to pay "
                         f"(Settings → Review) and says to check its due date: {'; '.join(apart[:6])}"
@@ -1106,6 +1208,11 @@ def _table_look(store: Store, card: str, token: str) -> dict[str, Any]:
     if look["problem"] or df.empty:
         return {**look, "problem": look["problem"] or NO_ROWS}
     if card == "orders":
+        if len(parts := df.attrs.get("report_sheets") or []) > 1:  # (the parts of one pull: B-3091)
+            said = f"This workbook has its open PO lines on {len(parts)} sheets ({', '.join(parts)}): they are one "
+            return {**look, "problem": said + "pull, which closes each open order of their companies and order types "
+                    "that none of them has, so they load together, with Load all (All your JD Edwards reports in one "
+                    "workbook, above). This card reads one sheet: nothing was loaded."}  # fmt: skip
         rows, skipped = _order_rows(store, df)
         orders = {(row["order_company"], row["order_type"], row["po_number"]) for row in rows}
         said = [
@@ -1113,6 +1220,10 @@ def _table_look(store: Store, card: str, token: str) -> dict[str, Any]:
             + (f"; {ui.plural(skipped, 'row')} without a PO number or description left out." if skipped else ".")
         ]
         said += [line for line in [_by_company(df, look["check"].found.get("order_company"))] if line]
+        if missing := store.open_orders_missing(rows):  # (closed only when the person says it is the whole pull)
+            said.append(f"{ui.plural(missing, 'open order')} of its companies and order types "
+                        f"{'is' if missing == 1 else 'are'} not in this file: closed only if you tick that it is the "
+                        "whole pull, as a pull too big for one file is loaded one part at a time.")  # fmt: skip
         return {
             **look,
             "kept": len(rows),
@@ -1143,15 +1254,16 @@ async def table_upload(request: Request, card: str, file: UploadFile = File(...)
 
 
 @router.post(HERE + "/{card}/load-table")
-async def table_load(request: Request, card: str, token: str = Form("")) -> JSONResponse:
+async def table_load(request: Request, card: str, token: str = Form(""), close_missing: str = Form("")) -> JSONResponse:
     if card not in TABLE_CARDS:
         raise HTTPException(status_code=404, detail="No such card.")
-    return await run_in_threadpool(_table_load, request, card, token)
+    return await run_in_threadpool(_table_load, request, card, token, close_missing == "1")
 
 
 @one_connection
-def _table_load(request: Request, card: str, token: str) -> JSONResponse:
-    """Load the uploaded sheet as its card showed it: only one that is its report with every column it needs."""
+def _table_load(request: Request, card: str, token: str, close_missing: bool = False) -> JSONResponse:
+    """Load the uploaded sheet as its card showed it: only one that is its report with every column it needs; open PO
+    lines told to be the whole pull (``close_missing``) close the open orders they don't have."""
     store = get_store(request)
     if get_upload(token) is None:
         return refuse(_gone(token))
@@ -1160,7 +1272,7 @@ def _table_load(request: Request, card: str, token: str) -> JSONResponse:
         return refuse(look["problem"])
     _upload, df, _sheets = _card_sheet(card, token)
     try:
-        said = load_orders(store, [df]) if card == "orders" else load_table(store, card, df)
+        said = load_orders(store, [df], close_missing) if card == "orders" else load_table(store, card, df)
     except ValueError as exc:
         return refuse(str(exc))
     drop_upload(token)

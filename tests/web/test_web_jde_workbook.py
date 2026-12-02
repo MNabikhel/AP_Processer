@@ -251,9 +251,36 @@ def test_each_new_report_loads_on_its_own_card_too(client, store, truth, workboo
     assert "MB: the tax area MB-GSTPST in Settings is not one of JD Edwards" in page
 
 
+def test_open_po_lines_on_several_sheets_of_a_workbook_are_never_loaded_one_sheet_on_card_6(client, store):
+    """B-3091: a load of the open PO lines closes each open order of its companies and order types that it doesn't
+    have (D-344), so the open PO lines split over several sheets of one workbook load together, with Load all. Card 6
+    reads one sheet: given such a workbook, it says so and loads nothing, never closing the other sheets' orders."""
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    titles = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Last Status", "Next Status"]  # fmt: skip
+    for title, orders in (("POs H1", (12345678, 12345679)), ("POs H2", (12345680, 12345681))):
+        sheet = book.create_sheet(title)
+        sheet.append(titles)
+        for order in orders:
+            sheet.append([order, "OP", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220", "400"])
+    data = io.BytesIO()
+    book.save(data)
+    token, _page = _upload(client, data.getvalue(), "open_pos.xlsx")
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert store.open_po_count() == 4
+    token = _token(client.post("/jde-files/orders/upload-table", files={"file": ("open_pos.xlsx", data.getvalue())},
+                               headers=PAGE), "orders")  # fmt: skip
+    shown = client.get(f"/jde-files?orders={token}").text
+    assert "open PO lines on 2 sheets (POs H1, POs H2)" in shown and "so they load together, with Load all" in shown
+    assert client.post("/jde-files/orders/load-table", data={"token": token}, headers=PAGE).status_code == 400
+    assert store.open_po_count() == 4
+
+
 def test_the_payment_terms_card_says_each_codes_rule_and_those_not_worked_out(client, store):
     """B-2834 (D-302): F0014's proximate date, fixed due date and split payments, titled as the build sheet says, are
-    read; the card lists each code as it is worked out, and its load says which ones are not, never guessed."""
+    read; the card lists each code as it is worked out, and its load says which ones are not, never guessed (a
+    proximate date with a discount is worked out since B-3076)."""
     from tests.coding.test_terms import F0014_RULES
 
     head = [title for _field, title in made.BUILD_SHEET["payment_terms"]]
@@ -270,12 +297,12 @@ def test_the_payment_terms_card_says_each_codes_rule_and_those_not_worked_out(cl
     assert set(store.jde_terms_table()) == {r[0] for r in F0014_RULES}
     assert (
         "A supplier&#39;s terms code now counts as its terms: E Net 31st prox; M Due end of month; P Net 15th "
-        "prox; S 2/10 Net 30 in 3 payments 30 days apart; Y Due 2026-12-31."
+        "prox; R 1/10 Net 25th prox; S 2/10 Net 30 in 3 payments 30 days apart; Y Due 2026-12-31."
     ) in page
     assert (
         "Not worked out as JD Edwards does, so an invoice of these is due by the days to pay (Settings → Review) "
         "and says to check its due date: D: its due date “126365” is not a date AP Coder reads; Q: proximate month "
-        "3, day 15; R: a proximate date with a discount; V: 2 split payments with no days between them."
+        "3, day 15; V: 2 split payments with no days between them."
     ) in page
     listed = page.split('id="terms-table"', 1)[1].split("</details>", 1)[0]
     assert '<b>E</b> End of next month <span class="muted">· Net 31st prox</span>' in listed
@@ -328,3 +355,40 @@ def test_in_a_browser_the_workbook_is_dropped_shown_and_loaded_on_a_laptop(chrom
             assert "Loaded 10 sheets" in page.locator("#workbook-said").inner_text()
             assert store.master_vendor_count() and store.journal_files()
             page.close()
+
+
+def test_card_6_closes_the_orders_a_file_no_longer_lists_only_when_told_it_is_the_whole_pull(client, store):
+    """A pull of the open PO lines too big for one file (an export's row limit) arrives in parts, so a file on card 6
+    may be one part: its load never closes the open orders of its companies and order types that it doesn't list
+    unless the person ticks "This file is the whole pull" (not ticked); the preview says how many it doesn't list. A
+    line the file itself marks closed (next status 999) is closed either way (gate PO-LIN-27, D-361)."""
+    titles = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Last Status", "Next Status"]  # fmt: skip
+
+    def part(*orders, closed=()):
+        book = openpyxl.Workbook()
+        book.active.append(titles)
+        for order in orders:
+            book.active.append([order, "OP", "00123", "MADE-UP FENCING LTD", 1, "FENCE POSTS", 10, 123.45, "220",
+                                "999" if order in closed else "400"])  # fmt: skip
+        data = io.BytesIO()
+        book.save(data)
+        token = _token(client.post("/jde-files/orders/upload-table", files={"file": ("open_pos.xlsx", data.getvalue())},
+                                   headers=PAGE), "orders")  # fmt: skip
+        return token, client.get(f"/jde-files?orders={token}").text
+
+    token, _shown = part(12345678, 12345679, 12345680)
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token}, headers=PAGE))
+    assert store.open_po_count() == 3
+    token, shown = part(12345678, closed=(12345678,))
+    assert "2 open orders of its companies and order types are not in this file" in shown
+    assert 'name="close_missing" value="1">' in shown  # (not ticked)
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token}, headers=PAGE))
+    assert {n: store.purchase_order(f"00123-OP-{n}")["status"] for n in (12345678, 12345679, 12345680)} == {
+        12345678: "closed", 12345679: "open", 12345680: "open"}  # fmt: skip
+    token, shown = part(12345679)
+    assert "1 open order of its companies and order types is not in this file" in shown
+    page = follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "close_missing": "1"},
+                                      headers=PAGE))  # fmt: skip
+    assert store.purchase_order("00123-OP-12345680")["status"] == "closed" and store.open_po_count() == 1
+    assert "1 order no longer in the file closed" in page

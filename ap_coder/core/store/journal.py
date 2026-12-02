@@ -10,6 +10,9 @@ remarks, a voucher at a time, keyed by the SUPPLIER NUMBER, with splits.
   without them, which is what a supplier is looked up by.
 * ``journal_lines``: every line of each voucher with its kind: ``coding`` (what AP chose), ``payable`` or ``tax``
   (what JD Edwards added).
+* ``journal_voids``: the documents (company, type, number) a file of the G/L lines says were voided in JD Edwards,
+  which it left out (D-348): a voucher of that key another file holds (``journal_vouchers.document``) is not counted
+  while that file is loaded, whichever came first (B-3107).
 
 Two files may cover the same months. A voucher has no document number in the report, so it is known by what it says
 (``voucher_identity``: document type, company, G/L date, supplier number and its lines), and the same voucher in two
@@ -34,6 +37,7 @@ from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
 
+from ..keys import company_code
 from . import dialect
 from ._base import _in_list, _now
 
@@ -41,7 +45,7 @@ CODING, PAYABLE, TAX = "coding", "payable", "tax"  # a line's kind, as erp/journ
 # The objects of the lines AP did not choose (a company's own account numbers), as plain ``settings`` rows: text, a
 # list with commas. What a journal was last loaded with; the next one is read with them.
 SETTING_KEYS = {"trade": "journal_payable_trade", "intercompany": "journal_payable_intercompany",
-                "tax": "journal_tax_objects"}  # fmt: skip
+                "retainage": "journal_payable_retainage", "tax": "journal_tax_objects"}  # fmt: skip
 VERSION_KEY = "journal_version"
 VOUCHERS_A_WRITE = 250  # vouchers written in one transaction, with their lines
 # A load not finished this long after it began stopped half way (a load takes seconds).
@@ -53,20 +57,33 @@ TAKEN_OVER = "This file was being loaded a second time at the same moment: nothi
 
 _VOUCHER_COLUMNS = ("id", "file_id", "row", "doc_type", "company", "gl_date", "supplier_number", "supplier_key",
                     "supplier_name", "gross", "tax", "affiliate", "credit", "balanced", "both_columns",
-                    "coding_lines", "identity")  # fmt: skip
+                    "coding_lines", "identity", "document")  # fmt: skip
+# The documents a file voids (B-3107); made at every start (``migrations._journal_voids``).
+JOURNAL_VOIDS = (
+    "CREATE TABLE IF NOT EXISTS journal_voids (file_id INTEGER NOT NULL, company TEXT NOT NULL DEFAULT '', "
+    "doc_type TEXT NOT NULL DEFAULT '', document TEXT NOT NULL)",
+    "CREATE INDEX IF NOT EXISTS journal_voids_document ON journal_voids (document, file_id)",
+)
 _LINE_COLUMNS = ("voucher_id", "n", "row", "account", "business_unit", "object", "subsidiary", "description",
                  "amount", "remark", "kind", "subledger", "subledger_type", "units")  # fmt: skip
 _INSERT_VOUCHER = (f"INSERT INTO journal_vouchers ({', '.join(_VOUCHER_COLUMNS)}) "
-                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
+                   "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
 _INSERT_LINE = (f"INSERT INTO journal_lines ({', '.join(_LINE_COLUMNS)}) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
 _FLAGS = ("affiliate", "credit", "balanced", "both_columns")
-# Which of a voucher's copies count: those of the finished file that holds the most of them, the earliest on a tie.
-_RECOUNT = """UPDATE journal_vouchers SET counted = CASE WHEN file_id = (
+# A voucher of a document a finished file voids (B-3107).
+_VOIDED = """journal_vouchers.document != '' AND EXISTS (SELECT 1 FROM journal_voids x JOIN journal_files f
+        ON f.id = x.file_id AND f.done = 1 WHERE x.document = journal_vouchers.document
+        AND x.company = journal_vouchers.company AND x.doc_type = journal_vouchers.doc_type)"""
+# Which of a voucher's copies count: those of the finished file that holds the most of them, the earliest on a tie;
+# none of a document a finished file voids. Of the vouchers of file ? and of the documents it voids.
+_RECOUNT = f"""UPDATE journal_vouchers SET counted = CASE WHEN file_id = (
         SELECT w.file_id FROM journal_vouchers w JOIN journal_files f ON f.id = w.file_id AND f.done = 1
         WHERE w.identity = journal_vouchers.identity GROUP BY w.file_id ORDER BY COUNT(*) DESC, w.file_id LIMIT 1)
+        AND NOT ({_VOIDED})
     THEN 1 ELSE 0 END
-    WHERE identity IN (SELECT identity FROM journal_vouchers WHERE file_id = ?)"""
+    WHERE identity IN (SELECT identity FROM journal_vouchers WHERE file_id = ?1)
+        OR document IN (SELECT document FROM journal_voids WHERE file_id = ?1)"""
 _VOUCHERS = """SELECT v.id, v.file_id, v.row, v.doc_type, v.company, v.gl_date, v.supplier_number, v.supplier_name,
     v.gross, v.tax, v.affiliate, v.credit, v.balanced, v.both_columns, v.coding_lines FROM journal_vouchers v
     WHERE v.counted = 1"""
@@ -121,6 +138,14 @@ def without_voids(lines: Sequence[Mapping[str, Any]]) -> list[Any]:
     return [line for i, line in enumerate(lines) if i not in gone]
 
 
+def of_the_pilot(rows: Iterable[Mapping[str, Any]], pilot: Sequence[str]) -> list[Any]:
+    """The ``rows`` (each with its voucher's "company") that are learned from: a voucher of a company in the pilot
+    (``ChartSettings.pilot``, ``keys.company_code``'s), or of no company; every one when the pilot names none. The
+    past coding of the other companies is kept (what decides an invoice's company reads it, D-266)."""
+    return [row for row in rows
+            if not pilot or not str(row["company"] or "").strip() or company_code(row["company"]) in pilot]  # fmt: skip
+
+
 def _listed(text: Any) -> tuple[str, ...]:
     """A list of objects as saved or typed: commas, semicolons, spaces or lines between; each once, in order."""
     return tuple(dict.fromkeys(str(text or "").replace(",", " ").replace(";", " ").split()))
@@ -157,21 +182,22 @@ def _file(row: sqlite3.Row) -> dict[str, Any]:
 class JournalMixin:
     def journal_objects(self) -> dict[str, tuple[str, ...]]:
         """The objects of the journal's lines AP did not choose, as saved: {"trade": the trade payable objects,
-        "intercompany": the intercompany payable ones, "tax": the tax ones}; each empty until a journal is loaded
-        or they are saved (``save_journal_objects``). Settings ``journal_payable_trade``,
-        ``journal_payable_intercompany`` and ``journal_tax_objects``."""
+        "intercompany": the intercompany payable ones, "retainage": the retainage payable ones, "tax": the tax ones};
+        each empty until a journal is loaded or they are saved (``save_journal_objects``). Settings
+        ``journal_payable_trade``, ``journal_payable_intercompany``, ``journal_payable_retainage`` and
+        ``journal_tax_objects``."""
         with self._conn() as conn:
             rows = conn.execute(f"SELECT key, value FROM settings WHERE {_in_list('key')}",
                                 (json.dumps(list(SETTING_KEYS.values())),))  # fmt: skip
             saved = {r["key"]: r["value"] for r in rows}
         return {name: _listed(saved.get(key)) for name, key in SETTING_KEYS.items()}
 
-    def save_journal_objects(self, trade: Iterable[str], intercompany: Iterable[str] = (),
-                             tax: Iterable[str] = (), actor: str | None = None) -> list[str]:  # fmt: skip
-        """Save the three lists of objects (``journal_objects``); returns the settings' keys that changed, and
+    def save_journal_objects(self, trade: Iterable[str], intercompany: Iterable[str] = (), tax: Iterable[str] = (),
+                             retainage: Iterable[str] = (), actor: str | None = None) -> list[str]:  # fmt: skip
+        """Save the four lists of objects (``journal_objects``); returns the settings' keys that changed, and
         records them in the activity log when any did. The journals loaded already keep the kinds they were read
         with: forget one and load it again to mark its lines by other objects."""
-        given = {"trade": trade, "intercompany": intercompany, "tax": tax}
+        given = {"trade": trade, "intercompany": intercompany, "retainage": retainage, "tax": tax}
         wanted = {SETTING_KEYS[name]: ", ".join(_listed(" ".join(given[name]))) for name in SETTING_KEYS}
         before = self.journal_objects()
         changed = [key for name, key in SETTING_KEYS.items() if ", ".join(before[name]) != wanted[key]]
@@ -211,12 +237,14 @@ class JournalMixin:
         "payable_lines", "tax_lines", "affiliates", "unbalanced", "credits" (all of the file), "learned_vouchers" and
         "learned_lines" (the vouchers that are no affiliate's and balance, and their coding lines), "added" (the
         vouchers now counted that were not before), "already" (the file's vouchers that were there from another
-        file: kept with this file, not counted twice), "skipped" ({why: how many vouchers})}. One event in the
+        file: kept with this file, not counted twice), "unlearned" (vouchers of other files counted before that this
+        file voids, B-3107), "voided_before" (the file's vouchers a file loaded before voids: not counted),
+        "skipped" ({why: how many vouchers})}. One event in the
         activity log (``journal_imported``) when the file was loaded. ``ValueError``, nothing written, for a journal
         with no voucher. Written a few hundred vouchers a transaction, unless the caller holds one open."""
         vouchers = journal.vouchers
         result = {"file_id": None, "name": source_name, "loaded": False, **_counts(journal), "added": 0,
-                  "already": len(vouchers), "skipped": {}}  # fmt: skip
+                  "already": len(vouchers), "unlearned": 0, "voided_before": 0, "skipped": {}}  # fmt: skip
         with self.session():
             with self._conn() as conn:
                 dialect.begin_write(conn)
@@ -241,22 +269,26 @@ class JournalMixin:
                     (source_name, source_hash, _now(), actor or "", result["first_date"], result["last_date"],
                      result["vouchers"], result["lines"], result["coding_lines"], json.dumps(detail), dates_read),
                 ).lastrowid)  # fmt: skip
+                conn.executemany("INSERT INTO journal_voids (file_id, company, doc_type, document) VALUES (?, ?, ?, ?)",
+                                 [(file_id, *key) for key in journal.voided])  # fmt: skip
             for start in range(0, len(vouchers), VOUCHERS_A_WRITE):
                 with self._conn() as conn:
                     dialect.begin_write(conn)
                     self._write_journal_vouchers(conn, file_id, vouchers[start : start + VOUCHERS_A_WRITE])
             with self._conn() as conn:
                 dialect.begin_write(conn)
-                added = self._finish_file(conn, file_id)
-                if added is not None:
-                    result.update(file_id=file_id, loaded=True, added=added, already=len(vouchers) - added)
+                finished = self._finish_file(conn, file_id)
+                if finished is not None:
+                    added, unlearned, before = finished
+                    result.update(file_id=file_id, loaded=True, added=added, unlearned=unlearned,
+                                  voided_before=before, already=len(vouchers) - added - before)  # fmt: skip
                     if result["already"]:
                         result["skipped"] = {IN_ANOTHER_FILE: result["already"]}
                     self._log(conn, "journal_imported", actor=actor, detail={
                         "file": source_name, **{key: result[key] for key in (
                             "file_id", "first_date", "last_date", "vouchers", "added", "already", "coding_lines")},
                     })  # fmt: skip
-        if added is None:
+        if finished is None:
             raise ValueError(TAKEN_OVER)
         return result
 
@@ -270,7 +302,8 @@ class JournalMixin:
             coding = sum(1 for line in v.lines if line.kind == CODING)
             rows.append((voucher_id, file_id, v.row, v.doc_type, v.company, v.gl_date, v.supplier_number.strip(),
                          supplier_key(v.supplier_number), v.supplier_name, v.gross, v.tax, int(v.affiliate),
-                         int(v.credit), int(v.balanced), int(v.both_columns), coding, voucher_identity(v)))  # fmt: skip
+                         int(v.credit), int(v.balanced), int(v.both_columns), coding, voucher_identity(v),
+                         v.document))  # fmt: skip
             lines += [(voucher_id, n, line.row, line.account, line.business_unit, line.object, line.subsidiary,
                        line.description, line.amount, line.remark, line.kind, line.subledger,
                        line.subledger_type, line.units)
@@ -278,20 +311,28 @@ class JournalMixin:
         conn.executemany(_INSERT_VOUCHER, rows)
         conn.executemany(_INSERT_LINE, lines)
 
-    def _finish_file(self, conn: sqlite3.Connection, file_id: int) -> int | None:
-        """A file whole: marked so, its vouchers counted (those not there from another file), and the journal's
-        stamp moved when any was. Returns how many more vouchers are counted than before; None when the file's row
-        is gone (the same file was loaded again meanwhile, which removed this load): what it wrote since is removed."""
+    def _finish_file(self, conn: sqlite3.Connection, file_id: int) -> tuple[int, int, int] | None:
+        """A file whole: marked so, its vouchers counted (those not there from another file nor voided by one), the
+        vouchers of other files it voids no longer counted (B-3107), and the journal's stamp moved when any changed.
+        Returns (how many of its vouchers are counted that were not before, how many of other files it voids that
+        were, how many of its own a file loaded before voids); None when the file's row is gone (the same file was
+        loaded again meanwhile, which removed this load): what it wrote since is removed."""
         count = "SELECT COUNT(*) FROM journal_vouchers WHERE counted = 1"
         before = conn.execute(count).fetchone()[0]
+        unlearned = conn.execute(
+            "SELECT COUNT(*) FROM journal_vouchers v WHERE v.counted = 1 AND v.document != '' AND EXISTS (SELECT 1 "
+            "FROM journal_voids x WHERE x.file_id = ? AND x.document = v.document AND x.company = v.company AND "
+            "x.doc_type = v.doc_type)", (file_id,)).fetchone()[0]  # fmt: skip
         if not conn.execute("UPDATE journal_files SET done = 1 WHERE id = ? AND done = 0", (file_id,)).rowcount:
             self._forget_files(conn, [file_id])
             return None
         conn.execute(_RECOUNT, (file_id,))
-        added = conn.execute(count).fetchone()[0] - before
-        if added:
+        added = conn.execute(count).fetchone()[0] - before + unlearned
+        voided_before = conn.execute(f"SELECT COUNT(*) FROM journal_vouchers WHERE file_id = ? AND {_VOIDED}",
+                                     (file_id,)).fetchone()[0]  # fmt: skip
+        if added or unlearned:
             self._journal_changed(conn)
-        return added
+        return added, unlearned, voided_before
 
     @staticmethod
     def _forget_files(conn: sqlite3.Connection, file_ids: Iterable[int]) -> int:
@@ -300,7 +341,8 @@ class JournalMixin:
         removed = 0
         for file_id in file_ids:
             conn.execute("UPDATE journal_files SET done = 0 WHERE id = ?", (file_id,))
-            conn.execute(_RECOUNT, (file_id,))  # (the file no longer finished: its copies count from another)
+            conn.execute(_RECOUNT, (file_id,))  # (the file no longer finished: its copies count from another, and
+            conn.execute("DELETE FROM journal_voids WHERE file_id = ?", (file_id,))  # what it voided counts again)
             conn.execute("DELETE FROM journal_lines WHERE voucher_id IN (SELECT id FROM journal_vouchers WHERE "
                          "file_id = ?)", (file_id,))  # fmt: skip
             removed += conn.execute("DELETE FROM journal_vouchers WHERE file_id = ?", (file_id,)).rowcount
@@ -328,6 +370,7 @@ class JournalMixin:
             dialect.begin_write(conn)
             names = [r["name"] for r in conn.execute("SELECT name FROM journal_files WHERE done = 1 ORDER BY id")]
             conn.execute("DELETE FROM journal_lines")
+            conn.execute("DELETE FROM journal_voids")
             removed = conn.execute("DELETE FROM journal_vouchers").rowcount
             conn.execute("DELETE FROM journal_files")
             if names:
@@ -386,8 +429,8 @@ class JournalMixin:
         it). ``supplier_number``: as text; leading zeros and spaces around it do not matter ("0740075" finds
         "740075"). ``kinds``: which lines ("coding": what AP chose; "payable", "tax": what JD Edwards added). The
         lines of an affiliate's voucher and of one that does not balance are left out unless asked for: their coding
-        is not learned from. A voucher two files hold is read once; a voucher voided and its void, in one file or
-        two, are not read (``without_voids``).
+        is not learned from, nor those of a company outside the pilot (``of_the_pilot``). A voucher two files hold is
+        read once; a voucher voided and its void, in one file or two, are not read (``without_voids``).
 
         Each line: {"voucher_id", "n" (its place in the voucher, from 1), "gl_date" (YYYY-MM-DD, "" when the report's
         could not be read), "company", "doc_type", "supplier_number" (as printed), "supplier_name" (26 characters at
@@ -403,7 +446,7 @@ class JournalMixin:
         with self._conn() as conn:
             rows = conn.execute(sql + " ORDER BY v.gl_date, v.id, l.n",
                                 (supplier_key(supplier_number), json.dumps(kinds))).fetchall()  # fmt: skip
-        return without_voids([_flags(row) for row in rows])
+        return without_voids(of_the_pilot([_flags(row) for row in rows], self.chart_settings().pilot))
 
     def journal_suppliers(self) -> list[dict[str, Any]]:
         """Every supplier of the journal, the one with the most vouchers first: {"supplier_number" (as printed),

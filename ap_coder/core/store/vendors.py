@@ -429,18 +429,19 @@ class VendorsMixin:
     def all_vendor_terms(self) -> dict[str, str]:
         """{vendor_key: payment terms} for every vendor that has terms in the vendor master (``vendor_terms``)."""
         with self._conn() as conn:
-            rows = conn.execute("SELECT vendor_key, terms FROM vendors WHERE terms != ''").fetchall()
+            rows = conn.execute("SELECT vendor_key, terms FROM vendors WHERE terms != '' OR in_master = 1").fetchall()
         table = self.jde_terms_table()
-        return {r[0]: jde_meaning(r[1], table) for r in rows}
+        return {r[0]: said for r in rows if (said := jde_meaning(r[1], table))}
 
     def vendor_terms(self, key: str) -> str:
         """The vendor master's payment terms for this vendor ('' if none): a JD Edwards terms code as the words it
-        stands for once its terms table is loaded (``terms.jde_meaning``, D-266)."""
+        stands for once its terms table is loaded (``terms.jde_meaning``, D-266); a supplier of the master with no
+        code, the table's blank code's (B-3075)."""
         if not key:
             return ""
         with self._conn() as conn:
-            row = conn.execute("SELECT terms FROM vendors WHERE vendor_key = ?", (key,)).fetchone()
-        return jde_meaning(row[0], self.jde_terms_table()) if row and row[0] else ""
+            row = conn.execute("SELECT terms, in_master FROM vendors WHERE vendor_key = ?", (key,)).fetchone()
+        return jde_meaning(row[0], self.jde_terms_table()) if row and (row[0] or row[1]) else ""
 
     def jde_terms_table(self) -> dict[str, dict[str, Any]]:
         """JD Edwards' payment terms table as loaded on JD Edwards files ({} when none is)."""

@@ -190,7 +190,7 @@ def test_a_line_on_a_business_unit_missing_from_report_2_is_approved_only_anyway
 def _pilot(store, client, companies_in: str) -> None:
     """Settings → JD Edwards E1 → Accounts AP posts to: the companies in the pilot saved, the rest as it is."""
     kept = store.chart_settings().saved()
-    answer = client.post("/settings/jde/posting", data={"code": ["L", "U"], "other_codes": "", "never_offered":
+    answer = client.post("/settings/jde/posting", data={"code": ["L", "U", "X"], "other_codes": "", "never_offered":
                                                         kept["never_offered"], "pilot_companies": companies_in},
                          headers=PAGE)  # fmt: skip
     assert answer.status_code == 200, answer.text

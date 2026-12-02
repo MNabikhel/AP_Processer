@@ -613,7 +613,7 @@ def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
     stamp = store.prior_stamp(key)
     if not stamp[0] and not always:  # no journal was ever loaded
         return EMPTY
-    journal = stamp[:2]  # (what the journal is: its count of changes on this database, B-2995)
+    journal = stamp[:3]  # (what is learned of the journal: its count of changes on this database, B-2995; the pilot)
 
     def make() -> Prior:
         names = _journal_names(store, journal)

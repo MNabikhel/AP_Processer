@@ -125,6 +125,36 @@ def test_rows_left_out_are_counted_with_the_reason():
                             "rows repeating an account already read": 1}  # fmt: skip
 
 
+def test_a_model_account_is_left_out_of_the_chart():
+    """B-3078: F0901's Model Accounts and Consolidation Flag (FMOD) M marks a model account, a template a business
+    unit's accounts are made from, never posted to (Oracle: a business unit with postings cannot be made a model). The
+    chart read it as any account, so a model business unit's accounts of a blank posting edit code were offered and
+    taken. A row flagged M is left out now, counted with its reason; a chart without the column reads as before."""
+    head = ["Business Unit", "Object Account", "Subsidiary", "P E", "GMFMOD"]
+    cells = [["1000", "6010", "", "", ""], ["ZZMODEL", "", "", "N", "M"], ["ZZMODEL", "6010", "", "", "M"],
+             ["ZZMODEL", "6020", "", "", "m"]]  # fmt: skip
+    read = chart.chart_rows(_records(head, cells))
+    assert [(r.bu, r.code) for r in read.rows] == [("1000", "6010")]
+    assert read.skipped == {"model accounts (Model/Consolidated M), never posted to": 3}
+    titled = ["Business Unit", "Object Account", "Model/Consolidated"]
+    assert chart.chart_columns(titled)["model"] == "Model/Consolidated"
+    assert len(chart.chart_rows(_records(head[:4], [["ZZMODEL", "6010", "", ""]])).rows) == 1
+
+
+def test_a_consolidated_account_is_left_out_of_the_chart_and_counted_apart():
+    """F0901's Model Accounts and Consolidation Flag C marks a consolidated business unit or account (Oracle: "C:
+    Consolidated business unit or account", a value its consolidation program generates), made for reporting a group
+    of business units, never what AP posts an invoice to: left out as a model account is, counted with its own
+    reason (B-3111)."""
+    head = ["Business Unit", "Object Account", "Subsidiary", "P E", "GMFMOD"]
+    cells = [["1000", "6010", "", "", ""], ["ZZCONSOL", "6010", "", "", "C"], ["ZZCONSOL", "6020", "", "", "c"],
+             ["ZZMODEL", "6010", "", "", "M"]]  # fmt: skip
+    read = chart.chart_rows(_records(head, cells))
+    assert [(r.bu, r.code) for r in read.rows] == [("1000", "6010")]
+    assert read.skipped == {"consolidated accounts (Model/Consolidated C), never posted to": 2,
+                            "model accounts (Model/Consolidated M), never posted to": 1}  # fmt: skip
+
+
 def test_a_file_that_is_not_the_chart_says_which_columns_it_lacks():
     with pytest.raises(chart.ChartError) as refused:
         chart.chart_rows(_records(cf.BU_HEADERS, cf.bu_cells()))
@@ -160,7 +190,7 @@ def test_the_business_units_rows_come_clean():
 def test_the_settings_defaults():
     settings = ChartSettings.read({})
     assert settings == ChartSettings()
-    assert settings.postable_codes == ("", "L", "U") and settings.never_offered == ()  # (D-267: JD Edwards' standard)
+    assert settings.postable_codes == ("", "L", "U", "X") and settings.never_offered == ()  # (D-267, B-3077)
     assert settings.skip_words == ("DO NOT USE", "DNU") and settings.home_business_unit == ""
     assert settings.account_labels == ("Business unit", "Object", "Subsidiary")
 

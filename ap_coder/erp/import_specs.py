@@ -144,8 +144,9 @@ CHART = ImportSpec(
         "business_unit": ("Business unit", "Business Unit"), "object": ("Object account", "Object Account"),
         "subsidiary": ("Subsidiary", "Subsidiary"), "description": ("Account description", "Account Description"),
         "lod": ("Level of detail", "L D"), "posting_edit": ("Posting edit code", "P E"),
-        "company": ("Company", "Company"),
+        "company": ("Company", "Company"), "model": ("Model account", "Model/Consolidated"),
     }, {"business_unit": "the first part of every account string", "object": "the account itself",
+        "model": "M for a model account, a template, and C for a consolidated one, both never posted to: left out",
         "company": "the account's company: a chart split by company loads a file at a time, each replacing only "
                    "its companies' accounts",
         **{f: f"{why[1][0].upper()}{why[1][1:]}" for f, why in chart.CHART_WANTS.items()},
@@ -176,6 +177,7 @@ _SUPPLIER_LABELS = {
     "pst": ("PST number", "PST Number"), "province": ("Province", "Province"),
     "terms": ("Payment terms", "Payment Terms"), "status": ("Status", "Status"),
     "hold": ("Payment hold", "Hold Payment Code"), "default_gl": ("Default GL account", "Default GL"),
+    "search_type": ("Search type", "Sch Typ"), "subledger_inactive": ("Subledger inactive", "Subledger Inactive Code"),
 }  # fmt: skip
 _SUPPLIER_ABOUT = {
     "vendor_name": "the supplier's name", "erp_id": "JD Edwards' supplier number: what tells one supplier from "
@@ -184,6 +186,9 @@ _SUPPLIER_ABOUT = {
     "province": "where the supplier is, for the tax check", "terms": "the supplier's payment terms",
     "status": "a supplier on hold is flagged", "hold": "JD Edwards' payment hold: an invoice of a held supplier is "
     "flagged", "default_gl": "the account a new supplier's lines start with",
+    "search_type": "JD Edwards' search type: an employee's row (E) is never loaded, and a retired supplier's type "
+    "holds it", "subledger_inactive": "JD Edwards' subledger inactive code: kept and shown; a supplier at I is held "
+    "only when the load form's box says so",
 }  # fmt: skip
 SUPPLIER_MASTER_NEEDS = ("vendor_name", "erp_id")  # (B-2275: the number is the supplier's identity)
 
@@ -202,13 +207,14 @@ _INFO_HEADERS = {
     "address2": "Address Line 2", "address3": "Address Line 3", "address4": "Address Line 4", "city": "City - CTY1",
     "state": "State", "country": "Country", "postal_code": "Postal Code", "tax_id": "Tax ID", "currency": "Cur Cod",
     "email": "JDE email address", "terms": "Payment Terms - A/P", "business_unit": "Business Unit",
-    "business_unit_name": "Business Unit",
+    "business_unit_name": "Business Unit", "search_type": "Sch Typ",
 }  # fmt: skip
 _INFO_ABOUT = {
     "erp_id": "the supplier number each row goes to", "vendor_name": "the supplier's name",
     "tax_id": "the tax ID: a Canadian business number fills and checks the invoice's GST/HST number",
     "currency": "the supplier's currency", "terms": "the payment terms in words", "address1": "the address, kept "
     "with the supplier", "email": "the supplier's e-mail address", "business_unit": "the business unit it is paid on",
+    "search_type": "JD Edwards' search type: an employee's row (E) is never loaded",
 }  # fmt: skip
 
 
@@ -258,8 +264,9 @@ JOURNAL = ImportSpec(
     key="journal", card="4. Past invoice coding", title="Past invoice coding", jde=True, page="/jde-files#journal",
     purpose="Lines of invoices already posted in JD Edwards (the Transaction Journal export), any period: the "
             "more history, the better the suggestions.",
-    source="JD Edwards' Transaction Journal, report R09321: run it for document type PV (vouchers), your company and "
-           "the G/L dates to learn from (a year or more), and save it as CSV.",
+    source="JD Edwards' Transaction Journal, report R09321: run it for every document type of your vouchers (UDC "
+           "00/DV: PV, and the others AP uses, such as PD, PM, PR, PL and OV for a PO's voucher match), your company "
+           "and the G/L dates to learn from (a year or more), and save it as CSV.",
     more="The report is read as it prints: its title rows, page headers and totals are left out; the header's two "
          "rows (Document / Number, Address / Number) are read as one. Excel's Unicode Text (.txt) is read too.",
     report="JD Edwards' Transaction Journal (report R09321) saved as CSV", file_types=(CSV, TXT),
@@ -298,6 +305,8 @@ GL_LINES = ImportSpec(
         "invoice": ("Invoice number", "Invoice Number"), "po": ("Purchase order", "Purchase Order"),
         "currency": ("Currency", "Curr Code"), "subledger": ("Subledger", "Subledger"),
         "subledger_type": ("Subledger type", "Sub Type"), "units": ("Units", "Units"),
+        "reverse_void": ("Reverse or void", "Reverse or Void"), "ledger_type": ("Ledger type", "Ledger Type"),
+        "gl_offset": ("G/L offset", "G/L Offset"), "currency_mode": ("Currency mode", "Currency Mode"),
     }, {"document": "with the company and type, the voucher each line is of", "amount": "the line's amount, a "
         "debit plus and a credit minus", "supplier": "the supplier each voucher was for", "account": "the account "
         "string each line was coded to (business unit.object.subsidiary)", "object": "with the business unit and "
@@ -306,7 +315,10 @@ GL_LINES = ImportSpec(
         "doc_type": "tells two vouchers of one number apart",
         "subledger": "the subledger each line was keyed with (an account whose posting edit code is L), learned with "
         "its coding", "subledger_type": "the type of that subledger", "units": "the units each line was keyed with "
-        "(an account whose posting edit code is U)"}),
+        "(an account whose posting edit code is U)", "reverse_void": "a voucher with a line voided (V) in JD "
+        "Edwards, or an entry it reverses by itself next period (R, an accrual), is never learned from",
+        "ledger_type": "only the actual amounts (AA) are read: the foreign currency (CA) and units (AU) ledgers repeat "
+        "the same lines"}),
     find=_matcher(journal.FLAT_ALIASES),
 )  # fmt: skip
 
@@ -318,6 +330,7 @@ _VOUCHER_LABELS = {
     "gl_date": ("G/L date", "G/L Date"), "gross": ("Gross amount", "Gross Amount"),
     "foreign": ("Foreign amount", "Foreign Amount"), "currency": ("Currency", "Curr Code"),
     "batch": ("Batch number", "Batch Number"), "pay_ext": ("Pay item extension", "Pay Ext"),
+    "adjusting_doc_type": ("Adjusting document type", "Adjust Doc Type"), "void_flag": ("Void flag", "Void Flag"),
 }  # fmt: skip
 
 VOUCHERS = ImportSpec(
@@ -334,7 +347,9 @@ VOUCHERS = ImportSpec(
         "supplier_name": "the supplier's name when it is not in the supplier list", "invoice_date": "the invoice's "
         "date, shown with a duplicate", "gl_date": "the period the list covers", "foreign": "a voucher in another "
         "currency compared by its own amount", "currency": "the voucher's currency", "batch": "the batch it was "
-        "entered in",
+        "entered in", "adjusting_doc_type": "a row changing a posted pay item's gross (PE): added to it, or, beside "
+        "the pay item at 0.00, its void",
+        "void_flag": "a pay item voided in JD Edwards (any mark in it): left out of its voucher",
     }),
     find=_matcher(registers.VOUCHER_ALIASES),
 )  # fmt: skip
@@ -366,7 +381,8 @@ TAX_AREAS = ImportSpec(
     key="tax_areas", card="8. Tax areas", title="Tax areas", jde=True, page="/jde-files#areas",
     purpose="JD Edwards' tax areas and their rates, compared with the tax area Settings gives each province.",
     source="A query of JD Edwards' tax areas (F4008) in ReportsNow or a like tool, exported to Excel (.xlsx).",
-    more="Optional. Only the areas in force today are kept; a newer file replaces them whole.",
+    more="Optional. Each area is kept with its rates by date, the ones in force on a day compared; a newer file "
+         "replaces them whole.",
     report="JD Edwards' tax areas (F4008)", file_types=(XLSX, CSV),
     fix="Add the column to the query, export it again and load that file.",
     columns=_columns(jde_settings.TAX_AREA_ALIASES, jde_settings.TAX_AREA_NEEDS, {
@@ -374,7 +390,10 @@ TAX_AREAS = ImportSpec(
         **{f"authority{n}": (f"Tax authority {n}", f"Tax Authority {n}") for n in range(1, 6)},
         **{f"rate{n}": (f"Tax rate {n}", f"Tax Rate {n}") for n in range(1, 6)},
         "effective": ("Effective date", "Effective Date"), "expired": ("Expired date", "Expired Date"),
-    }, {"area": "the tax area a voucher names", "rate1": "with the other rates, the area's rate"}),
+        **{f"vat_expense{n}": (f"VAT expense {n}", f"VAT Expense {n}") for n in range(3, 6)},
+    }, {"area": "the tax area a voucher names", "rate1": "with the other rates, the area's rate",
+        **{f"vat_expense{n}": f"line {n}'s rate is the share of the tax not recoverable, not part of the area's rate"
+           for n in range(3, 6)}}),
     find=_matcher(jde_settings.TAX_AREA_ALIASES),
 )  # fmt: skip
 
@@ -499,6 +518,7 @@ PURCHASE_ORDERS = ImportSpec(
         "order_company": ("Order company", "Order Co"), "vendor_name": ("Vendor", "Vendor"),
         "supplier_number": ("Supplier number", "Address Number"),
         "line_number": ("Line number", "Line Number"), "description": ("Description", "Description"),
+        "line_type": ("Line type", "Ln Ty"), "order_suffix": ("Order suffix", "Order Suffix"),
         "quantity": ("Quantity ordered", "Quantity"), "unit_price": ("Unit price", "Unit Price"),
         "amount": ("Line amount", "Amount"), "open_amount": ("Open amount", "Open Amount"),
         "open_quantity": ("Quantity open", "Quantity Open"), "uom": ("Unit of measure", "UM"),
@@ -514,12 +534,16 @@ PURCHASE_ORDERS = ImportSpec(
         "tax_flag": ("Taxable", "Tax Y/N"), "tax_code": ("Tax explanation code", "Tax Expl"),
         "tax_area": ("Tax rate/area", "Tax Rate/Area"), "subledger": ("Subledger", "Subledger"),
         "subledger_type": ("Subledger type", "Sub Type"), "retainage": ("Retainage %", "Retainage %"),
+        "hold_code": ("Order hold code", "Order Hold"), "retainage_flag": ("Retainage flag", "Retainage Flag"),
     }, {"open_amount": "what is left to expense (alone, without a quantity, price or amount: the line's amount)",
         "received_quantity": "what was received, for the match",
         "gl_code": "the account the line is coded to (JD Edwards' object account)",
         "cost_center": "the cost center the line is coded to (JD Edwards' business unit)",
         "subsidiary": "the subsidiary of the object account",
         "status": "open or closed", "currency": "the PO's currency (without it, CAD)",
+        "line_type": "JD Edwards' line type: a text line (T) is no line of its order, left out",
+        "order_suffix": "JD Edwards' order suffix: a change order's line (001) is another than the order's own line "
+        "of its number",
         "order_type": "JD Edwards' order type, named on a voucher match (without it, the one in Settings)",
         "order_company": "JD Edwards' order company, named on a voucher match (without it, the one in Settings)",
         "supplier_number": "the supplier's number (JD Edwards' address number)",
@@ -537,7 +561,10 @@ PURCHASE_ORDERS = ImportSpec(
         "subledger": "the line's subledger, which an account whose posting edit code is L requires",
         "subledger_type": "the type of the line's subledger",
         "retainage": "a subcontract line's percent held back of each progress billing (JD Edwards' Percent - "
-        "Retainage), for its voucher match's Retained Amount"}),
+        "Retainage), for its voucher match's Retained Amount",
+        "hold_code": "JD Edwards' order hold code, of the order header: an invoice billing an order on hold is warned "
+        "on", "retainage_flag": "the order header's retainage flag: Y, the order is matched as a subcontract is (a "
+        "lump sum by its amount), and held for a person without its retainage percent"}),
     find=_matcher(po.COLUMN_ALIASES),
 )  # fmt: skip
 
@@ -772,16 +799,16 @@ JDE_MARKS: dict[str, tuple[str, ...]] = {
     "vouchers": ("Doc Co", "Pay Item", "Supplier Number Desc", "Pay Stat", "Pay Status Code", "Batch Number",
                  "Batch Type", "Batch Type Desc", "Foreign Open", "Doc Co (PO)", "PO Doc Type", "Pay Ext",
                  "Document Pay Item", "Pay Item Extension Number", "Amount - Gross",
-                 *_fields("F0411", "RP", "DOC", "DCT", "KCO", "SFX", "SFE", "AN8", "ALPH", "VINV", "DIVJ", "DGJ",
-                          "DDJ", "AG", "AAP", "ACR", "CRCD", "ICU", "PST", "PO", "PDCT", "PKCO", "MCU"),
-                 "SFX", "SFE", "DIVJ", "DDJ", "AAP", "ACR", "ICU", "PDCT", "PKCO"),
+                 *_fields("F0411", "RP", "DOC", "DCT", "KCO", "SFX", "SFXE", "SFE", "AN8", "ALPH", "VINV", "DIVJ",
+                          "DGJ", "DDJ", "AG", "AAP", "ACR", "CRCD", "ICU", "PST", "PO", "PDCT", "PKCO", "MCU"),
+                 "SFX", "SFXE", "SFE", "DIVJ", "DDJ", "AAP", "ACR", "ICU", "PDCT", "PKCO"),
     "gl_lines": (*_fields("F0911", "GL", "DOC", "DCT", "KCO", "DGJ", "JELN", "EXTL", "ANI", "MCU", "OBJ", "SUB",
                           "AA", "EXA", "EXR", "AN8", "VINV", "PO", "CRCD"), "JELN", "EXTL", "EXA", "EXR"),
     "payment_terms": ("Payment Terms Description", "Discount Percent", "Discount Days", "Net Days to Pay",
                       "Description - Payment Terms", "Days - Net Days to Pay",
                       *_fields("F0014", "PN", "PTC", "PTD", "DCP", "DCD", "NDTP"), "PTC", "PTD", "DCP", "DCD", "NDTP"),
     "tax_areas": (*(f"Tax Authority {n}" for n in range(1, 6)), *(f"Tax Rate {n}" for n in range(1, 6)),
-                  *_fields("F4008", "TA", "TXA1", "DL01", "EFDJ", "EFTJ", *(f"TA{n}" for n in range(1, 6)),
+                  *_fields("F4008", "TA", "TXA1", "TAXA", "DL01", "EFDJ", "EFTJ", *(f"TA{n}" for n in range(1, 6)),
                            *(f"TXR{n}" for n in range(1, 6))),
                   "EFDJ", "EFTJ", *(f"TXR{n}" for n in range(1, 6))),
     # (not "Co", "Name", "Company Name" or "Country": other lists' too; the build sheet's and ReportsNow's titles:

@@ -300,10 +300,18 @@ that the area does not hold (a GST-only area) is a line of its own on the PO lin
 has no line for (freight, a fuel surcharge) is held, or a line of its own on the account of *Charges not on the
 purchase order*. What can't be keyed so is on the "Not ready" sheet with why.
 
-**Subcontracts' progress billings** (order type OS, D-273, D-274; off until the JD Edwards team confirms them:
-*Subcontract progress billings* in Settings). Report 6 (F4311) is queried for OP and OS, with each line's retainage
-percent (*Retainage %*, PDPCRT, Percent - Retainage; also read as "Retention %", "Holdback %", PCRT; never the
-Retainage Rule PDRTNR, a code). A progress billing (a G702-style application for payment, or an invoice with "Less
+**Subcontracts' progress billings** (order type OS and your own typed in *Order types of subcontracts (retainage)*,
+D-273, D-274; off until the JD Edwards team confirms them: *Subcontract progress billings* in Settings). Report 6 (F4311) is queried for JD Edwards' OP and OS and your
+company's own order types that invoices bill, joined to its order header (F4301) for the retainage percent (*Retainage
+%*, PHPCRT, Percent - Retainage; also read as PDPCRT, "Retention %", "Holdback %", PCRT; never the Retainage Rule
+PDRTNR, a code), its retainage flag (*Retainage Flag*, PHRETI: Y, its lump sums are matched by their amount as a
+subcontract's are; what is held back still comes from the percent, and a flagged order with no percent loaded is
+PO_RETAINAGE_UNKNOWN, its voucher held for a person) and its hold code (*Order Hold*, PHHOLD: an order
+on hold is PO_ON_HOLD). Card 6 closes the open orders of its file's companies and order types that the file doesn't
+list only when you tick "This file is the whole pull" (its preview says how many), as a pull too big for one file
+(an export's row limit) loads one part at a time. Load all, with every part, closes them; a line the file marks
+closed (next status 999) or cancelled is closed either way (D-344).
+A progress billing (a G702-style application for payment, or an invoice with "Less
 holdback 10%" under its subtotal) is read for its work this period, before and to date, its holdback and its amount
 due; its line bills the subcontract's line it resembles, else the only one open for its amount (a lump sum, matched
 by amount: Quantity Matched empty). Each row's **Retained Amount** is the holdback the invoice prints (its line's
@@ -437,14 +445,17 @@ up to R04110ZA's processing options: confirm it with the JDE team.
 **A supplier's own terms code (F0014, D-302).** With JD Edwards' payment terms loaded (JD Edwards files, card 7), a
 supplier's code counts as JD Edwards works it out, for an invoice that prints no terms AP Coder reads: its discount
 and net days; a fixed due date (*Due Date*, PNDDJ) alone; a proximate date (*Prox Date Month* and *Day*, PNPXDM and
-PNPXDD) alone of a day of the next month (month 1) or the end of the invoice's month (month 0, day 31); and split
-payments (*Number of Split Payments* and *Days To Pay Aging*, PNNSP and PNDTPA): the due date is the first's, the
-review screen lists each. Any other rule (a proximate date of a later month, a fixed or proximate date with net days
-or a discount, two rules together, a date that isn't one) and a code not in the table (an advanced payment term,
-F00141 and its due date rules F00142, which AP Coder does not read) is said, never guessed: the invoice is due by
-the days to pay in Settings → Review and says "JD Edwards terms code X: rule not supported (...), check the due
-date" (JDE_TERMS_UNSUPPORTED). The card and its load list each code as it is worked out. These due dates are AP
-Coder's own (the review queue, the discounts, overdue): VLDDJ is still sent only from what the invoice prints.
+PNPXDD) of a day of the next month (month 1) or of the invoice's month (month 0: a day that has come by the invoice
+date is the next month's), with a discount from the invoice date or not, or the end of the invoice's month (month 0,
+day 31) without one (B-3076); and split payments (*Number of Split Payments* and *Days To Pay Aging*, PNNSP and
+PNDTPA): the due date is the first's, the review screen lists each. A blank code is the terms of a supplier with no
+code of its own (B-3075). Any other rule (a proximate date of a later month, a fixed date with net days or a
+discount, a proximate date with net days, two rules together, a date that isn't one) and a code not in the table (an
+advanced payment term, F00141 and its due date rules F00142, which AP Coder does not read) is said, never guessed:
+the invoice is due by the days to pay in Settings → Review and says "JD Edwards terms code X: rule not supported
+(...), check the due date" (JDE_TERMS_UNSUPPORTED). The card and its load list each code as it is worked out. These
+due dates are AP Coder's own (the review queue, the discounts, overdue): VLDDJ is still sent only from what the
+invoice prints.
 
 ## F0911Z1: G/L distribution lines
 
@@ -557,10 +568,11 @@ Send the pilot tester, who passes it on to the company's AP Coder developer (no 
 Then, for the pilot's score (`pilot-score`), export the vouchers of the same days: in the parallel week from
 production, what AP posted (AP Coder's own are in the test environment); in the live weeks, what AP posted after
 review: **F0411** with RPAN8, RPVINV, RPDIVJ, RPAG, RPSTAM, RPCRCD, RPDDJ,
-RPDOC, RPDCT, RPKCO, RPSFX (RPTXA1 and RPEXR1 if you can; RPACR and RPCTAM when there are foreign-currency vouchers)
-and **F0911** with GLDOC, GLDCT, GLKCO, GLANI (or GLMCU, GLOBJ, GLSUB), GLAA, GLEXA, GLLT (GLACR for foreign
+RPDOC, RPDCT, RPKCO, RPSFX, RPSFXE, RPDCTA, RPVOD (RPTXA1 and RPEXR1 if you can; RPACR and RPCTAM when there are
+foreign-currency vouchers) and **F0911** with GLDOC, GLDCT, GLKCO, GLANI (or GLMCU, GLOBJ, GLSUB), GLAA, GLEXA, GLLT (GLACR for foreign
 currency). Keep RPDOC and RPSFX: without them a voucher entered twice, or a credit memo with the invoice's number,
-can only be told apart by its date and sign, and the report says so. Without RPACR and RPCTAM a foreign voucher's
+can only be told apart by its date and sign, and the report says so. RPSFXE, RPDCTA and RPVOD tell a voucher
+voided or changed after posting, read as *Invoices already in JD Edwards* reads them (D-347). Without RPACR and RPCTAM a foreign voucher's
 gross and tax are in CAD and are not compared. CSV or Excel (a large export as CSV: an Excel file over 20 MB once
 unzipped is not opened); E1's Julian dates (0 for no date) and implied decimals are read as they are (add
 `--implied-decimals` for amounts without a decimal point). The pilot tester runs, where AP Coder runs (the pilot
@@ -591,6 +603,10 @@ settings* on in Settings → About); a test checks that each one stays covered.
 * The PO path: matched in E1 by hand, by a custom program reading the match file, or through an orchestration;
   the automation columns of the pay item.
 * Exchange rates: E1's table (VLCRR blank) or AP Coder's.
+* Vouchers revised after posting, for the voucher list (D-347): whether a voucher's own A/P ledger row (F0411) keeps
+  its old gross when the gross is changed, the PE row holding the change, or takes the new gross (Oracle's guide
+  says which for a void only: the own row goes to 0.00); and which code the Void Flag (RPVOD) holds on a void.
+  Until then a changed gross is the rows added up, unless that gives the bill the other sign than its own row.
 
 ## Past invoice coding: the Transaction Journal (R09321)
 
@@ -598,8 +614,9 @@ How AP coded each supplier before is in JD Edwards already. AP Coder reads it fr
 Journal"**, and keeps it apart from what it learns from approved invoices (`ap_coder/erp/journal.py` reads the file,
 `ap_coder/core/store/journal.py` keeps it).
 
-**Pull it.** Run R09321 for document type **PV** (vouchers), the **company**, and the G/L dates to learn from, and
-save the report **as CSV**. Any period is read, and nothing limits it to a year: the more history, the better the
+**Pull it.** Run R09321 for **every document type of your vouchers** (UDC 00/DV: **PV**, and the others AP enters
+vouchers under, such as debit memos PD, manual vouchers PM, recurring PR, logged PL, a PO's voucher match OV, and any
+code of your own), the **company**, and the G/L dates to learn from, and save the report **as CSV**. Any period is read, and nothing limits it to a year: the more history, the better the
 suggestions (a year is about 25,000 lines; two journals of different years can both be loaded, a voucher in both
 counted once). Leave the file as it comes: the title rows, the page headers and the total rows are
 expected, and the `Grand Total` row at the end is what the load is checked against.
@@ -620,6 +637,9 @@ Only AP's are coding:
   own. They are told by their **object account**, which is a company's own number, so AP Coder works the objects
   out from the file and says why (the object that alone closes most vouchers is the trade payable one, and so on).
   Correct them in the boxes, or with `--trade`, `--intercompany` and `--tax`; they are saved for the next journal.
+* The **retainage payable** object (what a subcontract's billing holds back, owed later) is never worked out from
+  the file: name it in its box or with `--retainage`. Its lines are then payable lines too, never learned as
+  coding; it is saved for the next journal and never offered on an invoice (D-350).
 * A voucher with an **intercompany payable line** (an affiliate's) and a voucher whose **debits and credits
   differ** are kept and marked, and not learned from.
 * A file whose lines **do not add up to its Grand Total** has rows missing: it is not loaded unless asked
@@ -677,8 +697,8 @@ with less than half the accounts a company has now (a filtered or cut-short expo
 all; the chart is then left as it was. On the JD Edwards files page the chart card then says why and what the file
 holds, and someone who may change the settings can tick that it is what JD Edwards has now and click **Load anyway**
 (a file with no account, never); Activity keeps that it was (D-300). Every account is kept (its description, and why a line may not use it); only
-those whose posting edit code AP posts to are offered (Settings → JD Edwards E1 → Accounts AP posts to: blank, L and
-U by default). **The summary** says the rows read, accepted and rejected (each reason with its first rows: a row whose
+those whose posting edit code AP posts to are offered (Settings → JD Edwards E1 → Accounts AP posts to: blank, L, U
+and X by default, B-3077). **The summary** says the rows read, accepted and rejected (each reason with its first rows: a row whose
 cells do not line up with the column names, a blank row, an account given twice...), the accounts by company, and
 each posting edit code with its accounts and whether AP posts to it. A code JD Edwards' own list does not have is
 *not yet decided*: closed, and listed on the Accounts AP posts to card until someone decides it. The same summary is

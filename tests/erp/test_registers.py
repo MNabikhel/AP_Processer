@@ -261,6 +261,91 @@ def test_a_pay_item_listed_twice_counts_once_and_its_extension_tells_another():
     assert "1 pay item listed twice (counted once)" in registers.vouchers_said(read)
 
 
+VOID_HEAD = [*VOUCHER_HEAD, "Pay Ext", "Adjust Doc Type", "Void Flag"]
+
+
+def _row(document, item, gross, invoice, ext="000", adjusting="", void="", status="A"):
+    courier = (410002, "QUICKSHIP COURIER CANADA LTD")
+    return {**pay_item(document, item, gross, *courier, invoice), "Pay Ext": ext, "Adjust Doc Type": adjusting,
+            "Void Flag": void, "Pay Stat": status}  # fmt: skip
+
+
+def test_a_voucher_voided_after_it_was_posted_leaves_the_register_and_a_changed_gross_is_added(tmp_path):
+    """D-347 (INV-CRD-05): a posted voucher voided in JD Edwards keeps its pay item at 0.00 (paid) and a row adjusting
+    it (PE, the extension one up) of minus its gross: the list read it as a bill of -1234.56, a credit that does not
+    exist, which took the voucher's place in the register. A void leaves the register; a gross changed by an
+    adjustment of -100.00 is the voucher at 1134.56, as before; a pay item flagged void (V) leaves it too."""
+    store = Store(tmp_path / "a.db")
+    store.import_erp_vouchers(_read([_row(820001, "001", 1234.56, "XX-12345")], VOID_HEAD)[0])
+    voided = [_row(820001, "001", 0.00, "XX-12345", status="P"),
+              _row(820001, "001", -1234.56, "XX-12345", ext="001", adjusting="PE", status="P"),
+              _row(820002, "001", 1234.56, "XX-12346"),
+              _row(820002, "001", -100.00, "XX-12346", ext="001", adjusting="PE")]  # fmt: skip
+    rows, read = _read(voided, VOID_HEAD)
+    assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820002", 1134.56)]
+    assert read["voided"] == ["08801-PV-820001"] and read["skipped"] == {"voided in JD Edwards": [1, 2]}
+    assert "1 voucher voided in JD Edwards (2 pay items)" in registers.vouchers_said(read)
+    store.import_erp_vouchers(rows)
+    assert store.erp_vouchers_left(read["voided"], {}, [r["key"] for r in rows]) == 1
+    courier = "QUICKSHIP COURIER CANADA LTD"
+    assert store.in_erp(courier, "XX-12345", 1234.56) == [] and store.in_erp(courier, "XX-12346", 1134.56)
+    # the adjustment told by its extension alone, when the list has no adjusting document type
+    rows, read = _read(voided, [h for h in VOID_HEAD if h != "Adjust Doc Type"])
+    assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820002", 1134.56)]
+    assert read["voided"] == ["08801-PV-820001"]
+    # a pay item flagged void: its voucher leaves, or keeps its other pay items, the voided one counted and said
+    flagged = [_row(820003, "001", 500.00, "XX-12347", void="V"), _row(820004, "001", 300.00, "XX-12348"),
+               _row(820004, "002", 45.00, "XX-12348", void="v")]  # fmt: skip
+    rows, read = _read(flagged, VOID_HEAD)
+    assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820004", 300.00)]
+    assert read["voided"] == ["08801-PV-820003"] and read["voided_items"] == 1
+    said = registers.vouchers_said(read)
+    assert "1 voucher voided in JD Edwards (1 pay item)" in said
+    assert "1 pay item voided in JD Edwards (its voucher kept without it)" in said
+    # with neither column, as before: the pay item at 0.00 and the row beside it are one pay item listed twice
+    rows, read = _read(voided[:2], VOUCHER_HEAD)
+    assert rows == [] and read["voided"] == ["08801-PV-820001"] and read["repeated"] == 1
+
+
+def test_an_adjustment_told_by_its_adjusting_document_type_alone_is_no_pay_item_listed_twice():
+    """B-3097: a voucher list with the adjusting document type and no pay item extension column took the row adjusting
+    a pay item (PE) for that pay item listed twice and kept whichever came first: a void listed adjustment first was
+    a bill of minus its gross, and a gross changed by -100.00 was a bill of -100.00. The adjusting document type tells
+    the row apart as the extension does (D-347): the void leaves, the changed gross is added, in either order."""
+    listed = [
+        _row(820001, "001", -1234.56, "XX-12345", adjusting="PE", status="P"),
+        _row(820001, "001", 0.00, "XX-12345", status="P"),
+        _row(820002, "001", -100.00, "XX-12346", adjusting="PE"),
+        _row(820002, "001", 1234.56, "XX-12346"),
+    ]
+    head = [h for h in VOID_HEAD if h != "Pay Ext"]
+    for rows_in in (listed, [listed[1], listed[0], listed[3], listed[2]]):
+        rows, read = _read(rows_in, head)
+        assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820002", 1134.56)]
+        assert read["voided"] == ["08801-PV-820001"] and "repeated" not in read
+    # the same row given twice (two files overlapping) still counts once
+    rows, read = _read([*listed, listed[2]], head)
+    assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820002", 1134.56)] and read["repeated"] == 1
+
+
+def test_the_pay_item_extension_is_read_by_its_field_name_sfxe_and_the_older_sfe():
+    """B-3082: F0411's pay item extension is SFXE (RPSFXE); the reader knew it as SFE, which F0411 does not have, so a
+    ledger titled by its fields had no extension: a row adjusting pay item 001 (its extension 1: a gross changed after
+    posting) was taken for the pay item listed twice and dropped, the voucher kept at its old gross."""
+    head = ["RPDOC", "RPDCT", "RPKCO", "RPSFX", "RPSFXE", "RPAN8", "RPALPH", "RPVINV", "RPAG"]
+    courier = (410002, "QUICKSHIP COURIER CANADA LTD")
+    listed = [dict(zip(head, row, strict=True)) for row in (
+        [820010, "PV", "08801", "001", 0, *courier, "XX-12350", 1234.56],
+        [820010, "PV", "08801", "001", 1, *courier, "XX-12350", -100.00])]  # fmt: skip
+    for title in ("RPSFXE", "F0411.RPSFXE", "SFXE", "RPSFE"):
+        named = [title if h == "RPSFXE" else h for h in head]
+        columns = registers.voucher_columns(named)
+        rows, read = registers.vouchers_from_pay_items([dict(zip(named, r.values(), strict=True)) for r in listed],
+                                                       columns, {})  # fmt: skip
+        assert columns["pay_ext"] == title and "repeated" not in read, title
+        assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820010", 1134.56)], title
+
+
 def test_a_us_companys_vouchers_in_its_own_currency_are_not_said_kept_in_canadian_dollars(tmp_path):
     """B-2722: with JD Edwards' companies loaded (report 9, D-267), a US company's vouchers are in US dollars, their
     gross its domestic amount; the voucher list said each was "kept at its gross amount in Canadian dollars: it will
@@ -286,3 +371,53 @@ def test_a_us_companys_vouchers_in_its_own_currency_are_not_said_kept_in_canadia
     assert [r["total"] for r in rows] == [1250.0, 300.0, 1700.0]
     assert read["domestic"] == {"USD": 1}, read["domestic"]
     assert "1 voucher in USD kept at its gross amount in Canadian dollars" in registers.vouchers_said(read)
+
+
+def test_a_pay_item_whose_void_flag_holds_any_mark_is_voided():
+    """B-3104: Oracle's guide names F0411's Void Flag (VOD), set when a voucher is voided, but not the code it holds;
+    only V was read as void, so a pay item flagged with another mark stayed in the register as a bill. Any mark is a
+    void now, whatever it is; a blank flag is none."""
+    flagged = [_row(820020, "001", 500.00, "XX-12360", void="X"), _row(820021, "001", 300.00, "XX-12361", void="1"),
+               _row(820022, "001", 200.00, "XX-12362"), _row(820022, "002", 45.00, "XX-12362", void="Y")]  # fmt: skip
+    rows, read = _read(flagged, VOID_HEAD)
+    assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820022", 200.00)]
+    assert read["voided"] == ["08801-PV-820020", "08801-PV-820021"] and read["voided_items"] == 1
+
+
+def test_a_void_and_a_changed_gross_are_right_whichever_way_jd_edwards_keeps_them(tmp_path):
+    """B-3105: Oracle's guide shows a void of a posted voucher as its own row at 0.00 and a PE row of minus its gross;
+    for a gross changed after posting it says only that a PE row adjusts it, not whether the voucher's own row keeps
+    the old gross (the PE row the change, so the rows add up to the new gross) or takes the new one. The reader added
+    the rows up (right only when the own row keeps the old gross), and told a void only by its own row at 0.00: a
+    void kept as own row and PE row adding up to 0.00 was "adding up to 0.00", not voided, and a pay item so voided
+    in a voucher kept was never said; a gross cut from 1,300.00 to 300.00 with the own row holding 300.00 was a bill
+    of -700.00, a credit that does not exist: a re-keyed invoice of 300.00 was not caught, a credit note of that number
+    was. Now a pay item whose rows add up to 0.00 is voided whichever row holds what, and a voucher never takes the
+    other sign than its own rows: in either order, with or without the extension or the adjusting type column."""
+    courier = "QUICKSHIP COURIER CANADA LTD"
+    shapes = {
+        "void, own row 0.00": [_row(820030, "001", 0.00, "XX-12370", status="P"),
+                               _row(820030, "001", -1234.56, "XX-12370", ext="001", adjusting="PE", status="P")],
+        "void, own row kept": [_row(820031, "001", 1234.56, "XX-12371", status="P"),
+                               _row(820031, "001", -1234.56, "XX-12371", ext="001", adjusting="PE", status="P")],
+        "changed, own row new": [_row(820032, "001", 300.00, "XX-12372"),
+                                 _row(820032, "001", -1000.00, "XX-12372", ext="001", adjusting="PE")],
+        "changed, own row kept": [_row(820033, "001", 1300.00, "XX-12373"),
+                                  _row(820033, "001", -1000.00, "XX-12373", ext="001", adjusting="PE")],
+    }  # fmt: skip
+    heads = (VOID_HEAD, [h for h in VOID_HEAD if h != "Pay Ext"], [h for h in VOID_HEAD if h != "Adjust Doc Type"])
+    for head in heads:
+        for flip in (False, True):
+            listed = [row for rows in shapes.values() for row in (rows[::-1] if flip else rows)]
+            rows, read = _read(listed, head)
+            assert sorted((r["key"], r["total"]) for r in rows) == [
+                ("08801-PV-820032", 300.00), ("08801-PV-820033", 300.00)], (head, flip)  # fmt: skip
+            assert read["voided"] == ["08801-PV-820030", "08801-PV-820031"], (head, flip)
+            assert read["skipped"] == {"voided in JD Edwards": [2, 4]}, (head, flip)
+    store = Store(tmp_path / "a.db")
+    store.import_erp_vouchers(rows)
+    assert store.in_erp(courier, "XX-12372", 300.00) and store.in_erp(courier, "XX-12372", 1300.00)
+    assert store.in_erp(courier, "XX-12372", -700.00) == [] and store.in_erp(courier, "XX-12373", -1000.00) == []
+    # a pay item voided with its rows adding up to 0.00, beside one kept: the voucher keeps the other, the void said
+    rows, read = _read([*shapes["void, own row kept"], _row(820031, "002", 45.00, "XX-12371")], VOID_HEAD)
+    assert [(r["key"], r["total"]) for r in rows] == [("08801-PV-820031", 45.00)] and read["voided_items"] == 1

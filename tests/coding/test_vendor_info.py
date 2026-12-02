@@ -5,6 +5,7 @@ meeting on the supplier number whichever is loaded first."""
 from __future__ import annotations
 
 import io
+import re
 import time
 
 import openpyxl
@@ -253,7 +254,9 @@ def test_the_supplier_master_queried_with_its_address_book_carries_the_vendor_in
     assert vendor_info.in_master(made.SUPPLIERS_HEADER) == {}  # (the screen's grid: no vendor information)
     found = vendor_info.in_master(head)
     assert set(found) == {"tax_id", "tax_id2", "currency", "terms", "address1", "address2", "address3", "address4",
-                          "city", "state", "country", "postal_code", "email", "tax_area"}  # fmt: skip
+                          "city", "state", "country", "postal_code", "email", "tax_area",
+                          "person_or_corporation", "search_type", "gl_class", "pay_instrument",
+                          "subledger_inactive"}  # fmt: skip
     assert vendor_info.in_master(["ABAN8", "ABALPH", "ABTAX", "A6CRRP", "EAEMAL"]).keys() == {"tax_id", "currency",
                                                                                                "email"}  # fmt: skip
     records = [dict(zip(head, row, strict=False)) for row in (
@@ -262,7 +265,8 @@ def test_the_supplier_master_queried_with_its_address_book_carries_the_vendor_in
         ["41003", "BEAUSEJOUR INC", "", "1234567890TQ0001", "V", "N", "CAD", "N"],
         ["41004", "PRAIRIE SHARPENING", "N/A", "704129930", "V", "N", "CAD", ""])]  # fmt: skip
     for record, province in zip(records, ("AB", "WA", "QC", "SK"), strict=True):
-        record.update({"State": province, "Country": "US" if province == "WA" else "CA"})
+        code = {"Person/Corporation Code": "C"}  # (each a business: D-346)
+        record.update({"State": province, "Country": "US" if province == "WA" else "CA", **code})
     columns = master_columns(head)
     rows = master_rows(records, columns)
     where = {"erp_id": head.index(columns["erp_id"]), "vendor_name": head.index(columns["vendor_name"]),
@@ -273,3 +277,126 @@ def test_the_supplier_master_queried_with_its_address_book_carries_the_vendor_in
         ("41001", "70412 9930 RT0001", "", "AB", "N", "N"), ("41002", "", "", OUTSIDE_CANADA, "Y", "F"),
         ("41003", "", "1234567890TQ0001", "QC", "N", "N"), ("41004", "704129930", "", "SK", "N", "")]  # fmt: skip
     assert [r["tax_id"] for r in info] == ["70412 9930 RT0001", "91-4402718", "", "N/A"]
+
+
+# --- A person's own tax number (the contract's gate SUP-TAX-06) -------------------------------------------------------
+
+_COUNTRY_HEAD = ["Address Number", "Alpha Name", "Tax ID", "Additional Tax ID", "Person/Corporation Code", "Country"]
+
+
+def _one_row(head, values):
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in vendor_info.in_master(head).items()}}
+    (row,), _left = vendor_info.rows_of([tuple(values)], where)
+    return row
+
+
+@pytest.mark.parametrize(("code", "tax_id", "tax_id2", "kept"), [
+    ("P", "123456789", "", ("", "", "", "")),  # a person (JD Edwards' individual): neither tax ID, no GST/HST number
+    ("1", "123 456 789", "1234567890TQ0001", ("", "", "", "")),  # an individual outside the US: nor the other one
+    ("3", "123456789RT0001", "", ("", "", "", "")),  # both a person and a business: maybe a person's
+    ("Q9", "123456789RT0001", "", ("", "", "", "")),  # a code AP Coder does not know: maybe a person's
+    ("", "123456789", "", ("", "", "", "")),  # no code: nine digits alone may be a person's
+    ("", "123-456-789", "123456789", ("", "", "", "")),
+    ("", "123456789RT0001", "", ("123456789RT0001", "123456789rt0001", "123456789RT0001", "")),  # a business's
+    ("", "N/A", "1234567890TQ0001", ("N/A", "", "", "1234567890TQ0001")),
+    ("C", "123456789", "", ("123456789", "123456789", "123456789", "")),  # a corporation's business number
+    ("c", "123456789 RT0001", "", ("123456789 RT0001", "123456789rt0001", "123456789 RT0001", "")),
+    ("N", "123456789", "", ("123456789", "123456789", "123456789", "")),  # a non-corporate business
+    ("2", "", "123456789RT0001", ("123456789RT0001", "123456789rt0001", "123456789RT0001", "")),
+])  # fmt: skip
+def test_a_persons_own_tax_number_is_never_kept(code, tax_id, tax_id2, kept):
+    """D-346 (the gate SUP-TAX-06): a supplier whose person/corporation code (F0101's TAXC, UDC H00/TA) says a person,
+    or that AP Coder can't tell from a business's, keeps neither tax ID and gets no GST/HST number from them; nine
+    digits alone with no code (a social insurance number's shape) are kept as none; a business's number is kept."""
+    row = _one_row(_COUNTRY_HEAD, ["41001", "DOE, JANE", tax_id, tax_id2, code, "CA"])
+    assert (row["tax_id"], row["tax_id_norm"], row["gst"], row["qst"]) == kept
+    assert "person_or_corporation" not in row
+
+
+def test_the_person_or_corporation_code_is_read_by_its_titles_and_fields():
+    for title in ("Person/Corporation Code", "ABTAXC", "TAXC", "F0101.ABTAXC"):
+        found = vendor_info.in_master(["Address Number", "Alpha Name", "Tax ID", title])
+        assert found["person_or_corporation"] == title
+
+
+def test_a_list_without_the_code_keeps_no_tax_id_of_nine_digits_alone_and_says_so(truth, listed):
+    """The vendor information list has no person/corporation code: a tax ID of nine digits alone, whatever its spaces
+    and dashes (a person's number, or a business number written without its account), is kept as none, and the
+    summary says how many; a business number with its program account, a word, a longer number are kept as written."""
+    rows = {row["erp_id"]: row for row in listed["rows"]}
+    written = {str(s.number): made.vendor_tax_id(s) for s in truth.suppliers}
+    written |= {str(900_001 + 7 * n): other[5] for n, other in enumerate(made.OTHER_SUPPLIERS)}
+    assert set(written) == set(rows)
+    dropped = 0
+    for number, tax_id in written.items():
+        nine = len(re.sub(r"\D", "", tax_id)) == 9 and not re.search(r"[A-Za-z]", tax_id)
+        dropped += nine
+        assert rows[number]["tax_id"] == ("" if nine else tax_id) and (not nine or rows[number]["gst"] == ""), tax_id
+    assert dropped and any(s.kind == "employee" and made.vendor_tax_id(s) for s in truth.suppliers)
+    said = vendor_info.said(listed, set(), 0)
+    assert f"Not kept: the tax ID of {dropped} suppliers" in " ".join(said)
+    assert "personal" not in next(line for line in said if line.startswith("Tax ID: "))  # (none is kept)
+
+
+# --- A lean suppliers report (the contract's gate SUP-MST-03) --------------------------------------------------------
+
+LEAN = ["Address Number", "Alpha Name", "Hold Payment Code", "Payment Terms - A/P", "Tax Rate/Area", "State", "Country"]
+
+
+def test_a_lean_suppliers_report_carries_its_country_state_and_tax_area():
+    """B-3083: the contract's lean suppliers report leaves the tax ID, the street and the e-mail out: the country, the
+    state and the tax area it has are the supplier's all the same, read with its terms (they were dropped unsaid)."""
+    assert vendor_info.in_master(LEAN) == {"terms": "Payment Terms - A/P", "tax_area": "Tax Rate/Area",
+                                           "state": "State", "country": "Country"}  # fmt: skip
+    row = _one_row(LEAN, ["41001", "ACME LTD", "N", "N30", "ZZGST", "BC", "CA"])
+    assert {f: row[f] for f in ("terms", "tax_area", "state", "country", "gst", "qst")} == {
+        "terms": "N30", "tax_area": "ZZGST", "state": "BC", "country": "CA", "gst": "", "qst": ""}  # fmt: skip
+    assert "tax_id" not in row and "currency" not in row  # (not in the file: what another list gave is kept)
+    assert vendor_info.in_master(["Address Number", "Alpha Name", "Hold Payment Code", "Payment Terms - A/P"]) == {}
+
+
+def test_an_employee_is_left_out_of_either_supplier_export_and_said():
+    """D-349: a row of search type E (an employee) is left out of the vendor information list and of the suppliers
+    report's vendor information, counted and said: AP Coder keeps nothing of an employee."""
+    head = ["Address Number", "Alpha Name", "Tax ID", "Country", "Sch Typ"]
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in vendor_info.in_master(head).items()}}
+    rows, left = vendor_info.rows_of([("41001", "ACME LTD", "123456789RT0001", "CA", "V"),
+                                      ("41002", "DOE, JANE", "", "CA", "E")], where)  # fmt: skip
+    assert [row["erp_id"] for row in rows] == ["41001"] and left == {"employee": 1}
+    said = vendor_info.said({"rows": rows, "left": dict(left)}, set(), 0)
+    assert "Left out: 1 row of search type E (employees): AP Coder takes no employees." in said
+    assert vendor_info.positions(made.VENDOR_INFO_HEADER)["search_type"] == len(made.VENDOR_INFO_HEADER) - 1
+
+
+def test_a_suppliers_report_with_its_own_gst_number_and_no_tax_id_keeps_its_gst_number():
+    """B-3101: a suppliers report with a GST/HST number column of its own beside the state and country, and no Tax ID
+    column: the state and country switch the vendor information on (B-3083), whose GST/HST number (none: no tax ID
+    in the file) replaced the report's own, blanking every supplier's. The report's own stands; a Tax ID still decides
+    when the file has one."""
+    head = ["Address Number", "Alpha Name", "GST/HST Number", "State", "Country"]
+    values = ["41001", "ACME LTD", "123456789RT0001", "BC", "CA"]
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in vendor_info.in_master(head).items()}}
+    info, _left = vendor_info.rows_of([tuple(values)], where)
+    (row,) = vendor_info.with_master(master_rows([dict(zip(head, values, strict=True))], master_columns(head)), info)
+    assert (row["gst"], row["province"]) == ("123456789RT0001", "BC")
+    head, values = [*head, "Tax ID"], [*values, "12-3456789"]  # (a Tax ID that is no GST/HST number: none)
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in vendor_info.in_master(head).items()}}
+    info, _left = vendor_info.rows_of([tuple(values)], where)
+    (row,) = vendor_info.with_master(master_rows([dict(zip(head, values, strict=True))], master_columns(head)), info)
+    assert row["gst"] == ""
+
+
+def test_the_search_types_never_taken_are_left_out_of_either_supplier_export_and_said_by_type():
+    """D-359: D-349's employees (E) and the search types never taken beside them (X, JD Edwards' ex-employees, unless
+    the company lists others: here the made-up ZH) are left out of the vendor information, each counted and said."""
+    head = ["Address Number", "Alpha Name", "Tax ID", "Country", "Sch Typ"]
+    where = {"erp_id": 0, "vendor_name": 1, **{f: head.index(h) for f, h in vendor_info.in_master(head).items()}}
+    records = [("41001", "ACME LTD", "123456789RT0001", "CA", "V"), ("41002", "DOE, JANE", "", "CA", "E"),
+               ("41003", "ROE, JIM", "", "CA", "X"), ("41004", "ROE PAVING", "", "CA", "ZH")]  # fmt: skip
+    rows, left = vendor_info.rows_of(records, where)
+    assert [row["erp_id"] for row in rows] == ["41001", "41004"] and left == {"employee": 1, "search type X": 1}
+    said = vendor_info.said({"rows": rows, "left": dict(left)}, set(), 0)
+    left_out = "Left out: 1 row of search type E (employees): AP Coder takes no employees; 1 row of search type X"
+    assert f"{left_out}, never taken." in said
+    rows, left = vendor_info.rows_of(records, where, never=["ZH"])
+    assert [row["erp_id"] for row in rows] == ["41001", "41003"] and left == {"employee": 1, "search type ZH": 1}

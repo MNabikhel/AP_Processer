@@ -46,6 +46,7 @@ _TABLE = [
         ("Net 30 days end of month", "Net 30 EOM"),
         ("30 jours fin de mois", "Net 30 EOM"),
         ("Net 10th prox", "Net 10 prox"),
+        ("Net 15th of the month", "Net 15th of the month"),  # (that day of the invoice's own month, B-3076)
         ("Net 1 month", "Net 1 month"),
         ("Net 2 weeks", "Net 14"),
         # A discount's days are not the net days.

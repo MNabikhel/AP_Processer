@@ -59,7 +59,8 @@ _REFERENCE_STAMP = """SELECT
      FROM (SELECT * FROM settings WHERE key IN ('our_province', 'site_provinces', 'policy_notes', 'chart_version',
            'chart_hash', 'postable_codes', 'never_offered', 'skip_words', 'home_business_unit', 'account_labels',
            'closed_codes', 'pilot_companies', 'jde_companies',
-           'journal_payable_trade', 'journal_payable_intercompany', 'journal_tax_objects')
+           'journal_payable_trade', 'journal_payable_intercompany', 'journal_payable_retainage',
+           'journal_tax_objects')
            ORDER BY key))"""
 
 # What the checks read besides the reference data, as the queue's re-check compares them (``Store.checks_stamp``,

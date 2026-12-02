@@ -93,10 +93,21 @@ FLAT_ALIASES: dict[str, tuple[str, ...]] = {
     "subledger": ("Subledger", "Subledger - G/L", *_gl("SBL")),
     "subledger_type": ("Sub Type", "Subledger Type", *_gl("SBLT")),
     "units": ("Units", *_gl("U")),
+    # A line of a voucher voided (V, the voucher's and its void's) or of an entry JD Edwards reverses by itself in the
+    # next period (R, an accrual): its whole document is left out, nothing learned from it (HIS-GL-00)
+    "reverse_void": ("Reverse or Void", "Reverse or Void (R/V)", *_gl("RE")),
+    # The ledger: only the actual amounts (AA, the company's currency) are read; a foreign voucher's lines in its own
+    # currency (CA) and an account's units (AU) are the same lines again
+    "ledger_type": ("Ledger Type", *_gl("LT")),
+    # Recognised, not used yet: the line's G/L offset (the class of its payable) and its currency mode
+    "gl_offset": ("G/L Offset", *_gl("GLC")),
+    "currency_mode": ("Currency Mode", *_gl("CRRM")),
 }  # fmt: skip
 # The columns that make a table the account ledger: these, and its account number or its business unit and object.
 FLAT_NEEDS = ("document", "amount", "supplier")
 FLAT_ACCOUNT = (("account",), ("business_unit", "object"))
+VOIDED, REVERSING = "V", "R"  # the Reverse or Void codes of a line voided, and of one reversed by itself next period
+ACTUAL = "AA"  # the ledger of the actual amounts, in the company's currency: the one read
 _NOWHERE = 1 << 30  # the column of a field a table does not have: every row's cell there is blank
 # ``suggest_objects``: a payable object closes at least this share of the vouchers it is looked for in; a tax object
 # is on at least TAX_ON of the vouchers (and TAX_VOUCHERS of them), the same share of the rest of the voucher, to the
@@ -108,10 +119,12 @@ TAX_ON, TAX_VOUCHERS, TAX_MOST, TAX_STEADY = 0.05, 5, 16, 0.6
 @dataclass(frozen=True, slots=True)
 class PayableObjects:
     """The objects of the payable lines JD Edwards adds to a voucher (a company's own account numbers): the trade
-    payable ones, and the intercompany ones, which make a voucher an affiliate's."""
+    payable ones, the intercompany ones, which make a voucher an affiliate's, and the retainage payable ones (what a
+    progress billing holds back, owed to the supplier later), never worked out from a file: named."""
 
     trade: tuple[str, ...]
     intercompany: tuple[str, ...] = ()
+    retainage: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -154,6 +167,7 @@ class Voucher:
     # (the account ledger as a table, D-266) it has no payable line and its lines do not add up to nothing: the
     # export left JD Edwards' payable lines out. Read as balanced, the supplier owed the sum of its lines.
     payable_left_out: bool = False
+    document: str = ""  # (the account ledger as a table) its document number: a void in a later file finds it (B-3107)
 
 
 @dataclass(frozen=True, slots=True)
@@ -183,6 +197,9 @@ class Journal:
     totals: Totals
     day_first: bool = False  # its G/L dates that read two ways read day first (03/04/2026: 3 April, B-2543)
     flat: bool = False  # the account ledger as a table (``FLAT_ALIASES``), not the printed report (D-266)
+    # (the account ledger as a table) the documents voided in JD Edwards (a line marked V), left out: (company, type,
+    # number) each, which take a voucher of that key another file holds out of the learning too (B-3107)
+    voided: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +227,7 @@ class _Draft:
     supplier_name: str = ""
     net: int = 0  # debits - credits, in cents
     both_columns: bool = False
+    document: str = ""
 
 
 @dataclass(slots=True)
@@ -224,6 +242,9 @@ class _Seen:
     grand: tuple[int, int] | None = None  # the Grand Total row's two amounts, in cents
     no_header: bool = False
     dates: str = ""  # how the dates that read two ways were read, and why (none: no date did)
+    voided: set[tuple[str, str, str]] = field(default_factory=set)  # documents voided (V): left out
+    reversing: set[tuple[str, str, str]] = field(default_factory=set)  # documents reversed by themselves (R): left out
+    ledgers: Counter[str] = field(default_factory=Counter)  # the lines of another ledger than ACTUAL, by ledger
 
 
 def _rows(data: bytes) -> list[list[str]]:
@@ -340,16 +361,24 @@ def _not_data(row: list[str], pos: dict[str, int], seen: _Seen) -> None:
         seen.titles += 1
 
 
-def _voucher(draft: _Draft, intercompany: frozenset[str], flat: bool = False) -> Voucher:
-    left_out = flat and abs(draft.net) > 1 and not any(line.kind == PAYABLE for line in draft.lines)
-    gross = draft.net if left_out else -sum(round(line.amount * 100) for line in draft.lines if line.kind == PAYABLE)
+def _voucher(draft: _Draft, intercompany: frozenset[str], retainage: frozenset[str], flat: bool = False) -> Voucher:
+    """A voucher of its lines. Of the account ledger as a table, one with no trade or intercompany payable line whose
+    lines do not add up to nothing had its payable lines left out (a retainage one may be in): the supplier is owed
+    the sum of its other lines."""
+    paid = [round(line.amount * 100) for line in draft.lines if line.kind == PAYABLE]
+    left_out = (
+        flat
+        and abs(draft.net) > 1
+        and not any(line.kind == PAYABLE and line.object not in retainage for line in draft.lines)
+    )
+    gross = draft.net - sum(paid) if left_out else -sum(paid)
     tax = sum(round(line.amount * 100) for line in draft.lines if line.kind == TAX)
     return Voucher(
         row=draft.row, doc_type=draft.doc_type, company=draft.company, gl_date=draft.gl_date,
         supplier_number=draft.supplier_number, supplier_name=draft.supplier_name, lines=tuple(draft.lines),
         gross=gross / 100, tax=tax / 100, credit=gross < 0, balanced=left_out or abs(draft.net) <= 1,
         affiliate=any(line.kind == PAYABLE and line.object in intercompany for line in draft.lines),
-        both_columns=draft.both_columns, payable_left_out=left_out,
+        both_columns=draft.both_columns, payable_left_out=left_out, document=draft.document,
     )  # fmt: skip
 
 
@@ -385,16 +414,17 @@ def _date_order(rows: list[list[str]], pos: dict[str, int]) -> tuple[bool, str]:
 
 def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: Iterable[str]) -> Journal:
     """The vouchers of a Transaction Journal saved as CSV, or of the account ledger as a table. ``payable_objects``
-    and ``tax_objects``: the objects of the lines AP did not choose (trade and intercompany payable; the GST clearing
-    account). Every voucher is kept, also one that does not balance or pays an affiliate: it is marked, and
+    and ``tax_objects``: the objects of the lines AP did not choose (trade, intercompany and retainage payable; the
+    GST clearing account). Every voucher is kept, also one that does not balance or pays an affiliate: it is marked, and
     ``coding_lines`` leaves it out. Raises ValueError when the file is not a CSV at all."""
     rows = _rows(data)
     intercompany = frozenset(clean(o) for o in payable_objects.intercompany)
+    retainage = frozenset(clean(o) for o in payable_objects.retainage)
     kinds = {clean(o): TAX for o in tax_objects}
-    kinds |= {clean(o): PAYABLE for o in (*payable_objects.trade, *intercompany)}
+    kinds |= {clean(o): PAYABLE for o in (*payable_objects.trade, *intercompany, *retainage)}
     flat, at = flat_header(rows)
     if at is not None:
-        return _read_flat(rows, at, flat, kinds, intercompany)
+        return _read_flat(rows, at, flat, kinds, intercompany, retainage)
     pos, header = _positions(rows, loose=True)
     if header is not None and (lacks := header_lacks(rows[header])):  # (never read by position: B-2407)
         named = " and ".join(f"“{name}”" for name in lacks)
@@ -425,7 +455,7 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
         draft.supplier_name = draft.supplier_name or _cell(row, pos["name"])
         seen.debit += debit
         seen.credit += credit
-    vouchers = tuple(_voucher(draft, intercompany) for draft in drafts if draft.lines)
+    vouchers = tuple(_voucher(draft, intercompany, retainage) for draft in drafts if draft.lines)
     totals = _totals(vouchers, seen)
     return Journal(vouchers, tuple(_notes(vouchers, totals, seen)), totals, day_first)
 
@@ -440,10 +470,13 @@ def _flat_account(row: list[str], where: dict[str, int], parts: bool) -> str:
 
 
 def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[str, str],
-               intercompany: frozenset[str]) -> Journal:  # fmt: skip
+               intercompany: frozenset[str], retainage: frozenset[str]) -> Journal:  # fmt: skip
     """The vouchers of the account ledger as a table, its header on row ``at``: a voucher is the lines of one document
     (company, type and number) wherever they are; a line's account is its business unit, object and subsidiary when
-    the table has them, else its account number. A row with no account is a total (an amount alone) or a title."""
+    the table has them, else its account number. A row with no account is a total (an amount alone) or a title. A
+    document with a line voided (``VOIDED``) or reversed by itself next period (``REVERSING``) is left out whole, and
+    each said (HIS-GL-00; a document with a line of each is a void); a
+    row of another ledger than the actual amounts (``ACTUAL``) is left out, and said."""
     where = {name: pos.get(name, _NOWHERE) for name in (*FLAT_ALIASES, *POSITIONS)}
     parts = "business_unit" in pos and "object" in pos
     seen = _Seen(titles=sum(1 for row in rows[:at] if any(cell.strip() for cell in row)))
@@ -451,6 +484,12 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
     accounts = [_flat_account(row, where, parts) for row in data]
     dated = [[account, _cell(row, where["gl_date"])] for account, row in zip(accounts, data, strict=True)]
     day_first, seen.dates = _date_order(dated, {"account": 0, "gl_date": 1})
+    marked: dict[tuple[str, str, str], str] = {}
+    for row in data:
+        code = _cell(row, where["reverse_void"]).upper()
+        if code in (VOIDED, REVERSING):
+            key = _document(row, where)
+            marked[key] = VOIDED if VOIDED in (code, marked.get(key)) else code
     drafts: dict[tuple[str, str, str], _Draft] = {}
     for n, (row, account) in enumerate(zip(data, accounts, strict=True), start=at + 2):
         cents = _cents(_cell(row, where["amount"]))
@@ -459,17 +498,24 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
                 seen.total_rows += cents is not None and bool(_cell(row, where["amount"]))
                 seen.titles += cents is None or not _cell(row, where["amount"])
             continue
+        ledger = _cell(row, where["ledger_type"]).upper()
+        if ledger and ledger != ACTUAL:
+            seen.ledgers[ledger] += 1
+            continue
         document = _cell(row, where["document"])
         business_unit, code = split_account(account)
         obj, subsidiary = split_code(code)
         if cents is None or not document or not obj:
             seen.unreadable.append(n)
             continue
-        key = (_cell(row, where["company"]), _cell(row, where["doc_type"]), document)
+        key = _document(row, where)
+        if key in marked:
+            (seen.voided if marked[key] == VOIDED else seen.reversing).add(key)
+            continue
         draft = drafts.get(key)
         if draft is None:
             date = _gl_date(_cell(row, where["gl_date"]), day_first=day_first)
-            draft = drafts[key] = _Draft(n, key[1], key[0], date.isoformat() if date else "")
+            draft = drafts[key] = _Draft(n, key[1], key[0], date.isoformat() if date else "", document=key[2])
         units = parse_amount(_cell(row, where["units"])) if _cell(row, where["units"]) else None
         draft.lines.append(Line(n, join_account(business_unit, code), business_unit, obj, subsidiary,
                                 _cell(row, where["description"]), cents / 100, _cell(row, where["remark"]),
@@ -480,9 +526,15 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
         draft.supplier_name = draft.supplier_name or _cell(row, where["name"]) or _cell(row, where["explanation"])
         seen.debit += max(cents, 0)
         seen.credit += max(-cents, 0)
-    vouchers = tuple(_voucher(draft, intercompany, flat=True) for draft in drafts.values())
+    vouchers = tuple(_voucher(draft, intercompany, retainage, flat=True) for draft in drafts.values())
     totals = _totals(vouchers, seen)
-    return Journal(vouchers, tuple(_notes(vouchers, totals, seen, flat=True)), totals, day_first, flat=True)
+    return Journal(vouchers, tuple(_notes(vouchers, totals, seen, flat=True)), totals, day_first, flat=True,
+                   voided=tuple(sorted(seen.voided)))  # fmt: skip
+
+
+def _document(row: list[str], where: dict[str, int]) -> tuple[str, str, str]:
+    """The document a row of the table is of: its company, type and number."""
+    return _cell(row, where["company"]), _cell(row, where["doc_type"]), _cell(row, where["document"])
 
 
 def _totals(vouchers: tuple[Voucher, ...], seen: _Seen) -> Totals:
@@ -520,6 +572,20 @@ def _notes(vouchers: tuple[Voucher, ...], totals: Totals, seen: _Seen, flat: boo
     if flat and companies:  # (every company's vouchers are kept, each with its company, D-266)
         notes.append("Vouchers by company: " + ", ".join(f"{company} {count:,}" for company, count in
                                                          sorted(companies.items())) + ".")  # fmt: skip
+    if seen.voided:
+        were, them = ("was", "it") if len(seen.voided) == 1 else ("were", "them")
+        notes.append(f"{plural(len(seen.voided), 'voucher')} voided in JD Edwards (a line marked {VOIDED}) {were} left "
+                     f"out: nothing is learned from {them}.")  # fmt: skip
+    if seen.reversing:
+        were, them = ("was", "it") if len(seen.reversing) == 1 else ("were", "them")
+        notes.append(f"{plural(len(seen.reversing), 'entry', 'entries')} JD Edwards reverses by itself in the next "
+                     f"period (a line marked {REVERSING}, an accrual) {were} left out: nothing is learned from "
+                     f"{them}.")  # fmt: skip
+    if seen.ledgers:
+        were = "was" if seen.ledgers.total() == 1 else "were"
+        notes.append(f"{plural(seen.ledgers.total(), 'line')} of another ledger than the actual amounts ({ACTUAL}) "
+                     f"{were} left out: " + ", ".join(f"{ledger} {n:,}" for ledger, n in sorted(seen.ledgers.items()))
+                     + ".")  # fmt: skip
     left_out = sum(voucher.payable_left_out for voucher in vouchers)
     if left_out:
         notes.append(
@@ -640,7 +706,9 @@ def payable_left_out(journal: Journal) -> bool:
     between accounts (B-2740)."""
     if not journal.flat or not any(v.payable_left_out for v in journal.vouchers):
         return False
-    if any(line.kind == PAYABLE for voucher in journal.vouchers for line in voucher.lines):
+    if any(
+        line.kind == PAYABLE for voucher in journal.vouchers if not voucher.payable_left_out for line in voucher.lines
+    ):  # (a retainage line beside the payable lines left out says nothing of them)
         return False
     whole = [v for v in journal.vouchers if v.balanced and not v.payable_left_out and not _voided(v)]
     closing = _closing(whole)

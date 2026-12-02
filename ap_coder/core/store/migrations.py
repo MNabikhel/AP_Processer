@@ -32,6 +32,7 @@ from . import dialect
 from ._base import SCHEMA_VERSION, _due, _forget_learning, _now
 from .chart import ACTIVE_KEY, HASH_KEY, _count, _lists, _lists_rule, _lists_worked_out
 from .folder import add_register_keys, fill_seen_files
+from .journal import JOURNAL_VOIDS
 from .old_readings import reading_as_d89
 from .register import add_jde_register, build_register_search
 from .rules import USE_SINCE
@@ -258,6 +259,15 @@ def _supplier_tax_area(store: Any, conn: sqlite3.Connection) -> None:
         dialect.add_column(conn, "vendor_info", "tax_area", "TEXT NOT NULL DEFAULT ''")
 
 
+def _supplier_codes(store: Any, conn: sqlite3.Connection) -> None:
+    """Each supplier's search type, G/L offset class, payment instrument and subledger inactive code as JD Edwards'
+    supplier master gives them (``vendor_info``, D-353: what marks a company of the group); '' for one loaded before.
+    No version of its own: an older AP Coder leaves them be."""
+    for column in ("search_type", "gl_class", "pay_instrument", "subledger_inactive"):
+        if column not in dialect.columns(conn, "vendor_info"):
+            dialect.add_column(conn, "vendor_info", column, "TEXT NOT NULL DEFAULT ''")
+
+
 def _subledgers(store: Any, conn: sqlite3.Connection) -> None:
     """What a line coded to an account whose posting edit code is L or U is keyed with (D-268): the past coding's
     subledger, subledger type and units (``journal_lines``), a PO line's subledger and type (``po_lines``) and an
@@ -281,6 +291,35 @@ def _po_retainage(store: Any, conn: sqlite3.Connection) -> None:
     for one loaded before (none held back). No version of its own: an older AP Coder leaves it be."""
     if "retainage" not in dialect.columns(conn, "po_lines"):
         dialect.add_column(conn, "po_lines", "retainage", "REAL")
+
+
+def _po_order_suffix(store: Any, conn: sqlite3.Connection) -> None:
+    """Each PO line keeps JD Edwards' order suffix (``po_lines.order_suffix``): a change order's line ("001") is
+    another than the order's own line of its number; '' for one loaded before (the order's own). No version of its
+    own: an older AP Coder leaves it be."""
+    if "order_suffix" not in dialect.columns(conn, "po_lines"):
+        dialect.add_column(conn, "po_lines", "order_suffix", "TEXT NOT NULL DEFAULT ''")
+
+
+def _journal_voids(store: Any, conn: sqlite3.Connection) -> None:
+    """The past coding keeps each voucher's document number (``journal_vouchers.document``, '' for one loaded before
+    or of the printed report) and each file's documents voided in JD Edwards (``journal_voids``), so a void in a later
+    file takes the voucher out of the learning (B-3107). No version of its own: an older AP Coder leaves them be."""
+    if "document" not in dialect.columns(conn, "journal_vouchers"):
+        dialect.add_column(conn, "journal_vouchers", "document", "TEXT NOT NULL DEFAULT ''")
+        conn.execute("CREATE INDEX IF NOT EXISTS journal_vouchers_document ON journal_vouchers (document)")
+    if "journal_voids" not in dialect.table_names(conn):
+        for sql in JOURNAL_VOIDS:
+            conn.execute(sql)
+
+
+def _po_header(store: Any, conn: sqlite3.Connection) -> None:
+    """Each PO keeps what JD Edwards' order header (F4301) says of it (``purchase_orders``): its hold code, its
+    retainage flag, and the next status of a line waiting for an approval; '' for one loaded before (none). No version
+    of its own: an older AP Coder leaves them be."""
+    for column in ("hold_code", "retainage_flag", "approval_status"):
+        if column not in dialect.columns(conn, "purchase_orders"):
+            dialect.add_column(conn, "purchase_orders", column, "TEXT NOT NULL DEFAULT ''")
 
 
 # The business units' statuses that took postings before D-290 (K closed): what the GL accounts and cost centers were
@@ -604,10 +643,14 @@ STEPS: tuple[tuple[int | None, Step], ...] = (
     (32, _v32_order_keys),
     (EVERY_TIME, _order_number_index),
     (EVERY_TIME, _supplier_tax_area),
+    (EVERY_TIME, _supplier_codes),
     (EVERY_TIME, _chart_company),
     (EVERY_TIME, _subledgers),
     (EVERY_TIME, _po_retainage),
     (EVERY_TIME, _chart_active),
+    (EVERY_TIME, _po_order_suffix),
+    (EVERY_TIME, _po_header),
+    (EVERY_TIME, _journal_voids),
 )
 MIGRATIONS: dict[int, Step] = {number: step for number, step in STEPS if number is not EVERY_TIME}
 

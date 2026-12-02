@@ -24,6 +24,8 @@
         "name": "AlphaName",
         "tax_id": "TaxId",
         "tax_id_2": "AdditionalTaxId",
+        "person_or_corporation": "PersonCorporationCode",
+        "search_type": "SearchType",
         "terms_code": "PaymentTermsCode",
         "terms": "PaymentTermsDescription",
         "hold_code": "HoldPaymentCode",

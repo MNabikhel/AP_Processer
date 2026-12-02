@@ -327,8 +327,10 @@ _JDE_PO_COLUMNS = (("purchase_orders", "order_type"), ("purchase_orders", "order
                    ("po_lines", "tax_area"))  # fmt: skip
 # (D-268: a PO line's subledger and its type came after, with no version of their own)
 _SUBLEDGER_COLUMNS = (("po_lines", "subledger"), ("po_lines", "subledger_type"))
-# (D-273: a PO line's retainage percent came after them, with no version of its own either)
-_RETAINAGE_COLUMNS = (("po_lines", "retainage"),)
+# (D-273: a PO line's retainage percent came after them, with no version of its own either; then its order suffix,
+# and what its order's header says: its hold code, retainage flag and a line waiting for an approval)
+_RETAINAGE_COLUMNS = (("po_lines", "retainage"), ("po_lines", "order_suffix"), ("purchase_orders", "hold_code"),
+                      ("purchase_orders", "retainage_flag"), ("purchase_orders", "approval_status"))  # fmt: skip
 
 
 def _without_order_keys(conn):
@@ -402,6 +404,33 @@ def test_po_lines_kept_before_a_subcontracts_retainage_was_read_hold_none_back(t
     assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
 
 
+def test_po_lines_kept_before_an_order_suffix_was_read_are_the_orders_own(tmp_path):
+    """B-3072: a PO line kept before a line's order suffix was read is kept with none ('': the order's own line, not a
+    change order's); the database is then a new one."""
+    db = Store(tmp_path / "old" / "ap_coder.db").path
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("ALTER TABLE po_lines DROP COLUMN order_suffix")
+        conn.execute("INSERT INTO purchase_orders (po_key, po_number, updated_at) VALUES ('85', 'PO-85', '2026-11')")
+        conn.execute("INSERT INTO po_lines (po_key, line_number, description, quantity, unit_price, amount) VALUES "
+                     "('85', 1, 'Site work', 1, 100000, 100000)")  # fmt: skip
+    po = Store(db).purchase_order("85")
+    assert [li["order_suffix"] for li in po["lines"]] == [""]
+    assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
+
+
+def test_a_purchase_order_kept_before_its_headers_hold_was_read_is_on_none(tmp_path):
+    """D-345: a PO kept before its order header's hold code, retainage flag and a line waiting for an approval were read
+    is kept with none (''); the database is then a new one."""
+    db = Store(tmp_path / "old" / "ap_coder.db").path
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for column in ("hold_code", "retainage_flag", "approval_status"):
+            conn.execute(f"ALTER TABLE purchase_orders DROP COLUMN {column}")
+        conn.execute("INSERT INTO purchase_orders (po_key, po_number, updated_at) VALUES ('86', 'PO-86', '2026-11')")
+    po = Store(db).purchase_order("86")
+    assert (po["hold_code"], po["retainage_flag"], po["approval_status"]) == ("", "", "")
+    assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
+
+
 def test_the_lists_of_a_database_loaded_before_budget_locked_jobs_took_postings_are_worked_out_again(
     tmp_path, monkeypatch
 ):
@@ -470,3 +499,18 @@ def test_the_lists_worked_out_again_by_an_older_build_are_worked_out_again_at_th
     assert [r["code"] for r in again.list_accounts("gl_accounts")] == ["5110", "5300"]
     version = again.chart_version()
     assert Store(store.path).chart_version() == version  # (then nothing more: one settings read an open)
+
+
+def test_suppliers_kept_before_their_search_type_offset_class_and_payment_instrument_were_read_have_none(tmp_path):
+    """D-353: a supplier's vendor information kept before its search type, G/L offset class, payment instrument and
+    subledger inactive code were read is kept with none (''); the database is then a new one."""
+    db = Store(tmp_path / "old" / "ap_coder.db").path
+    with closing(sqlite3.connect(db)) as conn, conn:
+        for column in ("search_type", "gl_class", "pay_instrument", "subledger_inactive"):
+            conn.execute(f"ALTER TABLE vendor_info DROP COLUMN {column}")
+        conn.execute("INSERT INTO vendor_info (erp_id, tax_id, updated_at) VALUES ('41001', '123456789RT0001', "
+                     "'2026-11')")  # fmt: skip
+    info = Store(db).vendor_info("41001")
+    assert (info["tax_id"], info["search_type"], info["gl_class"], info["pay_instrument"],
+            info["subledger_inactive"]) == ("123456789RT0001", "", "", "", "")  # fmt: skip
+    assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
