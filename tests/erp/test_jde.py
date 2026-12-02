@@ -260,10 +260,13 @@ def test_match_header_numbering_gives_one_pay_item_per_line():
 
 def test_match_header_pay_items_carry_their_own_pst():
     """Manitoba RST is charged on the furniture and delivery, not on the consulting line (line 3). Each pay item's
-    tax is its share of the GST plus the PST on that line, never a negative non-taxable amount."""
+    tax is its share of the GST plus the PST on that line, never a negative non-taxable amount. On the GST and PST
+    area under code C such a voucher is held (B-3173: the keying sheet keys it as one pay item, whose PST JD Edwards
+    would work out on all of it); the pay items are those the batch files would send."""
     inv = _invoice("redriver_MB_GST_RST_RRO-55821")
     settings = jde_settings.JdeSettings(line_numbering=jde_settings.MATCH_HEADER, amount_mode=jde_settings.AMOUNT_TAX)
-    assert jde.validate([inv], settings, AN8) == {}
+    (why,) = jde.validate([inv], settings, AN8)[1]
+    assert "JD Edwards works each of them out on the pay item's one taxable amount, 14,645.00" in why
     files = _files([inv], settings)
     heads, lines = files[jde_zfiles.HEADER_FILE], files[jde_zfiles.DIST_FILE]
     taxes = [(int(h["VLATXA"]), int(h["VLATXN"]), int(h["VLSTAM"])) for h in heads]
@@ -396,6 +399,10 @@ def test_a_yen_voucher_balances_in_whole_yen(old_distribution, numbering):
     assert "works out 12% tax" in jde.validate([inv], gross, AN8)[1][0]
     for mode in (jde_settings.AMOUNT_TAX,):
         settings = jde_settings.JdeSettings(currencies=["CAD", "JPY"], line_numbering=numbering, amount_mode=mode)
+        # (code C on BC's GST and PST area: the PST on some lines only is held, B-3173; kept in the expense on a
+        # GST-only area under V, the PST is still spread over its lines in yen)
+        assert "the PST is charged on 30 of it" in jde.validate([inv], settings, AN8)[1][0]
+        settings.tax_map["BC"] = jde_settings.TaxArea("ZGST", "V")
         assert jde.validate([inv], settings, AN8) == {}
         files = _files([inv], settings)
         heads, lines = files[jde_zfiles.HEADER_FILE], files[jde_zfiles.DIST_FILE]
@@ -403,7 +410,7 @@ def test_a_yen_voucher_balances_in_whole_yen(old_distribution, numbering):
             gross = sum(int(h["VLACR"]) for h in heads)
         else:
             gross = sum(int(h["VLCTXA"]) + int(h["VLCTXN"]) + int(h["VLCTAM"]) for h in heads)
-            assert sum(int(h["VLCTAM"]) for h in heads) == 54
+            assert sum(int(h["VLCTAM"]) for h in heads) == 52  # (the GST: the PST is in the G/L lines)
         assert gross == 1084  # whole yen, implied decimals: none
         assert sum(int(r["VNACR"]) for r in lines) + 52 == 1084  # the G/L lines + the recoverable GST
 

@@ -120,3 +120,16 @@ def test_a_gst_number_failing_its_check_digit_is_asked_about():
     from ap_coder.coding.vendor_mail import ASKABLE
 
     assert "GST_NUMBER_CHECK_DIGIT" in ASKABLE
+
+
+def test_a_supplier_in_a_closely_related_election_is_asked_for_an_invoice_without_the_tax():
+    """D-384: INTERCOMPANY_TAX_NOT_PAYABLE (T-16, D-354): a supplier in a closely related election with us charged the
+    GST/HST (or QST) the election says isn't payable; what fixes it is the supplier's corrected invoice, and the
+    election is one both companies filed, so the email asks for it, in English and in French, naming the forms."""
+    issue = Issue("warning", "INTERCOMPANY_TAX_NOT_PAYABLE", "HST charged by a supplier in a closely related election")
+    assert vendor_mail.askable([issue]) == [issue]
+    (said,) = vendor_mail.points(_doc(), [issue])
+    assert "closely related election" in said and "RC4616" in said and "FP-4616-V" in said
+    assert "corrected invoice without" in said
+    (dit,) = vendor_mail.points(_doc("montroyal_QC_TPS_TVQ_ACMR-2026-1187"), [issue], vendor_mail.FRENCH)
+    assert "étroitement liées" in dit and "RC4616" in dit and "facture corrigée sans" in dit

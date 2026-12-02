@@ -32,6 +32,7 @@ from .jde_settings import (
     domestic_of,
     for_voucher,
     gl_date_of,
+    gl_offset_of,
     uses_glba,
 )
 from .jde_voucher import (
@@ -41,6 +42,8 @@ from .jde_voucher import (
     _prepare,
     _Voucher,
     _vouchers,
+    area_half,
+    is_progress_billing,
     sent_due,
     terms_code,
     us_keyed,
@@ -69,6 +72,9 @@ MATCH_COLUMNS = [
     "EDUS", "EDBT", "EDTN", "EDLN", "DOCO", "DCTO", "KCOO", "LNID", "LITM", "DSC1", "UORG", "PRRC", "AEXP", "CRCD",
     "SBL", "SBLT",
 ]  # fmt: skip
+# A match row's order suffix (SFXO, part of an order line's key: J-29), after KCOO, only in a batch with a change
+# order's row (suffix not 000): this file's layout is to be confirmed with the JDE team, so nothing else changes.
+SUFFIX_COLUMN = "SFXO"
 
 NRTA_COLUMNS = ("VLNRTA", "VLFNRT")  # the share not recoverable, domestic and foreign (J-37): with meals_areas only
 HEADER_FILE, DIST_FILE, MATCH_FILE = "F0411Z1.csv", "F0911Z1.csv", "F0411Z1T.csv"
@@ -128,8 +134,12 @@ def _rate(fx_rates: Mapping[str, float] | None, currency: str, domestic: str) ->
 
 
 def _doc_type(v: _Voucher, settings: JdeSettings) -> str:
+    """VLDCT and VNDCT of a voucher (one value for both: J-20): a credit's type, a subcontract's progress billing's
+    (D-379), else Settings' document type."""
     if v.gross < 0 and settings.credit_document_type.strip():
         return settings.credit_document_type.strip().upper()
+    if settings.progress_document_type and is_progress_billing(v.final, settings):
+        return settings.progress_document_type
     return settings.document_type.strip().upper()
 
 
@@ -163,7 +173,7 @@ def voucher_rows(
         "VLAN8": str(vendor_an8 or "").strip(), "VLVINV": str(final.get("invoice_number") or "").strip()[:25],
         "VLDIVJ": julian(invoice_date), "VLDGJ": julian(gl_date), "VLDSVJ": julian(invoice_date),
         "VLTXA1": v.tax_area, "VLEXR1": v.tax_code, "VLCRRM": "F" if v.foreign else "D", "VLCRCD": v.currency,
-        "VLCRR": _plain(rate, 7) if rate else "", "VLPTC": terms_code(final, settings)[0][:PTC_WIDTH],
+        "VLCRR": _plain(rate, 7) if rate else "", "VLPTC": terms_code(final, settings, vendor_an8)[0][:PTC_WIDTH],
         # A due date E1 cannot hold is left blank, not an error: a batch downloaded again is not checked again (B-21),
         # and ``validate`` lists it for the README's "check before loading".
         "VLDDJ": julian(due) if settings.send_due_date and due is not None and due.year in E1_YEARS else "",
@@ -173,6 +183,8 @@ def voucher_rows(
     }  # fmt: skip
     if uses_glba(settings):  # the G/L bank account of the Pay from account (D-66; its company's, D-301); blank: AAI PB
         common["VLGLBA"] = glba(final, settings)
+    if settings.send_gl_offset:  # the supplier's own G/L offset class, as entry defaults it (J-45); blank: none
+        common["VLGLC"] = gl_offset_of(settings, vendor_an8)
 
     def amounts(gross: int, stam: int, atxa: int, code: str | None = None, accrued: int = 0) -> dict[str, Any]:
         out: dict[str, Any] = {}
@@ -194,6 +206,8 @@ def voucher_rows(
         return out
 
     extras = dict(settings.po_extra_columns) if settings.po_matched else {}
+    if settings.send_gl_offset:  # the supplier's own class, never one typed in the extra columns (D-378, B-3143)
+        extras.pop("VLGLC", None)
     exempt = settings.exempt_code.strip().upper()
     use = settings.use_tax_code.strip().upper() if us_keyed(final, settings) else None  # (a US company's, D-312)
     behind = entry_lines(v.entries, final.get("line_items") or [])
@@ -263,7 +277,7 @@ def voucher_rows(
         stams = [(s if v.expensed else s + _units(e.get("non_recoverable_tax"), v.decimals) - m) + u + (v.nrta and m)
                  for e, s, m, u in zip(v.entries, shares, meals, accrued, strict=True)]  # fmt: skip
         stams[max(range(len(base)), key=lambda i: abs(base[i]))] += v.stam - sum(stams)
-        grosses = [e["cents"] - u + s for e, s, u in zip(v.entries, shares, accrued, strict=True)]
+        grosses, meals, entries = _pay_items_kept(v, shares, accrued, meals, stams)
         # An exempt line's pay item says so (its own VLEXR1) only when no tax is put on it.
         line_codes = [c if c != exempt or not s else v.tax_code for c, s in zip(line_codes, stams, strict=True)]
         headers = [
@@ -271,7 +285,7 @@ def voucher_rows(
              **_nrta(v, settings, m), **extras}
             for n, (g, s, a, u, m) in enumerate(zip(grosses, stams, atxas, accrued, meals, strict=True), 1)
         ]  # fmt: skip
-        return headers, [dist_row(n, e) for n, e in enumerate(v.entries, 1)], []
+        return headers, [dist_row(n, e) for n, e in enumerate(entries, 1)], []
     header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa, accrued=v.accrued),
               **_nrta(v, settings, v.nrta), **extras}  # fmt: skip
     return [header], [dist_row(n, e) for n, e in enumerate(v.entries, 1)], []
@@ -311,6 +325,7 @@ def _match_rows(v: _Voucher, keys: Mapping[str, Any], common: Mapping[str, Any],
             "EDUS": keys["VLEDUS"], "EDBT": keys["VLEDBT"], "EDTN": keys["VLEDTN"], "EDLN": 1,
             "DOCO": common["VLPO"], "DCTO": common["VLPDCT"], "KCOO": common["VLPKCO"],
             "LNID": (row.line if on_po else "") if rows is not None else li.get("line_number") or "", "LITM": "",
+            **({SUFFIX_COLUMN: row.order_suffix} if on_po and row.order_suffix else {}),
             "DSC1": _text(li.get("description"), 30), "UORG": _plain(li.get("quantity")),
             "PRRC": _plain(li.get("unit_price"), 4), "AEXP": _amount(_units(li.get("amount")), settings, v.decimals),
             "CRCD": v.currency, "SBL": li.get("subledger") or "", "SBLT": li.get("subledger_type") or ""})  # fmt: skip
@@ -354,6 +369,21 @@ def _line_codes(v: _Voucher, final: dict[str, Any], behind: list[dict[str, Any] 
                    or (bool(kinds) and not li.get("tax_status") and set(kinds) <= set(exempt_of(li, basis))))
               for li in behind]  # fmt: skip
     return [exempt if no_tax and v.tax_code not in ("", exempt) else v.tax_code for no_tax in stated]
+
+
+def _pay_items_kept(v: _Voucher, shares: list[int], accrued: list[int], meals: list[int],
+                    stams: list[int]) -> tuple[list[int], list[int], list[dict[str, Any]]]:  # fmt: skip
+    """(each pay item's gross, the share of its tax kept in the expense, the G/L lines) of a voucher with a pay item a
+    G/L line: on the meals' tax area JD Edwards keeps the area's share of each pay item's own whole tax (J-04, B-3172)
+    in its G/L line; a line the voucher's share moved a cent onto (``_keep_area_half``) still has its goods and its
+    tax as its gross. Else each line's ``meals`` and the G/L lines as they are."""
+    moved = [int(e.get("nrta") or 0) - m if v.nrta else 0 for e, m in zip(v.entries, meals, strict=True)]
+    grosses = [e["cents"] - u + s - c for e, s, u, c in zip(v.entries, shares, accrued, moved, strict=True)]
+    if not v.nrta:
+        return grosses, meals, v.entries
+    kept = [area_half(t) for t in stams]
+    entries = [{**e, "cents": e["cents"] - int(e.get("nrta") or 0) + k} for e, k in zip(v.entries, kept, strict=True)]
+    return grosses, kept, entries
 
 
 def _nrta(v: _Voucher, settings: JdeSettings, cents: int) -> dict[str, Any]:
@@ -402,7 +432,8 @@ def _claimed_shares(v: _Voucher) -> list[int] | None:
             meal = is_meals(coding.line_items[idx].predicted_gl_code, meals_codes)
             per_line[idx] += _units(half_down(share, places) if meal else share, v.decimals)
     shares = [per_line[i] if i is not None else 0 for i in lines]
-    return shares if sum(shares) == v.recoverable else None
+    claimed = v.recoverable + v.nrta - v.meals if v.nrta else v.recoverable  # (the lines' halves, not the area's)
+    return shares if sum(shares) == claimed else None
 
 
 def _entry_taxes(entries: list[dict[str, Any]], items: list[dict[str, Any]]) -> list[set[str]]:
@@ -449,12 +480,22 @@ def bank_notes(invoices: list[dict[str, Any]], settings: JdeSettings) -> dict[in
 def header_columns(settings: JdeSettings) -> list[str]:
     extra = [c for c in settings.po_extra_columns if c not in HEADER_COLUMNS] if settings.po_matched else []
     bank = ["VLGLBA"] if uses_glba(settings) and "VLGLBA" not in extra else []
-    columns = HEADER_COLUMNS + bank + extra
+    offset = ["VLGLC"] if settings.send_gl_offset and "VLGLC" not in extra else []
+    columns = HEADER_COLUMNS + bank + offset + extra
     if settings.meals_areas:  # the meals' half JD Edwards keeps (D-372): after the tax amount, in either currency
         columns = [c for c in columns if c not in NRTA_COLUMNS]
         for after, column in zip(("VLSTAM", "VLCTAM"), NRTA_COLUMNS, strict=True):
             columns.insert(columns.index(after) + 1, column)
     return columns
+
+
+def match_columns(rows: list[dict[str, Any]]) -> list[str]:
+    """F0411Z1T's columns for these match rows: ``MATCH_COLUMNS``, with SFXO after KCOO when a row has an order
+    suffix (a change order's line, B-3072)."""
+    if not any(r.get(SUFFIX_COLUMN) for r in rows):
+        return MATCH_COLUMNS
+    at = MATCH_COLUMNS.index("KCOO") + 1
+    return [*MATCH_COLUMNS[:at], SUFFIX_COLUMN, *MATCH_COLUMNS[at:]]
 
 
 def _csv(columns: list[str], rows: list[dict[str, Any]]) -> bytes:
@@ -491,5 +532,5 @@ def export_batch(
         matches += m
     files = {HEADER_FILE: _csv(header_columns(settings), headers), DIST_FILE: _csv(DIST_COLUMNS, dists)}
     if settings.po_matched and matches:
-        files[MATCH_FILE] = _csv(MATCH_COLUMNS, matches)
+        files[MATCH_FILE] = _csv(match_columns(matches), matches)
     return files

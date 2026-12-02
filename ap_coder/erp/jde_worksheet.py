@@ -82,6 +82,14 @@ QUESTIONS = [
         width=2,
     ),
     Question(
+        "progress_document_type",
+        "Document types",
+        "Which document type does Voucher Match (P4314) give a subcontract's progress billing? (blank: the document "
+        "type above)",
+        "VLDCT / VNDCT",
+        width=2,
+    ),
+    Question(
         "info:p0400047",
         "Document types",
         "Which P0400047 version does R04110ZA run with? (Its processing options set defaults and edits.)",
@@ -191,6 +199,57 @@ QUESTIONS = [
         INFO,
     ),
     Question(
+        "info:tax_codes_balance",
+        "Tax",
+        "Run one voucher each of code C, code B (on a tax area that holds the PST) and code U through R04110ZA in "
+        "proof mode, with the G/L lines as AP Coder sends them (C: the goods and the PST; B and U: the goods and the "
+        "use tax). Does each balance, with no tax line added by the program? In P0411, once a B or U voucher's goods "
+        "lines are keyed, is an amount left to distribute (the use tax), or has the screen added it?",
+        "VLEXR1 / F0911Z1",
+        INFO,
+    ),
+    Question(
+        "info:two_tax_area",
+        "Tax",
+        "With a tax amount typed under code V (or C) on a tax area that holds two taxes (GST and PST, or GST and QST), "
+        "does JD Edwards share the amount out between the area's tax lines?",
+        "VLSTAM / VLTXA1",
+        INFO,
+    ),
+    Question(
+        "info:nrta",
+        "Tax",
+        "A voucher on a tax area with a VAT Expense line (meals), with the share not recoverable given: does R04110ZA "
+        "keep it, or work it out again? Left blank: does it fill it from the tax area?",
+        "VLNRTA",
+        INFO,
+    ),
+    Question(
+        "info:blank_gross",
+        "Tax",
+        "A voucher of code V, C or E sent with the gross amount left blank and the taxable, non-taxable and tax "
+        "amounts given: does R04110ZA work the gross out as all three added up, the tax amount included? (Oracle's "
+        "page names only the taxable and non-taxable amounts.)",
+        "VLAG / VLSTAM",
+        INFO,
+    ),
+    Question(
+        "info:tax_tolerance",
+        "Tax",
+        "What are the tax tolerances in Tax Rules (P0022) for company 00000 and for each company AP Coder keys "
+        "vouchers for?",
+        "P0022",
+        INFO,
+    ),
+    Question(
+        "info:service_date",
+        "Tax",
+        "When the Service/Tax date is left blank in P0411, does JD Edwards fill it from the invoice date or the G/L "
+        "date?",
+        "VLDSVJ",
+        INFO,
+    ),
+    Question(
         "self_assessed_code",
         "Tax",
         "Explanation code for self-assessed PST (supplier charged GST only)?",
@@ -213,7 +272,46 @@ QUESTIONS = [
         "VLPTC",
         width=3,
     ),
+    Question(
+        "intercompany_terms_code",
+        "Payment",
+        "Payment terms code for the vouchers of the companies of the group, whatever their invoices print (blank: "
+        "their terms as any supplier's)?",
+        "VLPTC",
+        width=3,
+    ),
+    Question(
+        "info:prox_terms",
+        "Payment",
+        "Payment terms with a proximate month of 0: when the invoice is dated after that day of the month, is it due "
+        "that day of the next month?",
+        "F0014",
+        INFO,
+    ),
     Question("pay_status", "Payment", "Pay status of new vouchers (e.g. A approved, H held)?", "VLPST", width=1),
+    Question(
+        "info:glc_blank",
+        "Payment",
+        "With VLGLC blank, does R04110ZA take the supplier's G/L offset from the supplier master (F0401)?",
+        "VLGLC",
+        INFO,
+    ),
+    Question(
+        "send_gl_offset",
+        "Payment",
+        "Send each supplier's own G/L offset class in VLGLC? (yes if R04110ZA does not take it from the supplier "
+        "master itself)",
+        "VLGLC",
+        BOOL,
+    ),
+    Question(
+        "info:category_07",
+        "Payment",
+        "With category code 07 not sent, does R04110ZA take it from the supplier, so vouchers loaded from the batch "
+        "files reach the T5018 report (R04614)?",
+        "VLAC07",
+        INFO,
+    ),
     Question(
         "po_matched",
         "Purchase orders",
@@ -237,6 +335,31 @@ QUESTIONS = [
         EXTRAS,
     ),
     Question(
+        "info:retainage_types",
+        "Purchase orders",
+        "Which order types besides OS hold back retainage? Is an order header's retainage percent always filled when "
+        "its retainage flag is Y?",
+        "DCTO / F4301",
+        INFO,
+    ),
+    Question(
+        "info:receipt_reversal",
+        "Purchase orders",
+        "On a receipt reversal (F43121 match type 4): are its quantity and amount negative, and does the receipt's own "
+        "row (match type 1) stay as it was? On a line received by amount, is the quantity 0 or blank, and is the "
+        "amount always filled? Is the foreign received amount (FREC) in the export?",
+        "F43121",
+        INFO,
+    ),
+    Question(
+        "info:receipt_titles",
+        "Purchase orders",
+        'Does your report tool title F43121\'s received amount and dates "Amount - Received", "Date - Received" '
+        'and "Date - Updated"? (AP Coder reads them by field name either way.)',
+        "F43121",
+        INFO,
+    ),
+    Question(
         "info:po_path",
         "Purchase orders",
         "How are PO invoices matched to receipts: by hand in E1, a custom program reading a match file, "
@@ -245,11 +368,44 @@ QUESTIONS = [
         INFO,
     ),
     Question(
+        "info:charge_not_on_order",
+        "Purchase orders",
+        "On a voucher matched to its order, where does a charge that is not on the order go (freight, a fee): to "
+        "which account, and how is it keyed or loaded? The match file has no account column.",
+        "P4314 / F0411Z1T",
+        INFO,
+    ),
+    Question(
         "info:revised_vouchers",
         "Vouchers already entered",
         "A posted voucher whose gross is changed: does its own A/P ledger row keep the old gross (the PE row the "
-        "change) or take the new one? And which code does the Void Flag hold on a voided voucher?",
+        "change) or take the new one, and is the adjusting document type ever set on its extension-0 row? Which code "
+        "does the Void Flag hold on a voided voucher, and what does the export write for one not voided (blank, N, "
+        "0)?",
         "RPAG / RPDCTA / RPVOD",
+        INFO,
+    ),
+    Question(
+        "info:void_re",
+        "Vouchers already entered",
+        "Do all of a voided voucher's G/L rows (the original and the reversal) carry RE = V?",
+        "F0911 GLRE",
+        INFO,
+    ),
+    Question(
+        "info:pull_order",
+        "Vouchers already entered",
+        "Are the CSV parts of a large export sorted by the table's key (F0411: company, document type, document; "
+        "F0911: the same and the G/L date)? What part size and file names does the export use?",
+        "F0411 / F0911",
+        INFO,
+    ),
+    Question(
+        "info:ais_supplier",
+        "Set-up",
+        "Can the suppliers' orchestration (AIS) return the person/corporation code (F0101 TAXC) and the search type "
+        "(AT1)?",
+        "AIS",
         INFO,
     ),
     Question("domestic_currency", "Currency", "Domestic currency?", "VLCRCD", width=3),
@@ -264,7 +420,7 @@ QUESTIONS = [
 ]
 BY_ID = {q.id: q for q in QUESTIONS}
 UPPER = {"document_type", "credit_document_type", "po_document_type", "domestic_currency", "self_assessed_code",
-         "exempt_code"}  # fmt: skip
+         "exempt_code", "progress_document_type", "intercompany_terms_code"}  # fmt: skip
 YES, NO = {"yes", "y", "true", "1", "oui", "o", "x"}, {"no", "n", "false", "0", "non"}
 ID, ANSWER = "ID", "Your answer"  # the Questions sheet's columns its answers are read from
 

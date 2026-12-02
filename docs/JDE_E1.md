@@ -104,13 +104,14 @@ A block follows the screen's order: the header, the pay item, the G/L distributi
 | Invoice date, G/L date | real dates; the G/L date as Settings → JD Edwards E1 sets it | *Invoice Date*, *G/L Date* |
 | Currency | the invoice's; a note under a foreign voucher says to type its amounts in that currency, and the rate | the currency, before the amounts |
 | Gross amount | the invoice total, in the invoice's currency | the pay item's *Gross Amount* |
-| Payment terms | the JD Edwards terms code when the terms table has one, else the terms as printed | *Pymt Terms* |
+| Payment terms | the JD Edwards terms code when the terms table has one (a company of the group's: the intercompany terms code, with a note, D-377), else the terms as printed | *Pymt Terms* |
 | Remark | the first line's remark | the pay item's *Remark* |
 | Due date | printed or worked out from the printed terms; blank: JD Edwards works it out | *Due Date* |
 | PO number | as text, with its leading zeros; a note says when it is longer than the field's 8 characters | the purchase order, on the G/L distribution |
 | Tax explanation code, Tax rate/area | from the province of supply (*Province → tax area*) | *Tax Ex*, *Tax Rate/Area* |
 | Service/Tax date | the invoice date, as the batch files send it (VLDSVJ): JD Edwards takes the tax area's rate in force on it, the G/L date's when it is left blank (J-63) | *Service/Tax Date* |
 | Tax amount, Taxable amount | the tax on the pay item: what JD Edwards posts or is told (the notes say what it holds) | *Tax Amount*, *Taxable Amount* |
+| Document type | only when it is not PV: Settings' document type, a credit's, or a subcontract's progress billing's (D-379) | *Document Type* |
 | Pay status, Business unit | only when set, as the batch files send them (VLPST, VLMCU): Settings → JD Edwards E1's pay status when it is not A (approved), and the header business unit (a company's own, D-301) | the pay item's *Pay Status*, *Business Unit* |
 | Account number | `BU.Object.Subsidiary`, typed as it is, without padding | G/L Distribution: *Account Number* |
 | Account description | the GL account's name in AP Coder, to compare with what JD Edwards shows | not typed |
@@ -151,10 +152,10 @@ treatment saved on GL accounts & tax, D-373) and gives Quebec an area that holds
   into the table and the invoice number would no longer match). Do not open them in Excel to edit them. Files
   are UTF-8 without a byte-order mark.
 
-### Tax coded to G/L accounts, gross amount or tax amounts (never both)
+### Tax coded to G/L accounts, gross amount or tax amounts (one way at a time)
 
-E1 rejects a pay item that has both a gross amount and taxable / tax amounts that disagree, so the
-setting *Amounts* chooses one of three ways (D-93):
+E1 rejects a pay item whose gross amount and taxable / non-taxable / tax amounts disagree (codes B and U excepted:
+their gross leaves out the use tax E1 accrues, J-08), so the setting *Amounts* chooses one of three ways (D-93):
 
 * **Tax coded to G/L accounts** (the default for a new setup; a saved setup keeps its mode): AP Coder codes the
   tax itself, as an AP team that posts GST/HST to a GST receivable account and the other taxes to their own
@@ -176,7 +177,9 @@ setting *Amounts* chooses one of three ways (D-93):
   and explanation code. An invoice is held back when E1 would work out another tax than the one charged
   (JDE_GROSS_TAX, B-921): a line exempt or zero-rated, or tax charged at another rate than the area's on the gross.
 * **Taxable / non-taxable / tax**: VLATXA (taxable), VLATXN (non-taxable = gross - taxable - tax) and
-  VLSTAM (all Canadian tax charged); VLAG is blank (VLCTXA / VLCTXN / VLCTAM in a foreign currency).
+  VLSTAM (all Canadian tax charged); VLAG is blank (VLCTXA / VLCTXN / VLCTAM in a foreign currency, VLACR blank): E1
+  works the gross out of them (J-08). A voucher whose PST E1 accrues (code B on an area that holds the PST, code U)
+  sends VLAG too, as its three amounts no longer add up to the gross (below).
   E1 keeps the tax printed on the invoice. Under code V a tax the Tax setup leaves in the expense (the QST not
   recovered) is not in VLATXA / VLSTAM: it is in the G/L lines and so in VLATXN (D-210).
 
@@ -210,13 +213,18 @@ Edwards files (F4008), else from the law and the tax map: an area shared by prov
 province's supplies go to may be its GST-only area, so its PST or QST is checked only once F4008 is loaded (D-367).
 Codes B and U are never held for it: their area's extra tax is the PST JD Edwards accrues. With a **GST-only tax
 area** set on the tax areas card (D-368), a pay item of the GST alone goes there with code V instead of being held.
+With JD Edwards' tax areas loaded, the card offers the areas that hold the GST alone, one click each into the box
+(as it does the meals and PST use tax areas below; nothing is set until saved, D-383). On the review screen the hold
+is `TAX_AREA_BY_HAND`: approved anyway with a reason (kept in the activity), as a holdback keyed by hand is, and keyed
+in JD Edwards by hand; the keying sheet and the batch files still hold it (B-3144).
 
 **The tax must be the area's rate on the invoice date** (D-371, J-63, T-01, T-14): under V or C with tax amounts, the
 pay item's whole tax (a meals' half counted in) is checked against its area's rate of the taxable amount on the invoice
 date, a cent a tax line and one more of rounding. A tax at the same area's rate before or after a rate change (Nova
 Scotia's 15% on an invoice dated after 1 April 2025) is held (JDE_TAX_RATE) with words that say the rate was right
 before the change: key it by hand with the Service/Tax date of the supply if the tax was due then, else ask the
-supplier for a corrected invoice. Only a change within a year of the invoice date counts so (B-3139): a rate of years
+supplier for a corrected invoice. On the review screen it is `TAX_RATE_BY_HAND`, approved anyway with a reason (a
+deposit paid before the change, invoiced after it), never in a batch (B-3144). Only a change within a year of the invoice date counts so (B-3139): a rate of years
 before is compared with the other areas, as below. A tax at the rate of another area of the tax map that holds the same taxes (13% HST
 on goods delivered in Alberta, the GST alone on goods delivered in Ontario with no GST-only area set) is held too: check
 the ship-to, or ask for a corrected invoice. A rate no area has (part of a PST, an odd rate) is a warning on the review
@@ -228,20 +236,25 @@ only, B-921's check holds it instead.
 Edwards E1 → tax areas (*Meals: a tax area that keeps half the tax*), one JD Edwards' tax areas (F4008, loaded on JD
 Edwards files) hold with a single rate line and a VAT Expense line of 50%. An invoice whose every taxed line is a
 meals line, its tax the GST or the HST alone, under code V, goes there: the tax amount is all the tax, VLNRTA (VLFNRT
-in a foreign currency) the sum of the meals lines' halves, the G/L lines the goods and that half. Example: AB, 320.00
+in a foreign currency) 50% of the pay item's whole tax rounded once, as JD Edwards works it out (J-04: the half cent
+rounded up, AP Coder's guess, since Oracle's page does not say how it rounds), the G/L lines the goods and that half:
+each meals line its own half, the largest the cent or two the lines' halves added differ by (B-3172). Example: AB, 320.00
 of meals + GST 16.00 on a meals area: VLATXA 320.00, VLATXN 0.00, VLSTAM 16.00, VLNRTA 8.00, F0911Z1 328.00; on the
 keying sheet the meals area, tax 16.00, "328.00 + 8.00 = 336.00". A voluntary tip is in the non-taxable amount; a
 service charge the bill taxes is a meals line, its half in VLNRTA. A mixed invoice, Quebec's meals (two taxes on the
 area), the setting blank, or the area not loaded with that share: the half stays in the lines and the tax amount is
-the claimable half, as before. The VLNRTA and VLFNRT columns are in the batch files only with the setting.
+the claimable half, as before. The VLNRTA and VLFNRT columns are in the batch files only with the setting. The meals
+area's rate of the tax on the invoice date must be the regular area's: one left at a rate before a change holds the
+voucher (JDE_TAX_RATE, B-3145), rather than have JD Edwards work the tax out at the old rate.
 
 A line marked **Exempt** or **Zero-rated** (its tax code, D-64) says so line by line in *match header* mode: its pay
 item carries the exempt code (Settings → JD Edwards, default E) in VLEXR1, with no tax on it, and so does its G/L
 line's VNEXR1 when the distribution's tax columns are on. The other lines keep the invoice's code. With one pay item
 (*sequential*), the invoice's code is used for all of it, as before.
 
-**Self-assessed PST** (a PST due and not charged by the vendor) is not in the voucher: book it from AP Coder's
-**Self-assessment** report (Month-end) by journal entry. An invoice whose explanation code already has E1 accrue the
+**Self-assessed PST** (a PST due and not charged by the vendor) is not in the voucher, unless E1 accrues it (code B on
+an area that holds the PST, code U on a PST use tax area: both below): book it from AP Coder's **Self-assessment**
+report (Month-end) by journal entry. An invoice whose explanation code already has E1 accrue the
 use tax (B, the self-assessed code) must not be booked again from that report, or the PST is accrued twice: the dry
 run says so on such a voucher, and once exported the Self-assessment report marks it "JD Edwards accrues this one
 (its tax explanation code): don't book it again from this report". Code B accrues the PST on the whole voucher, so it
@@ -252,8 +265,8 @@ book from that report (B-3120).
 **Code B on an area that holds the PST** (Oracle's B, J-33, J-34): the tax amount (VLSTAM) is the GST and the PST E1
 accrues, the gross (VLAG, sent: the three amounts no longer add up to it, J-08) the goods and the GST, and the G/L
 lines the goods and the PST, shared over the lines that owe it by their net amounts. The PST is the Self-assessment
-report's: its rate on what the report says it is owed on. Example: BC, 4,000.00 + GST 200.00: VLAG 4,200.00, VLATXA
-4,000.00, VLATXN 0.00, VLSTAM 480.00, F0911Z1 4,280.00; on the keying sheet "4,280.00 + 200.00 - 280.00 = 4,200.00".
+report's: its rate on what the report says it is owed on. Example: BC, 2,360.00 + GST 118.00: VLAG 2,478.00, VLATXA
+2,360.00, VLATXN 0.00, VLSTAM 283.20, F0911Z1 2,525.20; on the keying sheet "2,525.20 + 118.00 - 165.20 = 2,478.00".
 With one pay item a line (*match header*), each pay item takes its line's share. On a GST-only area shared by provinces
 (the prototype's) E1 accrues nothing, and the voucher is keyed as before (B-2343). With the tax coded to G/L accounts
 there is no code B; a PO-matched voucher's tax is worked out by Voucher Match on its rows.
@@ -262,8 +275,9 @@ there is no code B; a PO-matched voucher's tax is worked out by Voucher Match on
 Settings → JD Edwards E1 → tax areas (*PST not charged: accrued by JD Edwards*), and a supply there charged nothing,
 the PST owed on every line, goes with the use tax code on it: the gross and the taxable amount the goods, the tax
 amount the PST, the G/L lines the goods and the PST, and the Self-assessment report says JD Edwards accrues it.
-Example: BC, 3,000.00: VLAG 3,000.00, VLATXA 3,000.00, VLATXN 0.00, VLSTAM 210.00, F0911Z1 3,210.00; on the keying
-sheet "3,210.00 + 0.00 - 210.00 = 3,000.00". With no area set (the default) it goes with the exempt code, as before.
+Example: BC, 4,120.00: VLAG 4,120.00, VLATXA 4,120.00, VLATXN 0.00, VLSTAM 288.40, F0911Z1 4,408.40; on the keying
+sheet "4,408.40 + 0.00 - 288.40 = 4,120.00". With no area set (the default) it goes with the exempt code, as before,
+and the keying sheet says the PST owed and not charged, to book from the Self-assessment report (B-3120).
 
 ### Why the distribution balances (and when it does not)
 
@@ -407,6 +421,13 @@ the file, then Load; a receipt loaded again replaces itself, the others are kept
 (Load all, after the PO lines), and by `jde import` (`F43121_*.csv`, table `receivers`); the loader is
 `coding/receipts.py` `load_receivers`.
 
+**A change order's lines (B-3141).** A line of an order is its order suffix (SFXO) and its line number (J-29): a
+change order's line 1.000 (suffix 001) is another line than the order's own line 1.000 (suffix 000). Each Voucher
+Match row keeps its PO line's suffix, and an approved invoice's kept match is counted on that very line. The keying
+sheet's Voucher Match block has a **Sfx** column after Order Co (`001` for the change order's rows, `000` for the
+order's own) and F0411Z1T an SFXO column after KCOO, each only when a row of the voucher (of the batch) is a change
+order's: an order of its own lines alone is keyed as before.
+
 ### PO numbers longer than 8 characters
 
 VLPO holds 8 characters, and vendors often print longer POs (`4500078813`, `MNT-2026-028`). Sent as a
@@ -436,7 +457,8 @@ Blocking problems, per invoice:
   Columbia) cannot be told from the lines and are not held (B-2152);
 * currency not set up; province unknown while Canadian tax was charged; a tax code AP Coder cannot balance;
 * a tax area that doesn't hold the pay item's taxes (JDE_TAX_AREA, B-3129), or a tax at the rate of the same area on
-  another date or of another area (JDE_TAX_RATE, D-371);
+  another date or of another area (JDE_TAX_RATE, D-371); the first two are keyed by hand, approved anyway with a
+  reason on the review screen (TAX_AREA_BY_HAND, TAX_RATE_BY_HAND, B-3144);
 * **duplicates**: the same supplier (address number, or vendor name) and invoice number (compared the way
   people mean them: `INV-00123` = `#123`) twice in the batch, already in a live export batch, or in the
   imported ERP invoice register (Exports → *Invoices already in the ERP*). A credit note does not duplicate
@@ -457,7 +479,7 @@ document type that is not 2 characters, a domestic currency that is not a 3-lett
 | VLEDSP | `0` | not yet processed |
 | VLEDTC | `A` | add |
 | VLEDTR | `V` | voucher |
-| VLDCT | Document type (default `PV`; credit note type if set) | blank lets E1 default it |
+| VLDCT | Document type (default `PV`; credit note type if set; a subcontract's progress billing's type if set, D-379) | blank lets E1 default it |
 | VLCO | Company, zero-padded to 5 | |
 | VLMCU | Header business unit (setting) | optional |
 | VLAN8 | Supplier address number | vendor master ERP ID / override |
@@ -465,22 +487,22 @@ document type that is not 2 characters, a domestic currency that is not a 3-lett
 | VLDIVJ | Invoice date (Julian) | |
 | VLDGJ | G/L date: invoice date (default) or the export day | |
 | VLDSVJ | Tax date = invoice date | |
-| VLAG | Gross amount | *gross* mode, domestic |
+| VLAG | Gross amount | *gross* mode, domestic; with tax amounts, only on a voucher whose PST E1 accrues (B, U) |
 | VLATXA | Taxable amount | *tax amounts* mode, domestic |
 | VLATXN | Non-taxable amount | *tax amounts* mode, domestic |
 | VLSTAM | Tax amount (all Canadian tax charged) | *tax amounts* mode, domestic |
-| VLNRTA | The share of the tax not recoverable: on a meals tax area, the meals lines' halves (D-372) | only with meals tax areas set; domestic |
+| VLNRTA | The share of the tax not recoverable: on a meals tax area, 50% of the pay item's whole tax (D-372, B-3172) | only with meals tax areas set; domestic |
 | VLTXA1 | Tax area | province table |
-| VLEXR1 | Tax explanation code (V, C, B, E) | province table / self-assessed / exempt |
+| VLEXR1 | Tax explanation code (V, C, B, U, E) | province table / self-assessed / use tax area / exempt |
 | VLCRRM | `D` domestic, `F` foreign | |
 | VLCRCD | Currency code | |
 | VLCRR | Exchange rate | only when set in AP Coder |
-| VLACR | Foreign gross amount | *gross* mode, foreign |
+| VLACR | Foreign gross amount | *gross* mode, foreign; with tax amounts, as VLAG |
 | VLCTXA | Foreign taxable amount | *tax amounts* mode, foreign |
 | VLCTXN | Foreign non-taxable amount | *tax amounts* mode, foreign |
 | VLCTAM | Foreign tax amount | *tax amounts* mode, foreign |
 | VLFNRT | Foreign share not recoverable (as VLNRTA) | only with meals tax areas set; foreign |
-| VLPTC | Payment terms code: the printed terms' code in the payment terms table, else the default code (blank on a credit memo) | blank: the supplier's terms (D-91) |
+| VLPTC | Payment terms code: a company of the group's, the intercompany terms code if set (D-377); else the printed terms' code in the payment terms table, else the default code (blank on a credit memo) | blank: the supplier's terms (D-91) |
 | VLDDJ | Due date (Julian): printed or worked out; the invoice date for a credit | setting can leave it blank |
 | VLPST | Pay status (default `A`) | |
 | VLPO | PO number (≤8): a PO-matched voucher's, its order's number as the purchase orders loaded give it (as the keying sheet keys it, not as typed: `40917` for `PO-40917`, B-2921); else as typed | as a reference, or for PO-matched vouchers; blank when the PO is longer (D-87) |
@@ -488,6 +510,7 @@ document type that is not 2 characters, a domestic currency that is not a 3-lett
 | VLPKCO | PO company: likewise its order's; else Settings' (default: the company) | with VLPO |
 | VLRMK | `AP Coder #<id>`, or with *Remarks* = as typed by hand the first line's remark (D-210); plus `PO <number>` for a PO too long for VLPO when it fits in 30 characters | remark |
 | VLGLBA | G/L bank account of the invoice's *Pay from* account | **unconfirmed**; only when mapped (below) |
+| VLGLC | The supplier's own G/L offset class, as the supplier list loaded on JD Edwards files gives it (F0401 APC); blank when it gives none, and a VLGLC typed in the extra columns is left out (D-378, B-3143) | only with *Send each supplier's own G/L offset class* ticked |
 | *extra* | e.g. VLATFLG, VLPSTE | **unconfirmed**; only in PO-matched mode |
 
 **VLGLBA (G/L bank account).** Each approved invoice records *Pay from*, the company bank account that pays it
@@ -523,6 +546,30 @@ block and the note under *Payment terms* show the code sent, and the dry run lis
 `payment terms Net 30 -> N30`. Whether VLDDJ (the due date, sent by default) or VLPTC wins when both are given is
 up to R04110ZA's processing options: confirm it with the JDE team.
 
+**The companies of the group (D-377, D-378).** JD Edwards files' supplier list marks the companies of the group by
+the G/L offset classes or search types typed on its card (D-353). Two settings act on the mark, each blank or off by
+default (the files as before):
+
+* *Payment terms code of the companies of the group* (Settings → JD Edwards E1 → More fields): type the code your
+  intercompany vouchers take in F0014 (up to 3 characters). A marked supplier's voucher goes with it whatever its
+  invoice prints, a credit memo still with none; the keying sheet's Payment terms is that code, with a note saying
+  why and what the printed terms would have given. Blank: their terms as any supplier's.
+* *Send each supplier's own G/L offset class (VLGLC)* (More fields): tick it only once the JD Edwards team says
+  R04110ZA does not take a blank VLGLC from the supplier master (the worksheet asks). Each voucher then carries its
+  supplier's own class (`ZIC` for a made-up company of the group), blank for a supplier with none: never a value
+  typed in Settings. The keying sheet types none: Standard Voucher Entry takes the supplier's own.
+
+Whether the GST/HST is due between two companies of the group is the closely related election's (GL accounts & tax →
+Closely related election, T-16): the marked suppliers are offered there to tick, never put in the list alone (D-380).
+
+**A subcontract's progress billing (D-379).** *Progress billing document type* (More fields; blank: the document
+type) is the type Voucher Match gives a subcontract's progress billing (P4314's processing option, J-13): an invoice
+read as a progress billing, or whose kept voucher match keys a row of a subcontract, goes with it in VLDCT and every
+G/L line's VNDCT, and the keying sheet's Document type says it. A credit takes the credit note type first.
+
+**Pay status (D-381).** Any status but P: AP Coder sends no payment, so a voucher loaded as paid would never be paid.
+Settings refuse P, which stops every export.
+
 **A supplier's own terms code (F0014, D-302).** With JD Edwards' payment terms loaded (JD Edwards files, card 7), a
 supplier's code counts as JD Edwards works it out, for an invoice that prints no terms AP Coder reads: its discount
 and net days; a fixed due date (*Due Date*, PNDDJ) alone; a proximate date (*Prox Date Month* and *Day*, PNPXDM and
@@ -547,11 +594,11 @@ invoice prints.
 | VNEDSP, VNEDTC, VNEDTR | `0`, `A`, `V` | as the pay item |
 | VNCO | Company | |
 | VNDGJ | G/L date (Julian) | as the pay item |
-| VNDCT | Document type | as the pay item |
+| VNDCT | Document type | as the pay item, always (a progress billing's too: J-20) |
 | VNAM | `2` | account format BU.Obj.Sub (one-field mode) |
 | VNANI | `BU.OBJ.SUB` | one-field mode |
 | VNMCU, VNOBJ, VNSUB | BU, object, subsidiary | separate-columns mode |
-| VNSBL, VNSBLT | Subledger, subledger type | the line's own when its account's posting edit code is L (from the PO line, the past coding or typed, D-268), else optional, from the mapping row |
+| VNSBL, VNSBLT | Subledger, subledger type | the line's own when its account's posting edit code is L, or S once AP may post to S (from the PO line, the past coding or typed, D-268, B-3142), else optional, from the mapping row |
 | VNU | Units | the line's own when its account's posting edit code is U (the line's quantity, or typed, D-268); else blank |
 | VNLT | `AA` | actual amounts ledger |
 | VNAA | Amount | domestic |
@@ -563,7 +610,9 @@ invoice prints.
 
 ## F0411Z1T: PO match lines (unconfirmed)
 
-EDUS, EDBT, EDTN, EDLN (the pay item), DOCO (PO number), DCTO (PO type), KCOO (PO company), LNID, LITM (blank: AP
+EDUS, EDBT, EDTN, EDLN (the pay item), DOCO (PO number), DCTO (PO type), KCOO (PO company), SFXO (the PO line's
+order suffix: only in a batch with a change order's row, its suffix not 000; blank on the order's own rows, B-3141),
+LNID, LITM (blank: AP
 Coder does not know the item number), DSC1 (description), UORG (quantity) and PRRC (unit price) written with a
 decimal point, AEXP (amount, in the amount format), CRCD (currency) and SBL, SBLT (the line's subledger and its type,
 D-268; blank for most lines). A row for each invoice line: DOCO, DCTO and KCOO as VLPO, VLPDCT and VLPKCO (the
@@ -615,7 +664,8 @@ JDE administrator's word wins over this page.
         date is open.
       - **Tax**: whether the version (and the Voucher Master Business Function version it calls, P0400047) works the
         tax out again from the tax area and explanation code (VLTXA1, VLEXR1) or keeps the amounts sent. AP Coder
-        sends the gross only, or the taxable and tax amounts, never both (see "Gross amount or tax amounts").
+        sends the gross only, or the taxable and tax amounts (the gross with them only under codes B and U, whose
+        gross leaves out the use tax: see "Tax coded to G/L accounts, gross amount or tax amounts").
       - **Duplicate invoice check**: the P0400047 version's duplicate-invoice edit (a warning or an error), so a
         voucher already entered by AP in the test environment is caught.
       - **Batch approval and purge**: whether the batch is created approved or pending, and whether processed
@@ -653,7 +703,8 @@ RPDOC, RPDCT, RPKCO, RPSFX, RPSFXE, RPDCTA, RPVOD (RPTXA1 and RPEXR1 if you can;
 foreign-currency vouchers) and **F0911** with GLDOC, GLDCT, GLKCO, GLANI (or GLMCU, GLOBJ, GLSUB), GLAA, GLEXA, GLLT (GLACR for foreign
 currency). Keep RPDOC and RPSFX: without them a voucher entered twice, or a credit memo with the invoice's number,
 can only be told apart by its date and sign, and the report says so. RPSFXE, RPDCTA and RPVOD tell a voucher
-voided or changed after posting, read as *Invoices already in JD Edwards* reads them (D-347). Without RPACR and RPCTAM a foreign voucher's
+voided or changed after posting, read as *Invoices already in JD Edwards* reads them (D-347); a list without RPSFXE
+whose rows adjust or repeat a pay item says so when it is loaded (B-3151). Without RPACR and RPCTAM a foreign voucher's
 gross and tax are in CAD and are not compared. CSV or Excel (a large export as CSV: an Excel file over 20 MB once
 unzipped is not opened); E1's Julian dates (0 for no date) and implied decimals are read as they are (add
 `--implied-decimals` for amounts without a decimal point). The pilot tester runs, where AP Coder runs (the pilot
@@ -691,6 +742,23 @@ settings* on in Settings → About); a test checks that each one stays covered.
   Void Flag of N, 0, NO, FALSE or blank is no void and any other mark is one, and a list whose vouchers read mostly
   as voided says so before it loads (B-3115). With RPVOD in the list, rows of a pay item adding up to 0.00 are no
   void by themselves (a gross cut to half reads so too): only the flag or an own row at 0.00 void it (B-3116).
+* How R04110ZA and P0411 take the tax (D-382): one voucher each of code C, B and U in proof mode, with the G/L lines
+  as AP Coder sends them, balanced with no tax line added; a tax amount typed on a tax area that holds two taxes,
+  shared out or not; a meals area's share not recoverable (VLNRTA) kept or worked out again; the Tax Rules (P0022)
+  tolerances; the Service/Tax date P0411 fills when it is left blank; with the gross left blank on a voucher of code
+  V, C or E, whether R04110ZA adds the tax amount to the taxable and non-taxable amounts (J-08 names those two only).
+* On a voucher matched to its order, where a charge that is not on the order goes (its account: the match file has
+  none).
+* Voided G/L rows (RE = V on the original and the reversal?) and the pulls: whether a large export's CSV parts are
+  sorted by the table's key, their size and their names.
+* Retainage and receipts: the order types besides OS that hold back retainage, and whether a header's retainage
+  percent is always filled when its flag is Y; a receipt reversal's signs and the received amounts (FREC); the
+  receipt report's titles; and the type Voucher Match gives a subcontract's progress billing (*Progress billing
+  document type*, D-379).
+* The supplier master: whether R04110ZA takes a blank VLGLC from F0401 (*Send each supplier's own G/L offset class*,
+  D-378); whether it takes category code 07 from the supplier, so batch vouchers reach the T5018 report; the payment
+  terms code of the companies of the group (D-377); proximate terms of month 0 after their day; whether the
+  suppliers' orchestration returns the person/corporation code and the search type.
 
 ## Past invoice coding: the Transaction Journal (R09321)
 
@@ -875,6 +943,28 @@ MB in all), are shown a row a file and loaded by Load all through this command's
 (D-376).
 
 The made-up company's pull: `python -m ap_coder.bench.jde_exports OUT --pull [--part-rows N]`.
+
+## Is it ready? The readiness tests and the rehearsal
+
+`tests/erp/test_e1_readiness.py` checks the whole data layer end to end on made-up data: every way a voucher's taxes
+are keyed (codes V, C, B, U and E, a share not recoverable, the GST-only and meals tax areas, a rate before a change,
+a PO-matched voucher, a subcontract's progress billing, a credit, a foreign voucher, a company of the group) over the
+keying sheet and the batch files to the cent, each code's amounts held to Oracle's identities apart from the figures;
+each kind of row the importers must keep or leave out; and a pull in parts loaded by `jde import` (a second pull of new
+and changed rows and a void, a replace by company, a dry run, the memory bound).
+
+The rehearsal (D-386) runs the pilot tester's day on the made-up group (`bench/pilot_day.py`) with its whole set of
+tables (history at volume beside its books, so the voucher list, the G/L lines, the open PO lines and the receipts
+each run past 10,000 rows; the receipts, AAIs and fiscal date pattern too), loaded once from the master workbook as the
+guide has it and once by `jde import` from CSV parts, so the two can be compared invoice by invoice and cell by cell:
+
+```
+python -m ap_coder.bench pilotday --quick --whole-set --load pull [--part-rows 10000] [--po-keying gl]
+python -m ap_coder.bench pilotday --quick --whole-set
+```
+
+The report (`pilot_day.md`) gives each table's rows and parts, the import's time and peak memory, the scorecard and
+every miss; `keying_sheet.xlsx` is the batch's keying sheet. A small version of it is a test (marked slow).
 
 ### The AAIs and the fiscal date patterns (cards 11 and 12)
 

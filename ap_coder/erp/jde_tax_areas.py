@@ -22,7 +22,7 @@ from typing import Any
 from ..coding.tax import PROVINCES, regime_on
 from ..core.parsing import parse_date
 from ..core.tax_setup import TaxRateTable
-from .jde_settings import JdeSettings, area_in_force
+from .jde_settings import HST_PROVINCES, PST_PROVINCES, JdeSettings, area_in_force
 
 ORDER = ("GST", "HST", "QST", "PST")  # the taxes an area may hold, as they are said
 VAT_EXPENSE_LINES = (3, 4, 5)  # the lines a VAT Expense share may be on (J-04)
@@ -70,10 +70,19 @@ def area_taxes(area: str, province: str, on: dt.date | None, settings: JdeSettin
     return _by_law(area, province, on, settings, rates)
 
 
-def _loaded(era: Any, provinces: list[str], on: dt.date, rates: TaxRateTable) -> AreaTaxes | None:
-    """An F4008 row's taxes: each rate line the law's tax of that rate in the first of ``provinces`` that has one."""
-    laws = [{t: round(100 * (rates.rate_for(t, p, on) or 0.0), 4) for t in regime_on(p, on, rates)}
-            for p in dict.fromkeys(p for p in provinces if p in PROVINCES)]  # fmt: skip
+def _laws(on: dt.date, rates: TaxRateTable) -> dict[str, dict[str, float]]:
+    """{province: {each tax of its law on ``on``: its rate, a percent}}, its taxes in ``ORDER``: a rate two of them
+    share (Saskatchewan's GST and PST, both 5% to 2017-03-22) is read as the first, the GST, on every run (B-3167)."""
+    return {p: {t: round(100 * (rates.rate_for(t, p, on) or 0.0), 4) for t in ORDER if t in regime_on(p, on, rates)}
+            for p in PROVINCES}  # fmt: skip
+
+
+def _loaded(era: Any, provinces: list[str], on: dt.date, rates: TaxRateTable,
+            laws_of: dict[str, dict[str, float]] | None = None) -> AreaTaxes | None:  # fmt: skip
+    """An F4008 row's taxes: each rate line the law's tax of that rate in the first of ``provinces`` that has one.
+    ``laws_of``: ``_laws`` of ``on``, worked out once for many areas."""
+    laws_of = laws_of or _laws(on, rates)
+    laws = [laws_of[p] for p in dict.fromkeys(p for p in provinces if p in PROVINCES)]
     found: dict[str, float] = {}
     kept = 0.0  # the lines that are no tax: the VAT Expense share's (J-04)
     for n, rate in enumerate(era.get("rates") or [], 1):
@@ -177,3 +186,37 @@ def misfit(on_item: Iterable[str], held: AreaTaxes) -> tuple[list[str], list[str
 
 def _federal(tax: str) -> str:
     return "GST" if tax == "HST" else tax
+
+
+def offered_areas(settings: JdeSettings, on: dt.date | None = None,
+                  rates: TaxRateTable | None = None) -> dict[str, Any]:  # fmt: skip
+    """The areas of JD Edwards' tax areas as loaded that can be each setting of the tax areas card on ``on`` (today
+    when None), offered to a person, never set alone: {"gst_only": [areas of one GST line], "meals": {province: [areas
+    of its one federal tax at its rate, 50% on a VAT Expense line (D-343, D-372)]}, "use": {PST province: [areas of
+    one line at its PST rate]}}. Nothing without F4008 loaded."""
+    rates, on = rates or TaxRateTable.load(), on or dt.date.today()
+    out: dict[str, Any] = {"gst_only": [], "meals": {}, "use": {}}
+    laws_of = _laws(on, rates)  # (the law's taxes, worked out once for every area: B-3159)
+    law = {(t, p): round(100 * (rates.rate_for(t, p, on) or 0.0), 4) for p in PROVINCES for t in ORDER}
+    asked = [("gst_only", "AB", "GST", 0.0),  # (Alberta: the GST alone)
+             *(("meals", p, "HST" if p in HST_PROVINCES else "GST", 50.0) for p in PROVINCES if p != "QC"),
+             *(("use", p, "PST", 0.0) for p in PST_PROVINCES)]  # fmt: skip
+
+    for area in sorted(settings.tax_areas):
+        row = settings.tax_areas.get(area.strip().upper())
+        era = area_in_force(row, on) if isinstance(row, dict) else None
+        if era is None or not isinstance(era.get("rates"), list):
+            continue  # (not loaded: the law's taxes, never offered)
+        lines = [float(r) for r in era["rates"] if r]
+        mapped = _provinces(area.strip().upper(), settings)
+        for what, province, tax, kept in asked:
+            if not any(abs(r - law[tax, province]) < 0.0005 for r in lines):  # (no line at the rate asked)
+                continue
+            held = _loaded(era, [province, *mapped, *PROVINCES], on, rates, laws_of)
+            if (held is not None and set(held.rates) == {tax} and abs(held.kept - kept) < 0.0005
+                    and abs(held.rates[tax] - law[tax, province]) < 0.0005):  # fmt: skip
+                if what == "gst_only":
+                    out[what].append(area)
+                else:
+                    out[what].setdefault(province, []).append(area)
+    return out

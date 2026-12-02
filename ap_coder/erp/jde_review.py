@@ -26,6 +26,7 @@ from .jde_voucher import (
     HOLDBACK,
     TERMS_CREDIT,
     TERMS_DEFAULT,
+    TERMS_GROUP,
     TERMS_TABLE,
     _accounts_once,
     _check_tax_area,
@@ -71,6 +72,8 @@ def voucher_findings(output: dict[str, Any], settings: JdeSettings, an8: str) ->
     number = str(output.get("invoice_number") or "").strip()
     po = str(output.get("po_number") or "").strip()
     for problem, (code, line) in zip(v.problems, v.codes, strict=True):
+        if problem in v.by_hand:  # keyed by hand: approved anyway with a reason, so never one with a hard hold's code
+            code = "TAX_RATE_BY_HAND" if code == "JDE_TAX_RATE" else "TAX_AREA_BY_HAND"
         if code in SAID_ELSEWHERE or (code, line) in seen:
             continue
         seen.add((code, line))
@@ -97,6 +100,10 @@ def voucher_findings(output: dict[str, Any], settings: JdeSettings, an8: str) ->
             unmapped.setdefault(problem.split(" has no JDE account")[0].split(": JDE account")[0], []).append(line)
         elif code == "JDE_MEALS_GROSS":
             out.append((ERROR, "JDE_MEALS_GROSS", f"JD Edwards: {problem}, or ask the pilot tester", None))
+        elif code == "TAX_RATE_BY_HAND":  # keyed by hand: approved anyway, with a reason (B-3144)
+            out.append((ERROR, "TAX_RATE_BY_HAND", f"JD Edwards: {problem}", None))
+        elif code == "TAX_AREA_BY_HAND":  # (a tax area that doesn't fit the pay item's taxes)
+            out.append((ERROR, "TAX_AREA_BY_HAND", f"JD Edwards: {problem}", None))
         elif code in SAID_AS_IS:
             out.append((ERROR, code, f"JD Edwards: {problem}", None))
         elif code == HOLDBACK:  # keyed by hand: approved anyway, with a reason (B-2945)
@@ -109,7 +116,7 @@ def voucher_findings(output: dict[str, Any], settings: JdeSettings, an8: str) ->
         out.append((WARNING, "JDE_TAX_AREA_MISMATCH", f"JD Edwards: {said}", None))
     if v.gl_moved and v.gl_day:  # posted in the open period: the person sees it before approving (D-182)
         out.append((WARNING, "JDE_GL_DATE_MOVED", f"JD Edwards: {moved_note(v.gl_day, v.gl_moved)}", None))
-    no_code = terms_unmapped(output, settings)
+    no_code = terms_unmapped(output, settings, an8)
     if no_code:  # a note: a blank VLPTC has E1 take the supplier's own terms, no reason to hold anything (B-896)
         out.append((INFO, "JDE_TERMS_NO_CODE", f"Payment terms {no_code} have no JD Edwards code: add it in "
                     "Settings → JD Edwards E1 (or ask the pilot tester)", None))  # fmt: skip
@@ -236,13 +243,17 @@ def voucher_view(
         gl_text = f"{gl_date} ({gl_from})"
     due = sent_due(final)
     credit = v.gross < 0
-    code, key, source = terms_code(final, settings)
+    code, key, source = terms_code(final, settings, an8)
     if source == TERMS_TABLE:
         terms_text = f"{code} ({key})"
         terms_note = f"Sent to JD Edwards as code {code}"
     elif source == TERMS_DEFAULT:
         terms_text = f"{code} (the default for terms not in the table)"
         terms_note = f"Sent to JD Edwards as code {code}, the default for terms not in the table"
+    elif source == TERMS_GROUP:
+        terms_text = f"{code} (a company of the group: the intercompany terms code)"
+        terms_note = (f"Sent to JD Edwards as code {code}: the supplier master marks this supplier a company of the "
+                      "group, and Settings give such suppliers this code")  # fmt: skip
     elif source == TERMS_CREDIT:
         terms_text = "Not sent (a credit): JD Edwards takes no terms code on a credit memo"
         terms_note = "Not sent to JD Edwards: a credit memo goes without a terms code"

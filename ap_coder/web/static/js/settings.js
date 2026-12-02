@@ -1,5 +1,6 @@
-/* Settings: the self-test's progress, the restore confirmation, the editable tables of JD Edwards E1, the range
-   slider's value, and old links to /settings#automation (the tabs are pages of their own: /settings/automation). */
+/* Settings: the self-test's progress, the restore confirmation, the editable tables of JD Edwards E1 and the tax
+   areas offered, the range slider's value, and old links to /settings#automation (the tabs are pages of their own:
+   /settings/automation). */
 import { pollJob } from "./app.js";
 
 const TABS = ["review", "reading", "automation", "jde", "data", "about"];
@@ -34,8 +35,18 @@ document.querySelectorAll("form[data-restore]").forEach((form) => {
   sync();
 });
 
-// Editable tables: add a row (a blank copy of the last one), remove a row.
+// Editable tables: add a row (a blank copy of the last one), remove a row. A tax area offered from JD Edwards' tax
+// areas: one click puts it in its box, saved only with the form.
 document.addEventListener("click", (event) => {
+  const fill = event.target.closest("[data-fill-area]");
+  if (fill) {
+    const box = document.getElementById(fill.dataset.fillInto);
+    if (box) {
+      box.value = fill.dataset.fillArea;
+      box.focus();
+    }
+    return;
+  }
   const add = event.target.closest("[data-add-row]");
   if (add) {
     const body = add.closest("form").querySelector("table[data-rows] tbody");

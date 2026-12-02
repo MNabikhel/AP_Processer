@@ -681,3 +681,52 @@ def test_a_billing_charging_its_gst_on_the_work_less_the_holdback_is_no_tax_base
     report = validate_coding(InvoiceCoding.model_validate(wrong), store.reference_data(), kept_extraction(inv))
     (found,) = [i.message for i in report.issues if i.code == "TAX_BASE_MISMATCH"]
     assert found.startswith("lines marked GST total 60,000.00 but the GST is charged on 50,000.00"), found
+
+
+def test_bcs_municipal_and_regional_district_tax_on_a_hotel_bill_is_no_foreign_tax(reference):
+    """B-3150 (T-22): a BC hotel bill charges the GST, the 8% PST on accommodation and the Municipal and Regional
+    District Tax (up to 3%, a provincial tax apart from the PST), which a reading gives as an OTHER tax line. It was
+    said to be a non-Canadian tax (TAX_NON_CANADIAN, "e.g. US sales tax"): it is BC's, not recoverable and kept in
+    the expense, with nothing to warn of. Named BC, or on a BC supply from a supplier in Canada at 3% or less beside
+    the PST, it is the MRDT; a US supplier's sales tax on a BC supply, or 3% alone from a supplier in Canada, is still
+    said."""
+    room = 420.0
+    taxes = [tl("GST", "", 0.05, room, 21.0), tl("PST", "BC", 0.08, room, 33.6)]
+    for province in ("BC", ""):
+        mrdt = tl("OTHER", province, 0.03, room, 12.6)
+        hotel = doc([line(1, room, "6431", ["GST", "PST", "OTHER"], desc="Room, 2 nights")], [*taxes, mrdt],
+                    prov="BC", vendor_name="Harbourview Hotel")  # fmt: skip
+        found = _codes(hotel, reference)
+        assert "TAX_NON_CANADIAN" not in found, (province, found)
+    us = doc([line(1, room, "6431", ["OTHER"])], [tl("OTHER", "", 0.025, room, 10.5)], prov="BC",
+             supplier_province="OUTSIDE_CANADA", gst_hst_registration_number="")  # fmt: skip
+    assert "TAX_NON_CANADIAN" in _codes(us, reference)
+    alone = doc([line(1, room, "6431", ["OTHER"])], [tl("OTHER", "", 0.03, room, 12.6)], prov="BC")
+    assert "TAX_NON_CANADIAN" in _codes(alone, reference)
+
+
+def test_an_other_tax_named_bc_is_the_mrdt_only_at_a_rate_it_can_have(reference):
+    """B-3176 (T-22): BC's own page puts the MRDT at 3% at most, and Vancouver's Major Events MRDT at 2.5% beside it
+    from 1 February 2023 to 31 January 2030: an OTHER line named BC on a BC hotel bill is taken for them up to 3%, or
+    5.5% while the Major Events MRDT is in force; at 6% or 8.25% it is no such tax, and the foreign-tax warning is said
+    as before (B-3150's MRDT read at any rate)."""
+    room = 260.0
+    taxes = [tl("GST", "", 0.05, room, 13.0), tl("PST", "BC", 0.08, room, 20.8)]
+
+    def said(rate: float, day: str) -> bool:
+        other = tl("OTHER", "BC", rate, room, round(room * rate, 2))
+        hotel = doc([line(1, room, "6431", ["GST", "PST", "OTHER"], desc="Room, 1 night")], [*taxes, other],
+                    prov="BC", vendor_name="Inlet Suites", invoice_date=day)  # fmt: skip
+        return "TAX_NON_CANADIAN" in _codes(hotel, reference)
+
+    assert not said(0.025, "2026-05-01") and not said(0.03, "2026-05-01") and not said(0.055, "2026-05-01")
+    assert said(0.055, "2022-06-14") and said(0.055, "2030-02-01")  # (before and after the Major Events MRDT)
+    assert said(0.06, "2026-05-01") and said(0.0825, "2026-05-01")
+
+
+def test_an_other_tax_named_bc_on_a_supply_elsewhere_is_still_a_foreign_tax(reference):
+    """B-3150's MRDT is BC's tax on accommodation in BC: an OTHER tax line named BC on a supply in another province
+    is said as a foreign tax, as before."""
+    room = 380.0
+    nl = doc([line(1, room, "6431", ["OTHER"])], [tl("OTHER", "BC", 0.03, room, 11.4)], prov="NL")
+    assert "TAX_NON_CANADIAN" in _codes(nl, reference)

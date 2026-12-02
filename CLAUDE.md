@@ -53,10 +53,10 @@ A package's map is its `__init__.py` docstring: read it before searching.
   `core/store/by_hand.py`, `web/pages/jde_loaded.py`. The vendor information list (the second supplier export):
   `coding/vendor_info.py`, kept by supplier number in `core/store/vendor_master.py`. The bank account on the voucher:
   `Store.bank_accounts`, the Bank accounts tab of `web/pages/accounts.py`.
-- JD Edwards E1 vouchers: `erp/jde*.py`, one subject a module (their order in `erp/__init__.py`); why a voucher is held
-  from a batch: `erp/jde.py` `validate` (its own problems from `jde_voucher.py` `_prepare`); the batch files
-  `jde_zfiles.py`, the keying sheet `jde_keying.py`, a PO-matched voucher's rows `jde_match.py`; the AIS API
-  `jde_ais.py`, `jde_sync.py`, `jde_post.py`.
+- JD Edwards E1 vouchers: `erp/jde*.py` (their order in `erp/__init__.py`); why a voucher is held from a batch:
+  `erp/jde.py` `validate` (`jde_voucher.py` `_prepare`); the batch files `jde_zfiles.py`, the keying sheet
+  `jde_keying.py`, PO-matched rows `jde_match.py`; the AIS API `jde_ais.py`, `jde_sync.py`, `jde_post.py`; all of it
+  end to end `tests/erp/test_e1_readiness.py`.
 - Checks (findings with a code): `coding/validation.py` (`validate_coding` gathers them), payment terms
   `coding/terms.py`, tax `coding/tax.py` (`check_taxes`, `place_of_supply`), the Tax check `coding/taxmath.py`, line tax
   codes `coding/line_tax.py`, ITCs and self-assessment `coding/taxreturn.py`, vendors `coding/vendors.py`, which JD

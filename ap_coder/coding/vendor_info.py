@@ -87,9 +87,9 @@ _GST_ACCOUNT = re.compile(r"\d{9}rt\d{0,4}")  # as ``norm_tax_number`` writes it
 _OTHER_ACCOUNT = re.compile(r"(\d{9})r[a-z]\d{0,4}")  # the same business' payroll or income tax account
 _OLD_NUMBER = re.compile(r"r(\d{9})")
 _DASHED = re.compile(r"\d+-\d")  # an EIN (12-3456789) or a personal number (123-45-6789)
-# JD Edwards' person/corporation codes of a business (UDC H00/TA): C (or blank) a corporate entity, N a non-corporate
-# one, 2 a corporate entity and 4 a non-corporate one outside the US, 5 a customs authority. Any other code (P and 1 an
-# individual, 3 both, one a company added) may be a person's.
+# JD Edwards' person/corporation codes of a business (UDC H00/TA, J-64): C (or blank) a corporate entity, N a
+# non-corporate one, 2 a corporate entity and 4 a non-corporate one outside the US, 5 a customs authority. Any other
+# code (P and 1 an individual, 3 both, one a company added) may be a person's.
 BUSINESS_CODES = ("C", "N", "2", "4", "5")
 _NINE_DIGITS = re.compile(r"\d{9}")  # a social insurance (or security) number's shape, as ``norm_tax_number`` writes it
 

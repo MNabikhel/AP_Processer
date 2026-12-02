@@ -137,4 +137,10 @@
   .imp-col-list li {grid-template-columns: minmax(0, 1fr);}
   .imp-report {padding: 10px;}
   .imp-preview {padding: 10px;}
+  /* The journals loaded, a block a file at phone width: six columns side by side ran past the card's edge */
+  .imp-journals thead {display: none;}
+  .imp-journals table, .imp-journals tbody, .imp-journals tr, .imp-journals td {display: block;}
+  .imp-journals tr {border-bottom: 1px solid var(--lg-hairline); padding: 6px 0;}
+  .imp-journals td, .imp-journals td.r {height: auto; border: 0; padding: 2px 0; text-align: left;}
+  .imp-journals td[data-label]::before {content: attr(data-label) ": "; color: var(--lg-muted);}
 }

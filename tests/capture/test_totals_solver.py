@@ -175,9 +175,26 @@ def test_the_pruned_solver_answers_as_every_combination_tried_did(seed):
         assert _shown(after) == _shown(before)
 
 
+class _Counted(Reading):
+    """A total whose score counts its reads: each combination scored reads it once (the work done, not seconds)."""
+
+    reads = 0
+
+    @property
+    def score(self) -> float:
+        _Counted.reads += 1
+        return self._score
+
+    @score.setter
+    def score(self, value: float) -> None:
+        self._score = value
+
+
 def test_the_solvers_worst_case_takes_milliseconds_not_a_second():
     """Every amount field with all the readings it keeps (four each, three charges and sums): 480,000 combinations,
-    1.3 s each time a page was read; pruned, 12 ms on a laptop (0.25 s allowed here)."""
+    1.3 s each time a page was read; pruned, 12 ms on a laptop. The work is counted (the totals' scores read: 60,681
+    as before, 1,677 pruned; a tenth allowed), and the best of five calls timed (0.25 s allowed): one call timed alone
+    took 0.59 s on a busy runner (B-3164)."""
     rng = random.Random(7)
     y = 0.0
     cands = {}
@@ -186,14 +203,23 @@ def test_the_solvers_worst_case_takes_milliseconds_not_a_second():
         for _ in range(5):
             y += 0.011
             value = round(rng.uniform(1, 6000), 2)
-            cands[f].append(Reading(f, value, str(value), [Box(1, 0.6, y, 0.8, y + 0.01)], rng.uniform(0.3, 0.95),
-                                    "label-right"))  # fmt: skip
+            kind = _Counted if f == "grand_total" else Reading
+            cands[f].append(kind(f, value, str(value), [Box(1, 0.6, y, 0.8, y + 0.01)], rng.uniform(0.3, 0.95),
+                                 "label-right"))  # fmt: skip
     sub = cands["subtotal"][0].value
     cands["gst_amount"][0].value = round(sub * 0.05, 2)
     cands["grand_total"][0].value = round(sub * 1.05, 2)
-    before = _solve_totals_as_before(copy.deepcopy(cands), 1000.0)
-    started = time.perf_counter()
-    after = _solve_totals(copy.deepcopy(cands), 1000.0)
-    took = time.perf_counter() - started
+    copies = [copy.deepcopy(cands) for _ in range(7)]
+    _Counted.reads = 0
+    before = _solve_totals_as_before(copies[0], 1000.0)
+    work_before, _Counted.reads = _Counted.reads, 0
+    after = _solve_totals(copies[1], 1000.0)
+    work = _Counted.reads
     assert _shown(after) == _shown(before)
-    assert took < 0.25
+    assert work < work_before / 10
+    took = []
+    for one in copies[2:]:
+        started = time.perf_counter()
+        _solve_totals(one, 1000.0)
+        took.append(time.perf_counter() - started)
+    assert min(took) < 0.25

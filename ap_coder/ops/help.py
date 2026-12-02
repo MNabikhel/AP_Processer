@@ -145,15 +145,26 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "JDE_TAX_RATE": CheckHelp(
         ERP, "The tax charged is another tax area's rate",
-        "JD Edwards takes the tax area's rate on the Service/Tax date, and the tax on this voucher is at another rate: "
-        "the rate its own tax area had before (or has after) a rate change, or the rate of another province's tax "
-        "area (HST on goods delivered in Alberta, the GST alone on goods delivered in Ontario). JD Edwards would post "
-        "it at the wrong rate, so the voucher is held back.",
-        "A rate before a change: if the supply was made or paid for before the change, the old rate is right: key "
-        "the voucher by hand in JD Edwards with the Service/Tax date of the supply, then reject it in AP Coder with "
-        "the reason that it was keyed by hand, so it leaves the queue (it can't be approved). Another province's "
-        "rate: check the ship-to on the invoice; if it is wrong, correct it. If the supplier charged the wrong tax, "
-        "ask for a corrected invoice.",
+        "JD Edwards takes the tax area's rate on the Service/Tax date, and the tax on this voucher is at the rate of "
+        "another province's tax area (HST on goods delivered in Alberta, the GST alone on goods delivered in "
+        "Ontario). JD Edwards would post it at the wrong rate, so the voucher is held back. (The rate its own tax area "
+        "had before, or has after, a rate change is TAX_RATE_BY_HAND.) Or the province's meals tax area is at another "
+        "rate than its regular tax area on the invoice date, in JD Edwards' tax areas as loaded.",
+        "Check the ship-to on the invoice; if it is wrong, correct it. If the supplier charged the wrong tax, ask for "
+        "a corrected invoice. A meals tax area at another rate: the hold says which of the two areas is out of date "
+        "(not at the law's rate that day); the pilot tester has its rate brought up to date in JD Edwards and loads "
+        "the tax areas again. Only when the meals area alone is out of date may it be taken out of Settings → JD "
+        "Edwards E1 → tax areas instead.",
+    ),
+    "TAX_RATE_BY_HAND": CheckHelp(
+        ERP, "Tax at the rate before a change: keyed by hand",
+        "The tax on this voucher is the rate its own tax area had before (or has after) a rate change near the invoice "
+        "date. That is right when the supply was made or paid for then (a deposit paid before the change, invoiced "
+        "after it), but JD Edwards takes the area's rate on the Service/Tax date, so the voucher is not on the keying "
+        "sheet or in the batch files: it is on the keying sheet's Not ready list.",
+        "If the supply was made or paid for on the other side of the change, approve it anyway with a reason (the "
+        "date of the deposit or the supply), and key it in JD Edwards by hand with that Service/Tax date. If not, ask "
+        "the supplier for a corrected invoice.",
     ),
     "JDE_MEALS_PO": CheckHelp(
         ERP, "Meals on a PO-matched JD Edwards voucher",
@@ -195,16 +206,30 @@ CHECKS: dict[str, CheckHelp] = {
         "on others): a voucher's pay item has one tax area, so it is two pay items, which AP Coder does not make "
         "yet. Or the tax area holds a tax the voucher's tax amount doesn't carry (the GST alone on an area that "
         "holds the PST or the QST too: JD Edwards would share the GST out between them), or the tax amount carries "
-        "one the area doesn't hold (a QST on a GST-only area).",
+        "one the area doesn't hold (a QST on a GST-only area), or one of the area's taxes is charged on part of the "
+        "pay item's taxable amount only (BC's PST on some lines: JD Edwards would work it out on all of it).",
         "Check the Place of supply; if it is right, ask the pilot tester to set the tax area in Settings → JD "
-        "Edwards E1. For a tax area that doesn't fit, the pilot tester sets a GST-only tax area there, or gives the "
-        "province an area that holds its taxes; else key the voucher by hand. For two rates, check each line's tax "
+        "Edwards E1. A tax area that doesn't fit is said as TAX_AREA_BY_HAND: for a tax on part of the taxable "
+        "amount, check the lines' tax codes, or key it by hand as a pay item for each set of lines that carry the "
+        "same taxes. For two rates, check each line's tax "
         "code. If they are right, the invoice can't be approved in AP "
         "Coder, not even with Approve anyway: key the voucher by hand in JD Edwards as the pay items the finding "
         "spells out (each one's tax area, taxable and tax amounts), then reject it in AP Coder with the reason that "
         "it was keyed by hand (two tax areas), so it leaves the queue. For the receipts of one expense claim, the "
         "finding names the receipts of each tax area: make them separate invoices again, then choose each tax area's "
         "receipts again on Add invoices as a claim of their own.",
+    ),
+    "TAX_AREA_BY_HAND": CheckHelp(
+        ERP, "Tax area that doesn't fit its tax: keyed by hand",
+        "The tax area holds a tax the voucher's tax amount doesn't carry (the GST alone on an area that holds the PST "
+        "or the QST too: JD Edwards would share the GST out between them), or the tax amount carries one the area "
+        "doesn't hold (a QST on a GST-only area), or one of the area's taxes is charged on part of the pay item's "
+        "taxable amount only (BC's PST on some lines: JD Edwards works each tax out on the one taxable amount). So "
+        "the voucher is not on the keying sheet or in the batch files: it is on the keying sheet's Not ready list.",
+        "Ask the pilot tester to set a GST-only tax area in Settings → JD Edwards E1, or to give the province an area "
+        "that holds its taxes, then check the invoice again. For a tax on part of the taxable amount, check the lines' "
+        "tax codes. Or approve it anyway, with a reason, and key it in JD Edwards by hand: for a tax on part of the "
+        "taxable amount, a pay item for each set of lines that carry the same taxes.",
     ),
     "JDE_NO_ACCOUNT": CheckHelp(
         ERP, "GL account not mapped to JD Edwards",
@@ -844,10 +869,10 @@ CHECKS: dict[str, CheckHelp] = {
     # An account whose posting edit code asks JD Edwards for more on the line (D-268).
     "JDE_SUBLEDGER_NEEDED": CheckHelp(
         CODING, "Subledger needed",
-        f"{CHART_LOADED}: the line's account has posting edit code L, so JD Edwards takes a posting to it only with a "
-        "subledger (up to 8 characters) and its subledger type (1 character). AP Coder fills them from the purchase "
-        "order line the invoice line bills, else from what this supplier's past lines to the account were keyed "
-        "with; this line has neither.",
+        f"{CHART_LOADED}: the line's account has posting edit code L (or S, once AP may post to it), so JD Edwards "
+        "takes a posting to it only with a subledger (up to 8 characters) and its subledger type (1 character). AP "
+        "Coder fills them from the purchase order line the invoice line bills, else from what this supplier's past "
+        "lines to the account were keyed with; this line has neither.",
         "Type the subledger and its type in the boxes under the line (ask the person who ordered it, or look at the "
         "PO or a past voucher in JD Edwards), or pick another account.",
     ),
@@ -972,8 +997,8 @@ CHECKS: dict[str, CheckHelp] = {
         "The supplier is listed on GL accounts & tax as in a closely related election with you (ETA s.156, form "
         "RC4616; for the QST, form FP-4616-V), yet it charged GST/HST (or QST). Under the election the supply is "
         "deemed made for no consideration, so the tax isn't payable and can't be claimed as an input tax credit.",
-        "Ask the supplier for a corrected invoice without the tax. If the election has ended, take the supplier off "
-        "the list on GL accounts & tax.",
+        "Ask the supplier for a corrected invoice without the tax (the email to the supplier asks for it). If the "
+        "election has ended, take the supplier off the list on GL accounts & tax.",
     ),
     "LINE_TAX_NOT_CHARGED": CheckHelp(
         TAX, "Line marked with a tax that isn't charged",

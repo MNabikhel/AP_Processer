@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..coding import po as po_mod
-from ..coding.posting_edits import SUBLEDGER, UNITS
+from ..coding.posting_edits import SUBLEDGER, SUMMARIZED, UNITS
 from ..coding.vendor_info import kept_tax_id
 from ..coding.vendors import dropped_digits, entered_finding, master_rows, never_taken, norm_invoice_number
 from ..core import chart
@@ -253,10 +253,11 @@ def _gl_accounts(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[
     rows: dict[str, dict[str, Any]] = {}
     subs: dict[str, tuple[str, str]] = {}
     done = run.cache.setdefault("codes", set())  # an object.subsidiary is read once a business unit: the first kept
-    # F0901's codes AP posts to, as the chart's (B-3079), but L and U: written only with no chart (B-2092), the
-    # accounts keep no posting edit code, so an L account's subledger and a U account's units are never asked for and
-    # JD Edwards would refuse the line; they wait for the chart (B-3088)
-    postable = tuple(code for code in store.chart_settings().postable_codes if code not in (SUBLEDGER, UNITS))
+    # F0901's codes AP posts to, as the chart's (B-3079), but L, S and U: written only with no chart (B-2092), the
+    # accounts keep no posting edit code, so an L or S account's subledger and a U account's units are never asked for
+    # and JD Edwards would refuse the line; they wait for the chart (B-3088, B-3142)
+    postable = tuple(code for code in store.chart_settings().postable_codes
+                     if code not in (SUBLEDGER, SUMMARIZED, UNITS))  # fmt: skip
     for r in found:
         code = _code(r.get("object"), r.get("subsidiary"))
         if not code or _text(r.get("posting_edit")).upper() not in postable:

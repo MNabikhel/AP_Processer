@@ -24,7 +24,9 @@ same (as the workbook's Load all does).
   seen again further on refuses that table before anything of it is written: "sort the pull by ..."), once to load.
   The G/L lines' chunks are each a journal file of their own ("<file> (rows a-b)", ``journal_cmd.load``): a
   document voided in a later chunk, file or run takes the original out of the learning by the journal's own voids
-  (B-3107), and the same chunk again adds nothing.
+  (B-3107), and the same chunk again adds nothing. A voucher kept from an earlier pull with the same lines is not
+  stored again, and one whose lines changed since replaces what was kept (B-3175), so a rolling window pulled every
+  day keeps each voucher once.
 
 Modes (``--mode``): ``upsert`` (the default) adds and updates and never closes or deletes: a delta pull keeps the
 orders it does not list open; ``replace`` makes the pull the whole of its table: the purchase orders of its companies
@@ -62,7 +64,7 @@ from ..core import chart
 from ..core.csvio import sniff_delimiter
 from ..core.store import SCHEMA_VERSION, Store, database_schema
 from ..core.ui import plural
-from ..erp import import_specs, journal, registers
+from ..erp import import_specs, journal, registers, statements
 from ..erp.import_specs import SPECS
 from ..web import files
 from . import chart_cmd, jde_loads, journal_cmd
@@ -148,6 +150,8 @@ class Run:
     done: int = 0  # of them, those loaded (said when it stops part way)
     checked: dict[str, tuple[int, set[str]]] = field(default_factory=dict)  # ``_check_order``'s, by report
     groups: dict[str, set[tuple[str, ...]]] = field(default_factory=dict)  # its documents (company, type, number)
+    # the receipts' date columns: how each writes its dates in all the parts, and a date of each that reads two ways
+    receipt_dates: tuple[dict[str, bool | None], list[dict[str, str]]] = ({}, [])
 
     def rows(self, parts: Sequence[Part]) -> Iterator[list[str]]:
         """The rows of a table's CSV parts, one at a time, each in the first part's column order."""
@@ -227,9 +231,12 @@ def _csv_part(path: Path) -> Part:
     if journal.looks_like_journal(head):
         return Part(path, "journal", encoding=encoding)
     delimiter = sniff_delimiter(text)
-    rows = [[cell.strip() for cell in row] for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)]
-    rows = rows[:HEADER_ROWS] if len(head) < HEAD_BYTES else rows[: min(HEADER_ROWS, len(rows) - 1)]
-    found = next(((key, n) for n, row in enumerate(rows) if (key := import_specs.workbook_report(row))), None)
+    every = [[cell.strip() for cell in row] for row in csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)]
+    every = every if len(head) < HEAD_BYTES else every[:-1]  # (the last row of a head cut short may be cut)
+    rows = every[:HEADER_ROWS]
+    # (every row of the head under the names: the AAIs' items under bare titles, B-3174)
+    found = next(((key, n) for n, row in enumerate(rows)
+                  if (key := import_specs.workbook_report(row, every[n + 1 :]))), None)  # fmt: skip
     named = _by_name(path.name)
     if found is None or (named and named != found[0] and named in SPECS
                          and import_specs.check(SPECS[named], rows[found[1]]).ok):  # fmt: skip
@@ -426,15 +433,28 @@ def _shrinks(run: Run, table: str, key: str, parts: list[Part]) -> str:
 
 
 def _receipt_rows(run: Run, parts: list[Part]) -> tuple[int, set[str]]:
-    """(how many rows the receivers' CSV parts have, their orders' companies), read once a run. A receipt is kept by
-    its own whole key (J-29), so its rows need no order and are cut anywhere."""
+    """(how many rows the receivers' CSV parts have, their orders' companies), read once a run, with how each date
+    column writes its dates in all of them (``run.receipt_dates``: a column read one way whichever chunk a row is
+    in). A receipt is kept by its own whole key (J-29), so its rows need no order and are cut anywhere."""
     if "receivers" not in run.checked:
-        where = parts[0].headers.index(receipts.map_columns(parts[0].headers)["order_company"])
+        columns = receipts.map_columns(parts[0].headers)
+        where = parts[0].headers.index(columns["order_company"])
+        dates = {f: parts[0].headers.index(columns[f]) for f in receipts.DATES if f in columns}
+        told: dict[str, set[bool]] = {f: set() for f in dates}
+        two_ways: dict[str, str] = {}  # (a date of each column that reads two ways alone)
         count, companies = 0, set()
         for row in run.rows(parts):
             count += 1
             companies.add(row[where].strip() if where < len(row) else "")
+            for f, at in dates.items():
+                text = row[at] if at < len(row) else ""
+                if (order := statements.date_told(text)) is not None:
+                    told[f].add(order)
+                elif f not in two_ways and statements.reads_two_ways(text):
+                    two_ways[f] = text
+        orders = statements.column_orders(told)
         run.checked["receivers"] = (count, companies - {""})
+        run.receipt_dates = (orders, [{columns[f]: two_ways[f] for f in two_ways}])
     count, companies = run.checked["receivers"]
     return count, set(companies)
 
@@ -592,7 +612,8 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         writer.writerow(text[0].headers)
         writer.writerows(chunk)
         name = f"{_label(text)} (rows {first:,}-{first + len(chunk) - 1:,})"
-        outcome, lines = journal_cmd.load(store, out.getvalue().encode("utf-8-sig"), name, actor=run.actor)
+        # (a voucher kept from an earlier pull: once, B-3175)
+        outcome, lines = journal_cmd.load(store, out.getvalue().encode("utf-8-sig"), name, actor=run.actor, once=True)
         _journal_said(outcome, lines)
         already += len(chunk) if outcome == journal_cmd.SAME_FILE else 0
         said += [] if outcome == journal_cmd.SAME_FILE else [lines[-1]]
@@ -634,6 +655,7 @@ def _load_receivers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[
         return run.done, said
     headers = text[0].headers
     columns = receipts.map_columns(headers)
+    orders, two_ways = run.receipt_dates
     added = updated = skipped = 0
     chunk: list[list[str]] = []
     for row in itertools.chain(run.rows(text), [None]):  # (a row at a time, then the last chunk)
@@ -641,7 +663,7 @@ def _load_receivers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[
             chunk.append(row)
         if chunk and (row is None or len(chunk) == run.chunk_rows):
             records = [dict(zip(headers, cells, strict=False)) for cells in chunk]  # (a short row: its cells only)
-            rows, left = receipts.rows_from_records(records, columns)
+            rows, left = receipts.rows_from_records(records, columns, orders)
             if rows:  # (a chunk of other match types alone: nothing of it kept, the table carries on)
                 done = store.import_receipts(rows, actor=run.actor)
                 added, updated = added + done["added"], updated + done["updated"]
@@ -654,6 +676,7 @@ def _load_receivers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[
     said.append(f"Receipts: {added:,} added, {updated:,} updated"
                 + (f", {plural(skipped, 'row')} skipped (a voucher's match, or no order number or line)." if skipped
                    else "."))  # fmt: skip
+    said += receipts.dates_said(two_ways, columns, orders)
     return run.done, said
 
 

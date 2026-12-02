@@ -958,12 +958,13 @@ _LEDGER = ("JD Edwards' vouchers are read from the Supplier Ledger Inquiry's gri
            "voucher: export that grid to Excel")  # fmt: skip
 
 
-def recognise(headers: Iterable[Any]) -> str | None:
+def recognise(headers: Iterable[Any], below: Sequence[Sequence[Any]] = ()) -> str | None:
     """Which of JD Edwards' reports (a key of ``SPECS``) or a voucher's grids (``VOUCHER_GRIDS``) a file with these
     column names is, whichever columns it lacks: the one with the most of its marks (``JDE_MARKS``), when it has
     ``MARKS`` of them, or has every column it needs (``identify``) and two of them. None for any other list: a vendor
     list of another system has a name and a number too, a cost center list a business unit; JD Edwards' open PO
-    lines (``ORDER_MARKS``) are the Purchase orders page's."""
+    lines (``ORDER_MARKS``) are the Purchase orders page's. ``below``: the rows under the column names, as many as
+    were read (the AAIs' items under a title any list may have, ``aai_list``)."""
     named = [_text(h) for h in headers]
     keys = {header_key(h) for h in named if h}
     counts = {key: sum(header_key(mark) in keys for mark in marks) for key, marks in JDE_MARKS.items()}
@@ -975,7 +976,7 @@ def recognise(headers: Iterable[Any]) -> str | None:
         return best
     if company_list(named):
         return "companies"
-    if aai_list(named):
+    if aai_list(named, below):
         return "aai"
     whole = identify(named)
     return whole.key if whole is not None and counts.get(whole.key, 0) >= 2 else None
@@ -990,11 +991,32 @@ def company_list(headers: Iterable[Any]) -> bool:
     return {"company", "name"} <= set(found) and bool(set(companies.COMPANY_ONE_OF) & set(found))
 
 
-def aai_list(headers: Iterable[Any]) -> bool:
+_AAI_OWN = {header_key(title) for title in ("AAI Item", "KGITEM")}  # the item's titles no other list has
+# F0012 under the query tool's default titles, all six together (B-3174): no other list has them all
+_AAI_DEFAULT = {header_key(title) for title in ("Item Number", "Company", "Business Unit", "Object Account",
+                                                "Subsidiary", "Description")}  # fmt: skip
+_AAI_ITEM = re.compile(r"[A-Z]{2}[A-Z0-9]{0,6}")  # Oracle's item names (J-46): two letters, then letters or digits
+# The families AP Coder reads (J-46): PC, PT, PB and what follows them (PCRETN, PTyyyy).
+_AAI_READ = re.compile(rf"(?:{'|'.join((jde_aai.PAYABLE, jde_aai.TAXES, jde_aai.BANK))})[A-Z0-9]{{0,6}}")
+
+
+def aai_list(headers: Iterable[Any], below: Sequence[Sequence[Any]] = ()) -> bool:
     """Whether a file with these column names is JD Edwards' AAIs (F0012): an item, a company and an object account,
-    by the reader's own names. Asked once the other reports' own marks have not told the file."""
-    found = match_columns([_text(h) for h in headers if _text(h)], jde_aai.AAI_ALIASES)
-    return set(jde_aai.AAI_NEEDS) <= set(found)
+    by the reader's own names. An item column titled as any list may title it (Item, Item Number, ITEM), with no
+    sequence number beside it (F0012's own), is the AAIs' only under all six of the query tool's default titles
+    (``_AAI_DEFAULT``), or when the items of the rows ``below`` it, every one given (a CSV part gives the rows of its
+    head, B-3174), are named as AAI items are (``_AAI_ITEM``) and one of them is of a family AP Coder reads
+    (``_AAI_READ``: PC, PT, PB and what follows them): an inventory list titled Item, Company, Object (BOLT, NUT) is
+    not. Asked once the other reports' own marks have not told the file."""
+    named = [_text(h) for h in headers]
+    found = match_columns([h for h in named if h], jde_aai.AAI_ALIASES)
+    if not set(jde_aai.AAI_NEEDS) <= set(found):
+        return False
+    if header_key(found["item"]) in _AAI_OWN or "sequence" in found or _AAI_DEFAULT <= {header_key(h) for h in named}:
+        return True
+    at = named.index(found["item"])
+    items = [_text(row[at]).upper() for row in below if at < len(row) and row[at] == row[at] and _text(row[at])]
+    return all(_AAI_ITEM.fullmatch(item) for item in items) and any(_AAI_READ.fullmatch(item) for item in items)
 
 
 def order_lines(headers: Iterable[Any]) -> bool:
@@ -1003,14 +1025,14 @@ def order_lines(headers: Iterable[Any]) -> bool:
     return sum(header_key(mark) in keys for mark in ORDER_MARKS) >= MARKS
 
 
-def workbook_report(headers: Iterable[Any]) -> str | None:
+def workbook_report(headers: Iterable[Any], below: Sequence[Sequence[Any]] = ()) -> str | None:
     """Which report a sheet of the master workbook is, by its column names (D-266): one of JD Edwards' reports
     (``recognise``: by their own headers; a voucher's grid too, which nothing loads), its open purchase order lines
     ("purchase_orders": ``order_lines``), or the G/L lines of its vouchers titled as the build sheet titles them,
     none a grid's (every column the account ledger's reader needs: ``journal.flat_header``); None for anything
-    else, never a guess."""
+    else, never a guess. ``below``: the rows under the column names (``recognise``)."""
     named = [_text(h) for h in headers]
-    if (key := recognise(named)) is not None:
+    if (key := recognise(named, below)) is not None:
         return key
     if order_lines(named):
         return "purchase_orders"

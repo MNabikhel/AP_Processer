@@ -14,6 +14,7 @@ python -m ap_coder.bench volume --data DIR [--out bench_volume] [--roles admin,c
 python -m ap_coder.bench adversarial [--quick] [--repeats 3] [--obedient]   (text addressed to software: adversarial.py)
 python -m ap_coder.bench po-vouchers --out DIR   (PO-matched invoices for JD Edwards' Voucher Match: jde_po_vouchers.py)
 python -m ap_coder.bench pilotday [--quick] [--seed 1] [--scanned 0.1] [--po-keying gl]   (the pilot day: pilot_day.py)
+    [--whole-set] [--load pull] [--part-rows 10000]   (the group's whole set of tables; loaded by jde import)
 
 --quick on run, learn, lines, speed, coding and triage: a small run to check a change (sizes in ``QUICK``)."""
 

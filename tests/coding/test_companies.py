@@ -571,3 +571,54 @@ def test_an_unused_period_ending_with_the_one_before_offers_no_open_period_that_
     assert companies.open_periods(store)[0] == []
     _load_periods(store, HEAD, [*ROW[:5], "12", ROW[6]])
     assert [(o["open_from"], o["open_to"]) for o in companies.open_periods(store)[0]] == [("2026-03-01", "2026-03-31")]
+
+
+def _written(day: str, day_first: bool) -> str:
+    """An ISO date as a CSV writes it day/month/year (``day_first``) or month/day/year."""
+    year, month, d = day.split("-")
+    return f"{d}/{month}/{year}" if day_first else f"{month}/{d}/{year}"
+
+
+def test_dates_written_month_first_or_day_first_are_read_by_their_column_and_never_guessed(tmp_path):
+    """Pattern R of 2025 written month/day/year: its year begins 04/01/2025, which reads two ways alone, and its
+    periods end 04/30/2025 on, which tell the file's order, so it is read as 1 April (day/month/year the same). The
+    companies report's year columns, each a first of the month, tell nothing: they are not guessed, and card 12 says
+    so instead of saying no A/P period is in the patterns. A date past the 12th in one of its columns tells the
+    file's order (B-3156)."""
+    store = Store(tmp_path / "ap.db")
+    for day_first in (False, True):
+        cells = [c if "-" not in c else _written(c, day_first) for c in _pattern_r_2025()]
+        table, left = companies.fiscal_table([dict(zip(PATTERN_HEAD, cells, strict=True))],
+                                             match_columns(PATTERN_HEAD, companies.FISCAL_ALIASES))  # fmt: skip
+        assert not left and list(table) == ["R 2025-04-01"], day_first
+        assert table["R 2025-04-01"]["ends"][:2] == ["2025-04-30", "2025-05-31"]
+    store.set_setting(companies.FISCAL_SETTING, json.dumps(table))
+    columns = match_columns(HEAD, companies.COMPANY_ALIASES)
+    table, _left = companies.company_table([dict(zip(HEAD, [*ROW[:4], "04/01/2025", "3", "04/01/2025"],
+                                                     strict=True))], columns)  # fmt: skip
+    assert (table["00210"]["year_begins"], table["00210"]["ap_year"]) == ("", "")
+    store.set_setting(companies.COMPANIES_SETTING, json.dumps(table))
+    offers, why = companies.open_periods(store)
+    assert offers == [] and "read two ways" in why and "04/01/2025" in why, why
+    rows = [[*ROW[:4], "04/01/2025", "3", "04/01/2025"], ["211", "MADE-UP TRADING", "CAD", "R", "04/01/2025", "2",
+                                                          "04/14/2025"]]  # fmt: skip
+    table, _left = companies.company_table([dict(zip(HEAD, r, strict=True)) for r in rows], columns)
+    assert (table["00210"]["year_begins"], table["00210"]["ap_year"]) == ("2025-04-01", "2025-04-01")
+    store.set_setting(companies.COMPANIES_SETTING, json.dumps(table))
+    offers, why = companies.open_periods(store)
+    assert [(o["company"], o["open_from"], o["open_to"]) for o in offers] == [("00210", "2025-06-01", "2025-06-30")]
+    assert not why
+
+
+def test_fiscal_patterns_whose_year_begins_reads_two_ways_are_not_loaded_and_the_load_says_why(tmp_path):
+    """A fiscal date patterns file of two columns of dates, every one a day of the first 12 (04/01/2025, 05/12/2025):
+    nothing tells day/month from month/day, so nothing is loaded, and the refusal names the column and a date
+    (B-3156)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_loads
+
+    head = ["CDDTPN", "CDDFYJ", "CDD01J"]
+    df = pd.DataFrame([["R", "04/01/2025", "05/12/2025"]], columns=head)
+    with pytest.raises(ValueError, match=r"04/01/2025.*read two ways"):
+        jde_loads.load_table(Store(tmp_path / "ap.db"), "fiscal", df)

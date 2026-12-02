@@ -85,6 +85,7 @@ from .jde_settings import AMOUNT_GL, AMOUNT_GROSS, AMOUNT_TAX, IMPLIED, JdeSetti
 from .jde_voucher import (
     TERMS_CREDIT,
     TERMS_DEFAULT,
+    TERMS_GROUP,
     _accounts_once,
     _Voucher,
     _vouchers,
@@ -549,10 +550,10 @@ def dry_run(
                 )
                 + (
                     [f"payment terms {unmapped} have no JD Edwards code: add it in Settings -> JD Edwards E1"]
-                    if (unmapped := terms_unmapped(final, settings))
+                    if (unmapped := terms_unmapped(final, settings, an8))
                     else []
                 ),
-                "terms": _terms_shown(final, settings),
+                "terms": _terms_shown(final, settings, an8),
                 "notes": notes.get(inv_id, []),
                 "balance": (
                     f"distribution {_shown(dist_total, settings, v.decimals)} = gross {v.gross / 100:,.2f}, the tax "
@@ -581,9 +582,9 @@ def _posted(v: _Voucher) -> str:
     return f"{posted:,.2f}" + (f" + PST E1 accrues {v.accrued / 100:,.2f}" if v.accrued else "")
 
 
-def _terms_shown(final: dict[str, Any], settings: JdeSettings) -> str:
+def _terms_shown(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> str:
     """The dry run's line about the voucher's payment terms code (VLPTC), "" when there is nothing to say."""
-    code, key, source = terms_code(final, settings)
+    code, key, source = terms_code(final, settings, an8)
     if not code and not key:
         return ""
     printed = key or "none printed"
@@ -591,6 +592,8 @@ def _terms_shown(final: dict[str, Any], settings: JdeSettings) -> str:
         return f"payment terms {printed} -> none (a credit memo is sent without a terms code)"
     if source == TERMS_DEFAULT:
         return f"payment terms {printed} -> {code} (the default code)"
+    if source == TERMS_GROUP:
+        return f"payment terms {printed} -> {code} (a company of the group: the intercompany terms code)"
     if code:
         return f"payment terms {printed} -> {code}"
     return f"payment terms {printed} -> none (no code: JD Edwards uses the supplier's own terms)"

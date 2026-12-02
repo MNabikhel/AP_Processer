@@ -323,10 +323,16 @@ def _journal_voids(store: Any, conn: sqlite3.Connection) -> None:
 
 def _po_receipts(store: Any, conn: sqlite3.Connection) -> None:
     """JD Edwards' receipts of PO lines (``po_receipts``, the receivers F43121), for the 3-way match. No version of its
-    own: an older AP Coder leaves the table be."""
+    own: an older AP Coder leaves the table be. A date kept with its time ('2026-09-08 00:00:00', as an earlier build
+    kept a .xlsx's) is cut to its date, as a load keeps it now."""
     if "po_receipts" not in dialect.table_names(conn):
         for sql in RECEIPTS:
             conn.execute(sql)
+        return
+    for column in ("received_on", "updated_on"):
+        timed = f"{column} LIKE '____-__-__ %' OR {column} LIKE '____-__-__T%'"
+        if conn.execute(f"SELECT 1 FROM po_receipts WHERE {timed} LIMIT 1").fetchone():  # (looked for first: B-3062)
+            conn.execute(f"UPDATE po_receipts SET {column} = substr({column}, 1, 10) WHERE {timed}")
 
 
 def _po_header(store: Any, conn: sqlite3.Connection) -> None:

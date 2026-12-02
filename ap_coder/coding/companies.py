@@ -72,6 +72,7 @@ COMPANY_ALIASES: dict[str, tuple[str, ...]] = {
                 "Beginning of Fiscal Year - Accounts Payable", "A/P Fiscal Year Begins"),
 }  # fmt: skip
 COMPANY_NEEDS = ("company", "name")
+COMPANY_DATES = ("year_begins", "ap_year")
 COMPANY_ONE_OF = ("currency", "country")  # with the company and its name, one of these: report 9, never a 2-column list
 DEFAULT_COMPANY = "00000"  # JD Edwards' default company: the model of the others, no company's books
 # Settings → JD Edwards E1, per company: the Canadian tax checks as worked out from report 9, or turned on or off.
@@ -142,6 +143,7 @@ def company_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tup
     table: dict[str, dict[str, str]] = {}
     if not set(COMPANY_ONE_OF) & set(columns):  # a company and a name alone: any list's, never report 9
         return table, len(records)
+    orders, unread = _orders(records, columns, COMPANY_DATES)
     left = 0
     for record in records:
         code = company_code(_text(record.get(columns.get("company", ""))))
@@ -154,7 +156,9 @@ def company_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tup
         # (the fiscal columns only when the file has them: a column not found is no open period offered)
         cells = {f: _text(record.get(columns[f])) for f in ("pattern", "year_begins", "ap_period", "ap_year")
                  if f in columns}  # fmt: skip
-        table[code].update({f: _day(v) if f in ("year_begins", "ap_year") else v.upper() for f, v in cells.items()})
+        table[code].update({f: _day(v, orders.get(f)) if f in COMPANY_DATES else v.upper() for f, v in cells.items()})
+        if unread:  # (a column of dates that read two ways: card 12 says so, never a guess)
+            table[code]["unread"] = unread
     return table, left
 
 
@@ -176,12 +180,35 @@ FISCAL_ALIASES: dict[str, tuple[str, ...]] = {
     **{f"end{n}": (f"Period {n} End", *_cd(f"D{n:02d}J")) for n in range(1, PERIODS + 1)},
 }  # fmt: skip
 FISCAL_NEEDS = ("pattern", "begins", "end1")
+FISCAL_DATES = ("begins", *(f"end{n}" for n in range(1, PERIODS + 1)))
 
 
-def _day(value: Any) -> str:
-    """A date of F0008 or F0010 as kept (YYYY-MM-DD; "" for none, or one that does not read one way)."""
-    day = parse_date(_text(value)[:10])
+def fiscal_unread(records: list[dict[str, Any]], columns: dict[str, str]) -> str:
+    """What F0008's rows say of a column of dates that read two ways ("" none: ``two_ways_said``)."""
+    from ..erp.statements import two_ways_said
+
+    unread = _orders(records, columns, FISCAL_DATES)[1] if set(FISCAL_NEEDS) <= set(columns) else ""
+    return two_ways_said(unread) if unread else ""
+
+
+def _day(value: Any, day_first: bool | None = None) -> str:
+    """A date of F0008 or F0010 as kept (YYYY-MM-DD; "" for none, or one that does not read one way). ``day_first``:
+    how its column writes its dates (``_orders``), for one that reads two ways alone (04/01/2025)."""
+    from ..erp.statements import date_part
+
+    day = parse_date(date_part(_text(value)), day_first=day_first)
     return day.isoformat() if day else ""
+
+
+def _orders(records: list[dict[str, Any]], columns: dict[str, str], fields: tuple[str, ...],
+            ) -> tuple[dict[str, bool | None], str]:  # fmt: skip
+    """(how each date column of ``fields`` writes its dates, as the other JD Edwards importers tell it: its own dates,
+    else the file's other date columns, ``statements.orders_of``; a column of dates that read two ways and nothing
+    tells which: its title and one such date, else "")."""
+    from ..erp.statements import orders_of, two_ways
+
+    orders = orders_of(records, columns, fields)
+    return orders, two_ways(records, columns, orders)
 
 
 def fiscal_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tuple[dict[str, dict[str, Any]], int]:
@@ -191,10 +218,13 @@ def fiscal_table(records: list[dict[str, Any]], columns: dict[str, str]) -> tupl
     table: dict[str, dict[str, Any]] = {}
     if not set(FISCAL_NEEDS) <= set(columns):
         return table, len(records)
+    orders, _unread = _orders(records, columns, FISCAL_DATES)
     left = 0
     for record in records:
-        pattern, begins = _text(record.get(columns["pattern"])).upper(), _day(record.get(columns["begins"]))
-        ends = [_day(record.get(columns[f"end{n}"])) if f"end{n}" in columns else "" for n in range(1, PERIODS + 1)]
+        pattern = _text(record.get(columns["pattern"])).upper()
+        begins = _day(record.get(columns["begins"]), orders.get("begins"))
+        ends = [_day(record.get(columns[f"end{n}"]), orders.get(f"end{n}")) if f"end{n}" in columns else ""
+                for n in range(1, PERIODS + 1)]  # fmt: skip
         if not pattern or not begins:
             left += any(_text(value) for value in record.values())
             continue
@@ -247,7 +277,7 @@ def open_periods(store: Any) -> tuple[list[dict[str, str]], str]:
     from ..erp import jde_settings
 
     own = jde_settings.load(store).company_values
-    out = []
+    out, unread = [], ""
     for code, row in sorted(rows.items()):
         pattern = str(row.get("pattern") or "R")
         begins = str(row.get("ap_year") or row.get("year_begins") or "")
@@ -255,12 +285,17 @@ def open_periods(store: Any) -> tuple[list[dict[str, str]], str]:
         found = patterns.get(f"{pattern} {begins}") if begins else None
         first, last = _period(found, int(period)) if found and period.isdigit() else ("", "")
         if not first or not last:
+            unread = unread or str(row.get("unread") or "")
             continue
         if (own.get(code) or {}).get("open_from") == first and (own.get(code) or {}).get("open_to") == last:
             continue
         why = f"A/P period {int(period)} of pattern {pattern}, the fiscal year beginning {begins}"
         out.append({"company": code, "name": str(row.get("name") or ""), "open_from": first, "open_to": last,
                     "why": why})  # fmt: skip
+    if unread and not out:
+        from ..erp.statements import two_ways_said
+
+        return [], f"No open period is offered. {two_ways_said(unread, 'the companies (card 9)')}"
     return out, ""
 
 

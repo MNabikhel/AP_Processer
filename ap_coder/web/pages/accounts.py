@@ -25,7 +25,7 @@ from ap_coder.core import ui
 from ap_coder.core.reference_data import short_name
 from ap_coder.core.safe import csv_cell
 from ap_coder.core.store import Store, load_sample_setup
-from ap_coder.core.tax_setup import ELECTED_QST_SETTING, ELECTED_SETTING, TAX_SETUP_CHOSEN
+from ap_coder.core.tax_setup import ELECTED_QST_SETTING, ELECTED_SETTING, TAX_SETUP_CHOSEN, supplier_number
 from ap_coder.erp.import_specs import BANK_ACCOUNTS, COST_CENTERS, GL_ACCOUNTS
 from ap_coder.web.core import (
     STALE_PAGE,
@@ -167,7 +167,22 @@ def tax_context(store: Store) -> dict[str, Any]:
         f"data/{RATES_FILE} into your data folder and edit the copy.",
         "elected": store.get_setting(ELECTED_SETTING),
         "elected_qst": store.get_setting(ELECTED_QST_SETTING),
+        "group": group_offered(store),
     }
+
+
+def group_offered(store: Store) -> list[dict[str, Any]]:
+    """The suppliers JD Edwards' supplier master marks as companies of the group (``Store.intercompany_suppliers``,
+    D-353), offered to the election lists, each with its name, why it is marked and whether a list has it already:
+    ticked, a supplier is added; none is added alone (a company of the group may never have filed the election)."""
+    marked = store.intercompany_suppliers()
+    if not marked:
+        return []
+    names = {str(v["erp_id"]): v["display_name"] for v in store.master_vendors_of(set(), set(marked)).values()}
+    elected, elected_qst = store.intercompany_elected(), store.intercompany_elected(qst=True)
+    return [{"number": number, "name": names.get(number, ""), "why": why,
+             "elected": supplier_number(number) in elected, "elected_qst": supplier_number(number) in elected_qst}
+            for number, why in sorted(marked.items(), key=lambda kv: (names.get(kv[0], ""), kv[0]))]  # fmt: skip
 
 
 @router.get("/accounts", response_class=HTMLResponse)
@@ -519,12 +534,17 @@ def _save_tax(request: Request, form: Any) -> JSONResponse:
 
 
 @router.post("/accounts/intercompany")
-def save_intercompany(request: Request, elected: str = Form(""), elected_qst: str = Form("")) -> JSONResponse:
-    """The suppliers in a closely related election with us (T-16): their numbers, one a line; the QST's apart."""
+def save_intercompany(request: Request, elected: str = Form(""), elected_qst: str = Form(""),
+                      add: list[str] = Form([]), add_qst: list[str] = Form([])) -> JSONResponse:  # noqa: B008  # fmt: skip
+    """The suppliers in a closely related election with us (T-16): their numbers, one a line; the QST's apart; and the
+    companies of the group the supplier master marks that were ticked (``add``, ``add_qst``), added to them."""
     store = get_store(request)
     lists = {}
-    for key, text in ((ELECTED_SETTING, elected), (ELECTED_QST_SETTING, elected_qst)):
-        numbers = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
+    for key, text, ticked in ((ELECTED_SETTING, elected, add), (ELECTED_QST_SETTING, elected_qst, add_qst)):
+        typed = [line.strip() for line in text.splitlines() if line.strip()]
+        have = {supplier_number(n) for n in typed}
+        numbers = list(dict.fromkeys([*typed, *(n.strip() for n in ticked
+                                                if n.strip() and supplier_number(n) not in have)]))  # fmt: skip
         if bad := next((n for n in numbers if any(c.isspace() or c in ",;" for c in n)), None):
             return refuse(f"Not saved: “{bad}” is not one supplier number. Write one supplier number per line.")
         lists[key] = "\n".join(numbers)

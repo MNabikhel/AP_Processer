@@ -480,3 +480,21 @@ def test_with_the_void_flag_column_rows_adding_up_to_nothing_are_no_void_by_them
     assert store.in_erp(courier, "XX-12580", 650.00)
     rows, read = _read(listed, [h for h in VOID_HEAD if h != "Void Flag"])  # without the column: as B-3105
     assert rows == [] and read["voided"] == ["08801-PV-820080", "08801-PV-820081", "08801-PV-820082"]
+
+
+def test_a_voucher_list_without_the_pay_item_extension_says_it_and_names_the_column_to_add():
+    """B-3151: a voucher list without the Pay Ext column (the pay item extension) tells a row adjusting a pay item (a
+    void, or a gross changed after posting) from its own row by its Adjust Doc Type alone (B-3097), which JD Edwards
+    may stamp on the own row too (J-11, B-3117), or, without that column too, takes it for the pay item listed twice:
+    its summary now says so when the list has such rows, and names the column to add to the pull; with the column, or
+    with no such row, nothing more is said."""
+    pair = [_row(830001, "001", 0.00, "YY-501", status="P"),
+            _row(830001, "001", -812.40, "YY-501", ext="001", adjusting="PE", status="P")]  # fmt: skip
+    add = "add Pay Ext (F0411 SFXE, the pay item extension) to the voucher report and load it again"
+    for head in ([h for h in VOID_HEAD if h != "Pay Ext"], VOUCHER_HEAD):
+        _rows, read = _read(pair, head)
+        said = registers.vouchers_said(read)
+        assert "The list has no Pay Ext column" in said and add in said, said
+    for rows_in, head in ((pair, VOID_HEAD), ([_row(830002, "001", 96.00, "YY-502")], VOUCHER_HEAD)):
+        _rows, read = _read(rows_in, head)
+        assert "Pay Ext" not in registers.vouchers_said(read)

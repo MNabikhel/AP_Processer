@@ -20,7 +20,7 @@ from ..core.keys import company_code
 from ..core.memory import refresh_vendor_key
 from ..core.parsing import parse_date
 from ..core.safe import parse_amount
-from ..core.tax_setup import TaxRateTable
+from ..core.tax_setup import TaxRateTable, supplier_number
 from .jde_formats import _date
 
 SETTING_KEY = "jde_e1"
@@ -92,6 +92,10 @@ US_TAX = {US_TAX_HELD: "Held for a person to confirm it (as before)",
           US_TAX_KEYED: "Keyed on the voucher: its sales tax, or use tax due"}  # fmt: skip
 # Seconds more than a voucher's wait before a lost answer's "not there" is believed (``JdeSettings.resend_seconds``).
 RESEND_MARGIN = 60.0
+PAID = "P"  # JD Edwards' pay status of a paid voucher (UDC 00/PS, J-59): never sent (``settings_problems``, J-19)
+# What the settings carry that is read with them, never saved: report 9's currencies, F4008's tax areas, the supplier
+# master's companies of the group and G/L offset classes.
+NOT_SAVED = ("company_currencies", "tax_areas", "group_suppliers", "gl_offsets")
 
 PST_PROVINCES = ("BC", "SK", "MB")
 HST_PROVINCES = ("ON", "NB", "NL", "NS", "PE")
@@ -275,6 +279,9 @@ class JdeSettings:
     user: str = "APCODER"
     document_type: str = "PV"
     credit_document_type: str = ""  # blank: credit notes use the document type above (negative amounts)
+    # A subcontract's progress billing's document type, VLDCT and VNDCT (J-13, J-14: Voucher Match's processing option
+    # decides it, each company's own); blank: the document type above, as before.
+    progress_document_type: str = ""
     batch_prefix: str = "APC"
     amount_mode: str = AMOUNT_GL  # a new setup (D-93); saved settings keep theirs (``from_json``)
     decimals: str = IMPLIED
@@ -309,6 +316,10 @@ class JdeSettings:
     payment_terms_code: str = ""  # the code for terms not in ``terms_codes``; blank: E1 takes the supplier's terms
     # The meaning of the printed terms (``terms.terms_key``: "Net 30", "2/10 Net 30"...) → the company's code (D-91).
     terms_codes: dict[str, str] = field(default_factory=dict)
+    # The terms code of a voucher from a company of the group, as JD Edwards' supplier master marks them
+    # (``Store.intercompany``, D-353): its terms whatever the invoice prints (J-47, company practice). "": its terms
+    # as any supplier's.
+    intercompany_terms_code: str = ""
     send_due_date: bool = True
     remarks: str = REMARKS_REFERENCE  # VLRMK and VNEXR
     gl_date: str = GL_DATE_INVOICE
@@ -342,6 +353,10 @@ class JdeSettings:
     # (VLNRTA). None: the half stays in the G/L lines, the tax amount the claimable half (D-90).
     meals_areas: dict[str, str] = field(default_factory=dict)
     dist_tax_columns: bool = False
+    # Send each voucher's supplier's own G/L offset class (F0401 APC, as the supplier master loaded gives it) in a VLGLC
+    # column of F0411Z1 (J-45): what Standard Voucher Entry defaults. Off: no column, as before (whether R04110ZA takes
+    # a blank VLGLC from the supplier is the JD Edwards team's to confirm).
+    send_gl_offset: bool = False
     an8_overrides: dict[str, str] = field(default_factory=dict)  # vendor key → address number
     # Pay from account code (our bank accounts, D-66) → VLGLBA, the G/L bank account E1 pays the voucher from, as the
     # JDE team gives it (E1 keeps the short account ID there). Empty: no VLGLBA column, E1 takes the AAI PB bank.
@@ -356,6 +371,13 @@ class JdeSettings:
     # JD Edwards' tax areas as loaded on JD Edwards files (F4008, ``TAX_AREAS_SETTING``: ``tax_area_table``'s): read
     # with the settings (``load``), never saved; what an area holds on a day: ``jde_tax_areas`` (D-367).
     tax_areas: dict[str, Any] = field(default_factory=dict)
+    # {supplier number, as JD Edwards' number: why} of the companies of the group JD Edwards' supplier master marks
+    # (``Store.intercompany_suppliers``): read with the settings while ``intercompany_terms_code`` is set (``load``),
+    # never saved.
+    group_suppliers: dict[str, str] = field(default_factory=dict)
+    # {supplier number, as JD Edwards' number: its G/L offset class} of the supplier master loaded
+    # (``Store.supplier_offsets``): read with the settings while ``send_gl_offset`` is on (``load``), never saved.
+    gl_offsets: dict[str, str] = field(default_factory=dict)
     # With several companies (D-301): {company: {"open_from", "open_to", "default_bu", "header_bu": its own,
     # "bank_glba": {Pay from code: its VLGLBA}}}, only what is set; its vouchers take them, else the values above
     # (``of_company``).
@@ -371,8 +393,8 @@ class JdeSettings:
 
     def to_json(self) -> str:
         saved = asdict(self)
-        saved.pop("company_currencies")  # (report 9's, never saved)
-        saved.pop("tax_areas")  # (F4008's, never saved)
+        for name in NOT_SAVED:  # (report 9's, F4008's, the supplier master's: read with the settings, never saved)
+            saved.pop(name)
         return json.dumps(saved, sort_keys=True)
 
     @classmethod
@@ -385,7 +407,7 @@ class JdeSettings:
         if not isinstance(data, dict):
             data = {}
         base = cls()
-        known = set(asdict(base)) - {"company_currencies", "tax_areas"}
+        known = set(asdict(base)) - set(NOT_SAVED)
         values: dict[str, Any] = {k: v for k, v in data.items() if k in known and k not in ("gl_map", "tax_map")}
         out = cls(**{**{k: getattr(base, k) for k in known if k not in ("gl_map", "tax_map")}, **values})
         out.gl_map = [
@@ -409,6 +431,8 @@ class JdeSettings:
             out.terms_codes = {}
         out.terms_codes = {str(k): str(v).strip().upper() for k, v in out.terms_codes.items()
                            if str(k).strip() and str(v).strip()}  # fmt: skip
+        out.intercompany_terms_code = text_code(out.intercompany_terms_code, 3)  # (VLPTC)
+        out.progress_document_type = text_code(out.progress_document_type, 2)  # (VLDCT)
         out.company_values = clean_company_values(out.company_values)
         if not isinstance(out.company_tax, dict):
             out.company_tax = {}
@@ -539,6 +563,11 @@ def clean_rates(given: Any) -> dict[str, float]:
     return out
 
 
+def text_code(given: Any, most: int) -> str:
+    """A code as saved, read: in capitals, ``most`` characters at most; "" for none or anything not text."""
+    return given.strip().upper()[:most] if isinstance(given, str) else ""
+
+
 def area_name(given: Any) -> str:
     """A tax area's name as saved, read: in capitals, 10 characters (VLTXA1); "" for none or anything not a name."""
     return given.strip().upper()[:10] if isinstance(given, str) else ""
@@ -635,8 +664,31 @@ def currencies_of(store: Any) -> Callable[[Any], str]:
 def load(store: Any) -> JdeSettings:
     from ..coding.companies import COMPANIES_SETTING
 
-    return from_texts(store.get_setting(SETTING_KEY), store.get_setting(COMPANIES_SETTING),
-                      store.get_setting(TAX_AREAS_SETTING))  # fmt: skip
+    settings = from_texts(store.get_setting(SETTING_KEY), store.get_setting(COMPANIES_SETTING),
+                          store.get_setting(TAX_AREAS_SETTING))  # fmt: skip
+    return with_suppliers(settings, store)
+
+
+def with_suppliers(settings: JdeSettings, store: Any) -> JdeSettings:
+    """``settings`` with what the supplier master says that they use: the companies of the group, while an
+    intercompany terms code is set (``group_suppliers``); each supplier's G/L offset class, while it is sent
+    (``gl_offsets``). Read only then: nothing is read for settings that don't."""
+    if settings.intercompany_terms_code:
+        settings.group_suppliers = {supplier_number(n): why for n, why in store.intercompany_suppliers().items()}
+    if settings.send_gl_offset:
+        settings.gl_offsets = {supplier_number(n): code for n, code in store.supplier_offsets().items()}
+    return settings
+
+
+def gl_offset_of(settings: JdeSettings, an8: Any) -> str:
+    """VLGLC of a voucher of the supplier of this number: its own G/L offset class, as the supplier master loaded
+    gives it (J-45); "" when it gives none."""
+    return settings.gl_offsets.get(supplier_number(str(an8 or "")), "")
+
+
+def is_group_supplier(settings: JdeSettings, an8: Any) -> bool:
+    """Whether the supplier of this number is a company of the group, as the supplier master marks it (D-353)."""
+    return bool(settings.group_suppliers) and supplier_number(str(an8 or "")) in settings.group_suppliers
 
 
 def from_texts(text: str | None, companies: str | None, areas: str | None = None) -> JdeSettings:
@@ -659,7 +711,7 @@ def from_texts(text: str | None, companies: str | None, areas: str | None = None
 
 # What a save may hold and still be no JD Edwards setup (``set_up``): the keying set-up keeps them as they are.
 NO_SETUP = ("an8_overrides", "terms_codes", "payment_terms_code", "answers", "bank_glba", "company_currencies",
-            "tax_areas")  # fmt: skip
+            "tax_areas", "group_suppliers", "gl_offsets")  # fmt: skip
 
 
 def set_up(settings: JdeSettings) -> bool:
@@ -697,6 +749,11 @@ def settings_problems(settings: JdeSettings) -> list[str]:
         out.append("Batch prefix must be 9 characters or fewer (the batch number VLEDBT is 15 at most).")
     if len(settings.document_type.strip()) not in (0, 2):
         out.append("Document type (VLDCT) must be 2 characters, e.g. PV, or blank.")
+    if settings.pay_status.strip().upper() == PAID:  # (AP Coder sends no payment: J-19, its own rule)
+        out.append("Pay status (VLPST) can't be P (paid): AP Coder sends no payment, so a voucher is never loaded as "
+                   "paid. Use A (approved), or the status your vouchers wait for approval with.")  # fmt: skip
+    if len(settings.progress_document_type.strip()) not in (0, 2):
+        out.append("The progress billings' document type (VLDCT) must be 2 characters, or blank.")
     if not re.fullmatch(r"[A-Z]{3}", settings.domestic_currency.strip().upper()):
         out.append("Domestic currency must be a 3-letter code, e.g. CAD.")
     if settings.open_from and settings.open_to and settings.open_to < settings.open_from:

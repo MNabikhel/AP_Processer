@@ -122,6 +122,28 @@ def test_an_l_or_u_account_is_left_to_the_chart_as_the_sync_cannot_ask_for_its_s
     assert "GL_UNKNOWN" in {i.code for i in said.issues}  # (held here, not refused by JD Edwards)
 
 
+def test_an_s_account_made_postable_is_left_to_the_chart_as_an_l_account_is(store, ais):
+    """B-3142: S takes a posting only with a subledger, as L does (J-21). Ticked as an account AP posts to, the sync
+    took it with no chart, where its subledger is never asked for: it waits for the chart as L does (B-3088)."""
+    from dataclasses import replace
+
+    store.save_chart_settings(replace(store.chart_settings(), postable_codes=("", "L", "U", "X", "S")))
+    ais.data["gl_accounts"] += [
+        {
+            "account_id": "00026350",
+            "business_unit": "CC100",
+            "object": "6350",
+            "subsidiary": "",
+            "description": "Made-up S",
+            "posting_edit": "S",
+            "level": "7",
+        }
+    ]
+    connect(store, ais)
+    report = jde_sync.sync(store)
+    assert report["ok"] and "6350" not in {r["code"] for r in store.list_accounts("gl_accounts")}
+
+
 def test_a_supplier_with_jd_edwards_usual_hold_code_n_is_not_on_hold(store, ais):
     """B-2081: JD Edwards' hold payment code is ``N`` for a supplier that is not held. The sync kept the code and any
     code that was not blank read as a hold: every supplier was on hold, every invoice an error."""

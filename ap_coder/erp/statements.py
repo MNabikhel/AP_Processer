@@ -26,6 +26,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..coding.vendors import norm_invoice_number
+from ..core import parsing
 from ..core.csvio import parse_date
 from ..core.headers import header_key, match_columns
 from ..core.safe import csv_row, parse_amount
@@ -92,16 +93,59 @@ def read_date(value: Any, day_first: bool | None = None) -> str:
     return text
 
 
+def date_told(text: Any) -> bool | None:
+    """The order one date shows: True for day/month/year (25/09/2026), False for month/day/year (09/25/2026), None
+    when it shows neither (2026-09-25, 09/10/2026, no date)."""
+    m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})[/-]\d{4}", date_part(text))
+    if m and int(m.group(1)) > 12 >= int(m.group(2)):
+        return True
+    if m and int(m.group(2)) > 12 >= int(m.group(1)):
+        return False
+    return None
+
+
 def day_first_order(texts: list[str]) -> bool | None:
     """True when a file writes day/month/year, False for month/day/year, None when nothing tells."""
-    orders = set()
-    for text in texts:
-        m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})[/-]\d{4}", date_part(text))
-        if m and int(m.group(1)) > 12 >= int(m.group(2)):
-            orders.add(True)
-        elif m and int(m.group(2)) > 12 >= int(m.group(1)):
-            orders.add(False)
+    orders = {date_told(text) for text in texts} - {None}
     return orders.pop() if len(orders) == 1 else None
+
+
+def column_orders(told: dict[str, set[bool]]) -> dict[str, bool | None]:
+    """How each date column of one file writes its dates ({field: the orders its dates show, ``date_told``}): the one
+    order its own dates show; a column none of whose dates shows one, the one order the file's other date columns
+    show (one export writes all its dates one way); else None, never a guess."""
+    whole = set().union(*told.values()) if told else set()
+    return {f: (next(iter(s)) if len(s) == 1 else None) if s else (next(iter(whole)) if len(whole) == 1 else None)
+            for f, s in told.items()}  # fmt: skip
+
+
+def orders_of(records: list[dict[str, Any]], columns: dict[str, str], fields: Sequence[str]) -> dict[str, bool | None]:
+    """``column_orders`` of the date columns ``fields`` of a sheet's rows (``columns``: {field: the file's column})."""
+    return column_orders({f: {o for r in records if (o := date_told(r.get(columns[f]))) is not None}
+                          for f in fields if f in columns})  # fmt: skip
+
+
+def reads_two_ways(value: Any) -> bool:
+    """Whether a typed date reads two ways (04/01/2025: 1 April or 4 January) and nothing in it says which."""
+    text = date_part(value)
+    return parsing.parse_date(text) is None and parsing.parse_date(text, day_first=True) is not None
+
+
+def two_ways(records: list[dict[str, Any]], columns: dict[str, str], orders: dict[str, bool | None]) -> str:
+    """The first date column (``orders``, of ``orders_of``) that nothing tells the order of and has a date that reads
+    two ways: its title and that date ("Receipt Date (04/01/2025)"); "" when there is none."""
+    for f, order in orders.items():
+        if order is None and (text := next((str(r.get(columns[f])).strip() for r in records
+                                            if reads_two_ways(r.get(columns[f]))), "")):  # fmt: skip
+            return f"{columns[f]} ({text})"
+    return ""
+
+
+def two_ways_said(unread: str, what: str = "the file") -> str:
+    """What a column of dates that read two ways says (``two_ways``; ``what``: the file it is in)."""
+    return (f"The dates of {unread} read two ways, day/month/year or month/day/year, and no date of the file "
+            f"tells which: they are not guessed. Export the dates as year-month-day (2025-04-01) and load {what} "
+            "again.")  # fmt: skip
 
 
 @dataclass

@@ -392,7 +392,7 @@ def test_the_quebec_voucher_carries_only_the_tax_recovered_and_the_credit_note_i
     amounts = [_money(block, label) for label in ("Gross amount", "Taxable amount", "Tax amount")]
     assert amounts == [credit.total, credit.subtotal, credit.recovered] and all(amount < 0 for amount in amounts)
     assert _lines(block) == [(part.account, part.amount) for part in credit.parts]
-    assert _check(block)[3].value == "-578.00 + -28.90 = -606.90: balanced" and block[-1] is _check(block)
+    assert _check(block)[3].value == "-578.00 - 28.90 = -606.90: balanced" and block[-1] is _check(block)
 
 
 def test_the_line_split_across_two_business_units_is_two_lines_of_the_voucher(chart_company, chart_company_client):

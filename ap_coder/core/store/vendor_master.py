@@ -591,6 +591,28 @@ class VendorMasterMixin:
                                 (json.dumps(classes), json.dumps(types))).fetchall()  # fmt: skip
         return sorted(row[0] for row in rows)
 
+    def intercompany_suppliers(self) -> dict[str, str]:
+        """{supplier number: why} of every supplier JD Edwards' supplier master makes a company of the group, as
+        ``intercompany`` says it ("its G/L offset class ZZIC"); {} while no code is listed."""
+        types, classes = self.intercompany_codes()
+        if not types and not classes:
+            return {}
+        with self._conn() as conn:
+            found = conn.execute(
+                f"SELECT erp_id, gl_class, search_type FROM vendor_info WHERE {_in_list('gl_class')} "
+                f"OR {_in_list('search_type')}",
+                (json.dumps(classes), json.dumps(types)),
+            ).fetchall()
+        return {r["erp_id"]: f"its G/L offset class {r['gl_class']}" if r["gl_class"] in classes
+                else f"its search type {r['search_type']}" for r in found}  # fmt: skip
+
+    def supplier_offsets(self) -> dict[str, str]:
+        """{supplier number: its G/L offset class} of every supplier the vendor information list gives one (F0401
+        APC, J-45)."""
+        with self._conn() as conn:
+            found = conn.execute("SELECT erp_id, gl_class FROM vendor_info WHERE gl_class != ''").fetchall()
+        return {r["erp_id"]: r["gl_class"] for r in found}
+
     def vendor_info_count(self, tax_ids: bool = False) -> int:
         """How many suppliers have vendor information kept; ``tax_ids``: none until a file gave one a tax ID, as a
         lean suppliers report's country, state and tax area alone are no vendor information list (B-3099)."""
