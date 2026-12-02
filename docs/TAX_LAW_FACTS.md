@@ -38,7 +38,8 @@ advice: a company's tax team has the last word.
   - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate/calculator.html>;
     <https://www.canada.ca/content/canadasite/en/revenue-agency/services/forms-publications/publications/notice297/notice297-hst-rate-increases-new-brunswick-newfoundland-labrador-questions-answers-on-general-transitional-rules-personal-property-services>
   - AP Coder: `data/canada_tax_rates.csv` holds them, with their dates. A company's own names for its tax areas (ZGST,
-    ZONH) are company practice, read from its loaded F4008 (JDE_E1_FACTS.md, J-01).
+    ZONH) are company practice, read from its loaded F4008 with each row's dates, the row in force on a day compared
+    with these rates (`erp/jde_settings.py` `tax_areas_compared`, D-342; JDE_E1_FACTS.md, J-01).
 - **T-03** · confirmed · From 14 December 2024 to 15 February 2025, restaurant and catered food and drinks (beer and
   wine within limits, no spirits) were zero-rated when paid for and provided in that window. Optional tips are not
   taxable; a mandatory one follows the supply.
@@ -63,8 +64,9 @@ advice: a company's tax team has the last word.
     (via search)
   - AP Coder: no such rate is in code. `TAX_RATE_NONSTANDARD` warns of any rate but the province's and
     `coding/tax.py` `LAWFUL_OTHER_RATES`, and always needs a person (`capture/supplier.py` `ALWAYS_A_PERSON`), so a
-    company's own rate is never approved unseen. Not yet: a rate the company's own F4008 area holds is not accepted
-    as lawful.
+    company's own rate is never approved unseen. A share of an F4008 area's tax kept in the expense (its lines marked
+    VAT Expense) is read apart and said, never added to the area's rate (D-343; JDE_E1_FACTS.md, J-04). Not yet: a
+    rate the company's own F4008 area holds is not accepted as lawful.
 - **T-22** · confirmed · BC charges 8% PST on short-term accommodation, and a Municipal and Regional District Tax of
   up to 3% in the places that take part, a tax apart from PST.
   - Source: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/accommodation>
@@ -192,7 +194,9 @@ advice: a company's tax team has the last word.
     <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/14-5/election-nil-consideration.html>;
     <https://cpaquebec.ca/en/media-centre/news-and-publications/gst-qst-election-for-closely-related-persons>
   - AP Coder: an invoice from another company of the group is checked as any supplier's (one with no GST/HST gets
-    `NO_TAX_CHARGED`). Not yet: which pairs of companies are in an election, company practice, is not a setting.
+    `NO_TAX_CHARGED`). Which suppliers are companies of the group is marked by codes a company types
+    (`Store.intercompany`, D-353), and nothing acts on the mark yet. Not yet: which pairs of companies are in an
+    election, company practice, is not a setting.
 - **T-17** · confirmed · Under a written construction contract (or an Act), the GST/HST on a holdback is payable on
   the earlier of the day it is paid and the day it becomes payable (ETA s.168(7)). Both billings are lawful: GST on
   the whole billing at once (the ITC claimable then), or GST on the billing less the holdback, the rest due on the
