@@ -13,7 +13,7 @@ from ap_coder.core import authenticator
 from ap_coder.core.store import Store, load_sample_setup
 from ap_coder.web.app import create_app
 from ap_coder.web.core import page_meta
-from tests.browser import browser_on, settle, wait_until
+from tests.browser import browser_on, settle, started_backup_done, wait_until
 from tests.conftest import SAMPLE_STEM
 from tests.webclient import add_clean, authenticator_code, enrol, known_vendors, web_settings
 
@@ -39,8 +39,13 @@ def store(tmp_path):
 
 
 @pytest.fixture
-def browser(chromium, store):
-    with browser_on(chromium, create_app(web_settings(), store, start_reader=False, server=True)) as opened:
+def app(store):
+    return create_app(web_settings(), store, start_reader=False, server=True)
+
+
+@pytest.fixture
+def browser(chromium, app):
+    with browser_on(chromium, app) as opened:
         yield opened
 
 
@@ -178,7 +183,7 @@ def test_in_a_browser_every_password_box_looks_like_the_other_boxes(browser, sto
 
 
 @pytest.mark.parametrize("width", [1366, 1280])
-def test_in_a_browser_the_users_and_backups_tables_fit_a_laptop_screen(browser, store, tmp_path, width):
+def test_in_a_browser_the_users_and_backups_tables_fit_a_laptop_screen(browser, app, store, tmp_path, width):
     """B-2110: at 1280 to 1366 pixels wide the People table of *Users* and the Backups table were wider than their
     card: *Reset password*, *Reset authenticator* and *Turn off*, and a backup's *Restore this state* and
     *Download*, were cut off until the table was scrolled sideways, which hid its first column. Each fits its card:
@@ -189,6 +194,7 @@ def test_in_a_browser_the_users_and_backups_tables_fit_a_laptop_screen(browser, 
     second = tmp_path / "second"
     second.mkdir()
     store.set_setting("backup_copy_dir", str(second))
+    started_backup_done(app)  # (B-3149: the app's own, as it started, refuses another meanwhile)
     store.backup_now()
     store.backup_now(label="before-restore")
     page, errors = _log_in(browser, store, "boss", path="/admin/users")

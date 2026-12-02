@@ -734,7 +734,7 @@ def test_data_tab_says_what_each_backup_holds_and_restores_its_files(client, sto
 
 
 def test_in_a_browser_restore_this_state_restores_that_backup_once_restore_is_typed(chromium, store):
-    from tests.browser import browser_on
+    from tests.browser import browser_on, started_backup_done
 
     older = store.backup_now("manual")
     store.set_setting("fx_rates", "USD=9.99")  # done after the older backup: undone by restoring it
@@ -742,6 +742,7 @@ def test_in_a_browser_restore_this_state_restores_that_backup_once_restore_is_ty
     s = Settings()
     app = create_app(replace(s, llm=replace(s.llm, provider="off")), store, start_reader=False)
     with browser_on(chromium, app) as (browser, base):
+        started_backup_done(app)  # (B-3149: a restore while it runs is refused)
         page = browser.new_page()
         errors: list[str] = []
         page.on("pageerror", lambda e: errors.append(str(e)))
@@ -764,13 +765,14 @@ def test_in_a_browser_a_restore_is_waited_for_however_long_it_takes(chromium, st
     """Every action gives up after five minutes ("didn't answer", D-161), but a restore runs whole in its request (a
     safety backup first, of a database that may be gigabytes): its form (data-long) is waited for however long it
     takes, and says what was restored. Back up now still gives up."""
-    from tests.browser import browser_on, wait_until
+    from tests.browser import browser_on, started_backup_done, wait_until
 
     backup = store.backup_now("manual")
     s = Settings()
     app = create_app(replace(s, llm=replace(s.llm, provider="off")), store, start_reader=False)
     held: list = []
     with browser_on(chromium, app) as (browser, base):
+        started_backup_done(app)  # (B-3149: a restore while it runs is refused)
         page = browser.new_page()
         page.clock.install()
         page.route("**/settings/data/backup", lambda route: held.append(route))

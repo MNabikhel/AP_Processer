@@ -76,6 +76,15 @@ def browser_on(chromium: Any, app: Any) -> Iterator[tuple[Any, str]]:
                 context.close()
 
 
+def started_backup_done(app: Any, timeout: float = 30.0) -> None:
+    """Until ``app``'s own backup as it started (``DailyBackup.start``, on a thread of its own) is done, at most
+    ``timeout`` seconds: a backup or restore the test makes while it runs is refused (``backup_files.Busy``), as one a
+    person asks for then is."""
+    thread = app.state.daily_backup.thread
+    thread.join(timeout)
+    assert not thread.is_alive(), "the app's backup as it started was not done"
+
+
 def wait_until(page: Any, condition: Any, timeout: float = 5.0) -> None:
     """Until ``condition()`` holds, at most ``timeout`` seconds (the assert after it says what is wrong): the page acts
     in its own time, and a fixed wait was either longer than needed or too short on a slow runner. Polls with the page's
