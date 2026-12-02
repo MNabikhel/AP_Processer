@@ -1,11 +1,11 @@
-"""Purchase orders, ERP export batches, the lines a fixed coding rule set on the review screen (the rules
-themselves: ``rules.py``)."""
+"""Purchase orders: their import, their lines, the invoices billing them and their status (export batches and the
+lines a fixed coding rule set: ``export_batches.py``)."""
 
 from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -178,11 +178,18 @@ class PurchasingMixin:
     # --- Purchase orders ---------------------------------------------------------------------------
 
     def import_purchase_orders(
-        self, rows: list[dict[str, Any]], replace_all: bool = False, actor: str | None = None, log: bool = True
+        self,
+        rows: list[dict[str, Any]],
+        replace_all: bool = False,
+        actor: str | None = None,
+        log: bool = True,
+        close_missing: bool = False,
     ) -> dict[str, int]:
         """Import PO lines (``po.rows_from_records`` output). A PO in the file replaces that PO's lines,
         so re-importing an ERP export updates quantities received; other POs are kept unless ``replace_all``.
-        ``log``: the import's event (the JD Edwards sync logs one for all its pages, D-181)."""
+        ``log``: the import's event (the JD Edwards sync logs one for all its pages, D-181). ``close_missing``: an
+        open order of a company and order type of the file that the file doesn't have is closed (JD Edwards' report 6
+        no longer has an order that closed long ago: gate PO-LIN-27), counted as ``closed``."""
         orders: dict[str, dict[str, Any]] = {}
         for row in rows:
             key = order_key_of(row)  # (the same number in two companies: two orders, D-267)
@@ -217,10 +224,12 @@ class PurchasingMixin:
                 head = order["row"]
                 status = "closed" if all(r.get("status") == "closed" for r in order["lines"]) else OPEN
                 # The PO's currency: its lines' first ('' when the file gives none: taken as CAD, B-2612); so its
-                # JD Edwards order type, company and supplier number (D-264).
-                currency, order_type, company, supplier = (
+                # JD Edwards order type, company and supplier number (D-264), its header's hold code and retainage
+                # flag, and a line's next status waiting for an approval.
+                currency, order_type, company, supplier, held, flag, waiting = (
                     next((r[f] for r in order["lines"] if r.get(f)), "")
-                    for f in ("currency", "order_type", "order_company", "supplier_number"))  # fmt: skip
+                    for f in ("currency", "order_type", "order_company", "supplier_number", "hold_code",
+                              "retainage_flag", "approval_status"))  # fmt: skip
                 name = head.get("vendor_name") or named.get(supplier) or ""
                 numbered = po_key(head["po_number"])
                 kept = kept_by_number.pop(numbered, None)
@@ -228,16 +237,18 @@ class PurchasingMixin:
                     replaced.add(key)  # (the order kept by its number alone, now with its company and type: B-2665)
                 conn.execute(
                     """INSERT INTO purchase_orders (po_key, po_number, vendor_name, vendor_key, status, updated_at,
-                       currency, order_type, order_company, supplier_number, number_key)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                       currency, order_type, order_company, supplier_number, number_key, hold_code, retainage_flag,
+                       approval_status)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                        ON CONFLICT(po_key) DO UPDATE SET
                        po_number = excluded.po_number, vendor_name = excluded.vendor_name,
                        vendor_key = excluded.vendor_key, status = excluded.status, updated_at = excluded.updated_at,
                        currency = excluded.currency, order_type = excluded.order_type,
                        order_company = excluded.order_company, supplier_number = excluded.supplier_number,
-                       number_key = excluded.number_key""",
+                       number_key = excluded.number_key, hold_code = excluded.hold_code,
+                       retainage_flag = excluded.retainage_flag, approval_status = excluded.approval_status""",
                     (key, head["po_number"], name, vendor_key(name), status, now, currency, order_type,
-                     company_code(company), supplier, po_key(head["po_number"])),
+                     company_code(company), supplier, po_key(head["po_number"]), held, flag, waiting),
                 )  # fmt: skip
                 conn.execute("DELETE FROM po_lines WHERE po_key = ?", (key,))
                 used: set[int] = set()
@@ -249,15 +260,16 @@ class PurchasingMixin:
                     conn.execute(
                         """INSERT INTO po_lines (po_key, line_number, description, quantity, unit_price, amount,
                            received_quantity, gl_code, cost_center, amount_only, open_amount, erp_line, uom,
-                           open_quantity, tax_flag, tax_code, tax_area, subledger, subledger_type, retainage)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           open_quantity, tax_flag, tax_code, tax_area, subledger, subledger_type, retainage,
+                           order_suffix)
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         (key, number, row["description"], row["quantity"], row["unit_price"], row["amount"],
                          row.get("received_quantity"), _clean_code(row.get("gl_code")),
                          _clean_code(row.get("cost_center")), int(bool(row.get("amount_only"))),
                          row.get("open_amount"), row.get("erp_line") or "", row.get("uom") or "",
                          row.get("open_quantity"), row.get("tax_flag") or "", row.get("tax_code") or "",
                          row.get("tax_area") or "", row.get("subledger") or "", row.get("subledger_type") or "",
-                         row.get("retainage")),
+                         row.get("retainage"), row.get("order_suffix") or ""),
                     )  # fmt: skip
             counts = {
                 "orders": len(orders),
@@ -265,9 +277,47 @@ class PurchasingMixin:
                 "updated": len((set(orders) & existing) | replaced),
                 "lines": sum(len(o["lines"]) for o in orders.values()),
             }
+            if close_missing:
+                counts["closed"] = self._close_missing(conn, orders, now)
             if log:
                 self._log(conn, "pos_imported", actor=actor, detail={**counts, "replace_all": replace_all})
         return counts
+
+    def open_orders_missing(self, rows: list[dict[str, Any]]) -> int:
+        """How many open orders of the companies and order types of ``rows`` (``po.rows_from_records``' rows: a file
+        of open PO lines) the rows don't have: those its load closes when told the file is the whole pull (D-344)."""
+        keys = {order_key_of(row) for row in rows} - {""}
+        with self._conn() as conn:
+            return len(self._missing(conn, keys, rows))
+
+    @staticmethod
+    def _missing(conn: Any, keys: set[str] | dict[str, Any], rows: Iterable[dict[str, Any]]) -> list[str]:
+        """The open orders of a company and order type of ``rows`` whose key is not one of ``keys`` (the rows'). Only
+        JD Edwards' orders, named by both (``keys.order_key``): none for rows that name neither."""
+        pairs = {(company_code(r.get("order_company")), str(r.get("order_type") or "").upper()) for r in rows}
+        pairs = {p for p in pairs if all(p)}
+        if not pairs:
+            return []
+        kept = conn.execute(
+            f"SELECT po_key, order_company, order_type FROM purchase_orders WHERE status = ? AND "
+            f"{_in_list('order_company')}",
+            (OPEN, json.dumps(sorted({c for c, _ in pairs}))),
+        )
+        return [r["po_key"] for r in kept
+                if (r["order_company"], r["order_type"]) in pairs and r["po_key"] not in keys]  # fmt: skip
+
+    @classmethod
+    def _close_missing(cls, conn: Any, orders: dict[str, dict[str, Any]], now: str) -> int:
+        """Close each open order of a company and order type of ``orders`` (the file's, by key) that is not one of
+        them; how many. Only JD Edwards' orders, named by both (``keys.order_key``): an order of a file that names
+        neither is never closed so."""
+        gone = cls._missing(conn, orders, (r for o in orders.values() for r in o["lines"]))
+        if gone:
+            conn.execute(
+                f"UPDATE purchase_orders SET status = ?, updated_at = ? WHERE {_in_list('po_key')}",
+                (CLOSED, now, json.dumps(gone)),
+            )
+        return len(gone)
 
     @staticmethod
     def _replaces_numbered(conn: Any, kept: Any, vendor: str, supplier: Any) -> bool:
@@ -767,184 +817,3 @@ class PurchasingMixin:
             if numbers:
                 self._log(conn, "pos_deleted", actor=actor, detail={"pos": numbers})
         return len(numbers)
-
-    # --- ERP export batches -------------------------------------------------------------------------
-
-    def unexported_approved(self) -> list[dict[str, Any]]:
-        """Approved invoices that have not been in an export batch yet (oldest approval first)."""
-        with self._conn() as conn:
-            self._summary_fresh(conn)
-            return fetch_rows(
-                conn,
-                """SELECT id, vendor_name, invoice_number, invoice_date, currency, grand_total, reviewer,
-                          reviewed_at, second_reviewer FROM invoice_summary WHERE status = ? AND export_batch IS NULL
-                   ORDER BY reviewed_at, id""",
-                (APPROVED,),
-            )
-
-    def ready_to_export_count(self) -> int:
-        """How many invoices ``unexported_approved`` lists (counted on the summary's index)."""
-        with self._conn() as conn:
-            self._summary_fresh(conn)
-            return conn.execute("SELECT COUNT(*) FROM invoice_summary WHERE status = ? AND export_batch IS NULL",
-                                (APPROVED,)).fetchone()[0]  # fmt: skip
-
-    def create_export_batch(self, invoice_ids: list[int], fmt: str, actor: str | None = None) -> int:
-        """Mark approved, not yet exported invoices as one batch. Returns the batch number. Two people exporting
-        at once never put the same invoice in two batches: the write lock is taken before the invoices are
-        read, and each is taken only if it is still approved and not exported."""
-        with self._conn() as conn:
-            begin_write(conn)  # the write lock from the read to the marks
-            # The ids as one JSON list: one '?' however many are ticked (SQLite takes only so many bound variables).
-            eligible = conn.execute(
-                "SELECT id, grand_total, currency FROM invoices WHERE id IN (SELECT value FROM json_each(?)) "
-                "AND status = ? AND export_batch IS NULL ORDER BY id",
-                (json.dumps([int(i) for i in invoice_ids]), APPROVED),
-            ).fetchall()
-            if not eligible:
-                raise ValueError("none of these invoices can be exported (not approved, or already exported)")
-            cur = conn.execute(
-                "INSERT INTO export_batches (created_at, actor, format, invoices, total) VALUES (?, ?, ?, ?, ?)",
-                (_now(), actor, fmt, 0, 0.0),
-            )
-            batch = int(cur.lastrowid)
-            taken = []
-            for r in eligible:
-                cur = conn.execute(
-                    "UPDATE invoices SET export_batch = ? WHERE id = ? AND status = ? AND export_batch IS NULL",
-                    (batch, r["id"], APPROVED),
-                )
-                if cur.rowcount:
-                    taken.append(r)
-            if not taken:
-                raise ValueError("none of these invoices can be exported (not approved, or already exported)")
-            currencies = {(r["currency"] or "").strip().upper() or "CAD" for r in taken}
-            total = round(sum(r["grand_total"] or 0 for r in taken), 2) if len(currencies) == 1 else None
-            conn.execute(  # no total across currencies: dollars and euros do not add up
-                "UPDATE export_batches SET invoices = ?, total = ? WHERE id = ?", (len(taken), total, batch)
-            )
-            for r in taken:  # the amount and currency, so an undone batch still shows what went out
-                self._log(conn, "exported", r["id"], actor, {
-                    "batch": batch, "format": fmt, "total": r["grand_total"],
-                    "currency": (r["currency"] or "").strip().upper() or "CAD",
-                })  # fmt: skip
-        return batch
-
-    def export_batches(self) -> list[dict[str, Any]]:
-        with self._conn() as conn:
-            return [dict(r) for r in conn.execute("SELECT * FROM export_batches ORDER BY id DESC")]
-
-    def export_batch(self, batch_id: int) -> dict[str, Any] | None:
-        """Export batch ``batch_id`` as ``export_batches`` lists it, or None when there is none."""
-        with self._conn() as conn:
-            row = conn.execute("SELECT * FROM export_batches WHERE id = ?", (batch_id,)).fetchone()
-        return dict(row) if row else None
-
-    # --- The lines a fixed coding rule set (the rules: rules.py) ----------------------------------------
-
-    def add_rules_applied(self, invoice_id: int, changes: list[dict[str, Any]]) -> None:
-        """Remember lines a fixed coding rule set on the review screen (as rules applied at processing are), so
-        the AI's accuracy is measured on its own answer for them."""
-        with self._conn() as conn:
-            # The write lock from the read to the write: a background check's notes saved in between are kept (B-658).
-            begin_write(conn)
-            row = conn.execute("SELECT meta FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
-            if row is None:
-                return
-            meta = json.loads(row["meta"] or "{}") or {}
-            known = {c["line_number"]: c for c in meta.get("rules_applied") or []}
-            for c in changes:
-                first = known.get(c["line_number"])
-                # The AI's own answer stays the one recorded first.
-                known[c["line_number"]] = (
-                    {**c, "gl_from": first["gl_from"], "cc_from": first["cc_from"]} if first else c
-                )
-            meta["rules_applied"] = sorted(known.values(), key=lambda c: c["line_number"])
-            conn.execute("UPDATE invoices SET meta = ? WHERE id = ?", (json.dumps(meta), invoice_id))
-
-    def delete_empty_batches(self, batches: set[int]) -> int:
-        """Delete these export batches if no invoice belongs to them any more (e.g. demo invoices removed)."""
-        removed = 0
-        with self._conn() as conn:
-            for batch in batches:
-                if not conn.execute("SELECT 1 FROM invoices WHERE export_batch = ? LIMIT 1", (batch,)).fetchone():
-                    removed += conn.execute("DELETE FROM export_batches WHERE id = ?", (batch,)).rowcount
-        return removed
-
-    def batch_totals(self) -> dict[int, dict[str, float]]:
-        """{batch: {currency: total}} of the invoices in each batch (an undone batch has none any more): read again once
-        an invoice changed (``summary_memo``). Shared: read it, don't change it."""
-        return self.summary_memo("batch_totals", self._batch_totals, "batches")
-
-    def _batch_totals(self) -> dict[int, dict[str, float]]:
-        with self._conn() as conn:
-            self._summary_fresh(conn)
-            rows = conn.execute(
-                "SELECT export_batch, COALESCE(NULLIF(currency, ''), 'CAD') AS cur, SUM(grand_total) AS total "
-                "FROM invoice_summary WHERE export_batch IS NOT NULL GROUP BY export_batch, cur"
-            ).fetchall()
-        out: dict[int, dict[str, float]] = {}
-        for r in rows:
-            out.setdefault(r["export_batch"], {})[r["cur"]] = round(r["total"] or 0, 2)
-        return out
-
-    def exported_totals(self) -> dict[int, dict[str, float]]:
-        """{batch: {currency: total}} of what each batch held when it was exported, from the audit trail: an
-        undone batch's invoices are back in the ready list, but what went out is still shown per currency. An
-        export recorded by an older version (without the amount) counts the invoice's amount as it is now; a
-        batch with such an invoice since deleted is left out (its total is not known). Read again once an invoice or
-        the audit trail changed (``summary_memo``). Shared: read it, don't change it."""
-        return self.summary_memo("exported_totals", self._exported_totals, "batches", "exported")
-
-    def _exported_totals(self) -> dict[int, dict[str, float]]:
-        with self._conn() as conn:
-            self._summary_fresh(conn)
-            rows = conn.execute(
-                "SELECT e.detail, i.id, i.currency, i.grand_total FROM events e "
-                "LEFT JOIN invoice_summary i ON i.id = e.invoice_id WHERE e.action = 'exported'"
-            ).fetchall()
-        out: dict[int, dict[str, float]] = {}
-        unknown: set[int] = set()
-        for r in rows:
-            detail = json.loads(r["detail"] or "{}") or {}
-            if detail.get("batch") is None:
-                continue
-            batch = int(detail["batch"])
-            if "currency" in detail:
-                currency, amount = detail["currency"], detail.get("total")
-            elif r["id"] is not None:
-                currency, amount = (r["currency"] or "").strip().upper() or "CAD", r["grand_total"]
-            else:
-                unknown.add(batch)
-                continue
-            totals = out.setdefault(batch, {})
-            totals[currency] = round(totals.get(currency, 0.0) + float(amount or 0), 2)
-        return {batch: totals for batch, totals in out.items() if batch not in unknown}
-
-    def batch_invoice_ids(self, batch: int) -> list[int]:
-        with self._conn() as conn:
-            self._summary_fresh(conn)
-            return [
-                r["id"]
-                for r in conn.execute("SELECT id FROM invoice_summary WHERE export_batch = ? ORDER BY id", (batch,))
-            ]
-
-    def undo_export_batch(self, batch: int, actor: str | None = None, guard: Any = None) -> int:
-        """The ERP import failed: put the batch's invoices back in the ready-to-export list. ValueError when the
-        batch was undone already (two clicks at once: the second must not log a second undo). ``guard(conn)`` runs
-        first in the same write transaction (``BEGIN IMMEDIATE``) and may refuse with ValueError: the JD Edwards
-        vouchers' check that none of the batch's is, or may be, in JDE (D-105)."""
-        with self._conn() as conn:
-            begin_write(conn)
-            if guard is not None:
-                guard(conn)
-            claimed = conn.execute(
-                "UPDATE export_batches SET undone_at = ?, undone_by = ? WHERE id = ? AND undone_at IS NULL",
-                (_now(), actor, batch),
-            )
-            if claimed.rowcount == 0:
-                raise ValueError(f"export batch {batch} is unknown or already undone")
-            ids = [r["id"] for r in conn.execute("SELECT id FROM invoices WHERE export_batch = ?", (batch,))]
-            conn.execute("UPDATE invoices SET export_batch = NULL WHERE export_batch = ?", (batch,))
-            self._log(conn, "export_undone", actor=actor, detail={"batch": batch, "invoices": len(ids)})
-        return len(ids)

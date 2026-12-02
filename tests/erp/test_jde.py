@@ -1432,7 +1432,8 @@ def test_a_line_with_a_remark_of_its_own_is_sent_with_it_fitted_to_30_characters
 
 def test_jd_edwards_tax_areas_are_compared_with_the_ones_settings_names():
     """D-266: JD Edwards' tax areas (F4008) loaded: an area Settings gives a province that JD Edwards does not have,
-    or whose rates add up to another rate than the province's taxes, is said; the expired rows are left out."""
+    or whose rates add up to another rate than the province's taxes, is said; an area whose rows have all expired is
+    said not in force (D-342: kept with its dates)."""
     from ap_coder.core.headers import match_columns
     from ap_coder.erp import jde_settings
 
@@ -1446,14 +1447,20 @@ def test_jd_edwards_tax_areas_are_compared_with_the_ones_settings_names():
             ("QC-GSTQST", "Old", "5", "8.5", "2010-01-01", "2012-12-31"),
         )
     ]
-    table, left = jde_settings.tax_area_table(rows, match_columns(head, jde_settings.TAX_AREA_ALIASES),
-                                              today=dt.date(2026, 11, 1))  # fmt: skip
-    assert left == 1 and table == {"ON-HST": {"description": "Ontario", "rate": 13.0},
-                                   "BC-GSTPST": {"description": "BC", "rate": 12.0},
-                                   "AB-GST": {"description": "Alberta", "rate": 6.0}}  # fmt: skip
-    said = jde_settings.tax_areas_compared(table, jde_settings.JdeSettings(), on=dt.date(2026, 11, 1))
+    table, left = jde_settings.tax_area_table(rows, match_columns(head, jde_settings.TAX_AREA_ALIASES))
+    on = dt.date(2026, 11, 1)
+    assert left == 0 and {area: (row["description"], jde_settings.area_in_force(row, on))
+                          for area, row in table.items()} == {
+        "ON-HST": ("Ontario", {"effective": "2010-07-01", "expired": "2040-12-31", "rate": 13.0, "rates": [13.0],
+                               "authorities": [""]}),
+        "BC-GSTPST": ("BC", {"effective": "2013-04-01", "expired": "", "rate": 12.0, "rates": [5.0, 7.0],
+                             "authorities": ["", ""]}),
+        "AB-GST": ("Alberta", {"effective": "", "expired": "", "rate": 6.0, "rates": [6.0], "authorities": [""]}),
+        "QC-GSTQST": ("Old", None)}  # fmt: skip
+    said = jde_settings.tax_areas_compared(table, jde_settings.JdeSettings(), on=on)
     assert "AB: the tax area AB-GST adds up to 6% in JD Edwards, and AB's taxes to 5%." in said
-    assert "QC: the tax area QC-GSTQST in Settings is not one of JD Edwards' tax areas." in said
+    assert "QC: the tax area QC-GSTQST in Settings is not in force in JD Edwards on 2026-11-01." in said
+    assert "SK: the tax area SK-GSTPST in Settings is not one of JD Edwards' tax areas." in said
     assert not [line for line in said if line.startswith(("ON:", "BC:"))]
 
 

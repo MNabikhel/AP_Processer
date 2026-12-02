@@ -78,10 +78,10 @@ def test_the_small_journal_is_loaded_and_what_was_read_is_said(tmp_path, capsys,
     (listed,) = store.journal_files()
     assert (listed["name"], listed["vouchers"], listed["counted"], listed["loaded_by"]) == (
         "R09321.csv", 120, 120, journal_cmd.ACTOR)  # fmt: skip
-    assert listed["objects"] == {"trade": ["2110"], "intercompany": ["2150"], "tax": ["2420"]}
+    assert listed["objects"] == {"trade": ["2110"], "intercompany": ["2150"], "retainage": [], "tax": ["2420"]}
     # Exactly what the truth holds, and the objects kept for the next journal.
     assert len(store.journal_vouchers()) == len(truth.vouchers)
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "retainage": (), "tax": ("2420",)}
     assert {e["actor"] for e in store.events(actions=["journal_imported"])} == {journal_cmd.ACTOR}
 
 
@@ -280,7 +280,7 @@ def test_the_objects_given_are_the_ones_used(tmp_path, capsys, truth):
     code, out, _ = _run(tmp_path, capsys, "import", path, "--trade", "2110", "--intercompany", "2150", "--tax")
     assert code == 0 and "  The tax objects: none (as given)." in out
     store = _store(tmp_path)
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "tax": ()}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "retainage": (), "tax": ()}
     assert store.journal_files()[0]["tax_lines"] == 0 and store.journal_files()[0]["coding_lines"] == 195 + 81
 
 
@@ -312,11 +312,11 @@ def test_gl_lines_without_payable_lines_keep_the_saved_payable_objects(tmp_path,
     (D-269). The saved payable objects stay; the tax object is the file's."""
     assert _run(tmp_path, capsys, "import", _file(tmp_path, truth))[0] == 0
     store = _store(tmp_path)
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "retainage": (), "tax": ("2420",)}
     control = store.chart_settings().control
     state, said = journal_cmd.load(store, _gl_lines(tmp_path, truth, "2024.csv").read_bytes(), "2024.csv")
     assert state == journal_cmd.DONE, said
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": ("2150",), "retainage": (), "tax": ("2420",)}
     assert store.chart_settings().control == control
 
 
@@ -488,3 +488,22 @@ def test_the_vouchers_gl_lines_as_a_table_are_loaded_and_split_files_add_up(tmp_
     code, out, _ = _run(tmp_path, capsys, "import", second)
     assert code == 0 and "40 vouchers of this file are there already" in out
     assert len(_store(tmp_path).journal_vouchers()) == 120
+
+
+def test_the_retainage_payable_object_given_is_saved_held_back_and_kept_for_the_next_journal(tmp_path, capsys, truth):
+    """D-350: the retainage payable object (a control account, D-269, beside the trade and intercompany payable): given
+    once, it is read as a payable line, saved, held back from the accounts offered, and the next journal is read with
+    it. None given and none saved: nothing is said of it (it is never worked out from a file)."""
+    path = _file(tmp_path, truth)
+    code, out, _ = _run(tmp_path, capsys, "import", path, "--dry-run")
+    assert code == 0 and "retainage" not in out
+    code, out, _ = _run(tmp_path, capsys, "import", path, "--retainage", "2190")
+    assert code == 0 and "  The retainage payable object: 2190 (as given)." in out
+    store = _store(tmp_path)
+    assert store.journal_objects()["retainage"] == ("2190",)
+    assert ("2190", "retainage payable") in store.chart_settings().control
+    other = tmp_path / "next year.csv"
+    other.write_bytes(jde_exports.journal_csv(truth).replace(b"00210", b"00530"))
+    code, out, _ = _run(tmp_path, capsys, "import", other)
+    assert code == 0 and "  The retainage payable object: 2190 (as saved with the last journal loaded)." in out
+    assert _store(tmp_path).journal_objects()["retainage"] == ("2190",)

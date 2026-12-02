@@ -686,3 +686,55 @@ def test_a_renamed_supplier_with_another_gst_account_of_its_business_number_keep
     doc = gt(vendor_name="Acme Industrial Holdings Inc", invoice_number="A-2",
              gst_hst_registration_number="123456789RT0002")  # fmt: skip
     assert "VENDOR_ON_HOLD" in {c for _, c, _ in vendor_findings(InvoiceCoding.model_validate(doc), store)}
+
+
+def test_a_persons_tax_id_read_as_the_gst_number_of_a_vendor_list_is_never_kept():
+    """D-346: JD Edwards' supplier master imported on Vendors reads its "Tax ID" as the GST/HST number (B-1029):
+    a person's own number is never kept there either, by the file's person/corporation code, and nine digits alone
+    with no code are kept as none; a column named as a GST/HST number keeps its nine digits."""
+    from ap_coder.coding.vendors import master_columns, master_rows
+
+    records = [
+        {"Alpha Name": "DOE, JANE", "Address Number": "41001", "Tax ID": "123 456 789", "Person/Corporation Code": "P"},
+        {"Alpha Name": "ACME LTD", "Address Number": "41002", "Tax ID": "123456789", "Person/Corporation Code": "C"},
+        {"Alpha Name": "ROE BUILDERS", "Address Number": "41003", "Tax ID": "987654321RT0001",
+         "Person/Corporation Code": None},
+        {"Alpha Name": "POE, JOHN", "Address Number": "41004", "Tax ID": "987654321", "Person/Corporation Code": ""},
+    ]  # fmt: skip
+    rows = master_rows(records, master_columns(list(records[0])))
+    assert [row["gst"] for row in rows] == ["", "123456789", "987654321RT0001", ""]
+    plain = [{"Vendor Name": "POE, JOHN", "GST/HST Number": "987654321"}]
+    assert master_rows(plain, master_columns(list(plain[0])))[0]["gst"] == "987654321"
+
+
+def test_an_employee_of_the_supplier_master_is_never_taken():
+    """D-349: JD Edwards' address book search type E is an employee, whom AP Coder never takes as a supplier, whatever
+    the file's other search types (suppliers V and a company's own types: here the made-up Q9 and ZZ)."""
+    from ap_coder.coding.vendors import left_out_types, master_columns, master_rows
+
+    kinds = (("ACME LTD", "V"), ("DOE, JANE", "E"), ("ROE PAVING", "Q9"), ("POE, JOHN", " e "), ("GROUP CO", "ZZ"),
+             ("LOE INC", None))  # fmt: skip
+    records = [{"Address Number": str(41000 + n), "Alpha Name": name, "Sch Typ": kind}
+               for n, (name, kind) in enumerate(kinds)]  # fmt: skip
+    columns = master_columns(list(records[0]))
+    assert columns["search_type"] == "Sch Typ"
+    assert [row["erp_id"] for row in master_rows(records, columns)] == ["41000", "41002", "41004", "41005"]
+    assert left_out_types(records, columns) == {"E": 2}
+    for title in ("Search Type", "ABAT1", "AT1", "F0101.ABAT1"):
+        assert master_columns(["Address Number", "Alpha Name", title])["search_type"] == title
+
+
+def test_the_search_types_never_taken_are_left_out_of_the_supplier_master_and_counted_by_type():
+    """D-359: D-349's employees (E) are always left out, and the search types never taken beside them: X (JD Edwards'
+    ex-employees) unless a company lists its own (here the made-up ZH) or none; each counted by its type."""
+    from ap_coder.coding.vendors import left_out_types, master_columns, master_rows
+
+    kinds = (("ACME LTD", "V"), ("DOE, JANE", "E"), ("ROE, JIM", "x"), ("ROE PAVING", "ZH"), ("POE, JOHN", "E"))
+    records = [{"Address Number": str(41000 + n), "Alpha Name": name, "Sch Typ": kind}
+               for n, (name, kind) in enumerate(kinds)]  # fmt: skip
+    columns = master_columns(list(records[0]))
+    assert [row["erp_id"] for row in master_rows(records, columns)] == ["41000", "41003"]
+    assert left_out_types(records, columns) == {"E": 2, "X": 1}
+    assert [row["erp_id"] for row in master_rows(records, columns, never=["ZH"])] == ["41000", "41002"]
+    assert left_out_types(records, columns, never=["ZH"]) == {"E": 2, "ZH": 1}
+    assert [row["erp_id"] for row in master_rows(records, columns, never=[])] == ["41000", "41002", "41003"]

@@ -152,7 +152,7 @@ class Account:
 
     @property
     def postable(self) -> bool:
-        return bool(self.object) and self.posting_edit in POSTABLE  # (blank, L and U: JD Edwards' own, D-267)
+        return bool(self.object) and self.posting_edit in POSTABLE  # (blank, L, U and X: JD Edwards' own, D-267)
 
     @property
     def reserved(self) -> bool:

@@ -1,10 +1,12 @@
 """The JD Edwards E1 settings that are each company's own in a group (D-301): the open G/L period, the default and
 header business units, and the G/L bank account (VLGLBA) of each Pay from account. A company with none of its own,
-and so one company, keeps Settings' single values, as before. Every name and number is made up."""
+and so one company, keeps Settings' single values, as before. And JD Edwards' tax areas (F4008) as card 8 reads them.
+Every name and number is made up."""
 
 import datetime as dt
 from types import SimpleNamespace
 
+from ap_coder.core.headers import match_columns
 from ap_coder.core.store import Store
 from ap_coder.erp import jde_accounts, jde_post, jde_settings, jde_voucher, jde_zfiles
 from ap_coder.erp.jde_formats import julian
@@ -88,3 +90,115 @@ def test_the_pilot_score_compares_each_invoice_on_its_companys_accounts(tmp_path
     units = {o.invoice_number: {line["account"][0] for line in o.lines if line["account"]}
              for o in pilot_score.our_invoices(store, _group())}  # fmt: skip
     assert units == {"CCO-1": {"21000"}, "CCO-2": {"HQ100"}}
+
+
+# --- JD Edwards' tax areas (F4008, card 8) -------------------------------------------------------------------------
+
+
+def _areas(head: list[str], *rows: tuple[str, ...]) -> tuple[dict, int]:
+    records = [dict(zip(head, row, strict=True)) for row in rows]
+    return jde_settings.tax_area_table(records, match_columns(head, jde_settings.TAX_AREA_ALIASES))
+
+
+AREA_HEAD = ["Tax Rate/Area", "Description", "Tax Authority 1", "Tax Rate 1", "Tax Authority 2", "Tax Rate 2",
+             "Effective Date", "Expired Date"]  # fmt: skip
+
+
+def test_a_tax_areas_rows_by_date_are_kept_and_the_one_in_force_on_a_day_is_compared():
+    """D-342: JD Edwards keeps a tax area's rate by date (F4008: a row each, with its effective and expired dates).
+    Only the row in force the day the file was loaded was kept, its lines summed into one rate, so an area whose rate
+    changed was compared as it stood that day. Every row is kept now, each with its lines' rates and authorities,
+    and the one in force on a day is the one compared (``area_in_force``); an area saved before still reads."""
+    table, left = _areas(AREA_HEAD,
+                         ("ZZHST", "Made-up HST, before", "7001", "15", "", "", "2020-01-01", "2025-03-31"),
+                         ("ZZHST", "Made-up HST", "7001", "14", "", "", "2025-04-01", "2040-12-31"),
+                         ("ZZGP", "Made-up GST and PST", "7001", "5", "7002", "7", "", ""))  # fmt: skip
+    assert left == 0 and table["ZZHST"]["description"] == "Made-up HST"
+    in_force = jde_settings.area_in_force
+    assert in_force(table["ZZHST"], dt.date(2025, 3, 15))["rate"] == 15.0
+    assert in_force(table["ZZHST"], dt.date(2025, 4, 15))["rate"] == 14.0
+    assert in_force(table["ZZHST"], dt.date(2019, 12, 31)) is None
+    both = {"effective": "", "expired": "", "rate": 12.0, "rates": [5.0, 7.0], "authorities": ["7001", "7002"]}
+    assert in_force(table["ZZGP"], dt.date(2026, 11, 1)) == both
+    saved_before = {"description": "Saved before", "rate": 13.0}  # (a table saved before its rows were kept by date)
+    assert in_force(saved_before, dt.date(2026, 11, 1))["rate"] == 13.0
+    settings = jde_settings.JdeSettings(tax_map={"NS": jde_settings.TaxArea("ZZHST", "V")})
+    for day in (dt.date(2025, 3, 15), dt.date(2025, 4, 15)):  # (Nova Scotia's HST: 15%, then 14% from April 2025)
+        assert jde_settings.tax_areas_compared(table, settings, on=day) == []
+    assert jde_settings.tax_areas_compared(table, settings, on=dt.date(2019, 6, 1)) == [
+        "NS: the tax area ZZHST in Settings is not in force in JD Edwards on 2019-06-01."]  # fmt: skip
+    assert jde_settings.tax_areas_compared({"ZZHST": saved_before}, settings, on=dt.date(2026, 11, 1)) == [
+        "NS: the tax area ZZHST adds up to 13% in JD Edwards, and NS's taxes to 14%."]  # fmt: skip
+
+
+def test_a_tax_areas_dates_and_description_are_read_from_jd_edwards_own_fields():
+    """B-3073: in F4008 the effective date is EFTJ and the expiry EFDJ (Oracle's data dictionary: Effective Date EFTJ,
+    Expiration Date EFDJ), and the area's description TAXA. The reader had the two dates the other way round and took
+    DL01 for the description, so a pull titled by JD Edwards' field names read every area as taking effect when it
+    expires: none in force, and no description. Each is read from its own field now, and a row whose two dates read
+    the wrong way round (a pull titled as the build sheet was) takes the earlier as its effective date."""
+    on = dt.date(2026, 11, 1)
+    table, left = _areas(["TATXA1", "TATAXA", "TATA1", "TATXR1", "TAEFTJ", "TAEFDJ"],
+                         ("ZZGST", "Made-up GST", "7001", "5", "2020-01-01", "2040-12-31"))  # fmt: skip
+    era = jde_settings.area_in_force(table["ZZGST"], on)
+    assert left == 0 and table["ZZGST"]["description"] == "Made-up GST"
+    assert era is not None and (era["effective"], era["expired"]) == ("2020-01-01", "2040-12-31")
+    table, _ = _areas(["Tax Rate/Area", "Tax Rate 1", "Effective Date", "Expired Date"],
+                      ("ZZGST", "5", "2040-12-31", "2020-01-01"))  # fmt: skip
+    era = jde_settings.area_in_force(table["ZZGST"], on)
+    assert era is not None and (era["effective"], era["expired"]) == ("2020-01-01", "2040-12-31")
+
+
+def test_a_tax_area_rate_under_one_percent_is_never_read_as_a_fraction():
+    """B-3074: F4008 keeps a rate as a percent (5.000 is 5%), and a row whose lines added up to less than 1 was read
+    as a fraction and multiplied by 100: an area of 0.5% read 50%. A file's rates are read as fractions now only when
+    every rate it holds is under 1 (a sheet formatted as percents, .05 for 5%)."""
+    on, head = dt.date(2026, 11, 1), ["Tax Rate/Area", "Tax Rate 1", "Tax Rate 2"]
+
+    def read(*rows: tuple[str, ...]) -> dict[str, tuple[float, list[float]]]:
+        table, _left = _areas(head, *rows)
+        return {area: (era["rate"], era["rates"]) for area, row in table.items()
+                if (era := jde_settings.area_in_force(row, on)) is not None}  # fmt: skip
+
+    assert read(("ZZGST", "5", ""), ("ZZLOW", "0.5", ""), ("ZZTWO", "0.25", "0.25")) == {
+        "ZZGST": (5.0, [5.0]), "ZZLOW": (0.5, [0.5]), "ZZTWO": (0.5, [0.25, 0.25])}  # fmt: skip
+    assert read(("ZZGST", ".05", ""), ("ZZGP", ".05", ".07"), ("ZZNONE", "0", "")) == {
+        "ZZGST": (5.0, [5.0]), "ZZGP": (12.0, [5.0, 7.0]), "ZZNONE": (0.0, [0.0])}  # fmt: skip
+
+
+def test_a_tax_areas_vat_expense_lines_are_left_out_of_its_rate_and_their_share_is_said():
+    """D-343 (the contract's TAX-ARE-08): a line 3 to 5 of a tax area marked VAT Expense holds the percent of its tax
+    that is not recoverable (Oracle's P4008), not a rate of its own, and was added into the area's rate: an area of
+    5% whose half is not recoverable read 55%. Such a line is left out of the rate now and kept as the area's share
+    not recoverable, said where Settings gives the area to a province."""
+    on = dt.date(2026, 11, 1)
+    table, left = _areas(["Tax Rate/Area", "Tax Rate 1", "Tax Rate 3", "VAT Expense 3"],
+                         ("XXXXXX", "5.000", "50.000", "R"), ("ZZGP", "5", "7", ""))  # fmt: skip
+    assert left == 0 and jde_settings.area_in_force(table["XXXXXX"], on) == {
+        "effective": "", "expired": "", "rate": 5.0, "rates": [5.0, 0.0, 50.0], "authorities": ["", "", ""],
+        "not_recoverable": 50.0}  # fmt: skip
+    assert jde_settings.area_in_force(table["ZZGP"], on)["rate"] == 12.0
+    by_fields, _ = _areas(["TATXA1", "TATXR1", "TATXR4", "TATT4"], ("XXXXXX", ".05", ".5", "R"))
+    assert jde_settings.area_in_force(by_fields["XXXXXX"], on)["rate"] == 5.0
+    settings = jde_settings.JdeSettings(tax_map={"AB": jde_settings.TaxArea("XXXXXX", "V")})
+    said = "AB: the tax area XXXXXX keeps 50% of its tax in the expense in JD Edwards (VAT Expense), not recovered."
+    assert jde_settings.tax_areas_compared(table, settings, on=on) == [said]
+
+
+def test_an_older_ap_coder_still_reads_each_tax_areas_rate_after_the_areas_are_kept_by_date():
+    """B-3087: D-342 kept each tax area as its rows by date ({"description", "eras"}) under the same setting, and
+    dropped the area's "rate" an older AP Coder reads (its ``tax_areas_compared``: ``row["rate"]`` of each area
+    Settings names): gone back to an older build (docs/UPGRADING.md: it opens the database as it is), JD Edwards files
+    failed whole (KeyError: 'rate'). Each area keeps its "rate" beside its rows now, as an older build had it: the
+    rate of the row in force the day the file is loaded, else of its latest row; this build reads the rows by date."""
+    rows = (("ZZHST", "Made-up HST, before", "7001", "15", "", "", "2020-01-01", "2025-03-31"),
+            ("ZZHST", "Made-up HST", "7001", "14", "", "", "2025-04-01", "2040-12-31"),
+            ("ZZGP", "Made-up GST and PST", "7001", "5", "7002", "7", "", ""),
+            ("ZZOLD", "Made-up, expired", "7001", "8", "", "", "2010-01-01", "2012-12-31"))  # fmt: skip
+    records = [dict(zip(AREA_HEAD, row, strict=True)) for row in rows]
+    columns = match_columns(AREA_HEAD, jde_settings.TAX_AREA_ALIASES)
+    table, _left = jde_settings.tax_area_table(records, columns, today=dt.date(2025, 3, 15))
+    assert {area: row["rate"] for area, row in table.items()} == {"ZZHST": 15.0, "ZZGP": 12.0, "ZZOLD": 8.0}
+    table, _left = jde_settings.tax_area_table(records, columns, today=dt.date(2026, 11, 1))
+    assert {area: row["rate"] for area, row in table.items()} == {"ZZHST": 14.0, "ZZGP": 12.0, "ZZOLD": 8.0}
+    assert jde_settings.area_in_force(table["ZZHST"], dt.date(2025, 3, 15))["rate"] == 15.0  # (the rows still read)

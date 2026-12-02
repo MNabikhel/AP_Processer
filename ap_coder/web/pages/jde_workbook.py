@@ -191,7 +191,7 @@ def _load_sheet(store: Store, key: str, content: bytes, name: str, sheet: dict[s
     if key == "units":
         return chart_cmd.import_files(store, units_source=content, units_sheet=title, actor=reviewer())
     if key == "vendor_info":
-        read = vendor_info.read(content, name, title)
+        read = vendor_info.read(content, name, title, never=store.never_search_types())
         if read is None or not read["rows"]:
             raise ValueError(NO_ROWS)
         result = store.import_vendor_info(vendor_info.master_rows(read["rows"]), read["rows"], actor=reviewer())
@@ -247,7 +247,8 @@ def _load_all(request: Request, token: str) -> JSONResponse:
                          "sheets": len(mine)}]  # fmt: skip
             for sheet in mine:
                 try:
-                    lines = (jde_files.load_orders(store, sheet["frames"]) if key == "purchase_orders"
+                    lines = (jde_files.load_orders(store, sheet["frames"], close_missing=True)  # (every part: D-361)
+                             if key == "purchase_orders"
                              else _load_sheet(store, key, upload.content, upload.name, sheet))  # fmt: skip
                 except (ValueError, files.SheetError) as exc:  # (a ChartError too)
                     more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {exc}")

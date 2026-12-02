@@ -5,9 +5,10 @@ so the checks and the learning work the same; and the live "already in JD Edward
 * ``sync``: on demand (Settings → JD Edwards E1 → API connection → *Sync now*, ``python -m ap_coder jde sync``) or
   once a night while AP Coder runs (``Background``, after ``AisSettings.sync_hour``). Each part goes through its CSV
   import's path: suppliers ``vendors.master_rows`` + ``Store.import_vendor_master`` (F0101/F0401: the number as ERP
-  ID, the tax numbers, the terms, the hold code as on hold, the province; the bank account JDE pays on as "transit
-  …last 4"); GL accounts ``Store.import_accounts("gl_accounts")`` (F0901: the object account, or object.subsidiary
-  with a JD Edwards account mapping row for it); business units ``Store.import_accounts("cost_centers")`` (F0006);
+  ID, the tax numbers, never a person's (``vendor_info.kept_tax_id``), the terms, the hold code as on hold, the
+  province; the bank account JDE pays on as "transit …last 4"; no row of a search type never taken); GL accounts
+  ``Store.import_accounts("gl_accounts")`` (F0901: the object account, or object.subsidiary with a JD Edwards account
+  mapping row for it); business units ``Store.import_accounts("cost_centers")`` (F0006);
   open POs ``po.rows_from_records`` + ``Store.import_purchase_orders`` (F4311 with F43121's quantity received; a PO
   synced before and no longer open in JDE is closed); vouchers ``Store.import_jde_vouchers`` (F0411, the register of
   the duplicate checks, each voucher by its key). What AP typed that JDE doesn't hold (account categories, meals
@@ -46,7 +47,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from ..coding import po as po_mod
-from ..coding.vendors import entered_finding, master_rows, norm_invoice_number
+from ..coding.posting_edits import SUBLEDGER, UNITS
+from ..coding.vendor_info import kept_tax_id
+from ..coding.vendors import dropped_digits, entered_finding, master_rows, never_taken, norm_invoice_number
+from ..core import chart
 from ..core.caches import MB, Bounded
 from ..core.keys import order_key_of
 from ..core.memory import vendor_key
@@ -63,7 +67,6 @@ PROGRESS_KEY = "jde_ais_sync_progress"  # each part's read under way: what it as
 PARTS = ("suppliers", "gl_accounts", "business_units", "purchase_orders", "vouchers")
 LABELS = {"suppliers": "Suppliers", "gl_accounts": "GL accounts", "business_units": "Business units",
           "purchase_orders": "Open POs", "vouchers": "Vouchers (AP ledger)"}  # fmt: skip
-POSTABLE = ("",)  # F0901 / F0006 posting edit codes that take postings (blank); CONFIRM with the JDE team
 CLOSED_STATUS = "999"  # F4311 next status of a closed line
 FULL, CHANGES = "full", "changes"  # a part read whole, or what changed since its last good read
 FULL_DAYS = 7  # each part read whole at least this often (what JDE deleted, closed or voided is seen only so)
@@ -179,18 +182,27 @@ def _suppliers(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[st
     # vendor is on hold if either is (D-105). The store says which hold payment codes hold: "N", JDE's usual value,
     # never does (``Store.set_erp_bank_and_hold``, B-2081).
     holds: dict[str, str] = {}
+    # A person's own tax number is never kept (D-346), by the person/corporation code when the orchestration gives it
+    # (none: nine digits alone are kept as none); a row of a search type never taken is left out (D-349, D-359).
+    never = never_taken(store.never_search_types())
+    typed = any(r.get("search_type") is not None for r in found)  # (an answer without it says nothing of it: B-3098)
+    dropped: dict[str, str] = {}
     for r in found:
         name, an8 = _text(r.get("name")), _text(r.get("an8"))
-        if not name:
+        if not name or _text(r.get("search_type")).upper() in never:
             continue
-        second, province = _text(r.get("tax_id_2")), _text(r.get("province")).upper()
+        person = r.get("person_or_corporation")
+        written = (_text(r.get("tax_id")), _text(r.get("tax_id_2")))
+        gst, second = (kept_tax_id(number, person) for number in written)
+        dropped[an8] = dropped_digits(was for was, kept in zip(written, (gst, second), strict=True) if not kept)
+        province = _text(r.get("province")).upper()
         quebec = province == "QC" or "TQ" in second.upper()
         code = _text(r.get("terms_code"))
         records.append({
-            "vendor_name": name, "erp_id": an8, "gst": _text(r.get("tax_id")),
+            "vendor_name": name, "erp_id": an8, "gst": gst,
             "qst": second if quebec else "", "pst": "" if quebec else second,
             "terms": _text(r.get("terms")) or by_code.get(code.upper(), code),
-            "province": province,
+            "province": province, "search_type": _text(r.get("search_type")),
         })  # fmt: skip
         if an8:
             holds[an8] = _text(r.get("hold_code"))
@@ -201,8 +213,9 @@ def _suppliers(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[st
     named = [(vendor_key(r["vendor_name"]), r["erp_id"]) for r in records]
     keys = {key for name, an8 in named for key in (name, f"{name} #{an8}")}
     before = store.master_vendors_of(keys, ids)
-    result = store.import_vendor_master(master_rows(records, SUPPLIER_COLUMNS), actor=run.actor, by_erp_id=True,
-                                        log=False)  # fmt: skip
+    columns = {**SUPPLIER_COLUMNS, **({"search_type": "search_type"} if typed else {})}
+    rows = [{**row, "dropped": dropped.get(row["erp_id"] or "", "")} for row in master_rows(records, columns, never)]
+    result = store.import_vendor_master(rows, actor=run.actor, by_erp_id=True, log=False)
     store.set_erp_bank_and_hold({an8: (banks.get(an8, ""), holds.get(an8, "")) for an8 in sorted(ids)})
     after = store.master_vendors_of(keys, ids)
     _note(run.report, "added", sorted(after[k]["display_name"] for k in after.keys() - before.keys()))
@@ -240,9 +253,13 @@ def _gl_accounts(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[
     rows: dict[str, dict[str, Any]] = {}
     subs: dict[str, tuple[str, str]] = {}
     done = run.cache.setdefault("codes", set())  # an object.subsidiary is read once a business unit: the first kept
+    # F0901's codes AP posts to, as the chart's (B-3079), but L and U: written only with no chart (B-2092), the
+    # accounts keep no posting edit code, so an L account's subledger and a U account's units are never asked for and
+    # JD Edwards would refuse the line; they wait for the chart (B-3088)
+    postable = tuple(code for code in store.chart_settings().postable_codes if code not in (SUBLEDGER, UNITS))
     for r in found:
         code = _code(r.get("object"), r.get("subsidiary"))
-        if not code or _text(r.get("posting_edit")).upper() not in POSTABLE:
+        if not code or _text(r.get("posting_edit")).upper() not in postable:
             run.report["not_postable"] = run.report.get("not_postable", 0) + 1
             continue
         if code in done:
@@ -269,7 +286,7 @@ def _business_units(store: Any, found: list[dict[str, Any]], run: _Run, read: di
     rows: dict[str, dict[str, Any]] = {}
     for r in found:
         code = _text(r.get("business_unit"))
-        if not code or _text(r.get("posting_edit")).upper() not in POSTABLE:
+        if not code or _text(r.get("posting_edit")).upper() not in chart.ACTIVE:  # (F0006's: blank or K, B-3079)
             run.report["not_postable"] = run.report.get("not_postable", 0) + 1
             continue
         rows.setdefault(code, {"code": code, "description": _text(r.get("description"))})
@@ -327,7 +344,7 @@ def _with_lines_kept(rows: list[dict[str, Any]], before: dict[str, dict[str, Any
                      "open_quantity": li.get("open_quantity"), "tax_flag": li.get("tax_flag") or "",
                      "tax_code": li.get("tax_code") or "", "tax_area": li.get("tax_area") or "",
                      "subledger": li.get("subledger") or "", "subledger_type": li.get("subledger_type") or "",
-                     "retainage": li.get("retainage")}
+                     "retainage": li.get("retainage"), "order_suffix": li.get("order_suffix") or ""}
                     for li in had["lines"] if li["line_number"] not in given]  # fmt: skip
         out += lines
     return out

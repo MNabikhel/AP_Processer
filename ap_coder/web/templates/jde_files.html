@@ -59,6 +59,7 @@
       {% if not look.problem %}
       <form method="post" action="/jde-files/{{ card }}/load-table" data-busy="Loading…" data-long data-refusal>
         <input type="hidden" name="token" value="{{ look.token }}">
+        {% if card == "orders" %}<label class="check"><input type="checkbox" name="close_missing" value="1"> This file is the whole pull: close the orders it no longer lists</label>{% endif %}
         <button class="btn primary" type="submit" data-load="{{ card }}"><span class="ms" aria-hidden="true">{{ icon }}</span>{{ load[card].button }}</button>
       </form>
       {% endif %}
@@ -291,7 +292,7 @@
   {% if look.name %}
   {% call imp.preview(look, "suppliers") %}
     {% if look.info %}<ul class="imp-said">{% for line in look.said %}<li>{{ line }}</li>{% endfor %}</ul>
-    {% elif not look.problem %}<p>{{ look.count | plural("row") }} read: {{ look.kept | plural("supplier") }} to load{% if look.left_out %}, {{ look.left_out | plural("row") }} left out (no name){% endif %}.</p>
+    {% elif not look.problem %}<p>{{ look.count | plural("row") }} read: {{ look.kept | plural("supplier") }} to load{% if look.employees %}, {{ look.employees | plural("row") }} of search type E (employees) left out: AP Coder takes no employees{% endif %}{% for kind, count in look.never.items() %}, {{ count | plural("row") }} of search type {{ kind }} left out, never taken{% endfor %}{% if look.left_out %}, {{ look.left_out | plural("row") }} left out (no name){% endif %}.</p>
     {% if look.said %}<p class="muted">With their vendor information, loaded with them:</p><ul class="imp-said" id="suppliers-info">{% for line in look.said %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}{% endif %}
     {{ load_then("suppliers") }}
     {% if can("/jde-files/suppliers/load") %}
@@ -299,6 +300,18 @@
       {% if not look.problem %}
       <form method="post" action="/jde-files/suppliers/load" data-busy="Loading…" data-long data-refusal>
         <input type="hidden" name="token" value="{{ look.token }}">
+        {% if not look.info %}<input type="hidden" name="rules" value="1"><div class="map-grid" id="suppliers-rules">
+          <label class="field">Search types of retired suppliers (held)
+            <input type="text" name="retired_types" value="{{ look.rules.retired_types }}" maxlength="60" autocomplete="off" spellcheck="false" title="Your company's own search types (UDC 01/ST) for suppliers no longer used, with commas between them: each such supplier is put on hold. Left blank: none."></label>
+          <label class="field">Search types of the companies of the group
+            <input type="text" name="group_types" value="{{ look.rules.group_types }}" maxlength="60" autocomplete="off" spellcheck="false" title="Your company's own search types (UDC 01/ST) for the companies of the group set up as suppliers, with commas between them. Left blank: none."></label>
+          <label class="field">Search types never taken
+            <input type="text" name="never_types" value="{{ look.rules.never_types }}" maxlength="60" autocomplete="off" spellcheck="false" title="The search types (UDC 01/ST) whose rows are never loaded as suppliers, with commas between them: X, JD Edwards' ex-employees, unless you change it; add your company's own. Employees (E) are never loaded whatever it says. Left blank: none but E."></label>
+          <label class="field">G/L offset classes of the companies of the group
+            <input type="text" name="group_classes" value="{{ look.rules.group_classes }}" maxlength="60" autocomplete="off" spellcheck="false" title="The G/L offset classes of the supplier master (its intercompany payable's) that mark a company of the group, with commas between them. Left blank: none."></label>
+        </div>
+        <label class="check"><input type="checkbox" name="hold_inactive" value="1"{% if look.hold_inactive %} checked{% endif %}> Hold suppliers whose subledger is inactive (code I)</label>
+        <p class="muted small">Your company's own codes, commas between them, kept for the next load; leave them blank if it has none. JD Edwards' subledger inactive code I only stops a supplier's number being used as a subledger: tick the box only if your company also uses it for suppliers no longer paid. An employee (search type E) is never loaded.</p>{% endif %}
         <button class="btn primary" type="submit" data-load="suppliers"><span class="ms" aria-hidden="true">storefront</span>{{ load.suppliers.button }}</button>
       </form>
       {% endif %}

@@ -13,6 +13,7 @@ import pytest
 from markupsafe import escape
 
 from ap_coder.bench import jde_exports as made
+from ap_coder.coding import vendor_info
 from ap_coder.core.reference_data import reads_like_meals
 from ap_coder.erp import import_specs, jde_prototype, jde_settings
 from ap_coder.ops import chart_cmd, journal_cmd
@@ -237,8 +238,9 @@ def test_the_vendor_information_list_is_told_by_its_columns_and_shown_before_it_
     assert "Suppliers: 55 added, 0 updated, from the vendor information list." in page
     assert len(store.master_vendors()) == store.vendor_info_count() == 55
     assert "The vendor information list is loaded for 55 suppliers" in page
-    info = store.vendor_info("900071")
-    assert info["tax_id"] == "#814402719" and info["country"] == "US" and info["currency"] == "USD"
+    info = store.vendor_info("900071")  # (its "#814402719": nine digits alone, no code to say whose, D-346)
+    assert info["tax_id"] == "" and info["country"] == "US" and info["currency"] == "USD"
+    assert store.vendor_info("900001")["tax_id"] == "70412 9930 RT0001"  # a business number, as written
     gone = client.post("/jde-files/suppliers/load", data={"token": token}, headers=PAGE)
     assert gone.status_code == 400 and gone.json()["error"] == jde_files.LOADED  # loaded once
 
@@ -252,8 +254,123 @@ def test_each_supplier_file_keeps_what_only_the_other_gives(client, store, expor
     assert "Suppliers: 0 added, 40 updated." in page
     vendors = store.master_vendors()
     assert len(vendors) == len({v["erp_id"] for v in vendors}) == 55
-    assert sum(1 for v in vendors if v["erp_hold"]) > 0 and sum(1 for v in vendors if v["expected_gst"]) > 20
+    listed = vendor_info.read((exports / made.VENDOR_INFO_FILE).read_bytes(), made.VENDOR_INFO_FILE)["rows"]
+    assert sum(1 for v in vendors if v["erp_hold"]) > 0
+    assert sum(1 for v in vendors if v["expected_gst"]) == sum(1 for row in listed if row["gst"]) >= 20
     assert store.vendor_info_count() == 55
+
+
+def test_a_suppliers_report_without_the_address_or_e_mail_keeps_what_the_other_list_gave(client, store, exports):
+    """B-3081: the vendor information list loaded, then a suppliers report with the tax ID and currency only: its
+    columns replace the list's, and the address, e-mail, terms and business unit it has no column for are kept, as the
+    card says ("loading one never removes what only the other gives"); they were blanked. A list without the tax area
+    keeps the one the report gave."""
+    kept = ("address1", "address2", "city", "state", "country", "postal_code", "email", "terms", "business_unit",
+            "business_unit_name")  # fmt: skip
+    listed = vendor_info.read((exports / made.VENDOR_INFO_FILE).read_bytes(), made.VENDOR_INFO_FILE)["rows"]
+    one = next(row for row in listed if all(row[c] for c in ("tax_id", *kept)))
+    token = _token(_send(client, "/jde-files/suppliers/upload", exports, made.VENDOR_INFO_FILE))
+    follow(client, client.post("/jde-files/suppliers/load", data={"token": token}, headers=PAGE))
+    before = store.vendor_info(one["erp_id"])
+    head = ["Address Number", "Alpha Name", "Hold Payment Code", "Tax ID", "Cur Cod", "Tax Rate/Area"]
+    report = [head, [one["erp_id"], one["vendor_name"], "N", "704129930RT0002", "USD", "ZZHST"]]
+    _upload_and_load(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    after = store.vendor_info(one["erp_id"])
+    assert (after["tax_id"], after["tax_id_norm"], after["currency"], after["tax_area"]) == (
+        "704129930RT0002", "704129930rt0002", "USD", "ZZHST")  # fmt: skip
+    assert {c: after[c] for c in kept} == {c: before[c] for c in kept}
+    token = _token(_send(client, "/jde-files/suppliers/upload", exports, made.VENDOR_INFO_FILE))
+    follow(client, client.post("/jde-files/suppliers/load", data={"token": token}, headers=PAGE))
+    assert store.vendor_info(one["erp_id"])["tax_area"] == "ZZHST"  # (the list has no tax area column)
+
+
+def test_a_lean_suppliers_report_loads_each_suppliers_country_state_and_tax_area(client, store):
+    """B-3083: the contract's lean suppliers report (no tax ID, street or e-mail: the gate SUP-MST-03) loads each
+    supplier's country, state and tax area with its hold and terms, and says so; they were dropped without a word, so
+    a US company's voucher had no supplier tax area (D-267)."""
+    head = ["Address Number", "Alpha Name", "Hold Payment Code", "Payment Terms - A/P", "Tax Rate/Area", "State",
+            "Country"]  # fmt: skip
+    report = [head, ["41001", "ACME LTD", "N", "N30", "ZZGST", "BC", "CA"],
+              ["41002", "CASCADE BEARING INC", "Y", "N30", "ZZUSE", "WA", "US"]]  # fmt: skip
+    _token_, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert "Tax ID:" not in summary and "Currency:" not in summary  # (nothing said of what it has no column for)
+    page = _upload_and_load(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert "Suppliers: 2 added, 0 updated, each with its payment hold" in page and "Tax IDs kept" not in page
+    assert "province or state, country and tax area" in page
+    info = {n: store.vendor_info(n) for n in ("41001", "41002")}
+    assert [(i["state"], i["country"], i["tax_area"], i["terms"]) for i in info.values()] == [
+        ("BC", "CA", "ZZGST", "N30"), ("WA", "US", "ZZUSE", "N30")]  # fmt: skip
+    vendors = {v["erp_id"]: v for v in store.master_vendors()}
+    assert vendors["41001"]["province"] == "BC" and vendors["41002"]["erp_hold"] == "Y"
+
+
+def test_an_employee_in_a_suppliers_report_is_left_out_and_said(client, store):
+    """D-349: a suppliers report with a row of search type E (an employee): the card says it is left out before
+    anything is kept, and its load keeps nothing of the employee, neither supplier nor vendor information."""
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Hold Payment Code", "Tax ID", "Country"]
+    report = [head, ["41001", "ACME LTD", "V", "N", "123456789RT0001", "CA"],
+              ["41002", "DOE, JANE", "E", "N", "", "CA"], ["41003", "ROE PAVING", "Q9", "N", "", "CA"]]  # fmt: skip
+    _token_, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert "3 rows read: 2 suppliers to load, 1 row of search type E (employees) left out" in summary
+    page = _upload_and_load(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert "Left out: 1 row of search type E (employees): AP Coder takes no employees." in page
+    assert sorted(v["erp_id"] for v in store.master_vendors()) == ["41001", "41003"]
+    assert store.vendor_info("41002") is None and store.vendor_info("41003") is not None
+
+
+def test_the_search_types_of_retired_suppliers_are_typed_on_the_card_and_hold_them(client, store):
+    """D-352: a suppliers report shown on card 3 offers the search types of the company's retired suppliers (none by
+    default; here the made-up ZX); typed and loaded, they are kept for the next load, and hold those suppliers as the
+    subledger inactive code I does with its box ticked; the load says how many it held."""
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Subledger Inactive Code", "Hold Payment Code"]
+    report = [head, ["41001", "ACME LTD", "V", "I", "N"], ["41002", "ROE PAVING", "ZX", "", "N"],
+              ["41003", "POE INC", "V", "", "N"]]  # fmt: skip
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="retired_types" value=""' in summary
+    form = {"token": token, "rules": "1", "retired_types": "zx ", "hold_inactive": "1"}
+    page = follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert store.retired_search_types() == ["ZX"]
+    assert "Held: 2 suppliers JD Edwards has as inactive" in page
+    vendors = {v["erp_id"]: v["status"] for v in store.master_vendors()}
+    assert vendors == {"41001": "on_hold", "41002": "on_hold", "41003": "active"}
+    _token_, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="retired_types" value="ZX"' in summary
+
+
+def test_the_companies_of_the_group_are_marked_by_the_codes_typed_on_the_card(client, store):
+    """D-353: a suppliers report shown on card 3 offers the search types and G/L offset classes that mark the companies
+    of the group (none by default; here the made-up Q9 and ZZIC); typed and loaded, they are kept, the load says how
+    many suppliers they mark, and each supplier's class, payment instrument and search type are seen on What is
+    loaded."""
+    head = ["Address Number", "Alpha Name", "Sch Typ", "G/L Offset", "Payment Instrument", "Hold Payment Code"]
+    report = [head, ["41001", "MAPLE GROUP SERVICES LTD", "V", "ZZIC", "T", "N"],
+              ["41002", "ROE HOLDINGS", "Q9", "", "C", "N"], ["41003", "ACME LTD", "V", "", "", "N"]]  # fmt: skip
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="group_types" value=""' in summary and 'name="group_classes" value=""' in summary
+    form = {"token": token, "group_types": "q9", "group_classes": "zzic, ZZJV"}
+    page = follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert store.intercompany_codes() == (["Q9"], ["ZZIC", "ZZJV"])
+    assert "Companies of the group: 2 suppliers, by their search type or G/L offset class." in page
+    assert [store.intercompany(n) for n in ("41001", "41002", "41003")] == [
+        "its G/L offset class ZZIC", "its search type Q9", ""]  # fmt: skip
+    labels = {column.key: column.label for column in store.loaded_columns("suppliers")}
+    assert (labels["search_type"], labels["gl_class"], labels["pay_instrument"]) == (
+        "Search type", "G/L offset class", "Payment instrument")  # fmt: skip
+    _token_, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="group_types" value="Q9"' in summary and 'name="group_classes" value="ZZIC, ZZJV"' in summary
+
+
+def test_a_suppliers_reports_vendor_information_columns_are_never_said_to_be_unused(client, store):
+    """B-3086: a suppliers report shown on card 3 said its vendor information columns (the currency, country,
+    person/corporation code, G/L offset class, payment instrument...) were "not used", though its load reads them: a
+    pilot tester could leave them out of the pull. Only a column nothing reads is said so."""
+    head = ["Address Number", "Alpha Name", "Tax ID", "Cur Cod", "Country", "Person/Corporation Code", "G/L Offset",
+            "Payment Instrument", "Long Address"]  # fmt: skip
+    report = [head, ["41001", "ACME LTD", "123456789RT0001", "CAD", "CA", "C", "", "T", "PO BOX 7"]]
+    _token_, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    unused = summary.split('class="muted imp-unused">', 1)[1].split("</p>", 1)[0]
+    assert "1 other column of the file is not used:" in unused and "Long Address" in unused
+    assert not any(title in unused for title in head[3:-1])
 
 
 def test_the_long_list_goes_to_the_reader_of_long_exports_and_the_supplier_master_keeps_its_limit(
@@ -1445,3 +1562,110 @@ def test_only_someone_who_may_change_the_settings_loads_a_chart_anyway(store, tm
     assert "Load anyway</button>" not in card and "Someone who may change the settings can load it anyway" in card
     refused = loader.post("/jde-files/chart/load", data={"token": token, "anyway": "1"}, headers=PAGE)
     assert refused.status_code == 403 and _accounts(store) == before
+
+
+def test_a_lean_suppliers_report_does_not_say_the_tax_ids_are_loaded(client, store):
+    """B-3099: after the contract's lean suppliers report (no tax ID column: B-3083 keeps its country, state and tax
+    area), card 3 said the vendor information list was loaded and a supplier picked fills its tax ID, and its checklist
+    no longer asked for the list, though no tax ID was loaded. It still asks, until a file gives the tax IDs."""
+    head = ["Address Number", "Alpha Name", "Hold Payment Code", "Payment Terms - A/P", "Tax Rate/Area", "State",
+            "Country"]  # fmt: skip
+    report = [head, ["41001", "ACME LTD", "N", "N30", "ZZGST", "BC", "CA"]]
+    page = _upload_and_load(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert store.vendor_info("41001")["tax_area"] == "ZZGST"
+    assert "The vendor information list is not loaded yet" in page
+    assert "The vendor information list is still to load" in page
+    report = [["Address Number", "Alpha Name", "Tax ID", "Country"], ["41001", "ACME LTD", "123456789RT0001", "CA"]]
+    page = _upload_and_load(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert "The vendor information list is loaded for 1 supplier" in page
+    assert "The vendor information list is still to load" not in page
+
+
+def test_a_suppliers_report_whose_vendor_information_is_its_codes_says_what_it_gave(client, store):
+    """B-3100: a suppliers report whose vendor information is the G/L offset class and payment instrument alone (D-353:
+    no tax ID, address, country or terms) said "each with its payment hold and its ;", naming nothing it gave."""
+    head = ["Address Number", "Alpha Name", "G/L Offset", "Payment Instrument", "Hold Payment Code"]
+    report = [head, ["41001", "ACME LTD", "ZZIC", "T", "N"]]
+    page = _upload_and_load(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert "each with its payment hold and its G/L offset class and payment instrument; what the file" in page
+    assert (store.vendor_info("41001")["gl_class"], store.vendor_info("41001")["pay_instrument"]) == ("ZZIC", "T")
+
+
+def test_a_supplier_whose_subledger_is_inactive_is_held_only_with_the_box_ticked(client, store):
+    """D-356: JD Edwards' subledger inactive code I is no payment hold: card 3's load form offers "Hold suppliers whose
+    subledger is inactive (code I)", not ticked; loaded so, the supplier is active, the load says the code was not
+    taken as a hold, and the code is seen on What is loaded. Ticked, it is kept for the next load and holds it."""
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Subledger Inactive Code", "Hold Payment Code", "Country"]
+    report = [head, ["41001", "ACME LTD", "V", "I", "N", "CA"], ["41002", "POE INC", "V", "", "N", "CA"]]
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="hold_inactive" value="1">' in summary  # (not ticked)
+    assert 'name="rules" value="1"' in summary
+    form = {"token": token, "rules": "1"}
+    page = follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert "Held:" not in page
+    assert "Subledger inactive (code I): 1 supplier, not held" in page
+    assert {v["erp_id"]: v["status"] for v in store.master_vendors()} == {"41001": "active", "41002": "active"}
+    assert store.vendor_info("41001")["subledger_inactive"] == "I"
+    labels = {column.key: column.label for column in store.loaded_columns("suppliers")}
+    assert labels["subledger_inactive"] == "Subledger inactive code"
+    token, _summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    form = {"token": token, "rules": "1", "hold_inactive": "1"}
+    page = follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert store.holds_subledger_inactive() and "Held: 1 supplier JD Edwards has as inactive" in page
+    assert {v["erp_id"]: v["status"] for v in store.master_vendors()} == {"41001": "on_hold", "41002": "active"}
+    _token_, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="hold_inactive" value="1" checked>' in summary
+
+
+def test_the_codes_typed_on_the_suppliers_form_are_cleared_by_emptying_their_boxes(client, store):
+    """B-3108: the search types of retired suppliers emptied on card 3's load form were kept: an empty box is
+    sent as no value at all, which read as a form without the box, so a company could never take them off again."""
+    from ap_coder.core.store.vendor_master import RETIRED_TYPES_SETTING
+
+    store.set_setting(RETIRED_TYPES_SETTING, "ZR")
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Hold Payment Code"]
+    report = [head, ["41001", "ACME LTD", "ZR", "N"]]
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="retired_types" value="ZR"' in summary
+    form = {"token": token, "rules": "1", "retired_types": "", "group_types": "", "group_classes": ""}
+    follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert store.retired_search_types() == []
+    assert {v["erp_id"]: v["status"] for v in store.master_vendors()} == {"41001": "active"}
+
+
+def test_the_search_types_never_taken_are_typed_on_the_suppliers_form(client, store):
+    """D-359: D-349's employees (E) are never loaded, and the search types never taken beside them are a setting on
+    card 3's load form, X (JD Edwards' ex-employees) by default: kept for the next load, a company's own added (here
+    the made-up ZH), or none; the load says how many rows of each type it left out."""
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Hold Payment Code"]
+    report = [head, ["41001", "ACME LTD", "V", "N"], ["41002", "DOE, JANE", "E", "N"], ["41003", "ROE, JIM", "X", "N"],
+              ["41004", "ROE PAVING", "ZH", "N"]]  # fmt: skip
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="never_types" value="X"' in summary
+    assert "1 row of search type E (employees) left out: AP Coder takes no employees, 1 row of search type X" in summary
+    form = {"token": token, "rules": "1", "never_types": "X"}
+    page = follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert "Left out: 1 row of search type E (employees): AP Coder takes no employees." in page
+    assert "Left out: 1 row of search type X, never taken." in page
+    assert sorted(v["erp_id"] for v in store.master_vendors()) == ["41001", "41004"]
+    token, _summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    form = {"token": token, "rules": "1", "never_types": "x, zh"}
+    follow(client, client.post("/jde-files/suppliers/load", data=form, headers=PAGE))
+    assert store.never_search_types() == ["X", "ZH"]
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="never_types" value="X, ZH"' in summary
+    follow(client, client.post("/jde-files/suppliers/load", data={"token": token, "rules": "1"}, headers=PAGE))
+    assert store.never_search_types() == []
+    assert sorted(v["erp_id"] for v in store.master_vendors()) == ["41001", "41003", "41004"]
+
+
+def test_emptying_the_search_types_never_taken_on_the_first_load_takes_every_type_but_e(client, store):
+    """B-3113 (D-359): on a first load (the setting never saved) the box shows X; emptied, the load takes the X rows
+    too, as the box says ("Left blank: none but E"), not X still left out because nothing was saved."""
+    head = ["Address Number", "Alpha Name", "Sch Typ", "Hold Payment Code"]
+    report = [head, ["41001", "ACME LTD", "V", "N"], ["41002", "DOE, JANE", "E", "N"], ["41003", "ROE, JIM", "X", "N"]]
+    token, summary = _look_of(client, "suppliers", "suppliers.xlsx", _book(("Sheet1", report)))
+    assert 'name="never_types" value="X"' in summary
+    follow(client, client.post("/jde-files/suppliers/load", data={"token": token, "rules": "1"}, headers=PAGE))
+    assert store.never_search_types() == []
+    assert sorted(v["erp_id"] for v in store.master_vendors()) == ["41001", "41003"]

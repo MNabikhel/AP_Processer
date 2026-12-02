@@ -63,11 +63,11 @@ def split_account(text: Any) -> tuple[str, str]:
 
 # --- The chart's settings ----------------------------------------------------------------------------------------
 
-# The posting edit codes of an account AP may post to: blank, and JD Edwards' L (a subledger is required) and U (units
-# are required), standard codes of accounts posted to (D-267; what they require is not checked yet). A title (N), a
-# budget-only (B), an inactive (I) or a machine-only (M) account has another. CONFIRM with the JD Edwards team before
-# adding one.
-POSTABLE = ("", "L", "U")
+# The posting edit codes of an account AP may post to: blank, and JD Edwards' L (a subledger is required), U (units
+# are required) and X (the subledger must be blank: a line keeps none, ``coding/posting_edits.fill``, B-3077),
+# standard codes of accounts posted to (D-267, D-268). A title (N), a budget-only (B), an inactive (I) or a
+# machine-only (M) account has another. CONFIRM with the JD Edwards team before adding one.
+POSTABLE = ("", "L", "U", "X")
 # Every posting edit code JD Edwards has (UDC H00/PE, Oracle's "Posting Edit Code"), with what it means: a code of the
 # chart that is none of these and that no setting names is "not yet decided", never posted to until a person decides
 # (Settings → JD Edwards E1 → Accounts AP posts to, D-272).
@@ -112,10 +112,10 @@ SETTING_KEYS = (
 COMPANIES_KEY = "jde_companies"  # report 9 as loaded (``coding/companies.COMPANIES_SETTING``): read, never saved here
 VERSION_KEY = "chart_version"
 # The objects of the lines JD Edwards adds to a voucher itself, as the past coding says them (``core/store/journal``'s
-# settings, the Learning page's boxes): the trade and the intercompany payable objects, the tax ones. Control accounts
-# (D-269), held back as ``never_offered`` is: read with the chart's settings, never saved with them.
+# settings, the Learning page's boxes): the trade, intercompany and retainage payable objects, the tax ones. Control
+# accounts (D-269), held back as ``never_offered`` is: read with the chart's settings, never saved with them.
 CONTROL_KEYS = {"journal_payable_trade": "A/P trade payable", "journal_payable_intercompany": "intercompany payable",
-                "journal_tax_objects": "sales tax"}  # fmt: skip
+                "journal_payable_retainage": "retainage payable", "journal_tax_objects": "sales tax"}  # fmt: skip
 
 
 def _listed(text: Any) -> tuple[str, ...]:
@@ -133,7 +133,7 @@ class ChartSettings:
     ``home_business_unit``: where a line is suggested to go when nothing says otherwise. ``account_labels``: what
     the three parts are called. ``control``: the control accounts the past coding gives (``CONTROL_KEYS``: (object,
     what it is) each), held back as the accounts never offered are (``held_back``, D-269); a person adds others
-    (retainage payable) to ``never_offered``. ``closed_codes``: posting edit codes a person decided are never posted
+    to ``never_offered``. ``closed_codes``: posting edit codes a person decided are never posted
     to (an unknown code is closed until decided either way: ``undecided``). ``pilot``: the companies in the pilot
     (none: every company); ``companies``: report 9's, read with the settings (never saved with them): an account of
     a company outside them is never offered (``company_held``, D-272)."""
@@ -266,6 +266,9 @@ CHART_ALIASES: dict[str, tuple[str, ...]] = {
     "posting_edit": ("P E", "Posting Edit", "Posting Edit Code", *jde_names("F0901", "GM", "PEC")),
     # Optional (D-267): the account's company, so a chart split by company loads a file a company at a time.
     "company": ("Company", "Co", *jde_names("F0901", "GM", "CO")),
+    # Optional: the Model Accounts and Consolidation Flag, M for a model account (``MODEL``, B-3078) and C for a
+    # consolidated one (``CONSOLIDATED``), never posted to
+    "model": ("Model/Consolidated", "Model Accounts and Consolidation Flag", *jde_names("F0901", "GM", "FMOD")),
 }
 # The columns of the business unit master's export, then its table's (F0006).
 BU_ALIASES: dict[str, tuple[str, ...]] = {
@@ -501,6 +504,10 @@ class _Rows:
 
 
 REPEATED = "rows repeating an account already read"
+MODEL = "M"  # F0901's Model/Consolidated flag of a model account: a business unit's template, never posted to
+MODELS = "model accounts (Model/Consolidated M), never posted to"
+# Its flag of a consolidated business unit or account: made by JD Edwards' consolidations for reporting, never posted to
+CONSOLIDATED, CONSOLIDATEDS = "C", "consolidated accounts (Model/Consolidated C), never posted to"
 MISALIGNED = "rows whose cells do not line up with the column names (a tab inside a value, or the row cut short)"
 
 
@@ -512,7 +519,8 @@ def chart_rows(records: Iterable[Mapping[str, Any]], columns: Mapping[str, str] 
     its indentation. A row with no object is its business unit's header. Each row's ``category`` is the title
     account above it (posting edit code N, a lower level of detail), which says what the description, cut at 30
     characters, no longer does. ``header_row``: the row the column names are on. The grid's total row ("Total"
-    where the business unit is) is no row of the chart."""
+    where the business unit is) is no row of the chart, nor is a model account (``MODEL``, B-3078) or a consolidated
+    one (``CONSOLIDATED``)."""
     out = Rows()
     out.rows = list(iter_chart_rows(records, out, columns, header_row))
     return out
@@ -541,6 +549,10 @@ def iter_chart_rows(records: Iterable[Mapping[str, Any]], out: Rows, columns: Ma
             out.skip("total rows", row)
             continue
         if not count.text(cell["business_unit"], cell["object"], cell.get("subsidiary")):
+            continue
+        flag = clean(cell.get("model")).upper()
+        if flag in (MODEL, CONSOLIDATED):
+            out.skip(MODELS if flag == MODEL else CONSOLIDATEDS, row)
             continue
         bu, obj, subsidiary = _code(cell["business_unit"]), _code(cell["object"]), _code(cell.get("subsidiary"))
         _held(row, "business unit", bu, BU_MOST)

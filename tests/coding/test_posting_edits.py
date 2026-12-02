@@ -211,3 +211,25 @@ def test_a_subledger_a_person_typed_outweighs_the_past_coding(store, tmp_path):
     output, report = finalise_coding(_coding(("5490", 70.0, 0)), reference, Settings(), store=store)
     assert "units" not in output["line_items"][0]  # 55 and 65: units that change are never guessed
     assert _found(report) == [(1, "JDE_UNITS_NEEDED")]
+
+
+def test_an_account_whose_posting_edit_code_is_x_takes_a_line_with_no_subledger(store):
+    """B-3077: JD Edwards' posting edit code X is an account that takes postings with the subledger and its type left
+    blank (Oracle's H00/PE: "Subledger and type must be blank for all transactions"), but it was not one of the codes
+    AP may post to by default (blank, L and U), so a line coded to an X account was held as not postable
+    (ACCOUNT_NOT_POSTABLE) unless a person typed X in Settings. It may be posted to by default now, and a line on one
+    keeps no subledger, even one typed (JD Edwards would refuse it)."""
+    from ap_coder.core import chart
+
+    store.import_business_units([BuRow(MAIN, "Yard Operations", "00420", "AD", "ACT")])
+    store.import_chart([ChartRow(MAIN, "", "", "Yard Operations", 3, "N"),
+                        ChartRow(MAIN, "5520", "", "Rentals, No Subledger", 6, "X"),
+                        ChartRow(MAIN, "2310", "", "GST Paid", 6, "")])  # fmt: skip
+    store.set_tax_treatment("GST", "recoverable", "2310")
+    reference = store.reference_data()
+    assert chart.ChartSettings().postable_codes == ("", "L", "U", "X")
+    coding = _coding(("5520", 100.0, 1))
+    coding.line_items[0].subledger, coding.line_items[0].subledger_type = "4500123", "W"
+    output, report = finalise_coding(coding, reference, Settings(), store=store)
+    assert not [i.code for i in report.issues if i.code.startswith(("ACCOUNT_", "JDE_S"))], report.issues
+    assert "subledger" not in output["line_items"][0]

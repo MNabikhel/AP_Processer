@@ -1,6 +1,6 @@
 """D-267: a chart of accounts split by company loads a file at a time. Each file replaces the accounts (and business
 units) of the companies it has, the other companies' kept, so the files add up and one company's file again refreshes
-that company alone; "start over" replaces it all. JD Edwards' L and U posting edit codes are postable by default."""
+that company alone; "start over" replaces it all. JD Edwards' L, U and X posting edit codes are postable by default."""
 
 import json
 import sqlite3
@@ -65,7 +65,7 @@ def test_the_chart_reads_each_accounts_company_and_an_older_database_gets_the_co
     assert read.rows[0].company == "00210"
     pairs = chart.AccountPairs(read.rows)
     assert pairs.status("2100101", "5110") == chart.OK  # L: a subledger is required, postable
-    assert chart.ChartSettings().postable_codes == ("", "L", "U")
+    assert chart.ChartSettings().postable_codes == ("", "L", "U", "X")
     db = Store(tmp_path / "old" / "ap.db").path
     with closing(sqlite3.connect(db)) as conn, conn:
         conn.execute("ALTER TABLE chart_accounts DROP COLUMN company")

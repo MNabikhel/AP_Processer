@@ -411,6 +411,60 @@ def test_jde_po_lines_or_receipts_is_chosen_under_po_matched_vouchers(client, st
     assert post(client, "/settings/jde", general_form(po_match_to="both")).status_code == 400
 
 
+def test_jde_po_line_statuses_that_close_a_line_are_980_until_a_company_types_its_own(client, store):
+    """D-344, gate PO-LIN-27: the last statuses that close a PO line are JD Edwards' 980 (cancelled) by default; a
+    company types its own close and cancel statuses (made-up 985) beside it; a form without the field keeps them;
+    anything but three digits is refused."""
+    assert jde_settings.load(store).po_closed_statuses == ["980"]
+    assert 'name="po_closed_statuses" value="980"' in client.get("/settings/jde").text
+    follow(client, post(client, "/settings/jde", general_form(po_closed_statuses="980, 985;985")))
+    assert jde_settings.load(store).po_closed_statuses == ["980", "985"]
+    follow(client, post(client, "/settings/jde", general_form()))  # (no field in the form: kept)
+    assert jde_settings.load(store).po_closed_statuses == ["980", "985"]
+    assert post(client, "/settings/jde", general_form(po_closed_statuses="980, closed")).status_code == 400
+
+
+def test_jde_po_line_statuses_that_close_a_line_emptied_are_jd_edwards_980_again(client, store):
+    """B-3093: the field emptied (or a saved setup with none) is JD Edwards' cancelled status 980 again, the one the
+    empty field shows, never no status at all: every cancelled PO line would be open to be matched."""
+    follow(client, post(client, "/settings/jde", general_form(po_closed_statuses="985")))
+    follow(client, post(client, "/settings/jde", general_form(po_closed_statuses="")))
+    assert jde_settings.load(store).po_closed_statuses == ["980"]
+    assert 'name="po_closed_statuses" value="980"' in client.get("/settings/jde").text
+    assert jde_settings.JdeSettings.from_json('{"po_closed_statuses": []}').po_closed_statuses == ["980"]
+    assert jde_settings.po_statuses(jde_settings.load(store)).closing == {"980"}
+
+
+def test_jde_po_line_statuses_waiting_for_an_approval_are_none_until_a_company_types_its_own(client, store):
+    """D-345: no PO line status waits for an approval by default (each company sets up its own); one typed (a made-up
+    333) is kept, a form without the field keeps it, anything but three digits is refused."""
+    assert jde_settings.load(store).po_approval_statuses == []
+    assert 'name="po_approval_statuses" value=""' in client.get("/settings/jde").text
+    follow(client, post(client, "/settings/jde", general_form(po_approval_statuses="333")))
+    assert jde_settings.load(store).po_approval_statuses == ["333"]
+    follow(client, post(client, "/settings/jde", general_form()))  # (no field in the form: kept)
+    assert jde_settings.load(store).po_approval_statuses == ["333"]
+    assert post(client, "/settings/jde", general_form(po_approval_statuses="3333")).status_code == 400
+
+
+def test_jde_order_types_of_subcontracts_are_os_until_a_company_types_its_own(client, store):
+    """The order types whose orders are subcontracts holding back retainage are JD Edwards' OS by default; a company
+    types its own beside it (made-up ZB), kept upper case and once each; a form without the field keeps them; emptied
+    (or a saved setup from before the setting) they are OS again; anything but a two-character code is
+    refused (D-358)."""
+    assert jde_settings.load(store).po_subcontract_types == ["OS"]
+    assert jde_settings.JdeSettings.from_json('{"po_matched": true}').po_subcontract_types == ["OS"]
+    assert 'name="po_subcontract_types" value="OS"' in client.get("/settings/jde").text
+    follow(client, post(client, "/settings/jde", general_form(po_subcontract_types="os, zb;ZB")))
+    assert jde_settings.load(store).po_subcontract_types == ["OS", "ZB"]
+    assert jde_settings.subcontract_types(store) == {"OS", "ZB"}
+    follow(client, post(client, "/settings/jde", general_form()))  # (no field in the form: kept)
+    assert jde_settings.load(store).po_subcontract_types == ["OS", "ZB"]
+    assert post(client, "/settings/jde", general_form(po_subcontract_types="OS, ZBX")).status_code == 400
+    follow(client, post(client, "/settings/jde", general_form(po_subcontract_types="")))
+    assert jde_settings.load(store).po_subcontract_types == ["OS"]
+
+
 def test_jde_remarks_choice_is_saved_and_a_form_without_it_keeps_it(client, store):
     """D-210: what the vouchers' two remarks carry is chosen on the page; AP Coder's references until it is."""
     assert jde_settings.load(store).remarks == jde_settings.REMARKS_REFERENCE
@@ -897,13 +951,14 @@ def test_a_setting_typed_with_a_line_break_is_saved_as_one_line(store, tmp_path,
 
 
 def test_jde_the_accounts_ap_posts_to_are_set_on_the_page(client, store):
-    """D-268, D-269: the posting edit codes AP may post to (L and U ticked by default, blank always; others typed) and
-    the control accounts (from the past coding, shown; others typed with the accounts never offered), on Settings →
-    JD Edwards E1, as ``chart settings`` sets them on the command line."""
+    """D-268, D-269: the posting edit codes AP may post to (L, U and X ticked by default, blank always; others typed)
+    and the control accounts (from the past coding, shown; others typed with the accounts never offered), on Settings
+    → JD Edwards E1, as ``chart settings`` sets them on the command line."""
     store.save_journal_objects(["2110"], ["2120"], ["2310"])
     text = client.get("/settings/jde").text
     card = text.split('id="posting"', 1)[1].split("</section>", 1)[0]
     assert 'name="code" value="L" checked' in card and 'name="code" value="U" checked' in card
+    assert 'name="code" value="X" checked' in card  # (B-3077)
     assert "2110 · A/P trade payable" in card and "2120 · intercompany payable" in card and "2310 · sales tax" in card
     page = follow(client, post(client, "/settings/jde/posting", {"code": ["U"], "other_codes": "m",
                                                                 "never_offered": "2150, *.7701"}))  # fmt: skip

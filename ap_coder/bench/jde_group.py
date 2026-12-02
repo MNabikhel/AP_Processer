@@ -667,7 +667,7 @@ def _supplier_records(books: GroupBooks) -> list[dict[str, Any]]:
                     "A6CRRP": s.currency, "A6TRAP": s.terms, "A6TXA2": s.tax_area,
                     "A6EXR2": "V" if s.country == "CA" else "E", "ALADD1": street, "ALCTY1": city,
                     "ALADDS": s.province, "ALADDZ": postal, "ALCTR": s.country,
-                    "EAEMAL": f"ar@{mail}.example.com"})  # fmt: skip
+                    "EAEMAL": f"ar@{mail}.example.com", "ABTAXC": "C"})  # fmt: skip
     return out
 
 
@@ -681,7 +681,7 @@ def _ledger_records(books: GroupBooks, half: int) -> list[dict[str, Any]]:
             continue
         s = books.supplier(v.supplier)
         gl = v.invoice_date + dt.timedelta(days=3)
-        out.append({"RPDOC": v.document, "RPDCT": "PV", "RPKCO": v.company, "RPSFX": "001", "RPSFE": 0,
+        out.append({"RPDOC": v.document, "RPDCT": "PV", "RPKCO": v.company, "RPSFX": "001", "RPSFXE": 0,
                     "RPAN8": s.number, "RPALPH": s.name, "RPVINV": v.invoice_number, "RPDIVJ": _date(v.invoice_date),
                     "RPDGJ": _date(gl), "RPDDJ": _date(v.invoice_date + dt.timedelta(days=30)),
                     "RPAG": _number(v.gross), "RPAAP": _number(Decimal(0) if v.paid else v.gross), "RPACR": 0.0,
@@ -712,7 +712,7 @@ def _gl_records(books: GroupBooks, half: int) -> list[dict[str, Any]]:
                         "GMDL01": words.get(account, ""), "GLAA": float(amount), "GLEXA": s.name, "GLEXR": remark,
                         "GLAN8": s.number, "ABALPH": s.name, "GLVINV": v.invoice_number,
                         "GLPO": v.purchase_order or None, "GLCRCD": v.currency, "GLSBL": ledger or None,
-                        "GLSBLT": kind or None, "GLU": float(units) if units else None})  # fmt: skip
+                        "GLSBLT": kind or None, "GLU": float(units) if units else None, "GLLT": "AA"})  # fmt: skip
     return out
 
 
@@ -722,7 +722,7 @@ def _po_records(books: GroupBooks) -> list[dict[str, Any]]:
     out = []
     for li in books.po_lines:
         unit, obj, *sub = li.account.split(".")
-        out.append({"PDDOCO": li.order, "PDDCTO": li.order_type, "PDKCOO": li.company,
+        out.append({"PDDOCO": li.order, "PDDCTO": li.order_type, "PDKCOO": li.company, "PDSFXO": "000",
                     "PDLNID": (float(li.line), LINE_FORMAT), "PDAN8": li.supplier,
                     "ABALPH": books.supplier(li.supplier).name, "PDDSC1": li.description, "PDLNTY": "J",
                     "PDUOM": li.uom, "PDUORG": _number(li.ordered), "PDUOPN": _number(li.ordered),
@@ -755,9 +755,9 @@ def group_workbook_xlsx(books: GroupBooks) -> bytes:
               "MCADDS": SITES[u.company][0] or None} for u in books.units]  # fmt: skip
     terms = [{"PNPTC": code, "PNPTD": words, "PNDCP": pct, "PNDCD": days, "PNNDTP": net}
              for code, words, pct, days, net in TERMS_TABLE]  # fmt: skip
-    areas = [{"TATXA1": area, "TADL01": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
-              **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFDJ": _date(dt.date(2013, 4, 1)),
-              "TAEFTJ": _date(dt.date(2040, 12, 31))}
+    areas = [{"TATXA1": area, "TATAXA": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
+              **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFTJ": _date(dt.date(2013, 4, 1)),
+              "TAEFDJ": _date(dt.date(2040, 12, 31))}
              for area, words, rates in (*TAX_AREA_ROWS, (US_AREA, "US purchases - no tax", (0,)))]  # fmt: skip
     records = {"companies": [dict(zip(("CCCO", "CCNAME", "CCCRCD", "ALCTR"), c, strict=True)) for c in books.companies],
                "units": units, "supplier_master": _supplier_records(books), "purchase_orders": _po_records(books),

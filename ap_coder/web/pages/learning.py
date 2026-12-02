@@ -224,7 +224,7 @@ def drop_upload(token: str) -> None:
 
 JOURNAL_KIND = "ap-journal"
 JOURNAL_LABELS = {"trade": "Trade payable objects", "intercompany": "Intercompany payable objects",
-                  "tax": "Tax objects"}  # fmt: skip
+                  "retainage": "Retainage payable objects", "tax": "Tax objects"}  # fmt: skip
 JOURNAL_NOTES = {journal_cmd.SAME_FILE: "Loaded already", journal_cmd.DIFFERS: "The control total differs",
                  journal_cmd.REFUSED: "This file cannot be loaded as it is"}  # fmt: skip
 

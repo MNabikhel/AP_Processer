@@ -174,6 +174,15 @@
       {% endfor %}
       <small class="muted">What an invoice on a purchase order is matched to in JD Edwards. PO lines: Receipt Line left blank in Voucher Match, and what was received is not checked (JD Edwards' exports give 0 received on a line nothing was received on through it). Receipts: each line's quantity billed is checked against what was received, and a line billed before it is received is said.</small>
     </fieldset>
+    <label class="field">PO line statuses that close a line
+      <input type="text" name="po_closed_statuses" value="{{ po_closed_statuses }}" maxlength="80" placeholder="980" aria-label="PO line statuses that close a line">
+      <small class="muted">JD Edwards' last statuses after which a purchase order line takes no more invoices: 980 (cancelled) and your own close and cancel statuses (UDC 40/AT), separated by commas (left empty: 980). A line whose next status is 999 is always closed. Read when the open PO lines are loaded: load them again after a change.</small></label>
+    <label class="field">PO line statuses waiting for an approval
+      <input type="text" name="po_approval_statuses" value="{{ po_approval_statuses }}" maxlength="80" placeholder="none" aria-label="PO line statuses waiting for an approval">
+      <small class="muted">The next statuses of a purchase order line whose order is not approved yet (your own approval statuses, UDC 40/AT), separated by commas; none by default. An invoice billing such an order, or one on hold in JD Edwards (its hold code), is warned on for a person. Read when the open PO lines are loaded.</small></label>
+    <label class="field">Order types of subcontracts (retainage)
+      <input type="text" name="po_subcontract_types" value="{{ po_subcontract_types }}" maxlength="80" placeholder="OS" aria-label="Order types of subcontracts (retainage)">
+      <small class="muted">The order types whose orders are subcontracts that hold back retainage: JD Edwards' OS and your own (UDC 00/DT), separated by commas (left empty: OS). An invoice on such an order is matched as a subcontract's progress billing: its lump sums by their amount, its retainage held back as Subcontract progress billings says. An order with a retainage percent is one whatever its type.</small></label>
     <fieldset class="st-radios" data-po-charges><legend>Charges not on the purchase order</legend>
       {% for key, text in po_charges.items() %}
       <label class="check"><input type="radio" name="po_charges" value="{{ key }}"{% if js.po_charges == key %} checked{% endif %}> {{ text }}</label>

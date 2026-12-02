@@ -68,6 +68,60 @@ def test_a_first_sync_fills_every_table_through_the_imports(store, ais):
     assert store.events(actions=["jde_synced"])[0]["actor"] == "jane"
 
 
+def test_accounts_ap_posts_to_and_a_business_unit_whose_budget_is_locked_are_synced(store, ais):
+    """B-3079: the sync took only the accounts and business units whose posting edit code is blank (one list for
+    F0901 and F0006), so JD Edwards' L, U and X accounts, which AP posts to (the chart's ``postable_codes``), and a
+    job whose budget is locked (K, still posted to: ``chart.ACTIVE``) were left out as not postable. An account is
+    taken as the chart's settings take it now (L and U wait for the chart, B-3088), and a business unit as the chart
+    does; I and N are still left out."""
+    edits = {"6300": "L", "6400": "U", "6500": "X", "6600": "N"}
+    ais.data["gl_accounts"] += [{"account_id": f"0002{obj}", "business_unit": "CC100", "object": obj, "subsidiary": "",
+                                 "description": f"Made-up {edit}", "posting_edit": edit, "level": "7"}
+                                for obj, edit in edits.items()]  # fmt: skip
+    ais.data["business_units"] += [{"business_unit": unit, "description": f"Job {edit}", "company": "00001",
+                                    "type": "JB", "posting_edit": edit} for unit, edit in (("JB300", "K"),
+                                                                                           ("JB400", "N"))]  # fmt: skip
+    connect(store, ais)
+    report = jde_sync.sync(store)
+    assert report["ok"], report["errors"]
+    codes = {r["code"] for r in store.list_accounts("gl_accounts")}
+    assert "6500" in codes and not {"6300", "6400", "6600"} & codes  # (L and U: B-3088)
+    assert {r["code"] for r in store.list_accounts("cost_centers")} == {"CC100", "CC200", "JB300"}
+    parts = report["parts"]
+    assert parts["gl_accounts"]["not_postable"] == 4 and parts["business_units"]["not_postable"] == 1  # (I, L, U, N)
+
+
+def test_an_l_or_u_account_is_left_to_the_chart_as_the_sync_cannot_ask_for_its_subledger_or_units(store, ais):
+    """B-3088: B-3079 took the accounts the chart's settings post to, L and U too. The sync writes the GL accounts
+    only with no chart loaded (B-2092), and then AP Coder keeps no account's posting edit code: it never asks for an
+    L account's subledger nor a U account's units (``posting_edits.needed``), so a line coded to one was approved with
+    no finding and sent without them, and JD Edwards refuses it (where the account was not offered before). L and U
+    accounts are left out of the sync, counted not postable, until the chart (report 1) is loaded; X (the subledger
+    left blank) and blank accounts are taken."""
+    from ap_coder.ai.pipeline import finalise_coding
+    from ap_coder.core.config import Settings
+
+    edits = {"6300": "L", "6400": "U", "6500": "X"}
+    ais.data["gl_accounts"] += [{"account_id": f"0002{obj}", "business_unit": "CC100", "object": obj, "subsidiary": "",
+                                 "description": f"Made-up {edit}", "posting_edit": edit, "level": "7"}
+                                for obj, edit in edits.items()]  # fmt: skip
+    connect(store, ais)
+    report = jde_sync.sync(store)
+    assert report["ok"] and not store.has_chart(), report["errors"]
+    codes = {r["code"] for r in store.list_accounts("gl_accounts")}
+    assert "6500" in codes and not {"6300", "6400"} & codes
+    assert report["parts"]["gl_accounts"]["not_postable"] == 3  # (the inactive one, L and U)
+    coding = InvoiceCoding.model_validate({
+        "vendor_name": "Acme Office Supplies Ltd.", "invoice_number": "Z-1", "invoice_date": "2026-03-02",
+        "currency": "CAD", "subtotal": 100.0, "tax_total": 5.0, "grand_total": 105.0, "confidence_score": 0.95,
+        "ship_to_province": "ON", "tax_lines": [{"tax_type": "GST", "province": "", "rate": 0.05,
+                                                 "taxable_amount": 100.0, "tax_amount": 5.0}],
+        "line_items": [{"line_number": 1, "description": "Job costs", "quantity": 1, "unit_price": 100.0,
+                        "amount": 100.0, "predicted_gl_code": "6300", "predicted_cost_center": "CC100"}]})  # fmt: skip
+    _output, said = finalise_coding(coding, store.reference_data(), Settings(), store=store)
+    assert "GL_UNKNOWN" in {i.code for i in said.issues}  # (held here, not refused by JD Edwards)
+
+
 def test_a_supplier_with_jd_edwards_usual_hold_code_n_is_not_on_hold(store, ais):
     """B-2081: JD Edwards' hold payment code is ``N`` for a supplier that is not held. The sync kept the code and any
     code that was not blank read as a hold: every supplier was on hold, every invoice an error."""
@@ -339,3 +393,37 @@ def test_a_synced_po_keeps_what_the_voucher_match_names(store, ais):
     assert (po["order_type"], po["order_company"], po["supplier_number"]) == ("OP", "00001", "4001")
     assert [(li["line_number"], li["erp_line"]) for li in po["lines"]] == [(1, "1.000"), (2, "2.000"),
                                                                           (2500, "2.500")]  # fmt: skip
+
+
+def test_the_supplier_sync_keeps_no_persons_tax_number_and_takes_no_search_type_left_out(store, ais):
+    """B-3110 (D-346, D-359): the supplier sync copied the Tax ID into the GST/HST number with no rule for a person's
+    own number, and took every search type. It follows the supplier files' rules now: a tax ID of a supplier whose
+    person/corporation code is not a business's is never kept, nor nine digits alone with no code (a person's number
+    kept before is cleared, B-3109); a row of search type E or of the types never taken (X by default) is left out;
+    a retired supplier's search type the company lists holds it (here the made-up ZR)."""
+    from ap_coder.core.store.vendor_master import RETIRED_TYPES_SETTING
+
+    base = {"tax_id_2": "", "terms_code": "N30", "terms": "Net 30", "hold_code": "", "bank_transit": "",
+            "bank_last4": "", "province": "ON", "currency": "CAD"}  # fmt: skip
+    ais.data["suppliers"][0].update(person_or_corporation="C", search_type="V")
+    ais.data["suppliers"][1].update(person_or_corporation="C", search_type="V")
+    ais.data["suppliers"] += [
+        {**base, "an8": "4003", "name": "DOE, JANE", "tax_id": "046 454 286", "person_or_corporation": "P",
+         "search_type": "V"},
+        {**base, "an8": "4004", "name": "POE CONSULTING", "tax_id": "130692544", "person_or_corporation": "",
+         "search_type": "V"},
+        {**base, "an8": "4005", "name": "ROE, JIM", "tax_id": "", "person_or_corporation": "P", "search_type": "E"},
+        {**base, "an8": "4006", "name": "LOE, ANN", "tax_id": "", "person_or_corporation": "P", "search_type": "X"},
+        {**base, "an8": "4007", "name": "OLD PAVING LTD", "tax_id": "", "person_or_corporation": "C",
+         "search_type": "ZR"},
+    ]  # fmt: skip
+    store.import_vendor_master([{"vendor_name": "DOE, JANE", "erp_id": "4003", "gst": "046454286"}], by_erp_id=True)
+    store.set_setting(RETIRED_TYPES_SETTING, "ZR")
+    connect(store, ais)
+    report = jde_sync.sync(store)
+    assert report["ok"], report["errors"]
+    vendors = {v["erp_id"]: v for v in store.master_vendors()}
+    assert sorted(vendors) == ["4001", "4002", "4003", "4004", "4007"]
+    assert vendors["4001"]["expected_gst"] == "123456789RT0001"
+    assert vendors["4003"]["expected_gst"] == "" and vendors["4004"]["expected_gst"] == ""
+    assert vendors["4007"]["status"] == "on_hold" and vendors["4001"]["status"] == "active"

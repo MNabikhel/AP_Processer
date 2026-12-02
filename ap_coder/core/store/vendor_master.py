@@ -31,12 +31,27 @@ NEVER_HOLD = ("", "N")
 # pays nothing, so the invoice goes on with a warning (VENDOR_PAYMENTS_HELD), not held as one of ``Y`` or ``1`` is
 # (B-2157).
 PAYMENTS_ONLY = ("2",)
+# The search types of JD Edwards' address book (UDC 01/ST) a company gives its retired suppliers, each held (D-352): a
+# setting, none by default (each company has its own codes).
+RETIRED_TYPES_SETTING = "jde_retired_search_types"
+# JD Edwards' subledger inactive code I (F0101's SBLI) stops the number being used as a G/L subledger, not its
+# payments: a supplier at I is held only for a company that uses the code so, this setting on ("1"; off by default).
+SUBLEDGER_HOLD_SETTING = "jde_hold_subledger_inactive"
+INACTIVE = "inactive"  # the note of a supplier held for it: MARKED.format(INACTIVE)
+# The search types (UDC 01/ST) never taken as suppliers beside the employees' E, which never is (D-349): a setting,
+# X (JD Edwards' ex-employees) until the company lists its own, or none.
+NEVER_TYPES_SETTING = "jde_never_search_types"
+NEVER_TAKEN = ("X",)
 # Where a list was loaded, kept in its event (``vendors_imported``): JD Edwards files' card 3 (the other pages: none).
 JDE_FILES = "jde_files"
 # What JD Edwards' vendor information list says of a supplier, kept by its number (``vendor_info``, D-219).
 INFO_COLUMNS = ("tax_id", "tax_id_norm", "currency", "terms", "address1", "address2", "address3", "address4", "city",
                 "state", "country", "postal_code", "email", "business_unit", "business_unit_name",
-                "tax_area")  # fmt: skip
+                "tax_area", "search_type", "gl_class", "pay_instrument", "subledger_inactive")  # fmt: skip
+# The companies of the group among the suppliers (D-353): JD Edwards' supplier master marks one by its G/L offset
+# class (F0401's APC) or its search type (UDC 01/ST), each company's own codes: settings, none by default.
+INTERCOMPANY_TYPES_SETTING = "jde_intercompany_search_types"
+INTERCOMPANY_CLASSES_SETTING = "jde_intercompany_classes"
 
 
 def stops_vouchers(code: Any) -> bool:
@@ -269,21 +284,38 @@ class VendorIds(dict):  # type: ignore[type-arg]
         return str((found or {}).get("erp_id") or "").strip()
 
 
-def _master_rows_as_kept(rows: list[dict[str, Any]], holding: list[str], words: list[str]) -> list[dict[str, Any]]:
+def _master_rows_as_kept(rows: list[dict[str, Any]], holding: list[str], words: list[str], retired: list[str],
+                        subledger: bool = False) -> list[dict[str, Any]]:  # fmt: skip
     """Each row of a vendor master import (a copy) as it is kept: ``key``, its name's key without a retired supplier's
-    marker; ``marked``, the note of a marked one, which is on hold (B-2083); ``hold``, JD Edwards' hold payment code
-    when it is one that holds (B-2082)."""
+    marker; ``marked``, the note of a marked one, which is on hold (B-2083), or of one JD Edwards has as inactive (a
+    search type of ``retired``: D-352; with ``subledger``, its ``inactive`` subledger code too); ``unsaid``, a row
+    whose file has no column to say it is active (``search_type`` None while the company lists ``retired`` ones, or
+    with ``subledger`` ``inactive`` None), which leaves a vendor held as inactive so (B-3098); ``hold``, JD Edwards'
+    hold payment code when it is one that holds (B-2082)."""
     kept = []
     for row in rows:
         plain, marker = name_marker(row["vendor_name"], words)
-        row = {**row, "key": vendor_key(plain) or vendor_key(row["vendor_name"]),
-               "marked": MARKED.format(marker) if marker else ""}  # fmt: skip
-        if marker:
+        code, kind = row.get("inactive"), row.get("search_type")
+        inactive = not marker and ((subledger and bool(code)) or (kind is not None and str(kind).upper() in retired))
+        unsaid = not marker and not inactive and ((subledger and code is None) or (bool(retired) and kind is None))
+        row = {**row, "key": vendor_key(plain) or vendor_key(row["vendor_name"]), "unsaid": unsaid,
+               "marked": MARKED.format(marker or INACTIVE) if marker or inactive else ""}  # fmt: skip
+        if marker or inactive:
             row["status"], row["status_given"] = "on_hold", True
         if row.get("hold") is not None:
             row["hold"] = hold_code(row["hold"], holding)
         kept.append(row)
     return kept
+
+
+def _clear_dropped(conn: Any, key: str, dropped: set[str]) -> None:
+    """Clear the tax numbers of the vendor ``key`` whose digits are those of a number its load dropped as a person's
+    (``dropped``): one an earlier build kept (D-346). A different number, learned from an invoice, stays."""
+    sql = "SELECT expected_gst, qst_number, pst_number FROM vendors WHERE vendor_key = ?"
+    row = conn.execute(sql, (key,)).fetchone()
+    for column in ("expected_gst", "qst_number", "pst_number"):
+        if row and re.sub(r"\D", "", row[column] or "") in dropped:
+            conn.execute(f"UPDATE vendors SET {column} = '' WHERE vendor_key = ?", (key,))
 
 
 def _as_written(key: str, row: dict[str, Any], existing: dict[str, dict[str, Any]]) -> tuple[str, str]:
@@ -349,6 +381,11 @@ class VendorMasterMixin:
                 if only_new and key in existing:
                     continue
                 marked, status = _as_written(key, row, before)
+                given = bool(row.get("status_given"))
+                was = before.get(key) or {}
+                if not marked and row.get("unsaid") and was.get("notes") == MARKED.format(INACTIVE):
+                    # held as inactive, by a file that said so: one that can't say it is active leaves it (B-3098)
+                    marked, status, given = was["notes"], "on_hold" if status == "on_hold" else was["status"], True
                 # A marked supplier shows the master's name, on hold with its note (AP's own note is kept); one no
                 # longer marked there (its note is still the marker's) is active again under the master's name.
                 conn.execute(
@@ -379,8 +416,10 @@ class VendorMasterMixin:
                      row.get("qst") or "", row.get("pst") or "", row.get("province") or "", row.get("hold") or "",
                      MARKED_LIKE, MARKED_LIKE,
                      *(row.get(f) is not None for f in ("hold", "erp_id", "terms", "default_gl")),
-                     bool(row.get("status_given")), MARKED_LIKE),
+                     given, MARKED_LIKE),
                 )  # fmt: skip
+                if dropped := set(str(row.get("dropped") or "").split()):
+                    _clear_dropped(conn, key, dropped)
                 if key in existing:
                     updated += 1
                 else:
@@ -414,7 +453,8 @@ class VendorMasterMixin:
         words = self.supplier_markers()
         # the suppliers in use first: of two by one name, the one the ERP does not stop is the vendor of the name
         # (B-2083)
-        rows = sorted(_master_rows_as_kept(rows, self.hold_codes(), words), key=_stopped)
+        rows = sorted(_master_rows_as_kept(rows, self.hold_codes(), words, self.retired_search_types(),
+                                           self.holds_subledger_inactive()), key=_stopped)  # fmt: skip
         known = self._master_rows_named(rows, words) if by_erp_id else {}
         for row in rows:
             key = row["key"]
@@ -438,6 +478,8 @@ class VendorMasterMixin:
                     first["status"], first["status_given"] = "on_hold", True
                 for field in ("erp_id", "gst", "terms", "default_gl", "qst", "pst", "province", "hold", "marked"):
                     first[field] = first.get(field) or row.get(field) or first.get(field)
+                first["dropped"] = " ".join(filter(None, (first.get("dropped"), row.get("dropped"))))
+                first["unsaid"] = first.get("unsaid") and row.get("unsaid")  # (one row that says it decides)
             else:
                 merged[key] = dict(row)
         return merged, names
@@ -456,7 +498,7 @@ class VendorMasterMixin:
         there = [{"vendor_name": r["display_name"], "erp_id": r["erp_id"], "gst": r["expected_gst"],
                   "terms": r["terms"], "default_gl": r["default_gl"], "qst": r["qst_number"],
                   "pst": r["pst_number"], "province": r["province"]} for r in found]  # fmt: skip
-        return {r["vendor_key"]: row for r, row in zip(found, _master_rows_as_kept(there, [], words), strict=True)}
+        return {r["vendor_key"]: row for r, row in zip(found, _master_rows_as_kept(there, [], words, []), strict=True)}
 
     @staticmethod
     def _earlier_row(key: str, row: dict[str, Any], known: dict[str, dict[str, Any]],
@@ -485,17 +527,21 @@ class VendorMasterMixin:
         """Load JD Edwards' vendor information list: ``rows``, its suppliers as the vendor master's import takes
         them (``coding/vendor_info.master_rows``), each going to the vendor of its name holding its number
         (``by_erp_id``), which keeps its hold code, its status and everything AP set on it; and ``info``, what the
-        list says of each supplier, kept by supplier number (``INFO_COLUMNS``; the newer list's row replaces the
-        older one's). All of it kept, or none. Returns what ``import_vendor_master`` does."""
+        list says of each supplier, kept by supplier number (``INFO_COLUMNS``): each column its rows carry (the
+        columns its file has, ``vendor_info.rows_of``) replaces the older list's, and one they don't keeps what an
+        earlier list gave, so a supplier file without the address never blanks the other's (B-3081). All kept, or
+        none. Returns what ``import_vendor_master`` does."""
         now = _now()
-        columns, marks = ", ".join(INFO_COLUMNS), ", ".join("?" * len(INFO_COLUMNS))
-        newer = ", ".join(f"{c} = excluded.{c}" for c in (*INFO_COLUMNS, "updated_at"))
-        upsert = (f"INSERT INTO vendor_info (erp_id, {columns}, updated_at) VALUES (?, {marks}, ?) "
+        given = [c for c in INFO_COLUMNS if info and c in info[0]]
+        columns = ", ".join(("erp_id", *given, "updated_at"))
+        marks = ", ".join("?" * (len(given) + 2))  # (at most INFO_COLUMNS and two: a row's columns, not a list of ids)
+        newer = ", ".join(f"{c} = excluded.{c}" for c in (*given, "updated_at"))
+        upsert = (f"INSERT INTO vendor_info ({columns}) VALUES ({marks}) "
                   f"ON CONFLICT(erp_id) DO UPDATE SET {newer}")  # fmt: skip
         with self.transaction():
             result = self.import_vendor_master(rows, actor=actor, by_erp_id=True, log=False)
             with self._conn() as conn:
-                conn.executemany(upsert, [(str(r["erp_id"]).strip(), *(str(r.get(c) or "") for c in INFO_COLUMNS), now)
+                conn.executemany(upsert, [(str(r["erp_id"]).strip(), *(str(r.get(c) or "") for c in given), now)
                                           for r in info])  # fmt: skip
                 self._log(conn, "vendors_imported", actor=actor, detail={
                     "added": result["added"], "updated": result["updated"], "duplicates": len(result["duplicates"]),
@@ -514,9 +560,31 @@ class VendorMasterMixin:
             row = conn.execute("SELECT * FROM vendor_info WHERE erp_id = ?", (ident,)).fetchone()
         return dict(row) if row else None
 
-    def vendor_info_count(self) -> int:
+    def intercompany_codes(self) -> tuple[list[str], list[str]]:
+        """(the search types, the G/L offset classes) that mark a supplier a company of the group, upper case: the
+        settings' (``INTERCOMPANY_TYPES_SETTING``, ``INTERCOMPANY_CLASSES_SETTING``), none unless listed."""
+        types, classes = (listed(self.get_setting(key)) for key in (INTERCOMPANY_TYPES_SETTING,
+                                                                     INTERCOMPANY_CLASSES_SETTING))  # fmt: skip
+        return [code.upper() for code in types], [code.upper() for code in classes]
+
+    def intercompany(self, erp_id: Any) -> str:
+        """Why JD Edwards' supplier master makes the supplier of this number a company of the group (D-353): "its G/L
+        offset class ZZIC" or "its search type Q9", as ``intercompany_codes`` list them; "" when they don't, or the
+        supplier has no vendor information."""
+        info = self.vendor_info(erp_id)
+        if not info:
+            return ""
+        types, classes = self.intercompany_codes()
+        if info["gl_class"] in classes:
+            return f"its G/L offset class {info['gl_class']}"
+        return f"its search type {info['search_type']}" if info["search_type"] in types else ""
+
+    def vendor_info_count(self, tax_ids: bool = False) -> int:
+        """How many suppliers have vendor information kept; ``tax_ids``: none until a file gave one a tax ID, as a
+        lean suppliers report's country, state and tax area alone are no vendor information list (B-3099)."""
+        given = " WHERE EXISTS (SELECT 1 FROM vendor_info WHERE tax_id != '')" if tax_ids else ""
         with self._conn() as conn:
-            return int(conn.execute("SELECT COUNT(*) FROM vendor_info").fetchone()[0])
+            return int(conn.execute("SELECT COUNT(*) FROM vendor_info" + given).fetchone()[0])
 
     # --- What the rest reads of the master ----------------------------------------------------------------
 
@@ -550,6 +618,20 @@ class VendorMasterMixin:
                 for r in conn.execute(sql.format(column), (json.dumps(sorted(values)),)):
                     found[r["vendor_key"]] = dict(r)
         return found
+
+    def retired_search_types(self) -> list[str]:
+        """The search types of the company's retired suppliers (``RETIRED_TYPES_SETTING``), upper case; none unless
+        listed."""
+        return [code.upper() for code in listed(self.get_setting(RETIRED_TYPES_SETTING))]
+
+    def never_search_types(self) -> list[str]:
+        """The search types never taken as suppliers beside E (``NEVER_TYPES_SETTING``), upper case: ``NEVER_TAKEN``
+        (X) unless the company listed others, or none."""
+        return [code.upper() for code in listed(self.get_setting(NEVER_TYPES_SETTING, ", ".join(NEVER_TAKEN)))]
+
+    def holds_subledger_inactive(self) -> bool:
+        """Whether a supplier at subledger inactive code I is held (``SUBLEDGER_HOLD_SETTING``): off unless set."""
+        return self.get_setting(SUBLEDGER_HOLD_SETTING) == "1"
 
     def hold_codes(self) -> list[str]:
         """JD Edwards' hold payment codes that put a supplier on hold (HOLD_CODES unless the setting lists others)."""

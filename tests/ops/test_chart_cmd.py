@@ -50,7 +50,7 @@ def test_the_lists_are_worked_out_again_on_demand(tmp_path, capsys):
 
 def test_the_charts_settings_are_set_and_shown_from_the_console(tmp_path, capsys):
     code, out, _ = _run(tmp_path, capsys, action="settings")
-    assert code == 0 and "Posting edit codes AP may post to: blank and L, U." in out
+    assert code == 0 and "Posting edit codes AP may post to: blank and L, U, X." in out  # (X since B-3077)
     assert (
         "Never offered: none." in out
         and "Skip words: DO NOT USE, DNU." in out

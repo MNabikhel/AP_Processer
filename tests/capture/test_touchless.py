@@ -775,3 +775,13 @@ def test_a_renamed_touchless_supplier_with_new_bank_details_goes_to_a_person(sto
     decision = autonomy_decision(store, key, store.get_supplier_profile(key), capture, report, path, output=output,
                                  pages_read=1)  # fmt: skip
     assert not decision["auto"], "approved touchless: a new name and new bank details, nobody looked"
+
+
+def test_an_order_on_hold_says_so_as_the_reason_it_goes_to_a_person(touchless, path):
+    """PO_ON_HOLD (D-345) always goes to a person, and the reason said is its own: the order is on hold or waits for
+    an approval in JD Edwards, not "it does not match its purchase order", which an invoice billing it exactly as
+    ordered does (B-3112)."""
+    decision = _decide(touchless, path, report=_report("PO_ON_HOLD"))
+    assert not decision["auto"]
+    assert decision["reason"] == ("always a person: its purchase order is on hold, or waiting for an approval, in JD "
+                                  "Edwards")  # fmt: skip

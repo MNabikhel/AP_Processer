@@ -36,7 +36,7 @@ from __future__ import annotations
 import datetime as dt
 import io
 import textwrap
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -217,7 +217,8 @@ def vouchers(
         if keyed is not None:
             warnings += keyed.warnings
             notes = [*keyed.notes, *notes]
-            _match_said(po_matches.get(v.inv_id) if po_matches else None, warnings, notes, taken)
+            _match_said(po_matches.get(v.inv_id) if po_matches else None, warnings, notes, taken,
+                        settings.po_subcontract_types)  # fmt: skip
         printed = str(final.get("payment_terms") or "").strip()
         if not terms and printed:  # never the printed terms in JD Edwards' 3-character code (B-2618)
             notes.insert(0, f"Payment terms “{printed}” are printed and have no JD Edwards code (Settings → JD Edwards "
@@ -319,11 +320,13 @@ def match_held(store: Any, invoices: list[dict[str, Any]], settings: jde_setting
 
 
 def _match_said(matched: po_mod.VoucherMatch | None, warnings: list[str], notes: list[str],
-                taken: dict[tuple[str, str, str, str], float] | None = None) -> None:  # fmt: skip
+                taken: dict[tuple[str, str, str, str], float] | None = None,
+                subcontracts: Collection[str] = (po_mod.SUBCONTRACT,)) -> None:  # fmt: skip
     """What a voucher match's rows need said: a quantity matched over what JD Edwards had open on its PO line
     (``warnings``: a credit gives back, never over, B-2647); a PO line with no quantity in the purchase orders loaded,
     matched by amount, and one matched in part, left open for the rest (``notes``). What the rows match on a PO line
-    is added up, and to what the vouchers above on the sheet match on it (``taken``, added to: B-2663)."""
+    is added up, and to what the vouchers above on the sheet match on it (``taken``, added to: B-2663).
+    ``subcontracts``: Settings' order types of subcontracts, whose lump sums are matched by their amount alone."""
     taken = {} if taken is None else taken
     rows = [row for row in (matched.rows if matched is not None else []) if row.on_po]
     mine: dict[tuple[str, str, str, str], float] = {}
@@ -335,7 +338,7 @@ def _match_said(matched: po_mod.VoucherMatch | None, warnings: list[str], notes:
     for row in rows:
         where = f"Order {row.order_number} line {row.line}"
         key = (row.order_number, row.order_type, row.order_company, row.line)
-        if row.no_quantity and (row.retainage or row.order_type.upper() == po_mod.SUBCONTRACT):
+        if row.no_quantity and (row.retainage or row.order_type.upper() in subcontracts):
             continue  # (a subcontract's lump sum: matched by its amount alone, D-273)
         count, cost = po_mod._qty(row.quantity or 0), f"{row.unit_cost or 0:,.4f}"
         cost = cost[:-2] + cost[-2:].rstrip("0")  # (to the cent, or the 4 decimals JD Edwards keeps: 0.045, B-2910)

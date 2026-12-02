@@ -358,8 +358,9 @@ def test_jd_edwards_proximate_fixed_and_split_terms_are_due_as_jd_edwards_has_th
     discount and net days only): a code due on the last day of next month, or on a fixed day, has no net days, so it
     read "Due on receipt" and the invoice was due the day it was issued. Now each is due as JD Edwards has it, and a
     rule AP Coder does not work out as JD Edwards does is said, never guessed: a proximate date other than a day of
-    the next month or the end of the invoice's month, one with a discount, a fixed due date it cannot read, split
-    payments with no days between them, a code not in the table (an advanced payment term, F00141)."""
+    the next month or of the invoice's month (one with a discount is worked out since B-3076), a fixed due date it
+    cannot read, split payments with no days between them, a code not in the table (an advanced payment term,
+    F00141)."""
     from ap_coder.coding.terms import JDE_TERMS_ALIASES, JDE_TERMS_SETTING, jde_meaning, jde_table
     from ap_coder.core.headers import match_columns
     from ap_coder.core.memory import vendor_key
@@ -382,7 +383,7 @@ def test_jd_edwards_proximate_fixed_and_split_terms_are_due_as_jd_edwards_has_th
     assert due["S"].instalments() == [dt.date(2026, 2, 19), dt.date(2026, 3, 21), dt.date(2026, 4, 20)]
     assert due["S"].discount_by == dt.date(2026, 1, 30) and due["E"].instalments() == [dt.date(2026, 2, 28)]
     assert "the first of 3 payments: Feb 19, Mar 21, Apr 20" in due_text(issued, 30, words["S"])
-    for code, why in (("Q", "proximate month 3, day 15"), ("R", "a proximate date with a discount"),
+    for code, why in (("Q", "proximate month 3, day 15"),
                       ("D", "its due date “126365” is not a date AP Coder reads"),
                       ("V", "2 split payments with no days between them"),
                       ("Z", "not in JD Edwards' payment terms loaded (F0014): an advanced payment term's due date "
@@ -400,6 +401,74 @@ def test_jd_edwards_proximate_fixed_and_split_terms_are_due_as_jd_edwards_has_th
                                  "status": "active"}])  # fmt: skip
     store.set_setting(JDE_TERMS_SETTING, json.dumps(table))
     assert store.vendor_terms(vendor_key("Acme Ltd")) == "Net 31st prox"
+
+
+def test_jd_edwards_proximate_terms_with_a_discount_or_of_the_invoices_month_are_due_as_jd_edwards_has_them():
+    """B-3076: F0014's proximate day with a discount (1% by 10 days, due the 25th of the next month), and a proximate
+    day of the invoice's own month (proximate month 0, day 29; with a discount or not), were said not worked out
+    (D-302), so a supplier of such a code was due by Settings' days and its discount never said. JD Edwards adds the
+    proximate months to the invoice's month and takes the day, the discount days counted from the invoice date
+    (Oracle: 1% 10 days, month 1, day 10, on June 14: discount by June 24, due July 10); each is read so now. A day of
+    the invoice's own month that has come by its date is the next month's (JD Edwards' own then is not confirmed);
+    the end of the month with a discount, and a proximate date with net days, are still said, never guessed."""
+    from ap_coder.coding.terms import JDE_TERMS_ALIASES, jde_meaning, jde_table
+    from ap_coder.core.headers import match_columns
+
+    rows = [dict(zip(F0014_HEAD, row, strict=True)) for row in (
+        ("R", "1% 10, 25th prox", ".01", "10", "0", "", "", "", "1", "25"),
+        ("W", "1% 5, the 29th", ".01", "5", "0", "", "", "", "0", "29"),
+        ("H", "The 15th", "", "", "0", "", "", "", "0", "15"),
+        ("M", "2% 10, end of this month", ".02", "10", "0", "", "", "", "0", "31"),
+        ("K", "25th prox, net 10", "", "", "10", "", "", "", "1", "25"),
+    )]  # fmt: skip
+    table, _left = jde_table(rows, match_columns(F0014_HEAD, JDE_TERMS_ALIASES))
+    words = {code: jde_meaning(code, table) for code in "RWH"}
+    assert words == {"R": "1/10 Net 25th prox", "W": "1/5 Net 29th of the month", "H": "Net 15th of the month"}
+    assert all(terms_key(said) == said for said in words.values())  # (each reads back as itself)
+    issued = {"invoice_date": "2026-01-20", "grand_total": 100.0, "subtotal": 100.0}
+    due = {code: payment(issued, 30, said) for code, said in words.items()}
+    assert {code: (p.due, p.discount_by, p.discount_amount) for code, p in due.items()} == {
+        "R": (dt.date(2026, 2, 25), dt.date(2026, 1, 30), 1.0), "W": (dt.date(2026, 1, 29), dt.date(2026, 1, 25), 1.0),
+        "H": (dt.date(2026, 2, 15), None, 0.0)}  # fmt: skip
+    assert {p.source for p in due.values()} == {"vendor"}
+    early = {"invoice_date": "2026-01-10", "grand_total": 100.0}
+    assert payment(early, 30, words["H"]).due == dt.date(2026, 1, 15)
+    assert payment({"invoice_date": "2026-02-28", "grand_total": 1.0}, 30, words["W"]).due == dt.date(2026, 3, 29)
+    for code, why in (("M", "the end of the month with a discount"), ("K", "a proximate date with net days")):
+        assert jde_meaning(code, table) == f"JD Edwards terms code {code}: rule not supported ({why})"
+
+
+def test_jd_edwards_blank_terms_code_is_kept_as_the_terms_of_a_supplier_without_a_code(store):
+    """B-3075: JD Edwards' payment terms (F0014) have a row whose code is blank, the terms of a supplier with no code
+    of its own (Oracle: a blank code for the terms most used). The row was left out as having no code, so a supplier
+    of the supplier master whose terms code is blank had none, and its invoices were due by Settings' days. It is
+    kept under "" now and is such a supplier's terms; a row with no code and no description (a stray line of a sheet)
+    is still left out, and a vendor not in the supplier master gets no terms from it."""
+    from ap_coder.coding.terms import JDE_TERMS_ALIASES, JDE_TERMS_SETTING, jde_meaning, jde_table
+    from ap_coder.core.headers import match_columns
+    from ap_coder.core.memory import vendor_key
+
+    rows = [dict(zip(F0014_HEAD, row, strict=True)) for row in (
+        ("", "Made-up 20th prox", "", "", "0", "", "", "", "1", "20"),
+        ("N", "Net 30", "", "", "30", "", "", "", "", ""),
+        ("", "", "", "", "45", "", "", "", "", ""),
+    )]  # fmt: skip
+    table, left = jde_table(rows, match_columns(F0014_HEAD, JDE_TERMS_ALIASES))
+    assert left == 1 and table[""] == {"description": "Made-up 20th prox", "net_days": 0, "discount_pct": 0.0,
+                                       "discount_days": 0, "prox_month": 1, "prox_day": 20}  # fmt: skip
+    assert jde_meaning("", table) == "Net 20th prox" and jde_meaning("", {}) == ""
+    assert jde_meaning("", {"": {**table[""], "prox_month": 3}}) == (
+        "JD Edwards terms code (blank): rule not supported (proximate month 3, day 20)")  # fmt: skip
+    store.import_vendor_master([{"vendor_name": "Acme Ltd", "erp_id": "41001", "terms": "", "gst": "",
+                                 "status": "active"},
+                                {"vendor_name": "Beta Inc", "erp_id": "41002", "terms": "N", "gst": "",
+                                 "status": "active"}])  # fmt: skip
+    store.save_vendor(vendor_key("Gamma Co"), "Gamma Co")  # (not in the supplier master)
+    assert store.vendor_terms(vendor_key("Acme Ltd")) == ""  # (no table loaded)
+    store.set_setting(JDE_TERMS_SETTING, json.dumps(table))
+    assert store.vendor_terms(vendor_key("Acme Ltd")) == "Net 20th prox"
+    assert store.vendor_terms(vendor_key("Gamma Co")) == ""
+    assert store.all_vendor_terms() == {vendor_key("Acme Ltd"): "Net 20th prox", vendor_key("Beta Inc"): "Net 30"}
 
 
 def test_jd_edwards_terms_longer_than_terms_are_read_are_said_not_read_as_none():

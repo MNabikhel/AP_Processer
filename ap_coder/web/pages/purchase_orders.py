@@ -24,6 +24,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response
 from ap_coder.coding import po as po_mod
 from ap_coder.core import ui
 from ap_coder.core.store import Store, load_sample_purchase_orders
+from ap_coder.erp import jde_settings
 from ap_coder.erp.import_specs import PURCHASE_ORDERS
 from ap_coder.web.core import (
     done,
@@ -287,7 +288,10 @@ def _po_import(request: Request, form: Any) -> JSONResponse:
     chosen = picked_columns(form, po_mod.COLUMN_ALIASES, list(df.columns), {})
     if refusal := pick_refusal(PURCHASE_ORDERS, chosen):
         return refuse(refusal)
-    rows, skipped = po_mod.rows_from_records(df.to_dict("records"), chosen)
+    # (an order with no base currency: its company's, PO-LIN-30; the PO line statuses typed in Settings: B-3094; as on
+    # JD Edwards files)
+    statuses = jde_settings.po_statuses(jde_settings.load(store))
+    rows, skipped = po_mod.rows_from_records(df.to_dict("records"), chosen, jde_settings.currencies_of(store), statuses)
     if not rows:  # "Replace" would delete every PO (B-1406)
         return refuse(f"No row has a PO number and a description in the columns picked ({skipped} skipped): nothing "
                       "was loaded, the purchase orders are as they were.")  # fmt: skip
@@ -298,7 +302,7 @@ def _po_import(request: Request, form: Any) -> JSONResponse:
     text = (
         f"Loaded: {result['added']} added, {result['updated']} updated "
         f"({ui.plural(result['orders'], 'PO')} with {ui.plural(result['lines'], 'line')})"
-        + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description)." if skipped else ".")
+        + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description, or a text line)." if skipped else ".")
     )
     return done(request, "/purchase-orders", flash_message(text, "ok", icon="shopping_cart"))
 

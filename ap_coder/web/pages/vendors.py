@@ -410,7 +410,8 @@ def _master_import(request: Request, form: Any) -> JSONResponse:
     if refusal := pick_refusal(VENDOR_MASTER, chosen):
         return refuse(refusal)
     save_import_rules(store, form)
-    result = store.import_vendor_master(master_rows(df.to_dict("records"), chosen), actor=reviewer())
+    result = store.import_vendor_master(master_rows(df.to_dict("records"), chosen, store.never_search_types()),
+                                        actor=reviewer())  # fmt: skip
     drop_upload(token)
     return done(request, "/vendors", *import_notes(result))
 

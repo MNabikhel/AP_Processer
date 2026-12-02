@@ -6,6 +6,8 @@ compare what is billed with what was ordered (and received):
 
 * PO_UNKNOWN (warning): the quoted PO is not in the list
 * PO_CLOSED (warning): the PO is closed
+* PO_ON_HOLD (warning): the PO is on hold in JD Edwards (its header's hold code), or waits for an approval
+* PO_RETAINAGE_UNKNOWN (warning): the PO's header flags retainage but no retainage percent of it is loaded
 * PO_VENDOR_MISMATCH (warning): the PO was raised for another vendor
 * PO_COMPANY_DIFFERS (warning): the PO is an order of another JD Edwards company than the invoice's (D-267)
 * PO_LINE_NOT_ON_PO (warning): an invoice line matches nothing on the PO
@@ -34,7 +36,7 @@ import bisect
 import math
 import re
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import asdict, dataclass, field, fields, replace
 from difflib import SequenceMatcher
 from functools import lru_cache
@@ -96,8 +98,13 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
                         "addressbooknumber"),
     # Not "Item" or "Item Number": in most exports that is the part number (SKU), not the PO line.
     "line_number": ("linenumber", "line", "lineno", "linenum", "poline", *_pd("LNID")),
+    # Optional, JD Edwards' (SFXO): with the line number, which line of the order it is: a change order's line 1.000
+    # (suffix 001) is another line than the order's own line 1.000 (000).
+    "order_suffix": ("ordersuffix", "ordersfx", "orsfx", *_pd("SFXO")),
     "description": ("description", "desc", "itemdescription", "linedescription", "longdescription", "product",
                     "service", *_pd("DSC1")),
+    # Optional, JD Edwards' (LNTY): a text line (T) holds words only, nothing ordered: no line of its order.
+    "line_type": ("linetype", "lnty", *_pd("LNTY")),
     "quantity": ("quantity", "qty", "orderedqty", "qtyordered", "quantityordered", "ordered", *_pd("UORG"),
                  "unitsordertransactionquantity"),
     "unit_price": ("unitprice", "price", "unitcost", "rate", "prixunitaire", *_pd("PRRC"), "purchasingunitprice"),
@@ -135,6 +142,13 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "retainage": ("retainage", "retainagepercent", "retainagepercentage", "retainagepct", "retainagerate",
                   "percentretainage", "retention", "retentionpercent", "retentionpercentage", "holdback",
                   "holdbackpercent", "holdbackpercentage", *_pd("PCRT"), *jde_names("F4301", "PH", "PCRT")),
+    # Optional, JD Edwards' order header's (F4301, its fields on each line of report 6): its hold code (HOLD, UDC
+    # 42/HC), an order on hold warned on (PO_ON_HOLD); its retainage flag (RETI), Y: matched as a subcontract is
+    # (``is_subcontract``), what is held back still its retainage percent's.
+    # (never the bare HOLD: the supplier master's and the vendor information list's readers take it as a supplier's
+    # payment hold, which a PO query joined to its supplier may carry too)
+    "hold_code": ("orderhold", "orderholdcode", "holdorderscode", *jde_names("F4301", "PH", "HOLD")[1:]),
+    "retainage_flag": ("retainageflag", "retainageindicator", *jde_names("F4301", "PH", "RETI")),
     "status": ("status", "postatus", "state"),
     # Optional, JD Edwards' (NXTR, LTTR): a line whose next status is 999 is closed, one whose last is 980 cancelled.
     "next_status": ("nextstatus", "nextstat", "statuscodenext", *_pd("NXTR")),
@@ -142,20 +156,40 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     # Optional: the PO's currency (JD Edwards' CRCD); a file without one: taken as CAD (B-2612).
     "currency": ("currencycode", "currcode", "curcode", "curcod", "curr", "ccy", "devise", "currencycodefrom",
                  *_pd("CRCD")),
-    # Optional, JD Edwards' (D-264): an order in another currency than the company's (its Base Curr) has its amounts
-    # and unit cost in that currency in the foreign columns; the others are the company's.
-    "base_currency": ("basecurr", "basecurrency", "basecurrencycode"),
+    # Optional, JD Edwards' (D-264): an order in another currency than the company's (its Base Curr, BCRC) has its
+    # amounts and unit cost in that currency in the foreign columns; the others are the company's.
+    "base_currency": ("basecurr", "basecurrency", "basecurrencycode", *_pd("BCRC"), "currencycodebase"),
     "foreign_open_amount": ("foreignamounttoreceive", "foreignopenamount", "amountforeignopen", *_pd("FAP")),
     "foreign_unit_price": ("foreignunitcost", "foreignunitprice", "fprc", "purchasingunitpriceforeign", *_pd("FRRC")),
-    "foreign_amount": ("originalorderedforeignamount", "foreignextendedprice", "foreignextendedcost", *_pd("FEA")),
+    "foreign_amount": ("originalorderedforeignamount", "foreignextendedprice", "foreignextendedcost", *_pd("FEA"),
+                       "amountforeignextendedprice"),
 }  # fmt: skip
 CLOSED_STATUSES = {"closed", "close", "complete", "completed", "fermé", "ferme"}
 # An account written in JD Edwards' other formats (its short ID after "*", its third number after "/", D-266): not
 # business unit.object.subsidiary, so the line's cost center, object and subsidiary columns are read instead.
 _OTHER_FORMATS = ("*", "/")
 JDE_CLOSED, JDE_CANCELLED = "999", "980"  # a JD Edwards line's next status once closed, last status once cancelled
-SUBCONTRACT = "OS"  # JD Edwards' order type of a subcontract (Subcontract Management, system 44; D-273)
+# JD Edwards' order type of a subcontract (Subcontract Management, system 44; D-273): the default of Settings' order
+# types of subcontracts (``jde_settings.subcontract_types``), where a company adds its own
+SUBCONTRACT = "OS"
+# Order detail rows that are no order's line: a row of order type "*" (seen in pulls of F4311 beside order number 0;
+# no public JD Edwards page explains it, so it is only left out), and a text line's line type
+PLACEHOLDER, TEXT_LINE = "*", "T"
 REQUIRED_COLUMNS = ("po_number", "description")
+
+
+@dataclass(frozen=True)
+class Statuses:
+    """What JD Edwards' line statuses say of a line, beside its next status 999 (closed, JD Edwards' own): ``closing``,
+    the last statuses that close it (980, JD Edwards' cancelled; a company's own close and cancel statuses of UDC 40/AT,
+    typed in Settings → JD Edwards E1: gate PO-LIN-27); ``approval``, the next statuses of a line whose order waits for
+    an approval (a company's own, typed there too; none by default)."""
+
+    closing: frozenset[str] = frozenset({JDE_CANCELLED})
+    approval: frozenset[str] = frozenset()
+
+
+STATUSES = Statuses()
 TEMPLATE_COLUMNS = (
     "po_number", "vendor_name", "line_number", "description", "quantity", "unit_price", "amount", "open_amount",
     "received_quantity", "gl_code", "cost_center", "status", "currency",
@@ -179,8 +213,12 @@ def _text(value: Any) -> str:
     return str(value).strip()
 
 
-def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) -> tuple[list[dict[str, Any]], int]:
-    """Turn spreadsheet rows into PO line dicts using ``map_columns`` output. Returns (rows, skipped)."""
+def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
+                      base_of: Callable[[str], str] | None = None,
+                      statuses: Statuses = STATUSES) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
+    """Turn spreadsheet rows into PO line dicts using ``map_columns`` output. Returns (rows, skipped). ``base_of``: the
+    base currency of an order company, for a row whose file gives none (JD Edwards' companies, PO-LIN-30);
+    ``statuses``: what JD Edwards' line statuses say (Settings → JD Edwards E1's)."""
     rows: list[dict[str, Any]] = []
     skipped = 0
     for rec in records:
@@ -190,15 +228,21 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
             return rec.get(column) if column else None
 
         number, description = _text(get("po_number")), _text(get("description"))
-        if not number or not description:
+        if not number or not description or not _order_line(number, get):
             skipped += 1
             continue
         qty, price, amount = parse_amount(get("quantity")), parse_amount(get("unit_price")), parse_amount(get("amount"))
         opened = parse_amount(get("open_amount"))
         currency, base = _text(get("currency")).upper(), _text(get("base_currency")).upper()
+        company = _text(get("order_company"))
+        if not base and base_of is not None:
+            base = base_of(company)
         if currency and base and currency != base:  # an order in a foreign currency: its own amounts (D-264)
+            # (one the file lacks is worked out from its others, never the company's; with no foreign unit cost or
+            # amount at all, the company's, as before)
+            own = bool(columns.get("foreign_unit_price") or columns.get("foreign_amount"))
             price, amount, opened = (
-                parse_amount(get(f)) if columns.get(f) else was
+                parse_amount(get(f)) if columns.get(f) else None if own else was
                 for f, was in (
                     ("foreign_unit_price", price),
                     ("foreign_amount", amount),
@@ -231,7 +275,6 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
             cost_center, gl_code = split_account(account)
         elif account and not gl_code and not cost_center:  # no dot: a GL code
             gl_code = account
-        company = _text(get("order_company"))
         rows.append(
             {
                 "po_number": number,
@@ -244,6 +287,7 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
                 # voucher match: AP Coder's ``line_number`` is a whole number. The sync gives it apart (``erp_line``:
                 # its ``line_number`` is already AP Coder's).
                 "erp_line": _erp_line(get("erp_line") if columns.get("erp_line") else get("line_number")),
+                "order_suffix": order_suffix(get("order_suffix")),
                 "description": description,
                 "quantity": qty,
                 "unit_price": price,
@@ -255,7 +299,7 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
                 "received_quantity": parse_amount(get("received_quantity")),
                 "gl_code": gl_code,
                 "cost_center": cost_center,
-                "status": CLOSED if _closed(get) else OPEN,
+                "status": CLOSED if _closed(get, statuses) else OPEN,
                 "tax_flag": _text(get("tax_flag")).upper()[:1],
                 "tax_code": _text(get("tax_code")).upper(),
                 "tax_area": _text(get("tax_area")).upper(),
@@ -263,9 +307,19 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
                 "subledger_type": _text(get("subledger_type")).upper()[:1],
                 "retainage": retainage_percent(get("retainage")),
                 "currency": currency,
+                "hold_code": _text(get("hold_code")).upper(),
+                "retainage_flag": _text(get("retainage_flag")).upper()[:1],
+                "approval_status": nxt if (nxt := _text(get("next_status"))) in statuses.approval else "",
             }
         )
     return rows, skipped
+
+
+def _order_line(number: str, get: Callable[[str], Any]) -> bool:
+    """Whether a row is a line of an order: not a row of order number 0 or order type "*" (no order's: ``PLACEHOLDER``)
+    nor an order's text line (line type T)."""
+    return po_key(number).strip("0") != "" and _text(get("order_type")) != PLACEHOLDER \
+        and _text(get("line_type")).upper() != TEXT_LINE  # fmt: skip
 
 
 def retainage_percent(value: Any) -> float | None:
@@ -277,12 +331,25 @@ def retainage_percent(value: Any) -> float | None:
     return round(number * 100 if number < 1 else number, 4)
 
 
-def is_subcontract(po: dict[str, Any]) -> bool:
-    """Whether a PO (``Store.purchase_order``'s) is a subcontract (D-273): JD Edwards' order type OS, or a line of it
-    holds back a retainage percent of what it bills."""
-    return str(po.get("order_type") or "").upper() == SUBCONTRACT or any(
-        pl.get("retainage") for pl in po.get("lines") or []
+def is_subcontract(po: dict[str, Any], types: Collection[str] = (SUBCONTRACT,)) -> bool:
+    """Whether a PO (``Store.purchase_order``'s) is a subcontract (D-273): an order type of ``types`` (Settings' order
+    types of subcontracts, ``jde_settings.subcontract_types``: JD Edwards' OS by default), its header's retainage flag
+    Y, or a line of it holds back a retainage percent of what it bills."""
+    return (
+        str(po.get("order_type") or "").upper() in types
+        or po.get("retainage_flag") == "Y"
+        or any(pl.get("retainage") for pl in po.get("lines") or [])
     )
+
+
+def retainage_unknown(po: dict[str, Any]) -> str:
+    """Why an order can't be keyed (PO_RETAINAGE_UNKNOWN, gate PO-HDR-03): its header's retainage flag is Y but none of
+    its lines has a retainage percent loaded, so what Voucher Match holds back isn't known; "" for any other order.
+    JD Edwards' flag alone does nothing (Oracle: the indicator is for display), so a person looks."""
+    if po.get("retainage_flag") != "Y" or any(pl.get("retainage") for pl in po.get("lines") or []):
+        return ""
+    return (f"{po_label(po.get('po_number') or '')} holds back retainage (its retainage flag is Y) but its retainage "
+            "percent isn't loaded: key it by hand or load the percent with the open PO lines")  # fmt: skip
 
 
 def open_lines(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -314,18 +381,27 @@ def pick_order(
     return mine[0] if len(mine) == 1 else None
 
 
+def order_suffix(value: Any) -> str:
+    """JD Edwards' order suffix of a line as kept: a change order's three digits ("001"); "" for the order's own lines
+    (000, or none given)."""
+    text = _text(value)
+    if text.isdigit():
+        text = text.zfill(3)
+    return "" if text.strip("0") == "" else text.upper()
+
+
 def _erp_line(value: Any) -> str:
     """A line number as JD Edwards shows it, three decimals ("12" and 12.0 are "12.000"); "" for none."""
     number = parse_amount(value)
     return f"{number:.3f}" if number is not None and math.isfinite(number) and number > 0 else ""
 
 
-def _closed(get: Callable[[str], Any]) -> bool:
+def _closed(get: Callable[[str], Any], statuses: Statuses = STATUSES) -> bool:
     """Whether a row's line is closed: its status says so, or JD Edwards' next status is 999 (closed) or its last
-    status 980 (cancelled)."""
+    status one that closes a line (``statuses.closing``: 980, cancelled, and a company's own)."""
     if _text(get("status")).lower() in CLOSED_STATUSES:
         return True
-    return _text(get("next_status")) == JDE_CLOSED or _text(get("last_status")) == JDE_CANCELLED
+    return _text(get("next_status")) == JDE_CLOSED or _text(get("last_status")) in statuses.closing
 
 
 # --- Matching ------------------------------------------------------------------------------------------
@@ -793,6 +869,8 @@ def match_invoice(coding: InvoiceCoding, store: Store, exclude_invoice_id: int |
         return result
 
     result.findings.extend(_header_findings(coding, po))
+    if po.get("status") == CLOSED:  # (PO_CLOSED: none of its lines is matched, as JD Edwards' Voucher Match offers
+        return result  # none of a closed order's: gate PO-LIN-27)
     result.currencies = _currencies(coding, po, number)
     if result.currencies:
         result.findings.append(
@@ -803,7 +881,7 @@ def match_invoice(coding: InvoiceCoding, store: Store, exclude_invoice_id: int |
     cost_centers = bool(store.list_accounts("cost_centers"))
     po_lines = po["lines"]
     by_line = {pl["line_number"]: pl for pl in po_lines}
-    subcontract = is_subcontract(po)
+    subcontract = is_subcontract(po, _subcontract_types(store))
     live = po_billing(store, key, po)
     others = [o for o in live.rows if o["id"] != exclude_invoice_id]
     result.other_invoices = others
@@ -919,6 +997,13 @@ def _from_po_line(m: LineMatch, li: dict[str, Any], pl: dict[str, Any], cost_cen
         m.matched_quantity, m.quantity_from = unprinted_quantity(m.amount, pl["unit_price"])
 
 
+def _subcontract_types(store: Store) -> frozenset[str]:
+    """The order types of subcontracts: ``jde_settings.subcontract_types``."""
+    from ..erp.jde_settings import subcontract_types
+
+    return subcontract_types(store)
+
+
 def _receipts_checked(store: Store) -> bool:
     """Whether what a PO line received is checked (3-way): ``jde_settings.receipts_checked`` (D-281)."""
     from ..erp.jde_settings import receipts_checked
@@ -970,6 +1055,14 @@ def _header_findings(coding: InvoiceCoding, po: dict[str, Any]) -> list[Finding]
         findings.append(
             (WARNING, "PO_CLOSED", f"{po_label(number)} is closed: confirm it should still be billed", None)
         )
+    if held := po.get("hold_code") or "":  # (JD Edwards' order header: on hold, or waiting for an approval)
+        findings.append((WARNING, "PO_ON_HOLD", f"{po_label(number)} is on hold in JD Edwards (hold code {held}): "
+                         "confirm with the buyer that it may be billed", None))  # fmt: skip
+    elif waiting := po.get("approval_status") or "":
+        findings.append((WARNING, "PO_ON_HOLD", f"{po_label(number)} is waiting for an approval in JD Edwards (a line "
+                         f"at next status {waiting}): confirm with the buyer that it may be billed", None))  # fmt: skip
+    if unknown := retainage_unknown(po):
+        findings.append((WARNING, "PO_RETAINAGE_UNKNOWN", unknown, None))
     po_vendor = po.get("vendor_key") or ""
     if po_vendor and vendor_key(coding.vendor_name) != po_vendor:
         if similarity(coding.vendor_name, po.get("vendor_name") or "") < 0.6:
@@ -1176,11 +1269,20 @@ def voucher_match(match: PoMatch | None, number: str, charge_account: str = "") 
                         "(Purchase orders), then make the keying sheet again")  # fmt: skip
         out.said = list(out.held) if match is not None else []  # (PO_UNKNOWN; with no POs loaded, no PO check)
         return out
+    if match.po.get("status") == CLOSED:  # (none of its lines matched: gate PO-LIN-27)
+        out.held.append(f"{label} is closed in the purchase orders loaded, so JD Edwards' Voucher Match offers none of "
+                        "its lines: ask the buyer whether it should be reopened, or whether the invoice bills another "
+                        "PO")  # fmt: skip
+        out.said.append(out.held[-1])  # (PO_CLOSED)
+        return out
     if match.currencies:
         out.held.append(f"{match.currencies}: a voucher match is keyed in the order's currency, so match it in "
                         "JD Edwards by hand")  # fmt: skip
         out.said.append(out.held[-1])  # (PO_CURRENCY_DIFFERS)
     po = match.po
+    if unknown := retainage_unknown(po):  # (never keyed with nothing held back: gate PO-HDR-03)
+        out.held.append(unknown)
+        out.said.append(out.held[-1])  # (PO_RETAINAGE_UNKNOWN)
     for m in match.lines:
         if m.alike:  # (several PO lines alike, none told: D-282)
             out.held.append(f"line {m.invoice_line} “{_short(m.description)}” could bill {label} line "

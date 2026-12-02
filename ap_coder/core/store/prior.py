@@ -14,7 +14,7 @@ from itertools import groupby
 from operator import itemgetter
 from typing import Any
 
-from .journal import VERSION_KEY, without_voids
+from .journal import VERSION_KEY, of_the_pilot, without_voids
 from .summary import fetch_rows
 
 DESCRIPTIONS_READ = 400  # of a vendor's approved lines, the latest different ones: what its accounts are told apart by
@@ -38,7 +38,7 @@ _NAMES = """SELECT supplier_key, MAX(supplier_number) AS supplier_number, suppli
     FROM journal_vouchers WHERE counted = 1 AND supplier_key != '' GROUP BY supplier_key, supplier_name
     ORDER BY supplier_key, supplier_name"""
 _LAST_DATE = "SELECT MAX(gl_date) FROM journal_vouchers WHERE counted = 1 AND gl_date != ''"
-_REMARKED = """SELECT v.supplier_key, l.business_unit, l.object, l.subsidiary, l.remark, l.account, l.amount
+_REMARKED = """SELECT v.supplier_key, v.company, l.business_unit, l.object, l.subsidiary, l.remark, l.account, l.amount
     FROM journal_vouchers v JOIN journal_lines l ON l.voucher_id = v.id
     WHERE v.counted = 1 AND v.affiliate = 0 AND v.balanced = 1 AND l.kind = 'coding'
     ORDER BY v.supplier_key, v.gl_date, v.id, l.n"""
@@ -48,16 +48,18 @@ _REMARK_KEY = ("supplier_key", "business_unit", "object", "subsidiary", "remark"
 class PriorMixin:
     def prior_stamp(self, key: str) -> tuple[Any, ...]:
         """What tells whether a supplier's prior worked out before is still right: the journal's stamp
-        (``journal_stamp``) and the database's ``summary_id`` (another after a restore, which puts the counts back to
-        the backup's: a journal loaded after it is never taken for the one it took out, B-2995), its first two, which
-        say what the journal is; the count of the vendor list's changes (a supplier number given or changed) and the
+        (``journal_stamp``), the database's ``summary_id`` (another after a restore, which puts the counts back to
+        the backup's: a journal loaded after it is never taken for the one it took out, B-2995) and the companies in
+        the pilot as saved (only theirs are learned from: ``of_the_pilot``), its first three, which say what is
+        learned of the journal; the count of the vendor list's changes (a supplier number given or changed) and the
         vendor's lessons (their count, the highest id, the newest one: ``_lessons_stamp``). ``key``: the vendor's."""
         with self._conn() as conn:
             row = conn.execute("SELECT (SELECT value FROM settings WHERE key = ?), (SELECT value FROM settings WHERE "
-                               "key = 'summary_id'), (SELECT value FROM settings WHERE key = 'changes/vendors')",
+                               "key = 'summary_id'), (SELECT value FROM settings WHERE key = 'pilot_companies'), "
+                               "(SELECT value FROM settings WHERE key = 'changes/vendors')",
                                (VERSION_KEY,)).fetchone()  # fmt: skip
             lessons = self._lessons_stamp(conn, key, conn.in_transaction)
-        return (int(row[0] or 0), str(row[1] or ""), str(row[2] or ""), *lessons)
+        return (int(row[0] or 0), str(row[1] or ""), str(row[2] or ""), str(row[3] or ""), *lessons)
 
     def journal_supplier_names(self) -> list[dict[str, Any]]:
         """The suppliers of the journal by the names it prints them under (26 characters at most, as printed):
@@ -75,11 +77,12 @@ class PriorMixin:
 
     def journal_remarks(self) -> list[dict[str, Any]]:
         """The journal's coding lines counted by supplier, account and remark, as ``journal_lines_for`` reads them
-        (an affiliate's voucher and one that does not balance left out): {"supplier_key", "business_unit",
-        "object", "subsidiary", "remark", "lines"}, in that order; a voucher voided and its void left out
-        (``without_voids``). A year of 25,000 lines is a few thousand rows."""
+        (an affiliate's voucher, one that does not balance and one of a company outside the pilot left out):
+        {"supplier_key", "business_unit", "object", "subsidiary", "remark", "lines"}, in that order; a voucher voided
+        and its void left out (``without_voids``). A year of 25,000 lines is a few thousand rows."""
+        pilot = self.chart_settings().pilot
         with self._conn() as conn:
-            rows = fetch_rows(conn, _REMARKED)
+            rows = of_the_pilot(fetch_rows(conn, _REMARKED), pilot)
         counted: Counter[tuple[Any, ...]] = Counter()
         for _, lines in groupby(rows, key=itemgetter("supplier_key")):
             counted.update(tuple(line[k] for k in _REMARK_KEY) for line in without_voids(list(lines)))

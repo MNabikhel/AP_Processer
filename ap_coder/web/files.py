@@ -334,9 +334,9 @@ def read_sheet(name: str, content: bytes, sheet: str | None = None,
                specs: Sequence[ImportSpec] = ()) -> tuple[pd.DataFrame, list[str]]:  # fmt: skip
     """(the sheet as text cells, the workbook's sheet names) of an uploaded CSV or Excel file. ``sheet``: the
     workbook sheet to read (default the first with a cell filled; with ``specs``, the first that is one of them
-    whole: its name is the frame's ``attrs["sheet"]``). Semicolon CSVs and Windows-1252 CSVs (Excel's "CSV") are read
-    too. ``specs``: the reports the file should be, whose column names are looked for under a report's title rows
-    (``import_specs.header_row``)."""
+    whole: its name is the frame's ``attrs["sheet"]``, the names of all that are ``attrs["report_sheets"]``).
+    Semicolon CSVs and Windows-1252 CSVs (Excel's "CSV") are read too. ``specs``: the reports the file should be,
+    whose column names are looked for under a report's title rows (``import_specs.header_row``)."""
     if not content:
         raise SheetError(EMPTY)
     names: list[str] = []
@@ -355,6 +355,8 @@ def read_sheet(name: str, content: bytes, sheet: str | None = None,
                 key = key if key is not None else next((k for k in frames if _filled(frames[k])), next(iter(frames)))
             df = frames[key]
             df.attrs["sheet"] = str(key)
+            # (every sheet that is one of the reports whole: a card that reads one of several says so)
+            df.attrs["report_sheets"] = [str(k) for k in frames if specs and _whole(frames[k], specs)]
         else:
             df = _named_row(_frame(read_csv(content)), specs)
     except SheetError:

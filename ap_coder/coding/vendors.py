@@ -42,6 +42,8 @@ from __future__ import annotations
 import datetime as dt
 import re
 import statistics
+from collections import Counter
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any
 
 from ..core.headers import header_key, jde_names, match_columns
@@ -58,6 +60,7 @@ from ..core.keys import (  # noqa: F401  (the names this module had: imported fr
     same_tax_number,
 )
 from ..core.keys import BUSINESS_NUMBER as _BUSINESS_NUMBER
+from ..core.store.vendor_master import NEVER_TAKEN  # (X: the search types never taken unless the company lists others)
 
 if TYPE_CHECKING:
     from ..core.schema import InvoiceCoding
@@ -445,6 +448,16 @@ def vendor_findings(
 
 # --- Vendor master import ------------------------------------------------------------------------------
 
+# "Tax ID" in JD Edwards' address book (B-1029; not "TAX" alone: another system's tax code), read as the GST/HST
+# number: free text, which may be a person's own number (``vendor_info.kept_tax_id``)
+TAX_ID = ("taxid", "taxidnumber", *jde_names("F0101", "AB", "TAX")[1:])
+# JD Edwards' address book search type (UDC 01/ST), and the one of an employee: a person AP Coder never takes as a
+# supplier (D-349)
+SEARCH_TYPE = ("searchtype", "schtyp", *jde_names("F0101", "AB", "AT1"))
+EMPLOYEES = ("E",)
+# JD Edwards' subledger inactive code (F0101's SBLI): I stops the number being used as a G/L subledger; a supplier at I
+# is held only when the company uses the code so (``Store.holds_subledger_inactive``)
+SUBLEDGER_INACTIVE = ("subledgerinactivecode", "subledgerinactive", *jde_names("F0101", "AB", "SBLI"))
 MASTER_ALIASES: dict[str, tuple[str, ...]] = {
     "vendor_name": ("vendorname", "vendor", "name", "supplier", "suppliername", "fournisseur", "legalname",
                     "alphaname",  # "Alpha Name" in JD Edwards' address book; its field (ReportsNow, D-266)
@@ -457,8 +470,7 @@ MASTER_ALIASES: dict[str, tuple[str, ...]] = {
     "gst": ("gsthstnumber", "gstnumber", "hstnumber", "gsthst", "gst", "businessnumber", "bn", "taxnumber",
             "tps", "numerotps", "vatregistrationno", "taxregistrationno", "gstregistrationno",
             "gsthstregistrationno",
-            "taxid", "taxidnumber",  # "Tax ID" in JD Edwards' address book (B-1029)
-            *jde_names("F0101", "AB", "TAX")[1:]),  # (not "TAX" alone: another system's tax code)
+            *TAX_ID),
     "qst": ("qstnumber", "qst", "tvq", "numerotvq", "qstregistrationno", "qstregistrationnumber"),
     "pst": ("pstnumber", "pst", "rstnumber", "rst", "tvp", "pstregistrationno", "pstregistrationnumber",
             "provincialtaxnumber"),
@@ -469,6 +481,8 @@ MASTER_ALIASES: dict[str, tuple[str, ...]] = {
     # JD Edwards' hold payment code (its supplier master's export): read as the sync reads it, kept apart from the
     # status (B-2082). Its "Individual Tax ID" is free text and "Long Address" mostly an address: neither is guessed.
     "hold": ("holdpaymentcode", "holdpayment", "paymentholdcode", "holdcode", *jde_names("F0401", "A6", "HDPY")),
+    "search_type": SEARCH_TYPE,
+    "subledger_inactive": SUBLEDGER_INACTIVE,
     "default_gl": ("defaultgl", "glaccount", "gl", "glcode", "expenseaccount", "account", "defaultaccount"),
 }  # fmt: skip
 _GST_HST_NUMBER = re.compile(r"\d{9}rt\d{4}")  # a Canadian GST/HST number, as ``norm_tax_number`` writes it
@@ -781,24 +795,59 @@ def _is_column_of(header: Any, field: str) -> bool:
     return _norm_header(header) in {_norm_header(name) for name in MASTER_ALIASES[field]}
 
 
-def master_rows(records: list[dict[str, Any]], columns: dict[str, str]) -> list[dict[str, Any]]:
-    """Vendor master rows from a spreadsheet, using ``master_columns`` output (a vendor name is required). ``hold``:
-    JD Edwards' hold payment code as written (None: no such column), also when its column was picked as the status.
-    A GST/HST column picked by hand (one the guess does not know: JD Edwards' free-text tax ID) gives only the values
-    shaped like a Canadian GST/HST number (B-2082)."""
+def _cell(rec: dict[str, Any], columns: dict[str, str], target: str) -> str:
+    """A record's value of ``target`` under ``columns`` as text, "" for none (also a sheet's NaN)."""
+    value = rec.get(columns[target]) if target in columns else None
+    text = "" if value is None else str(value).strip()
+    return "" if text.lower() in ("nan", "none") else text
+
+
+def dropped_digits(numbers: Iterable[Any]) -> str:
+    """The digits of each tax number a load dropped as a person's (``vendor_info.kept_tax_id``), with spaces between
+    them: the same number kept by an earlier build is cleared (``Store.import_vendor_master``, D-346)."""
+    return " ".join(digits for number in numbers if (digits := re.sub(r"\D", "", str(number or ""))))
+
+
+def never_taken(never: Iterable[str] = NEVER_TAKEN) -> set[str]:
+    """The search types a supplier row is never taken of: the employees' and ``never``, upper case."""
+    return {*EMPLOYEES, *(str(code).strip().upper() for code in never)}
+
+
+def left_out_types(records: list[dict[str, Any]], columns: dict[str, str],
+                   never: Iterable[str] = NEVER_TAKEN) -> dict[str, int]:  # fmt: skip
+    """{search type: how many rows with a vendor name ``master_rows`` leaves out of it} (``never_taken``: D-349)."""
+    left = never_taken(never)
+    kinds = (_cell(rec, columns, "search_type").upper() for rec in records if _cell(rec, columns, "vendor_name"))
+    return dict(Counter(kind for kind in kinds if kind in left))
+
+
+def master_rows(records: list[dict[str, Any]], columns: dict[str, str],
+                never: Iterable[str] = NEVER_TAKEN) -> list[dict[str, Any]]:  # fmt: skip
+    """Vendor master rows from a spreadsheet, using ``master_columns`` output (a vendor name is required; an
+    employee's row, JD Edwards' search type E, is never taken, nor one of a search type of ``never``: D-349).
+    ``hold``: JD Edwards' hold payment code as written (None: no such column), also when its column was picked as the
+    status. A GST/HST column picked by hand (one the guess does not know: JD Edwards' free-text tax ID) gives only the
+    values shaped like a Canadian GST/HST number (B-2082); one titled as JD Edwards' Tax ID never a person's own
+    number, by the file's person/corporation code (``vendor_info.kept_tax_id``, D-346). ``search_type`` and
+    ``inactive`` (JD Edwards' subledger inactive code I): what may hold a supplier JD Edwards has as inactive (D-352),
+    each None when the file has no such column, which then says nothing of it (B-3098)."""
+    from .vendor_info import IN_MASTER, kept_tax_id
+
     if "hold" not in columns and "status" in columns and _is_column_of(columns["status"], "hold"):
         columns = {**{k: v for k, v in columns.items() if k != "status"}, "hold": columns["status"]}
     free_text_gst = "gst" in columns and not _is_column_of(columns["gst"], "gst")
-    rows = []
+    tax_id = "gst" in columns and _norm_header(columns["gst"]) in {_norm_header(name) for name in TAX_ID}
+    if tax_id and records:
+        code = "person_or_corporation"
+        columns = {**columns, **match_columns(list(records[0]), {code: IN_MASTER[code]})}
+    rows, left = [], never_taken(never)
     for rec in records:
 
         def get(target: str, rec: dict[str, Any] = rec) -> str:
-            value = rec.get(columns[target]) if target in columns else None
-            text = "" if value is None else str(value).strip()
-            return "" if text.lower() in ("nan", "none") else text
+            return _cell(rec, columns, target)
 
         name = get("vendor_name")
-        if not name:
+        if not name or get("search_type").upper() in left:
             continue
         status = get("status").lower()
         header = _norm_header(columns.get("status"))
@@ -811,10 +860,16 @@ def master_rows(records: list[dict[str, Any]], columns: dict[str, str]) -> list[
         gst = get("gst")
         if free_text_gst and not _GST_HST_NUMBER.fullmatch(norm_tax_number(gst)):
             gst = ""
+        written = gst
+        if tax_id:
+            gst = kept_tax_id(gst, get("person_or_corporation"))
         row = {"vendor_name": name, "gst": gst, "status": ON_HOLD if on_hold else ACTIVE,
                "status_given": bool(status), "qst": get("qst"), "pst": get("pst"),
-               "province": _province_or_blank(get("province"))}  # fmt: skip
+               "province": _province_or_blank(get("province")),
+               "dropped": dropped_digits([written] if tax_id and not gst else [])}  # fmt: skip
         for field in ("erp_id", "terms", "default_gl", "hold"):  # None: not in this file, the vendor keeps its value
             row[field] = get(field) if field in columns else None
+        row["search_type"] = get("search_type").upper() if "search_type" in columns else None
+        row["inactive"] = get("subledger_inactive").upper() == "I" if "subledger_inactive" in columns else None
         rows.append(row)
     return rows

@@ -1792,3 +1792,77 @@ def test_a_canadian_companys_po_matched_voucher_charged_another_tax_says_why_it_
         "the invoice charges 5.00 of a tax that is none of the GST, HST, PST and QST (a tax line of type OTHER): JD "
         "Edwards works out none of it on a voucher match and it is on no row. Correct the tax line if it is one of "
         "them, or key the voucher by hand"]  # fmt: skip
+
+
+def test_a_billing_on_an_order_type_typed_as_a_subcontracts_is_a_progress_billing_without_a_percent():
+    """Voucher Match's retainage takes an order as a subcontract by Settings' order types of subcontracts: JD Edwards'
+    OS by default, a company's own typed beside it (made-up ZB). A billing on a ZB order whose lines have no retainage
+    percent is nothing to retain by default; with ZB typed it is a subcontract's progress billing, held for a person
+    while subcontract progress billings are off (D-358)."""
+    from types import SimpleNamespace
+
+    from ap_coder.coding.po import MatchRow
+    from ap_coder.erp import jde_retainage
+
+    row = MatchRow(1, "SITE WORK", "41201", "ZB", "00210", "1.000", None, "", 1000.0, "", None, no_quantity=True)
+    voucher = SimpleNamespace(final={}, gross=105000)
+    assert jde_retainage.retained(voucher, [row], settings(), 5000, 0.05, [0]).held == []
+    held = jde_retainage.retained(voucher, [row], settings(po_subcontract_types=["OS", "ZB"]), 5000, 0.05, [0]).held
+    assert len(held) == 1 and "order 41201 ZB" in held[0] and "subcontract progress billings are off" in held[0]
+
+
+def test_an_order_flagged_for_retainage_with_no_percent_loaded_is_held_with_why(tmp_path):
+    """PO-HDR-03: an order whose header's retainage flag is Y but whose retainage percent isn't loaded (none on any of
+    its lines) is held on the keying sheet with why, never keyed with nothing held back, and warned on when the
+    invoice is matched (PO_RETAINAGE_UNKNOWN); with its percent loaded it is neither (D-360)."""
+    from ap_coder.capture.supplier import touchless_gates
+    from ap_coder.coding import po as po_mod
+    from tests.coding.test_po import _jde_pos
+
+    store = po_store(tmp_path)
+    rows = _jde_pos(store)
+    store.import_purchase_orders([{**r, "retainage_flag": "Y"} for r in rows])
+    inv = po_invoice()
+    codes = {f[1]: f for f in po_mod.match_invoice(_coding_of(inv), store, 8).findings}
+    assert codes["PO_RETAINAGE_UNKNOWN"][0] == "warning"
+    assert "retainage percent isn't loaded" in codes["PO_RETAINAGE_UNKNOWN"][2]
+    assert touchless_gates([{"code": "PO_RETAINAGE_UNKNOWN", "severity": "warning"}])  # (always a person)
+    js = settings(po_matched=True)
+    ready, held = jde_keying.vouchers([inv], js, promo_lookup, on=ON_DAY,
+                                      po_matches=jde_keying.po_matches(store, [inv]))  # fmt: skip
+    assert ready == [] and len(held) == 1
+    assert any("holds back retainage" in why and "key it by hand or load the percent" in why for why in held[0].why)
+    store.import_purchase_orders([{**r, "retainage_flag": "Y", "retainage": 10.0} for r in rows])
+    assert "PO_RETAINAGE_UNKNOWN" not in {f[1] for f in po_mod.match_invoice(_coding_of(inv), store, 8).findings}
+    matched = jde_keying.po_matches(store, [inv])[8]
+    assert not any("holds back retainage" in why for why in matched.held)
+
+
+def test_an_order_type_typed_as_a_subcontracts_reaches_the_po_match_and_the_keying_sheets_notes(tmp_path):
+    """Settings' order types of subcontracts are read where an invoice is matched and keyed, not only where they are
+    asked: an order of a made-up type ZB whose lines have no quantity is matched by quantity, its keying sheet noting
+    each line's missing quantity, until ZB is typed; then its lump sums are matched by their amount alone and the
+    sheet says nothing of their quantity, as an OS order's (D-358)."""
+    from ap_coder.coding import po as po_mod
+    from ap_coder.core.store import Store
+    from tests.coding.test_po import _jde_pos
+
+    store = Store(tmp_path / "ap.db")
+    rows = _jde_pos(Store(tmp_path / "read.db"))
+    store.import_purchase_orders([{**r, "order_type": "ZB", "quantity": 0.0, "open_quantity": None,
+                                   "amount_only": True} for r in rows])  # fmt: skip
+    inv = po_invoice()
+    js = settings(po_matched=True, po_subcontracts=True)
+
+    def matched_and_noted(types):
+        kept = jde_settings.load(store)
+        kept.po_subcontract_types = js.po_subcontract_types = types
+        jde_settings.save(store, kept)
+        quantities = [m.matched_quantity for m in po_mod.match_invoice(_coding_of(inv), store, 8).lines]
+        ready, held = jde_keying.vouchers([inv], js, promo_lookup, on=ON_DAY,
+                                          po_matches=jde_keying.po_matches(store, [inv]))  # fmt: skip
+        assert held == [] and len(ready) == 1
+        return quantities, sum("has no quantity in the purchase orders loaded" in n for n in ready[0].notes)
+
+    assert matched_and_noted(["OS"]) == ([100.0, 1.0, 1.0], 3)
+    assert matched_and_noted(["OS", "ZB"]) == ([None, None, None], 0)

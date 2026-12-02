@@ -17,6 +17,7 @@ from ap_coder.bench import jde_company, jde_exports
 from ap_coder.core.store import Store
 from ap_coder.core.store import journal as part
 from ap_coder.erp import journal as jr
+from ap_coder.ops import journal_cmd
 
 AT = jde_exports.JOURNAL_POSITIONS
 
@@ -55,7 +56,7 @@ def _said(vouchers):
 def test_a_database_with_no_journal_has_the_tables_empty(store):
     assert store.journal_files() == [] and store.journal_vouchers() == [] and store.journal_suppliers() == []
     assert store.journal_lines_for("740075") == [] and store.journal_stamp() == 0
-    assert store.journal_objects() == {"trade": (), "intercompany": (), "tax": ()}
+    assert store.journal_objects() == {"trade": (), "intercompany": (), "retainage": (), "tax": ()}
     assert store.forget_journal(1) == 0 and store.forget_journals() == 0
     assert store.events(actions=["journal_imported", "journal_forgotten"]) == [] and store.journal_stamp() == 0
 
@@ -78,7 +79,7 @@ def test_the_small_journal_is_kept_as_the_truth_has_it(store, truth):
         "affiliates": len(affiliates), "unbalanced": len(odd),
         "credits": sum(1 for v in truth.vouchers if v.oddity == "negative"),
         "learned_vouchers": len(learned), "learned_lines": sum(len(v.lines) for v in learned),
-        "added": len(truth.vouchers), "already": 0, "skipped": {},
+        "added": len(truth.vouchers), "already": 0, "unlearned": 0, "voided_before": 0, "skipped": {},
     }  # fmt: skip
     assert (result["vouchers"], result["coding_lines"], result["affiliates"], result["unbalanced"]) == (120, 195, 16, 1)
     kept = store.journal_vouchers()
@@ -112,7 +113,7 @@ def test_the_small_journal_is_kept_as_the_truth_has_it(store, truth):
 def test_the_file_is_listed_with_who_when_and_what_it_holds(store, truth):
     journal, data = _read(truth)
     digest = hashlib.sha256(data).hexdigest()
-    objects = {"trade": ["2110"], "intercompany": ["2150"], "tax": ["2420"]}
+    objects = {"trade": ["2110"], "intercompany": ["2150"], "retainage": [], "tax": ["2420"]}
     store.import_journal(journal, source_name="R09321 2024.csv", source_hash=digest, actor="pat", objects=objects,
                          dates_read="month first")  # fmt: skip
     (listed,) = store.journal_files()
@@ -407,7 +408,8 @@ def test_a_caller_may_keep_the_whole_load_in_one_transaction(store, truth):
 def test_the_objects_are_plain_settings(store):
     assert store.save_journal_objects(["2110", " 2115 "], ["2150"], ["2420"], actor="pat") == [
         "journal_payable_trade", "journal_payable_intercompany", "journal_tax_objects"]  # fmt: skip
-    assert store.journal_objects() == {"trade": ("2110", "2115"), "intercompany": ("2150",), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110", "2115"), "intercompany": ("2150",), "retainage": (),
+                                       "tax": ("2420",)}  # fmt: skip
     assert store.get_setting("journal_payable_trade") == "2110, 2115"
     assert store.get_setting("journal_payable_intercompany") == "2150"
     assert store.get_setting("journal_tax_objects") == "2420"
@@ -417,7 +419,7 @@ def test_the_objects_are_plain_settings(store):
     assert store.save_journal_objects(["2110", "2115"], ["2150"], ["2420"]) == [] and store.events_stamp() == before
     assert store.save_journal_objects(["2110"], [], ["2420"]) == ["journal_payable_trade",
                                                                     "journal_payable_intercompany"]  # fmt: skip
-    assert store.journal_objects() == {"trade": ("2110",), "intercompany": (), "tax": ("2420",)}
+    assert store.journal_objects() == {"trade": ("2110",), "intercompany": (), "retainage": (), "tax": ("2420",)}
     assert store.journal_stamp() == 0  # (the journals loaded keep the kinds they were read with)
 
 
@@ -451,3 +453,40 @@ def test_a_year_of_vouchers_is_loaded_in_short_writes_and_read_fast(store):
     assert store.import_journal(journal, source_name="year.csv", source_hash=digest)["loaded"] is False
     assert time.perf_counter() - started < 1
     assert store.forget_journal(result["file_id"]) == 5500 and store.journal_vouchers() == []
+
+
+def test_a_void_in_a_later_file_takes_the_original_out_of_the_learning_in_either_order(store):
+    """B-3107: the G/L lines arrive month by month. January's file holds a voucher; February's holds its lines marked
+    V (voided in JD Edwards), which that file leaves out (D-348), but January's copy stayed learned: the document
+    number was never kept. A file's voided documents (company, type, number) take a voucher of that key kept from
+    another file out of the learning, whichever is loaded first, and the load says so; forgetting the file of the
+    void brings the voucher back."""
+    from tests.erp.test_journal import FLOOR, MAIN, OBJECTS, REVERSED_HEAD, flat, gl
+
+    january = flat([*gl(7001, f"{MAIN}.7410", 100.0, "COURIER JAN"), ""],
+                   [*gl(7002, f"{FLOOR}.7630", 800.0, "LEGAL JAN"), ""], head=REVERSED_HEAD)  # fmt: skip
+    later = "2026-04-02"
+    february = flat([*gl(7002, f"{FLOOR}.7630", 800.0, "LEGAL JAN"), "V"],
+                    [*gl(7002, f"{FLOOR}.7630", -800.0, "VOID", date=later, line=2.0), "V"],
+                    [*gl(7003, f"{MAIN}.7410", 90.0, "COURIER FEB", date=later), ""], head=REVERSED_HEAD)  # fmt: skip
+
+    def load(data, name):
+        journal = jr.read_journal(data, payable_objects=OBJECTS, tax_objects=())
+        return store.import_journal(journal, source_name=name, source_hash=hashlib.sha256(data).hexdigest())
+
+    def learned():
+        return sorted(line["remark"] for line in store.journal_lines_for("41001"))
+
+    first, second = load(january, "january.csv"), load(february, "february.csv")
+    assert learned() == ["COURIER FEB", "COURIER JAN"]
+    assert (second["unlearned"], second["added"], second["already"]) == (1, 1, 0)
+    assert "1 voucher kept from an earlier file is voided in this one" in journal_cmd.loaded_line(second)
+    store.forget_journal(second["file_id"])
+    assert learned() == ["COURIER JAN", "LEGAL JAN"]
+    store.forget_journal(first["file_id"])
+    # the other way round: the void first, then the file of the original
+    load(february, "february.csv")
+    later = load(january, "january.csv")
+    assert learned() == ["COURIER FEB", "COURIER JAN"]
+    assert (later["voided_before"], later["added"], later["already"]) == (1, 1, 0)
+    assert "1 voucher voided in a file loaded before" in journal_cmd.loaded_line(later)

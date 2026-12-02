@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import io
 import random
+from pathlib import Path
 
 import openpyxl
 import pytest
@@ -199,7 +200,7 @@ def test_every_column_is_found_by_its_header_and_each_other_name_the_reader_read
 
 def test_the_specs_are_the_readers_own_tables():
     assert {c.field for c in SPECS["chart"].required} == {*chart.CHART_NEEDS, *chart.CHART_WANTS}
-    assert [c.field for c in SPECS["chart"].columns if not c.required] == ["description", "lod", "company"]
+    assert [c.field for c in SPECS["chart"].columns if not c.required] == ["description", "lod", "company", "model"]
     assert {c.field for c in SPECS["vouchers"].required} == set(registers.VOUCHER_REQUIRED)
     assert {c.field for c in SPECS["vendor_info"].required} == set(vendor_info.NEEDS)
     assert {c.field for c in SPECS["purchase_orders"].required} == set(po.REQUIRED_COLUMNS)
@@ -344,7 +345,7 @@ def test_jd_edwards_reports_are_told_by_their_own_headers_and_other_lists_are_no
 # --- The build sheet's reports, queried in ReportsNow (D-266) --------------------------------------------------------
 
 TABLES = {"GM": "F0901", "MC": "F0006", "AB": "F0101", "A6": "F0401", "AL": "F0116", "EA": "F01151", "RP": "F0411",
-          "GL": "F0911", "PD": "F4311", "PN": "F0014", "TA": "F4008", "CC": "F0010"}  # fmt: skip
+          "GL": "F0911", "PD": "F4311", "PH": "F4301", "PN": "F0014", "TA": "F4008", "CC": "F0010"}  # fmt: skip
 
 
 @pytest.mark.parametrize("key", list(made.BUILD_SHEET))
@@ -372,8 +373,9 @@ def test_the_data_dictionarys_names_are_read_too():
 
 
 # The fields not read under their data dictionary's title, though they are under the build sheet's: the document
-# type's "Document Type" (a grid's column of the type's name, beside "Doc Type") and the account's bare "Description".
-NOT_BY_ITS_DD_TITLE = {("vouchers", "RPDCT"), ("gl_lines", "GLDCT"), ("gl_lines", "GMDL01")}
+# type's "Document Type" (a grid's column of the type's name, beside "Doc Type"), the adjusting one's likewise, and the
+# account's bare "Description".
+NOT_BY_ITS_DD_TITLE = {("vouchers", "RPDCT"), ("vouchers", "RPDCTA"), ("gl_lines", "GLDCT"), ("gl_lines", "GMDL01")}
 
 
 def _dd_titles(key: str) -> list[str]:
@@ -457,3 +459,26 @@ def test_the_gl_lines_card_says_every_companys_lines_are_kept_as_they_are():
     words = f"{spec.more} {next(c.about for c in spec.columns if c.field == 'company')}"
     assert "left out" not in words.replace("payable lines JD Edwards adds may be left out", "")
     assert "Every company's lines are kept" in spec.more
+
+
+def test_the_past_coding_is_pulled_for_every_document_type_of_the_vouchers():
+    """B-3085: card 4 (and docs/JDE_E1.md) said to run R09321 "for document type PV": the past coding of the vouchers of
+    the other types (debit memos, manual and recurring vouchers, a PO's voucher match) was never pulled, so a
+    supplier billed through its POs had none. It is run for every voucher type the company uses (UDC 00/DV), and
+    both readers keep every type, the company's own codes too."""
+    source = SPECS["journal"].source
+    assert "document type PV" not in source and all(code in source for code in ("00/DV", "PV", "PD", "OV"))
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8")
+    assert "Run R09321 for document type **PV** (vouchers)" not in guide and "00/DV" in guide
+    kinds = ("PV", "PD", "PM", "PR", "PL", "OV", "ZV")  # (ZV: a made-up code of a company's own)
+    head = ["Document Number", "Doc Type", "Doc Co", "Pay Item", "Supplier Number", "Supplier Number Desc",
+            "Invoice Number", "Gross Amount"]  # fmt: skip
+    rows = [dict(zip(head, [7001, kind, "00123", "001", 41001, "NORTHERN COURIER", f"XX-{n}", 10.0], strict=True))
+            for n, kind in enumerate(kinds)]  # fmt: skip
+    read = registers.vouchers_from_pay_items(rows, registers.voucher_columns(head), {})[0]
+    assert [r["key"] for r in read] == [f"00123-{kind}-7001" for kind in kinds]
+    lines = [[7001, kind, "00123", "2026-03-04", "1001.5410", 10.0, 41001] for kind in kinds]
+    gl_head = ["Document Number", "Doc Type", "Doc Co", "G/L Date", "Account Number", "Amount", "Supplier Number"]
+    journal_read = journal.read_journal(journal.sheet_csv([gl_head, *lines]),
+                                        payable_objects=journal.PayableObjects(()), tax_objects=())  # fmt: skip
+    assert [v.doc_type for v in journal_read.vouchers] == list(kinds)

@@ -731,3 +731,136 @@ def test_the_account_ledger_as_a_table_reads_each_lines_subledger_its_type_and_i
     read = jr.read_journal(flat(*rows, head=head), payable_objects=OBJECTS, tax_objects=())
     assert [(li.subledger, li.subledger_type, li.units) for v in read.vouchers for li in v.lines] == [
         ("4500777", "W", 12.5), ("", "", None)]  # fmt: skip
+
+
+# --- What the past coding never learns from (HIS-GL-00) -------------------------------------------------------------
+
+REVERSED_HEAD = [*FLAT_HEAD, "Reverse or Void"]
+
+
+def test_a_voucher_voided_or_reversed_in_jd_edwards_teaches_nothing():
+    """D-348 (HIS-GL-00): JD Edwards marks a voided voucher's G/L lines and their void V, an entry reversed on its own R
+    (the lines' Reverse or Void, F0911 RE). They were read as coding: a void whose remark is not the voucher's, or a
+    reversed entry, taught its account. A document with a line so marked is left out whole, whichever of its lines
+    are marked (an older void marks only its reversal), and said."""
+    void_day = "2026-03-20"
+    rows = [
+        [*gl(5001, f"{MAIN}.7410", 100.0, "COURIER MARCH"), ""],
+        [*gl(5002, f"{FLOOR}.7630", 800.0, "LEGAL Q1"), "V"],
+        [*gl(5002, f"{FLOOR}.7630", -800.0, "VOID", date=void_day, line=2.0), "v"],
+        [*gl(5003, f"{MAIN}.7200.01", 20.0, "PAPER"), ""],
+        [*gl(5003, f"{MAIN}.7200.01", -20.0, "VOID", date=void_day, line=2.0), "V"],
+        [*gl(5004, f"{MAIN}.7410", 60.0, "ACCRUAL MARCH"), "R"],
+    ]
+    read = jr.read_journal(flat(*rows, head=REVERSED_HEAD), payable_objects=OBJECTS, tax_objects=())
+    assert [v.row for v in read.vouchers] == [3] and read.totals.lines == 1
+    assert [c.line.remark for c in jr.coding_lines(read)] == ["COURIER MARCH"]
+    voids = "2 vouchers voided in JD Edwards (a line marked V) were left out: nothing is learned from them."
+    assert voids in read.notes
+    for title in ("Reverse or Void (R/V)", "GLRE", "F0911.GLRE"):
+        head = [*FLAT_HEAD, title]
+        read = jr.read_journal(flat(*rows, head=head), payable_objects=OBJECTS, tax_objects=())
+        assert [v.row for v in read.vouchers] == [3], title
+    # a file without the column: every voucher, as before
+    plain = jr.read_journal(flat(*(row[:-1] for row in rows)), payable_objects=OBJECTS, tax_objects=())
+    assert len(plain.vouchers) == 4 and not any("voided" in note or "revers" in note for note in plain.notes)
+
+
+def test_an_entry_jd_edwards_reverses_by_itself_is_left_out_and_never_called_a_void():
+    """B-3103: in F0911's Reverse or Void, Oracle's guide gives V for a voided transaction and R for an entry JD Edwards
+    reverses by itself on the first day of the next period (an accrual). The notes counted both as "voided or
+    reversed": an accrual was called a void. Both are still left out of the learning, each counted and said apart;
+    a document with a line of each is a void."""
+    rows = [
+        [*gl(6001, f"{MAIN}.7410", 100.0, "COURIER MARCH"), ""],
+        [*gl(6002, f"{FLOOR}.7630", 800.0, "LEGAL Q1"), "V"],
+        [*gl(6003, f"{MAIN}.7410", 60.0, "ACCRUAL MARCH"), "R"],
+        [*gl(6004, f"{MAIN}.7410", 45.0, "ACCRUAL APRIL"), "r"],
+        [*gl(6005, f"{MAIN}.7200.01", 20.0, "PAPER"), "R"],
+        [*gl(6005, f"{MAIN}.7200.01", -20.0, "VOID", line=2.0), "V"],
+    ]
+    read = jr.read_journal(flat(*rows, head=REVERSED_HEAD), payable_objects=OBJECTS, tax_objects=())
+    assert [c.line.remark for c in jr.coding_lines(read)] == ["COURIER MARCH"]
+    voids = "2 vouchers voided in JD Edwards (a line marked V) were left out: nothing is learned from them."
+    assert voids in read.notes
+    assert ("2 entries JD Edwards reverses by itself in the next period (a line marked R, an accrual) were left out: "
+            "nothing is learned from them.") in read.notes  # fmt: skip
+    assert not any("voided or reversed" in note for note in read.notes)
+
+
+def test_a_logged_vouchers_suspense_lines_typed_as_never_offered_are_never_suggested(store, monkeypatch):
+    """D-348 (HIS-GL-00, a guard: it holds already): a logged voucher posts to a suspense account until redistributed
+    to its expense; its suspense lines are in the past coding beside the expense's. Typed on the laptop as never
+    offered (its object), the suspense is never suggested, however many of its lines the journal has: the supplier's
+    expense is offered first. (Its lines still count in the supplier's shares: a person picks.)"""
+    from dataclasses import replace
+
+    from ap_coder.ai.offline_coder import code_from_capture
+    from tests import books
+
+    suspense, janitor = f"{books.MAIN}.1990", f"{books.MAIN}.7340.3307"
+    monkeypatch.setitem(books.ACCOUNTS, "1990", ("Voucher Logging Suspense", (books.MAIN,)))
+    books.load_chart(store)
+    store.import_vendor_master([{"vendor_name": "Brightway Janitorial Ltd.", "erp_id": "740075", "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    logged = [(740075, "BRIGHTWAY JANITORIAL LTD.", day, [(suspense, 250.0, "LOGGED"), (suspense, -250.0, "REDIST"),
+                                                          (janitor, 250.0, f"{day:%b} cleaning")])
+              for day in (books.dt.date(2025, month, 15) for month in range(1, 10))]  # fmt: skip
+    books.load_journal(store, logged)
+
+    def coded():
+        capture = books.captured("Brightway Janitorial Ltd.", "Monthly janitorial service")
+        line = code_from_capture(capture, store.reference_data(), store.feedback_rows(), store).coding.line_items[0]
+        return f"{line.predicted_cost_center}.{line.predicted_gl_code}", [c["account"] for c in line.candidates]
+
+    assert suspense in coded()[1]  # (not typed: offered beside the supplier's expense)
+    settings = store.chart_settings()
+    store.save_chart_settings(replace(settings, never_offered=(*settings.never_offered, "1990")))
+    assert coded()[1] == [janitor]
+
+
+def test_only_the_actual_amounts_ledger_aa_is_read():
+    """B-3084: an account ledger pulled with every ledger has each foreign voucher's lines twice: in the actual
+    amounts (AA, the company's currency) and in its own currency (CA), and an account kept in units has a units
+    ledger (AU). The other ledgers' rows were read as more coding lines: a voucher of 100.00 in US dollars counted
+    its account twice, its CA line in US dollars beside the AA one. Only AA (or a blank ledger type) is read; the
+    others are said."""
+    head = [*FLAT_HEAD, "Ledger Type"]
+    rows = [[*gl(5001, f"{MAIN}.7410", 137.0, "COURIER MARCH"), "AA"],
+            [*gl(5001, f"{MAIN}.7410", 100.0, "COURIER MARCH"), "CA"],
+            [*gl(5002, f"{FLOOR}.7630", 800.0, "LEGAL Q1"), "aa"],
+            [*gl(5002, f"{FLOOR}.7630", 3.0, "LEGAL Q1"), "AU"],
+            [*gl(5003, f"{MAIN}.7200.01", 20.0, "PAPER"), ""]]  # fmt: skip
+    read = jr.read_journal(flat(*rows, head=head), payable_objects=OBJECTS, tax_objects=())
+    assert [(v.row, v.gross) for v in read.vouchers] == [(3, 137.0), (5, 800.0), (7, 20.0)]
+    assert [len(v.lines) for v in read.vouchers] == [1, 1, 1]
+    assert "2 lines of another ledger than the actual amounts (AA) were left out: AU 1, CA 1." in read.notes
+    for title in ("LT", "GLLT", "F0911.GLLT"):
+        read = jr.read_journal(flat(*rows, head=[*FLAT_HEAD, title]), payable_objects=OBJECTS, tax_objects=())
+        assert read.totals.lines == 3, title
+
+
+RETAINAGE = "2190"
+
+
+def test_a_retainage_payable_line_is_a_payable_line_never_learned_as_coding():
+    """D-350: a subcontractor's progress billing posts what is held back (retainage) to a payable account of its own
+    beside the trade payable. Its credit line was learned as AP's coding (a negative line on the retainage account).
+    Named as the retainage payable object, it is a payable line as the trade one is: the supplier is owed both, and a
+    voucher whose export left the payable lines out but kept the retainage one is still read as complete."""
+    rows = [gl(5001, f"{MAIN}.5410", 1000.0, "DRAW 3"), gl(5001, f"{MAIN}.{GST}", 50.0, line=2.0),
+            gl(5001, f"{MAIN}.{TRADE}", -950.0, line=3.0),
+            gl(5001, f"{MAIN}.{RETAINAGE}", -100.0, line=4.0)]  # fmt: skip
+    objects = jr.PayableObjects(trade=(TRADE,), intercompany=(INTERCO,), retainage=(RETAINAGE,))
+    for kept in (rows, [row for row in rows if TRADE not in row[5]]):
+        read = jr.read_journal(flat(*kept), payable_objects=objects, tax_objects=(GST,))
+        (voucher,) = read.vouchers
+        assert (voucher.gross, voucher.balanced, voucher.affiliate) == (1050.0, True, False), kept
+        assert [c.line.account for c in jr.coding_lines(read)] == [f"{MAIN}.5410"], kept
+        assert [line.kind for line in voucher.lines if line.object == RETAINAGE] == [jr.PAYABLE]
+    assert not jr.payable_left_out(jr.read_journal(flat(*rows), payable_objects=objects, tax_objects=(GST,)))
+    left_out = jr.read_journal(flat(*rows[:2], rows[3]), payable_objects=objects, tax_objects=(GST,))
+    assert left_out.vouchers[0].payable_left_out and jr.payable_left_out(left_out)
+    # not named: learned as before
+    read = jr.read_journal(flat(*rows), payable_objects=OBJECTS, tax_objects=(GST,))
+    assert [c.line.account for c in jr.coding_lines(read)] == [f"{MAIN}.5410", f"{MAIN}.{RETAINAGE}"]

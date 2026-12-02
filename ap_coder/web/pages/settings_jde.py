@@ -77,12 +77,12 @@ Confirm with your JDE team before the first live load:
   rows may be typed over when it is a cent off the invoice's; the tax area and code for a line charged part of what
   its area holds (GST only on a GST + PST area).
 - **Subcontracts' progress billings** (order type OS, with a retainage percent: kept off until these are confirmed):
-  your subcontract order types (OS, others?); the retainage percent's column in the open PO lines (F4311's PDPCRT,
-  Percent - Retainage: report 6 of the build sheet, OP and OS); that Voucher Match takes each row's Retained Amount
-  beside its amount matched, the voucher's gross the work and its tax, the supplier paid it less the retained; its
-  Retainage tab's Taxes option (the GST on the work with the holdback in it, as most Canadian billings charge it, or
-  on it less the holdback, its tax deferred to the release); and how a holdback release is keyed (held for a person
-  for now).
+  your subcontract order types (OS, others?); the retainage percent's column in the open PO lines (the order header's
+  PHPCRT, Percent - Retainage, F4301 joined to report 6 of the build sheet); that Voucher Match takes each row's
+  Retained Amount beside its amount matched, the voucher's gross the work and its tax, the supplier paid it less the
+  retained; its Retainage tab's Taxes option (the GST on the work with the holdback in it, as most Canadian billings
+  charge it, or on it less the holdback, its tax deferred to the release); and how a holdback release is keyed (held
+  for a person for now).
 """
 
 # (field, label, max characters, help) of the voucher header and the "More fields" group.
@@ -144,6 +144,9 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
         "retainage_taxes": jde_settings.RETAINAGE_TAXES,
         "po_match_to": jde_settings.PO_MATCH_TO,
         "currencies": ", ".join(js.currencies),
+        "po_closed_statuses": ", ".join(js.po_closed_statuses),
+        "po_approval_statuses": ", ".join(js.po_approval_statuses),
+        "po_subcontract_types": ", ".join(js.po_subcontract_types),
         "extras": ", ".join(f"{k}={v}" for k, v in js.po_extra_columns.items()),
         "bank_rows": bank_rows(store, js),
         "gl_columns": GL_COLUMNS,
@@ -182,7 +185,8 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
 
 # The posting edit codes the page offers as tick boxes, what each requires (D-268); any other is typed.
 POSTING_CODES = (("L", "a subledger and its type are required on the line"),
-                 ("U", "units are required on the line"))  # fmt: skip
+                 ("U", "units are required on the line"),
+                 ("X", "the line's subledger is left blank"))  # fmt: skip
 
 
 def posting_context(store: Store) -> dict[str, Any]:
@@ -367,6 +371,20 @@ def _save_general(request: Request, form: Any) -> JSONResponse:
         if text("po_match_to") not in jde_settings.PO_MATCH_TO:
             return refuse("Choose what an invoice on a purchase order is matched to.")
         new.po_match_to = text("po_match_to")
+    # A company's own PO line statuses: that close a line (gate PO-LIN-27), that wait for an approval (PO_ON_HOLD)
+    for name in ("po_closed_statuses", "po_approval_statuses"):
+        if name in form:
+            if any(not re.fullmatch(r"\d{3}", w) for w in re.split(r"[\s,;]+", text(name)) if w):
+                return refuse("Give each PO line status as JD Edwards writes it, three digits (980), separated by "
+                              "commas.")  # fmt: skip
+            # (emptied: its default, JD Edwards' 980 for the closing ones, B-3093)
+            setattr(new, name, jde_settings.line_statuses(text(name)) or getattr(jde_settings.JdeSettings(), name))
+    if "po_subcontract_types" in form:  # the order types of subcontracts, holding back retainage (OS: JD Edwards')
+        if any(not re.fullmatch(r"[A-Za-z0-9]{2}", w) for w in re.split(r"[\s,;]+", text("po_subcontract_types")) if w):
+            return refuse("Give each order type of subcontracts as JD Edwards writes it, two characters (OS), "
+                          "separated by commas.")  # fmt: skip
+        # (emptied: JD Edwards' OS again)
+        new.po_subcontract_types = jde_settings.order_types(text("po_subcontract_types")) or [jde_settings.SUBCONTRACT]
     if "remarks" in form:  # (D-210)
         if text("remarks") not in jde_settings.REMARKS:
             return refuse("Choose what the remarks carry.")
@@ -638,7 +656,7 @@ def _save_an8(request: Request, form: Any) -> JSONResponse:
 def save_posting(request: Request, code: list[str] = Form([]), other_codes: str = Form(""),  # noqa: B008
                  never_offered: str = Form(""), closed: list[str] = Form([]),  # noqa: B008
                  pilot_companies: str = Form("")) -> JSONResponse:  # fmt: skip
-    """The posting edit codes AP may post to besides blank (L and U ticked by default, D-268; others typed), those
+    """The posting edit codes AP may post to besides blank (L, U and X ticked by default, D-268; others typed), those
     decided never to post to (``closed``: ticked "Leave closed", D-272), the control accounts and others never offered
     (D-269) and the companies in the pilot (D-272): the chart's settings, as ``chart settings`` saves them on the
     command line, the change kept in the activity log."""
