@@ -188,8 +188,8 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   is a processing option of P4314 (Voucher Match), so each company's choice.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/redistributing-a-purchase-order-voucher.html>;
     <https://docs.oracle.com/cd/E16582_01/doc.91/e15131/creating_vouchers.htm>
-  - AP Coder: a PO-matched invoice is keyed in Voucher Match (D-264), which gives it its type; the past coding is
-    pulled for every voucher type, a voucher match's included (B-3085).
+  - AP Coder: a PO-matched invoice is keyed in Voucher Match (D-264), which gives it its type; the past coding's card
+    asks for every voucher type, a voucher match's included (B-3085).
 - **J-14** · company practice · A voucher type not among Oracle's 00/DV values (ZV, say) is one a company defined
   itself, and means what that company says.
   - Source: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/voucher-document-type-codes.html>
@@ -425,10 +425,10 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoapr/understanding-order-activity-rules.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoasr/activity-status-codes-40-at.html>
   - AP Coder: a line whose next status is 999 is closed, as is one whose last status is one that closes a line:
-    980 (cancelled) and the company's own, typed in Settings (`coding/po.py` `JDE_CLOSED`, `Statuses`;
-    `JdeSettings.po_closed_statuses`, D-344; emptied, it is 980 again, B-3093). The next statuses of an order
-    waiting for an approval are typed there too, none by default (`JdeSettings.po_approval_statuses`, PO_ON_HOLD,
-    D-345). 980 is not on Oracle's public page (unverifiable).
+    the statuses typed in Settings, 980 (cancelled) by default, where a company adds its own (`coding/po.py`
+    `JDE_CLOSED`, `Statuses`; `JdeSettings.po_closed_statuses`, D-344; emptied, it is 980 again, B-3093). The next
+    statuses of an order waiting for an approval are typed there too, none by default
+    (`JdeSettings.po_approval_statuses`, PO_ON_HOLD, D-345). 980 is not on Oracle's public page (unverifiable).
 - **J-56** · confirmed · F4311 has foreign currency columns: `CRCD`, `BCRC`, `FRRC`, `FEA`, `FAP`, `FREC`, `FUC`.
   - Source: <https://erpref.com/920/Table/Detail/F4311>
   - AP Coder: reads `CRCD`, `BCRC`, `FRRC`, `FEA` and `FAP` (`coding/po.py` `COLUMN_ALIASES`, D-264, B-3071); an
