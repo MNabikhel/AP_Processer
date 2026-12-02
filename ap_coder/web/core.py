@@ -54,6 +54,7 @@ from ap_coder.core import paths, ui
 from ap_coder.core.config import Settings
 from ap_coder.core.reference_data import UNASSIGNED, ReferenceData
 from ap_coder.core.store import REVIEW, Store, reports
+from ap_coder.core.tax_setup import TAX_SETUP_CHOSEN
 from ap_coder.ops import offline
 from ap_coder.web import identity
 from ap_coder.web.access import is_admin
@@ -753,6 +754,9 @@ def use_simple(store: Store, actor: str | None = None) -> bool:
 PILOT_SETUP = "pilot_setup"  # an older laptop data folder set up at a start (D-232): "done", or "declined"
 ASK_SIMPLE = ("Use the short menu and set up JD Edwards keying (the keying sheet)? Your invoices are kept; QST "
               "is then added to each expense line, as JD Edwards posts it. [Y/n] ")  # fmt: skip
+# The question when a person saved the Tax setup: the keying keeps its QST as saved (D-373).
+ASK_SIMPLE_TAX_KEPT = ("Use the short menu and set up JD Edwards keying (the keying sheet)? Your invoices and your "
+                       "Tax setup are kept as they are. [Y/n] ")  # fmt: skip
 # The question when JD Edwards was set up already (``keying_to_set_up`` False): only the screens change (B-2531).
 ASK_SCREENS = "Use the short menu? Your invoices and your JD Edwards settings are kept as they are. [Y/n] "
 
@@ -762,12 +766,12 @@ def older_folder_start(db: Path, ask: Callable[[str], bool] | None = None) -> st
     launcher, before it serves; never the company server's). Holding no invoices but the demo's (or none): as a new
     folder, the demo invoices removed (``_demo_removed``), the Simple screens and JD Edwards keying (``use_simple``),
     no question. Holding invoices of its own, or, with JD Edwards keying to set up, GL accounts or a tax setup of its
-    own (``setup_of_its_own``, B-2531): ``ask`` (the question ``ASK_SIMPLE``, or ``ASK_SCREENS`` when JD Edwards was
-    set up already; True for yes) decides; yes does what the queue's card's "Use the simple screens" does, no is
-    recorded (the card still asks); no ``ask`` (nobody at the window), nothing more is done or recorded. A folder
-    whose screens were chosen already is left as it is, but one: Simple chosen with JD Edwards keying never set up
-    (chosen before that set it up, B-2382) is set up as one whose screens were never chosen. Returns what to say ("" for
-    nothing)."""
+    own (``setup_of_its_own``, B-2531): ``ask`` (the question ``ASK_SIMPLE``, ``ASK_SIMPLE_TAX_KEPT`` when a person
+    saved the Tax setup, or ``ASK_SCREENS`` when JD Edwards was set up already; True for yes) decides; yes does what
+    the queue's card's "Use the simple screens" does, no is recorded (the card still asks); no ``ask`` (nobody at the
+    window), nothing more is done or recorded. A folder whose screens were chosen already is left as it is, but one:
+    Simple chosen with JD Edwards keying never set up (chosen before that set it up, B-2382) is set up as one whose
+    screens were never chosen. Returns what to say ("" for nothing)."""
     if not db.is_file():
         return ""  # a new data folder: ``first_run`` sets it up
     store = Store(db)
@@ -778,7 +782,8 @@ def older_folder_start(db: Path, ask: Callable[[str], bool] | None = None) -> st
     removed = 0 if own else _demo_removed(store)
     keying = keying_to_set_up(store)
     if own or (keying and setup_of_its_own(store)):  # (the keying changes how its QST is coded: B-2531)
-        if ask is None or not ask(ASK_SIMPLE if keying else ASK_SCREENS):
+        question = ASK_SIMPLE_TAX_KEPT if store.get_setting(TAX_SETUP_CHOSEN) else ASK_SIMPLE
+        if ask is None or not ask(question if keying else ASK_SCREENS):
             if ask is not None:
                 store.set_setting(PILOT_SETUP, "declined")
             return "The demo invoices were removed." if removed else ""

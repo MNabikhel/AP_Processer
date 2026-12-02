@@ -924,6 +924,28 @@ def test_the_election_lists_are_kept_on_the_tax_tab(client, busy):
     assert busy.get_setting("intercompany_elected") == "20001\n020002"
 
 
+def test_the_election_card_offers_the_companies_of_the_group_the_supplier_master_marks_to_tick(client, busy):
+    """D-380, T-16: the suppliers JD Edwards' supplier master marks as companies of the group (D-353, made-up 20001,
+    offset class ZIC) are offered on the election card, each to tick into either list; none is put in a list alone
+    (a company of the group may never have filed the election), and one in a list already says so."""
+    from tests.erp.test_jde_ic import marked
+
+    assert "Companies of the group in JD Edwards' supplier list" not in client.get("/accounts?tab=tax").text
+    marked(busy)
+    page = client.get("/accounts?tab=tax").text
+    assert "Companies of the group in JD Edwards' supplier list" in page and "(its G/L offset class ZIC)" in page
+    assert 'name="add" value="20001"' in page and 'name="add_qst" value="20001"' in page
+    assert busy.intercompany_elected() == frozenset()  # (offered, not added)
+    follow(client, client.post("/accounts/intercompany", data={"elected": "4410", "add": "20001"}, headers=PAGE))
+    assert (busy.get_setting("intercompany_elected"), busy.get_setting("intercompany_elected_qst")) == (
+        "4410\n20001", "")  # fmt: skip
+    page = client.get("/accounts?tab=tax").text
+    assert 'name="add" value="20001"' not in page and "in the election list" in page
+    # Ticked again while typed in the list (as 020001): kept once
+    follow(client, client.post("/accounts/intercompany", data={"elected": "020001", "add": "20001"}, headers=PAGE))
+    assert busy.get_setting("intercompany_elected") == "020001"
+
+
 def test_tax_setup_policy_and_rules(client, busy):
     gl = busy.list_accounts("gl_accounts")[0]["code"]
     form = {f"treatment_{t}": "recoverable" for t in ("GST", "HST", "QST", "PST", "OTHER")}

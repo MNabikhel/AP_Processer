@@ -35,9 +35,10 @@ from __future__ import annotations
 
 import datetime as dt
 import io
+import math
 import textwrap
 from collections.abc import Collection, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from openpyxl import Workbook
@@ -49,6 +50,7 @@ from ..coding import banks
 from ..coding import po as po_mod
 from ..coding.taxreturn import self_assessed_base
 from ..core.safe import neutralise_sheet, xlsx_row
+from ..core.tax_setup import supplier_number
 from . import jde_accounts, jde_formats, jde_match, jde_remarks, jde_review, jde_settings, jde_voucher, jde_zfiles
 from .exports import _sheet, entry_lines
 
@@ -68,6 +70,7 @@ MATCH_COLUMNS = ["Order Number", "Or Ty", "Order Co", "Line Number", "Quantity M
                  "Account Number", "Tax Y/N", "Tax Expl", "Tax Area", "Remark"]  # fmt: skip
 MATCH_LEDGER = ["Subledger", "Sub Type"]
 RETAINED = "Retained Amount"  # a subcontract's row's, after its Amount Matched (D-273)
+SUFFIX = "Sfx"  # a row's order suffix, after its Order Co, when a row is a change order's (suffix not 000: B-3072)
 MATCH_WIDTHS = [16, 6, 10, 26, 10, 9, 10, 32, 10, 8]
 NOT_ON_PO = "Not on the PO"  # a voucher match's G/L line of its own, in its Order Number column (D-265)
 STANDARD_TYPE = "PV"  # Standard Voucher Entry's own document type: any other is said (B-2621)
@@ -213,7 +216,7 @@ def vouchers(
                              v.gross / 100, v.currency, why))  # fmt: skip
             continue
         tax, taxable = jde_review.pay_item_tax(v, settings)
-        terms, _key, source = jde_voucher.terms_code(final, settings)
+        terms, key, source = jde_voucher.terms_code(final, settings, an8)
         if source == jde_voucher.TERMS_CREDIT:  # a credit memo goes with no terms code, as the files send it (B-896)
             terms = CREDIT_TERMS
         warnings, notes = _said(v, settings, tax is not None, fx_rates, matched=keyed is not None)
@@ -224,6 +227,8 @@ def vouchers(
             _match_said(po_matches.get(v.inv_id) if po_matches else None, warnings, notes, taken,
                         settings.po_subcontract_types)  # fmt: skip
         printed = str(final.get("payment_terms") or "").strip()
+        if source == jde_voucher.TERMS_GROUP:  # (the supplier master's mark, D-353; the code Settings', J-47)
+            notes.insert(0, _group_terms(final, settings, an8, terms, key, printed))
         if not terms and printed:  # never the printed terms in JD Edwards' 3-character code (B-2618)
             notes.insert(0, f"Payment terms “{printed}” are printed and have no JD Edwards code (Settings → JD Edwards "
                          "E1): Payment terms is left blank, as the batch files send it, so JD Edwards takes the "
@@ -264,6 +269,20 @@ def vouchers(
             tax_date=jde_formats._date(final.get("invoice_date")),
         ))  # fmt: skip
     return ready, held
+
+
+def _group_terms(final: dict[str, Any], settings: jde_settings.JdeSettings, an8: str, code: str, key: str,
+                 printed: str) -> str:  # fmt: skip
+    """The note under a voucher of a company of the group: its terms code is Settings' intercompany one, not the code
+    the printed terms would have had (or the supplier's own terms)."""
+    other = jde_voucher.terms_code(final, replace(settings, intercompany_terms_code=""), an8)[0]
+    why = settings.group_suppliers.get(supplier_number(an8), "")
+    instead = (f"{key}'s {other}" if other and key else f"{other}" if other
+               else f"the printed “{printed}”" if printed else "the supplier's own terms")  # fmt: skip
+    return (
+        f"Intercompany: the supplier master marks supplier {an8} a company of the group"
+        f"{f' ({why})' if why else ''}, so Payment terms is {code} (Settings → JD Edwards E1), not {instead}."
+    )
 
 
 def _ledger(entry: dict[str, Any], line: dict[str, Any] | None) -> tuple[str, str, float | None]:
@@ -421,8 +440,9 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
         if v.nrta:  # on the meals' tax area (D-372): JD Edwards keeps the half itself (J-37)
             notes.append(f"Meals: JD Edwards keeps {v.nrta / 100:,.2f} (50%) in the expense from {v.tax_area}'s "
                          f"VAT Expense line; it is inside {where}. The tax amount is all the tax. JD Edwards works "
-                         "the half out itself: if it is a cent off, key the G/L lines to what is left to "
-                         "distribute.")  # fmt: skip
+                         f"the half out itself on the whole tax: 50% of {v.stam / 100:,.2f}, the half cent rounded "
+                         "up, as AP Coder works it out. Oracle does not say how JD Edwards rounds it: if JD Edwards "
+                         "shows a cent more or less to distribute, key the G/L lines to what it shows.")  # fmt: skip
         else:
             notes.append(f"Meals: half the tax on meals ({v.meals / 100:,.2f}) is not claimed. It is inside {where}, "
                          "and the tax amount is the claimed part only: less than the area's rate on the taxable "
@@ -440,22 +460,31 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
     if len(po) > jde_voucher.PO_WIDTH:
         notes.append(f"PO number {po} is longer than the {jde_voucher.PO_WIDTH} characters JD Edwards' purchase order "
                      "field holds: it cannot be typed there as it is.")  # fmt: skip
+    credit = v.gross < 0  # (a credit's amounts are said as what it takes back, without a minus sign)
     if v.accrued:  # code B on an area that holds the PST: E1 accrues it (J-33, J-34)
-        accrued = f"{v.accrued / 100:,.2f}"
+        accrued = f"{abs(v.accrued) / 100:,.2f}"
         goods = sum(e["cents"] for e in v.entries) - v.accrued
-        notes.append(f"Code {v.tax_code}: JD Edwards accrues {accrued} {v.province} PST (self-assessed): it is in the "
+        how = (f"this credit takes back {accrued} of {v.province} PST JD Edwards accrued" if credit
+               else f"JD Edwards accrues {accrued} {v.province} PST")  # fmt: skip
+        notes.append(f"Code {v.tax_code}: {how} (self-assessed): it is in the "
                      f"G/L lines and the tax amount, not the gross. If JD Edwards shows {goods / 100:,.2f} to "
                      f"distribute, not {(goods + v.accrued) / 100:,.2f}, it has added the PST itself: don't key it "
                      "again, key the lines without it.")  # fmt: skip
     if jde_voucher.self_assessed_pst(v.final, settings):  # code B on an area with no PST: E1 accrues none (B-2343)
         base = self_assessed_base(v.final, v.final.get("line_items") or [], "PST")
-        notes.append(f"PST to self-assess: {v.province} PST on {base:,.2f}. Tax area {v.tax_area} holds no PST, so "
+        what, on = ("self-assessed to take back", f"a credit of {-base:,.2f}") if credit else ("to self-assess",
+                                                                                         f"{base:,.2f}")  # fmt: skip
+        notes.append(f"PST {what}: {v.province} PST on {on}. Tax area {v.tax_area} holds no PST, so "
                      f"code {v.tax_code} has JD Edwards accrue none: book it from AP Coder's Self-assessment report, "
                      "which lists it.")  # fmt: skip
     exempt, pst = settings.exempt_code.strip().upper() or "E", any(t["tax_type"] == "PST" for t in v.charged)
     if v.tax_code == exempt and v.province in jde_settings.PST_PROVINCES and not pst:  # E1 accrues none (B-3120)
         base, owed = jde_voucher._accrued(v, v.final)
-        if owed:
+        if owed and credit:
+            notes.append(f"PST {-owed / 100:,.2f} not charged comes off the PST owed ({v.province} PST on a credit "
+                         f"of {-base / 100:,.2f}): book it from AP Coder's Self-assessment report, which lists "
+                         "it.")  # fmt: skip
+        elif owed:
             notes.append(f"PST {owed / 100:,.2f} is owed and not charged ({v.province} PST on {base / 100:,.2f}): book "
                          "it from AP Coder's Self-assessment report, which lists it.")  # fmt: skip
     if said := jde_review.area_mismatch(v, settings):  # the ship-to's area, another province's tax (B-2345)
@@ -469,10 +498,16 @@ def _check(v: Voucher) -> str:
     if v.po_matched and not v.matches:
         return "PO-matched voucher: JD Edwards distributes it from the receipts"
     if v.amount_due is not None:  # a subcontract's progress billing (D-273): what is paid now
-        said = f"{v.lines_total:,.2f} - {v.retained:,.2f} + {v.added:,.2f}"
+        said = _sum_said(v.lines_total, -v.retained, v.added)
         return f"{said} = {v.amount_due:,.2f}: balanced" if v.balanced else f"{said} is not {v.amount_due:,.2f}"
-    added = f"{v.lines_total:,.2f} + {v.added:,.2f}" + (f" - {v.accrued:,.2f}" if v.accrued else "")
+    added = _sum_said(v.lines_total, v.added, *([-v.accrued] if v.accrued else []))
     return f"{added} = {v.gross:,.2f}: balanced" if v.balanced else f"{added} is not {v.gross:,.2f}"
+
+
+def _sum_said(first: float, *terms: float) -> str:
+    """ "1,200.00 + 60.00 - 84.00": each term after the first with the operator of its sign, so a credit's says
+    "-1,200.00 - 60.00 + 84.00", never "+ -60.00" or "- -84.00" (a term taken off that is 0: "- 0.00", as -0.0)."""
+    return f"{first:,.2f}" + "".join(f" {'-' if math.copysign(1, t) < 0 else '+'} {abs(t):,.2f}" for t in terms)
 
 
 def match_columns(v: Voucher) -> list[str]:
@@ -481,6 +516,8 @@ def match_columns(v: Voucher) -> list[str]:
     columns = list(MATCH_COLUMNS)
     if v.amount_due is not None:
         columns.insert(columns.index("Amount Matched") + 1, RETAINED)
+    if _suffixes(v):
+        columns.insert(columns.index("Order Co") + 1, SUFFIX)
     return columns + (MATCH_LEDGER if _match_ledger(v) else [])
 
 
@@ -536,6 +573,11 @@ def _tail(v: Voucher) -> list[Row]:
     return rows
 
 
+def _suffixes(v: Voucher) -> bool:
+    """Whether a voucher match's rows name a change order's line (an order suffix not 000): its Sfx column is shown."""
+    return any(m.order_suffix for m in v.matches)
+
+
 def _match_ledger(v: Voucher) -> bool:
     """Whether a voucher match's rows carry a subledger (its PO lines have one, D-268): its two columns are shown."""
     return any(m.subledger or m.subledger_type for m in v.matches)
@@ -550,9 +592,10 @@ def _parts(v: Voucher, n: int, count: int, ledger: bool = False) -> list[list[Ro
     lines: list[Row] = [[(li.account, TEXT), (li.description, PLAIN), (li.amount, MONEY), (li.remark, TEXT),
                          *([(li.subledger, TEXT), (li.subledger_type, TEXT), (li.units, PLAIN)] if ledger else [])]
                         for li in v.lines]  # fmt: skip
-    with_ledger = _match_ledger(v)
+    with_ledger, suffixes = _match_ledger(v), _suffixes(v)
     lines += [[(m.order_number, TEXT) if m.on_po else (NOT_ON_PO, LABEL), (m.order_type, TEXT),
-               (m.order_company, TEXT), (m.line, TEXT),
+               (m.order_company, TEXT), *([(m.order_suffix or "000" if m.on_po else "", TEXT)] if suffixes else []),
+               (m.line, TEXT),
                (m.quantity, PLAIN), (m.uom, TEXT), (m.amount, MONEY),
                *([(m.retained, MONEY)] if v.amount_due is not None else []), (m.account, TEXT), (m.taxed, TEXT),
                (m.tax_code, TEXT), (m.tax_area, TEXT), (m.remark, TEXT),

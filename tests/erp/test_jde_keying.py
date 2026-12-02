@@ -284,7 +284,7 @@ def test_a_usd_voucher_and_a_credit_note():
     assert field(minus, "Due date").value == dt.datetime(2026, 10, 8)  # a credit: its own date
     assert lines_and_check(minus) == [
         [f"{HQ}.6420.2210", "Data lines", -240, "Credit for September"],
-        ["Check", "G/L lines + recovered tax = gross", -240, "-240.00 + -12.00 = -252.00: balanced"],
+        ["Check", "G/L lines + recovered tax = gross", -240, "-240.00 - 12.00 = -252.00: balanced"],
     ]
 
 
@@ -1010,15 +1010,15 @@ def test_a_po_matched_voucher_is_keyed_as_voucher_match_rows_in_the_screens_orde
         {"order_number": "40917", "order_type": "OP", "order_company": "00210", "line": "12.000", "quantity": 100,
          "uom": "EA", "amount": 599.0, "account": "0312005561.6420.2210", "taxed": "Y", "tax_code": "V",
          "tax_area": area, "remark": "CB-220 Non-Woven Lunch Cooler", "on_po": True, "subledger": "",
-         "subledger_type": "", "retainage": None, "retained": 0.0},
+         "subledger_type": "", "retainage": None, "retained": 0.0, "order_suffix": ""},
         {"order_number": "40917", "order_type": "OP", "order_company": "00210", "line": "13.000", "quantity": 1,
          "uom": "EA", "amount": 57.5, "account": "0312005561.6420.2210", "taxed": "Y", "tax_code": "V",
          "tax_area": area, "remark": "SETUP Lunch Cooler Setup", "on_po": True, "subledger": "",
-         "subledger_type": "", "retainage": None, "retained": 0.0},
+         "subledger_type": "", "retainage": None, "retained": 0.0, "order_suffix": ""},
         {"order_number": "40917", "order_type": "OP", "order_company": "00210", "line": "14.000", "quantity": 1,
          "uom": "EA", "amount": 32.0, "account": "0312005561.6420.2210", "taxed": "Y", "tax_code": "V",
          "tax_area": area, "remark": "Charges not in the line table", "on_po": True, "subledger": "",
-         "subledger_type": "", "retainage": None, "retained": 0.0},
+         "subledger_type": "", "retainage": None, "retained": 0.0, "order_suffix": ""},
     ]  # fmt: skip
     assert area and matched.balanced and jde_keying._check(matched) == "688.50 + 34.43 = 722.93: balanced"
 
@@ -1877,3 +1877,27 @@ def test_an_order_type_typed_as_a_subcontracts_reaches_the_po_match_and_the_keyi
 
     assert matched_and_noted(["OS"]) == ([100.0, 1.0, 1.0], 3)
     assert matched_and_noted(["OS", "ZB"]) == ([None, None, None], 0)
+
+
+def test_a_credits_check_line_and_pst_notes_say_its_amounts_as_a_credits():
+    """B-3147: a credit's check line printed "- -168.00" and "+ -120.00", and its notes "JD Edwards accrues -168.00 BC
+    PST" and "PST -126.00 is owed and not charged (BC PST on -1,800.00)". Each operator now takes the amount's sign,
+    and a credit's PST is said as what it takes back, its amounts without a minus sign."""
+    from tests.erp.test_jde_tax_areas import company, keyed, prototype
+    from tests.erp.test_jde_tax_posting import bc_gst_only, bc_nothing_charged
+
+    accrued = keyed(bc_gst_only((-1500.0, -900.0)), company())
+    assert jde_keying._check(accrued) == "-2,568.00 - 120.00 + 168.00 = -2,520.00: balanced"
+    (note,) = [n for n in accrued.notes if n.startswith("Code B")]
+    assert note.startswith("Code B: this credit takes back 168.00 of BC PST JD Edwards accrued (self-assessed)"), note
+    owed = keyed(bc_nothing_charged((-1800.0,)), company())
+    assert jde_keying._check(owed) == "-1,800.00 + 0.00 = -1,800.00: balanced"
+    (note,) = [n for n in owed.notes if "PST" in n]
+    assert note.startswith("PST 126.00 not charged comes off the PST owed (BC PST on a credit of 1,800.00)"), note
+    none = keyed(bc_gst_only((-1500.0, -900.0)), prototype())  # (code B on an area that holds no PST)
+    assert none.notes[0].startswith("PST self-assessed to take back: BC PST on a credit of 2,400.00. Tax area ZGST")
+    sheet = " ".join([jde_keying._check(accrued), *accrued.notes, jde_keying._check(owed), *owed.notes, *none.notes])
+    assert "- -" not in sheet and "+ -" not in sheet and "PST -" not in sheet and "on -" not in sheet
+    invoice = keyed(bc_gst_only((1500.0, 900.0)), company())  # (an invoice: as before)
+    assert jde_keying._check(invoice) == "2,568.00 + 120.00 - 168.00 = 2,520.00: balanced"
+    assert any(n.startswith("Code B: JD Edwards accrues 168.00 BC PST (self-assessed)") for n in invoice.notes)

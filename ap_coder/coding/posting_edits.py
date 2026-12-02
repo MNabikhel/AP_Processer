@@ -1,7 +1,8 @@
-"""What JD Edwards requires of a line coded to an account whose posting edit code is L or U (D-268).
+"""What JD Edwards requires of a line coded to an account whose posting edit code is L, S or U (D-268).
 
 An account of the chart with posting edit code L takes a posting only with a subledger (8 characters at most) and its
-subledger type (1 character); one with U only with units. Both may be posted to (``chart.POSTABLE``, Settings → JD
+subledger type (1 character), and so does one with S, posted in summary (J-21, J-26: once a person makes S an account
+AP may post to, B-3142); one with U only with units. L and U may be posted to (``chart.POSTABLE``, Settings → JD
 Edwards E1 → Accounts AP posts to), so a line coded to one keeps what JD Edwards will ask for on the line itself
 (``LineItem.subledger``, ``subledger_type``, ``units``), and the voucher carries it (the keying sheet, the Z-files).
 
@@ -30,6 +31,7 @@ from ..core.memory import pair_lines
 from ..core.reference_data import UNASSIGNED, ReferenceData
 
 SUBLEDGER, UNITS = "L", "U"  # the posting edit codes: a subledger is required; units are required
+SUMMARIZED = "S"  # a subledger is required too, the postings summarized (J-21, J-26): asked for as L's
 SUBLEDGER_MOST, TYPE_MOST = 8, 1  # characters JD Edwards keeps (GLSBL, GLSBLT)
 ERROR = "error"
 
@@ -45,14 +47,21 @@ def _get(line: Any, name: str) -> Any:
 
 def needed(reference: ReferenceData | None, line: Any) -> str:
     """``SUBLEDGER`` or ``UNITS`` when the line's account (its business unit and GL code; a line item or a dict) has
-    that posting edit code and AP may post to it; "" otherwise, with no chart, and for a line not coded to a whole
-    account or coded to a tax account."""
+    that posting edit code (``SUBLEDGER`` for S too) and AP may post to it; "" otherwise, with no chart, and for a line
+    not coded to a whole account or coded to a tax account."""
+    edit = _edit(reference, line)
+    return SUBLEDGER if edit == SUMMARIZED else edit
+
+
+def _edit(reference: ReferenceData | None, line: Any) -> str:
+    """The posting edit code of the line's account when it requires something of the line (L, S or U) and AP may post
+    to it; "" otherwise."""
     pairs = reference.pairs if reference is not None else None
     gl, cc = _code(_get(line, "predicted_gl_code")), _code(_get(line, "predicted_cost_center"))
     if pairs is None or not gl or not cc or gl in reference.tax.tax_gl_codes():
         return ""
     edit = pairs.posting_edit(cc, gl)
-    return edit if edit in (SUBLEDGER, UNITS) and edit in pairs.settings.postable_codes else ""
+    return edit if edit in (SUBLEDGER, SUMMARIZED, UNITS) and edit in pairs.settings.postable_codes else ""
 
 
 def _po_ledgers(coding: Any, store: Any, invoice_id: int | None) -> dict[int, tuple[str, str]]:
@@ -119,11 +128,13 @@ def findings(coding: Any, reference: ReferenceData) -> list[tuple[str, str, str,
     has not got, or has too long for JD Edwards."""
     out = []
     for li in coding.line_items:
-        want = needed(reference, li)
+        edit = _edit(reference, li)
+        want = SUBLEDGER if edit == SUMMARIZED else edit
         account = join_account(li.predicted_cost_center, li.predicted_gl_code)
         if want == SUBLEDGER and not (li.subledger and li.subledger_type):
             out.append((ERROR, "JDE_SUBLEDGER_NEEDED", f"account {account} takes a posting only with a subledger and "
-                        "its type (its posting edit code is L): type them under the line", li.line_number))  # fmt: skip
+                        f"its type (its posting edit code is {edit}): type them under the line",
+                        li.line_number))  # fmt: skip
         elif want == SUBLEDGER and (len(li.subledger) > SUBLEDGER_MOST or len(li.subledger_type) > TYPE_MOST):
             out.append((ERROR, "JDE_SUBLEDGER_NEEDED", f"the subledger {li.subledger} (type {li.subledger_type}) is "
                         f"longer than JD Edwards keeps: {SUBLEDGER_MOST} characters, and 1 for its type",

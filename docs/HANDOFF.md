@@ -340,12 +340,15 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
   (headers: gl_code, cost_center, bu, obj, sub, sbl, sblt); else a default rule (BU = the line's cost center or a
   default BU, object = the GL code).
 - **The company supplies** (the **JDE worksheet** asks all of it): Settings → JD Edwards E1 → **Download the
-  worksheet** gives one Excel file with 37 questions, a yellow answer column, and sheets for tax areas, the account
+  worksheet** gives one Excel file with 55 questions, a yellow answer column, and sheets for tax areas, the account
   mapping (every GL account listed) and each supplier's address number (AN8). The JDE team fills it in; **Import the
   JDE team's answers** on the same page applies them and lists any it could not use. The questions: company, BUs, document types
   (voucher, credit note), the P0400047 version and whether it recalculates tax, the duplicate-invoice edit, batch
   prefix and user, amount mode, decimals, line numbering, account format, how the AAIs post each tax, the self-assessed
-  and exempt tax codes, G/L date, due date, terms code, pay status, the PO path, currencies.
+  and exempt tax codes, G/L date, due date, terms code, pay status, the PO path, currencies; the companies of the
+  group's terms code, whether to send each supplier's own G/L offset class (VLGLC), the progress billings' document
+  type; and how JD Edwards takes the tax, voids, pulls, retainage and receipts where AP Coder has a safe default
+  (D-382).
   **Not in the worksheet:** payment terms → VLPTC codes (Settings → JD Edwards E1 → terms table), VLGLBA per bank
   account, and everything for the API (6.2).
 - **Not confirmed with a real E1** (`jde.UNCONFIRMED`): the PO extra columns and the whole F0411Z1T layout (not a
@@ -590,7 +593,11 @@ JDE / CNC contact, IT's contact for the pilot's machine and the server, and who 
 | Exchange rates (for invoices in other currencies; the approval limit uses them) | Treasury / AP lead | Settings → Review |
 | A second backup folder (a network share) | IT | Settings → Data & backups → *Also copy each backup to* |
 | Bank accounts that pay AP | Treasury | GL accounts & tax → Bank accounts (6.7) |
-| The JDE worksheet's answers (37 questions, tax areas, account mapping, AN8s) | JDE team | Settings → JD Edwards E1 → Import the answers (6.1) |
+| The JDE worksheet's answers (55 questions, tax areas, account mapping, AN8s) | JDE team | Settings → JD Edwards E1 → Import the answers (6.1) |
+| The payment terms code the companies of the group's vouchers take (up to 3 characters, as in F0014; blank: their own terms), and the G/L offset classes or search types that mark them in the supplier list | JDE team / AP lead | Settings → JD Edwards E1 → More fields → *Payment terms code of the companies of the group*; Setup → JD Edwards files, the supplier list's card (D-377, D-353) |
+| Whether R04110ZA takes a blank VLGLC from the supplier master (no: tick the box, and each voucher carries its supplier's own offset class; nothing is typed) | JDE team (the worksheet asks) | Settings → JD Edwards E1 → More fields → *Send each supplier's own G/L offset class (VLGLC)* (D-378) |
+| The document type Voucher Match (P4314) gives a subcontract's progress billing (2 characters; blank: the document type) | JDE team (the worksheet asks) | Settings → JD Edwards E1 → More fields → *Progress billing document type* (D-379) |
+| Which companies of the group filed the closely related election with the company (ETA s.156, form RC4616; the QST's FP-4616-V) | Tax / AP lead | GL accounts & tax → Closely related election: type their numbers, or tick the companies of the group offered there (D-354, D-380) |
 | Payment terms → E1 terms codes | JDE team | Settings → JD Edwards E1 → terms table |
 | AIS address, environment, service user and role; the seven orchestrations | JDE / CNC team | Settings → API connection (6.2) |
 | How emails reach the invoices folder | The developer builds the flow; IT / M365 admin gives its account access to the AP mailbox | `docs/MAILBOX_SETUP.md` (6.8) |

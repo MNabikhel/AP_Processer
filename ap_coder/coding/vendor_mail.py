@@ -33,7 +33,7 @@ ASKABLE = (
        "QST_NUMBER_MISSING", "QST_NUMBER_FORMAT",
        "PO_UNKNOWN", "PO_CLOSED", "PO_VENDOR_MISMATCH", "PO_OVER_BILLED", "PO_NOT_QUOTED", "MISSING_INVOICE_NUMBER",
        "DUE_BEFORE_INVOICE", "DUPLICATE_INVOICE", "DUPLICATE_IN_ERP", "CREDIT_NOTE_ORIGINAL_UNKNOWN",
-       "CREDIT_EXCEEDS_INVOICE"}
+       "CREDIT_EXCEEDS_INVOICE", "INTERCOMPANY_TAX_NOT_PAYABLE"}
 )  # fmt: skip
 
 _TEXT = {
@@ -53,6 +53,11 @@ _TEXT = {
         "confirm the taxes, or send a corrected invoice.",
         "no_tax": "No sales tax is charged. Please confirm that the supply is exempt or zero-rated, or send a "
         "corrected invoice with the tax.",
+        # A tax the closely related election our two companies filed makes not payable (T-16): the supplier knows of
+        # it, being a party to it
+        "elected": "Our companies are in a closely related election (form RC4616 for the GST/HST, form FP-4616-V "
+        "for the QST): the tax it covers is not payable on supplies between us. Please send a corrected invoice "
+        "without that tax.",
         "gst_number": "The invoice does not show a valid GST/HST registration number. We need it to claim the "
         "tax: please send a corrected invoice that shows it.",
         "qst_number": "The invoice does not show a valid QST registration number. We need it to claim the tax: "
@@ -96,6 +101,9 @@ _TEXT = {
         "{province}. Veuillez confirmer les taxes ou nous envoyer une facture corrigée.",
         "no_tax": "Aucune taxe n'est facturée. Veuillez confirmer que la fourniture est exonérée ou détaxée, ou "
         "nous envoyer une facture corrigée avec les taxes.",
+        "elected": "Nos entreprises ont fait le choix visant les personnes étroitement liées (formulaire RC4616 pour "
+        "la TPS/TVH, formulaire FP-4616-V pour la TVQ) : la taxe visée par ce choix n'est pas payable sur les "
+        "fournitures entre nous. Veuillez nous envoyer une facture corrigée sans cette taxe.",
         "gst_number": "La facture n'indique pas de numéro d'inscription à la TPS/TVH valide. Nous en avons besoin "
         "pour réclamer la taxe : veuillez nous envoyer une facture corrigée qui l'indique.",
         "qst_number": "La facture n'indique pas de numéro d'inscription à la TVQ valide. Nous en avons besoin pour "
@@ -218,6 +226,8 @@ def points(coding: dict[str, Any], issues: Iterable[Any], language: str = ENGLIS
         out.append(t["tax_wrong"].format(taxes=taxes or "—", province=where).replace(" .", ".").replace("  ", " "))
     if "NO_TAX_CHARGED" in codes:
         out.append(t["no_tax"])
+    if "INTERCOMPANY_TAX_NOT_PAYABLE" in codes:
+        out.append(t["elected"])
     simple = {"PO_UNKNOWN": "po_unknown", "PO_CLOSED": "po_closed", "PO_VENDOR_MISMATCH": "po_vendor",
               "PO_OVER_BILLED": "po_over"}  # fmt: skip
     for code, key in simple.items():

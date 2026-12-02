@@ -191,8 +191,8 @@ def jde_refusal(rows: list[list[Any]], accept: Iterable[str] = ()) -> str:
     may be): it is one of JD Edwards' own reports (``import_specs.recognise``), loaded on the JD Edwards files page
     only, never through another page's column picker. One the page reads (``accept``: the supplier master on Vendors,
     the voucher list on Exports) is refused only without a column it needs, naming it."""
-    for row in rows[:HEADER_ROWS]:
-        if key := import_specs.recognise(row):
+    for n, row in enumerate(rows[:HEADER_ROWS]):
+        if key := import_specs.recognise(row, rows[n + 1 :]):
             if key in accept:
                 return import_specs.check(import_specs.SPECS[key], row).problem()
             return import_specs.elsewhere(key)

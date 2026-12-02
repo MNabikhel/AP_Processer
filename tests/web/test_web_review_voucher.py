@@ -209,6 +209,55 @@ def test_changed_bank_details_need_a_reason_kept_with_the_approval(client, store
     assert bank == [{"code": "VENDOR_BANK_CHANGED", "severity": "error", "line": None, "override_reason": why}]
 
 
+def test_a_tax_rate_held_for_keying_by_hand_is_approved_anyway_with_a_reason_and_never_batched(client, store):
+    """B-3144: a tax at the rate its tax area had before a rate change (lawful when the supply was paid for before
+    it, T-01) is held from the batch to be keyed by hand (D-371), but it could never be approved: the invoice was
+    missing from the approved-invoice reports and the learning. As a holdback keyed by hand (B-2945): an error
+    approved only anyway with a reason, the reason kept in the activity, never touchless, and the batch still holds
+    the voucher."""
+    from ap_coder.ai.pipeline import finalise_coding
+    from ap_coder.core.config import Settings
+    from ap_coder.core.schema import InvoiceCoding
+
+    invoice_id = clean_invoice(client, store)
+    inv = store.get_invoice(invoice_id)
+    _jde_on(store, default_bu="CC400", amount_mode=jde_settings.AMOUNT_TAX,
+            an8_overrides={memory.vendor_key(inv["vendor_name"]): "10023"})  # fmt: skip
+    read = dict(inv["ai_output"])
+    sub = round(sum(li["amount"] for li in read["line_items"]), 2)
+    hst = round(sub * 0.15, 2)  # Nova Scotia's 15%, its area's rate until 2025-03-31; 14% from 2025-04-01
+    read.update(invoice_date="2025-04-22", due_date="", payment_terms="", supplier_province="NS",
+                ship_to_province="NS", subtotal=sub, tax_total=hst, grand_total=round(sub + hst, 2),
+                tax_lines=[{"tax_type": "HST", "province": "NS", "rate": 0.15, "taxable_amount": sub,
+                            "tax_amount": hst}],
+                line_items=[{**li, "taxes_applied": ["HST"], "tax_exempt": []}
+                            for li in read["line_items"]])  # fmt: skip
+    with store._conn() as conn:
+        conn.execute("UPDATE invoices SET ai_output = ? WHERE id = ?", (json.dumps(read), invoice_id))
+    data = form_of(store, invoice_id)
+    answer = check(client, invoice_id, data)
+    bar, checks = answer["sections"]["bar"], answer["sections"]["checks"]
+    assert not answer["allow"] and "Approve anyway, despite" in bar, bar
+    assert "15% was " in checks and "key this voucher by hand with the Service/Tax date of the supply" in checks
+    coded = {k: v for k, v in read.items() if k != "gl_distribution"}
+    _, report = finalise_coding(InvoiceCoding.model_validate(coded), store.reference_data(), Settings(), store=store)
+    found = {i.code: i.severity for i in report.issues}
+    # an error: never touchless, never in a bulk approval (``should_auto_approve``, ``bulk``)
+    assert found.get("TAX_RATE_BY_HAND") == "error" and "JDE_TAX_RATE" not in found, found
+    refused = client.post(f"/review/{invoice_id}/approve", data={**data, "why_done": "1"}, headers=PAGE)
+    assert refused.status_code == 400 and "Approve anyway" in refused.json()["error"]
+    key = re.search(r'name="override" value="([0-9a-f]+)"', bar).group(1)
+    why = "Deposit paid in March at 15%: keyed by hand with that Service/Tax date"
+    approved = client.post(f"/review/{invoice_id}/approve", headers=PAGE,
+                           data={**data, "override": key, "override_reason": why, "why_done": "1"})  # fmt: skip
+    assert approved.json()["ok"] and store.get_invoice(invoice_id)["status"] == APPROVED
+    event = next(e for e in store.events(invoice_id) if e["action"] == "approved")
+    over = [i for i in event["detail"]["open_issues"] if i["code"] == "TAX_RATE_BY_HAND"]
+    assert over == [{"code": "TAX_RATE_BY_HAND", "severity": "error", "line": None, "override_reason": why}]
+    held = jde.validate([store.get_invoice(invoice_id)], jde_settings.load(store), store.vendor_ids())
+    assert "key this voucher by hand" in " ".join(held[invoice_id])  # never in a batch
+
+
 @pytest.fixture
 def held(store):
     """The server on the demo, Pacific Office Supply on hold, and a Clerk and an Approver logged in (D-142)."""

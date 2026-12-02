@@ -42,12 +42,15 @@ def test_the_worksheet_asks_every_open_question_of_the_jde_doc():
     doc = (ROOT / "docs" / "JDE_E1.md").read_text(encoding="utf-8")
     section = doc.split("## Open questions for the JDE team", 1)[1].split("\n## ", 1)[0]
     bullets = [b for b in re.split(r"\n\* ", section)[1:] if b.strip()]  # the text before the first bullet is not one
-    assert len(bullets) == 9
+    assert len(bullets) == 14
     asked = " ".join(f"{q.question} {q.jde_field}" for q in jde_worksheet.QUESTIONS).lower()
     needles = {  # one word or field of each bullet that its question must cover
-        "company numbers": "company", "document type": "document type", "tax areas": "aais",
+        "take the tax": "proof mode", "voided g/l rows": "re = v", "retainage and receipts": "match type 4",
+        "the supplier master:": "vlglc", "company numbers": "company", "document type": "document type",
+        "tax areas": "aais",
         "implied decimals": "implied decimals", "account mapping": "right-justified", "batch numbering": "batch",
         "the po path": "receipts", "exchange rates": "exchange rates", "revised after posting": "void flag",
+        "a charge that is not on the order": "no account column",  # (B-3178)
     }  # fmt: skip
     for bullet in bullets:
         key = next((k for k in needles if k in bullet.lower()), None)
@@ -201,3 +204,31 @@ def test_how_the_line_numbers_load_is_asked_of_the_jde_team():
     texts = [str(c.value or "") for row in _sheet()["Questions"].iter_rows() for c in row]
     assert any("0.001" in t for t in texts)
     assert "0.001" in (ROOT / "docs" / "JDE_E1.md").read_text(encoding="utf-8").split("## Open questions", 1)[1]
+
+
+def test_the_worksheet_asks_the_jd_edwards_team_how_jd_edwards_behaves_where_ap_coder_has_a_safe_default():
+    """D-382: each question for the JD Edwards team about how JD Edwards behaves (how R04110ZA and P0411 take the tax,
+    the meals' share, the tolerances, the Service/Tax date, voids and revised vouchers, the pulls, retainage and
+    receipts, the G/L offset, category code 07, terms, the suppliers' orchestration, the receipt report's titles) is on
+    the worksheet, in general words; and the three settings it decides read back: the intercompany terms code, the G/L
+    offset class sent, the progress billings' document type."""
+    asked = {q.id: q for q in jde_worksheet.QUESTIONS}
+    needles = {  # each question: one of its words
+        "info:tax_codes_balance": "proof mode", "info:two_tax_area": "share the amount out",
+        "info:nrta": "vat expense", "info:tax_tolerance": "p0022", "info:service_date": "service/tax date",
+        "info:revised_vouchers": "not voided", "info:void_re": "re = v", "info:pull_order": "sorted",
+        "info:retainage_types": "retainage", "info:receipt_reversal": "match type 4", "info:glc_blank": "vlglc",
+        "info:category_07": "t5018", "info:prox_terms": "proximate", "info:ais_supplier": "orchestration",
+        "info:receipt_titles": "date - received", "progress_document_type": "progress billing",
+        "send_gl_offset": "g/l offset", "intercompany_terms_code": "companies of the group",
+        "info:blank_gross": "non-taxable", "info:charge_not_on_order": "not on the order",  # (B-3178)
+    }  # fmt: skip
+    for key, word in needles.items():
+        assert key in asked and word in f"{asked[key].question} {asked[key].jde_field}".lower(), key
+    assert len({q.id for q in jde_worksheet.QUESTIONS}) == len(jde_worksheet.QUESTIONS)
+    data = _answer(_sheet(), intercompany_terms_code="im", send_gl_offset="yes", progress_document_type="zp",
+                   info__glc_blank="no, it takes the AAI default")  # fmt: skip
+    result = jde_worksheet.read(data, jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS))
+    s = result.settings
+    assert (s.intercompany_terms_code, s.send_gl_offset, s.progress_document_type) == ("IM", True, "ZP")
+    assert s.answers["info:glc_blank"] == "no, it takes the AAI default" and result.problems == []

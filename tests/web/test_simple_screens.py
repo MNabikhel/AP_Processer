@@ -569,6 +569,24 @@ def test_a_folder_whose_jd_edwards_setup_is_kept_is_never_told_its_qst_changes(t
     assert "QST" in core.ASK_SIMPLE and core.simple_screens(Store(db))
 
 
+def test_a_folder_whose_tax_setup_a_person_saved_is_never_told_its_qst_goes_to_the_expense(tmp_path, demo_db):
+    """B-3146: the start asked "QST is then added to each expense line" of a folder whose Tax setup a person saved,
+    whose QST the JD Edwards keying keeps as saved (D-373): the question now says the Tax setup is kept, and it is."""
+    from ap_coder.core.tax_setup import TAX_SETUP_CHOSEN
+
+    db = _copy_of(demo_db, tmp_path / "chosen")
+    store = Store(db)
+    add_clean(store, invoice_number="REAL-0002")
+    store.set_tax_treatment("QST", "recoverable", "1180")
+    store.set_setting(TAX_SETUP_CHOSEN, "1")
+    asked: list[str] = []
+    assert core.older_folder_start(db, lambda q: asked.append(q) or True) == f"{SET_UP}."
+    assert asked == [core.ASK_SIMPLE_TAX_KEPT] and "added to each expense line" not in asked[0]
+    assert "Tax setup" in asked[0] and "kept" in asked[0]
+    _set_up_for_keying(Store(db))
+    assert Store(db).tax_treatments()["QST"].gl_code == "1180"
+
+
 def test_a_new_data_folder_and_the_company_server_are_never_asked(tmp_path):
     new = core.first_run(tmp_path / "new" / "ap_coder.db", server=False)
     assert CARD not in client_for(new).get("/review").text

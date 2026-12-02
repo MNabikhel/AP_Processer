@@ -176,7 +176,7 @@
     </fieldset>
     <label class="field">PO line statuses that close a line
       <input type="text" name="po_closed_statuses" value="{{ po_closed_statuses }}" maxlength="80" placeholder="980" aria-label="PO line statuses that close a line">
-      <small class="muted">JD Edwards' last statuses after which a purchase order line takes no more invoices: 980 (cancelled) and your own close and cancel statuses (UDC 40/AT), separated by commas (left empty: 980). A line whose next status is 999 is always closed. Read when the open PO lines are loaded: load them again after a change.</small></label>
+      <small class="muted">JD Edwards' last statuses after which a purchase order line takes no more invoices: your own close and cancel statuses (UDC 40/AT), separated by commas. The statuses typed replace 980 (JD Edwards' standard cancel): if your JD Edwards cancels with 980, type 980 too (left empty: 980). A line whose next status is 999 is always closed. Read when the open PO lines are loaded: load them again after a change.</small></label>
     <label class="field">PO line statuses waiting for an approval
       <input type="text" name="po_approval_statuses" value="{{ po_approval_statuses }}" maxlength="80" placeholder="none" aria-label="PO line statuses waiting for an approval">
       <small class="muted">The next statuses of a purchase order line whose order is not approved yet (your own approval statuses, UDC 40/AT), separated by commas; none by default. An invoice billing such an order, or one on hold in JD Edwards (its hold code), is warned on for a person. Read when the open PO lines are loaded.</small></label>
@@ -239,6 +239,7 @@
         <label class="check"><input type="checkbox" name="send_due_date" value="1"{% if js.send_due_date %} checked{% endif %}> Send the due date (VLDDJ)</label>
         <label class="check"><input type="checkbox" name="send_po_reference" value="1"{% if js.send_po_reference %} checked{% endif %}> Send the PO number as a reference on other vouchers (VLPO)</label>
         <label class="check"><input type="checkbox" name="dist_tax_columns" value="1"{% if js.dist_tax_columns %} checked{% endif %}> Repeat the tax area and code on each G/L line (VNTXA1, VNEXR1)</label>
+        <label class="check"><input type="checkbox" name="send_gl_offset" value="1"{% if js.send_gl_offset %} checked{% endif %}> Send each supplier's own G/L offset class (VLGLC), as the supplier list loaded on JD Edwards files gives it <span class="muted">(only once the JD Edwards team says the batch program doesn't take it from the supplier itself)</span></label>
       </div>
       <label class="field">Extra columns on PO-matched vouchers · unconfirmed
         <input type="text" name="extras" value="{{ extras }}"
@@ -373,6 +374,10 @@
   </form>
 </section>
 
+{# An area of JD Edwards' tax areas as loaded that fits a box: one click puts it in, saved only with the form. #}
+{% macro offer(into, areas) -%}
+{% if areas %}<span class="muted">{% if into == "gst-only-area" %}In JD Edwards' tax areas: {% endif %}{% for a in areas %}<button type="button" class="btn sm" data-fill-into="{{ into }}" data-fill-area="{{ a }}" title="Put {{ a }} in the box (saved with Save the tax areas)">{{ a }}</button>{% if not loop.last %} {% endif %}{% endfor %}</span>{% elif into != "gst-only-area" %}<span class="muted">none</span>{% endif %}
+{%- endmacro %}
 <section class="card" id="tax-map">
   <h4>Province → tax area and explanation code</h4>
   <p class="muted">The tax area names are placeholders: use your E1 tax areas (F4008). Codes: V = GST/HST/QST recoverable,
@@ -399,7 +404,8 @@
       share the GST out between the area's taxes, or take it at the HST's rate. Blank: such an invoice goes on its
       province's area, or is held when that area can't take it.</p>
     <label>GST-only tax area (VLTXA1)
-      <input type="text" name="gst_only_area" value="{{ js.gst_only_area }}" maxlength="10" autocomplete="off" spellcheck="false"></label>
+      <input type="text" name="gst_only_area" value="{{ js.gst_only_area }}" maxlength="10" autocomplete="off" spellcheck="false" id="gst-only-area"></label>
+    {{ offer("gst-only-area", area_offers.gst_only) }}
     <h4 id="meals-areas">Meals: a tax area that keeps half the tax</h4>
     <p class="muted">An invoice all of meals (its GST or HST, half of it not claimable) goes with code V on the tax area
       below, one with a single rate line and a VAT Expense line of 50% in JD Edwards' tax areas (loaded on the JD Edwards
@@ -408,11 +414,12 @@
       do that (its area holds two taxes).</p>
     <div class="table-wrap">
       <table class="apc-table st-edit">
-        <thead><tr><th>Province</th><th>Name</th><th>Meals tax area (VLTXA1)</th></tr></thead>
+        <thead><tr><th>Province</th><th>Name</th><th>Meals tax area (VLTXA1)</th>{% if js.tax_areas %}<th>In JD Edwards' tax areas</th>{% endif %}</tr></thead>
         <tbody>
           {% for r in meals_rows %}
           <tr><td><input type="hidden" name="meals_province" value="{{ r.province }}">{{ r.province }}</td><td>{{ r.name }}</td>
-            <td><input type="text" name="meals_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Meals tax area for {{ r.name }}"></td></tr>
+            <td><input type="text" name="meals_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Meals tax area for {{ r.name }}" id="meals-area-{{ r.province }}"></td>
+            {% if js.tax_areas %}<td>{{ offer("meals-area-" ~ r.province, area_offers.meals.get(r.province, [])) }}</td>{% endif %}</tr>
           {% endfor %}
         </tbody>
       </table>
@@ -423,11 +430,12 @@
       PST, and the Self-assessment report says so. Blank: the exempt code, the PST booked from the Self-assessment report.</p>
     <div class="table-wrap">
       <table class="apc-table st-edit">
-        <thead><tr><th>Province</th><th>Name</th><th>Use tax area (VLTXA1)</th></tr></thead>
+        <thead><tr><th>Province</th><th>Name</th><th>Use tax area (VLTXA1)</th>{% if js.tax_areas %}<th>In JD Edwards' tax areas</th>{% endif %}</tr></thead>
         <tbody>
           {% for r in use_rows %}
           <tr><td><input type="hidden" name="use_province" value="{{ r.province }}">{{ r.province }}</td><td>{{ r.name }}</td>
-            <td><input type="text" name="use_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Use tax area for {{ r.name }}"></td></tr>
+            <td><input type="text" name="use_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Use tax area for {{ r.name }}" id="use-area-{{ r.province }}"></td>
+            {% if js.tax_areas %}<td>{{ offer("use-area-" ~ r.province, area_offers.use.get(r.province, [])) }}</td>{% endif %}</tr>
           {% endfor %}
         </tbody>
       </table>

@@ -30,7 +30,16 @@ from ap_coder.coding.terms import terms_key
 from ap_coder.core import chart, ui
 from ap_coder.core.memory import vendor_key
 from ap_coder.core.store import Store
-from ap_coder.erp import import_specs, jde_accounts, jde_ais, jde_settings, jde_sync, jde_voucher, jde_worksheet
+from ap_coder.erp import (
+    import_specs,
+    jde_accounts,
+    jde_ais,
+    jde_settings,
+    jde_sync,
+    jde_tax_areas,
+    jde_voucher,
+    jde_worksheet,
+)
 from ap_coder.erp.import_specs import GL_MAP, JDE_WORKSHEET
 from ap_coder.intake import triage
 from ap_coder.web import minimd
@@ -103,13 +112,25 @@ MORE_FIELDS = [
     ("pay_status", "Pay status (VLPST)", 1, ""),
     ("header_bu", "Header business unit (VLMCU)", 12, ""),
     ("credit_document_type", "Credit note document type", 2, "Blank: the document type above, with negative amounts."),
+    (
+        "progress_document_type",
+        "Progress billing document type",
+        2,
+        "A subcontract's progress billing. Blank: the document type above.",
+    ),
     ("po_document_type", "PO document type (VLPDCT)", 2, ""),
     ("po_company", "PO company (VLPKCO)", 5, "Blank: the company."),
     ("self_assessed_code", "Code for self-assessed PST", 2, ""),
     ("exempt_code", "Code when no tax is charged", 2, ""),
+    (
+        "intercompany_terms_code",
+        "Payment terms code of the companies of the group (VLPTC)",
+        3,
+        "Blank: their terms as any supplier's. The suppliers the supplier master marks (JD Edwards files) go with it.",
+    ),
 ]
 UPPER = {"document_type", "domestic_currency", "credit_document_type", "po_document_type", "self_assessed_code",
-         "exempt_code"}  # fmt: skip
+         "exempt_code", "intercompany_terms_code", "progress_document_type"}  # fmt: skip
 # (field, label, choices, help) of the radio groups.
 CHOICES = [
     ("amount_mode", "Amounts", jde_settings.AMOUNT_MODES,
@@ -121,7 +142,7 @@ CHOICES = [
      "Oracle's notes say VNEDLN must match VLEDLN; most loads number the lines 1, 2, 3 under pay item 1."),
 ]  # fmt: skip
 TOGGLES = ["po_matched", "use_default_rule", "bu_from_cost_center", "send_due_date", "send_po_reference",
-           "dist_tax_columns", "po_subcontracts"]  # fmt: skip
+           "dist_tax_columns", "po_subcontracts", "send_gl_offset"]  # fmt: skip
 GL_COLUMNS = [("gl_code", "GL code", 0), ("cost_center", "Cost center", 0), ("bu", "BU", 12), ("obj", "Object", 6),
               ("sub", "Subsidiary", 8), ("sbl", "Subledger", 8), ("sblt", "Subledger type", 1)]  # fmt: skip
 TAX_CODES = ["V", "C", "B", "E", ""]
@@ -163,6 +184,8 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
             if p in js.tax_map
         ],
         "tax_codes": TAX_CODES,
+        # the areas of JD Edwards' tax areas as loaded that can be each setting below: offered, never set alone
+        "area_offers": jde_tax_areas.offered_areas(js),
         "use_rows": [
             {"province": p, "name": province_label(p), "tax_area": js.pst_use_tax_areas.get(p, "")}
             for p in jde_settings.PST_PROVINCES

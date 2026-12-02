@@ -691,25 +691,26 @@ class PurchasingMixin:
             out.append(_po_row(n, status, number, date, batch, json.loads(facts) if doc is None else None, doc))
         return out
 
-    def approved_matches(self, ids: list[int]) -> dict[int, tuple[Any, tuple[tuple[Any, str], ...] | None]]:
+    def approved_matches(self, ids: list[int]) -> dict[int, tuple[Any, tuple[tuple[Any, str, str], ...] | None]]:
         """{id: (its approval's place in order, None when not known; (its invoice line, the PO line as JD Edwards names
-        it, "2.000"; "" for a charge keyed on an account of its own) of each row of its kept voucher match in order,
-        None without one)} of each of ``ids`` approved (or approved once, waiting for a second approver): what the PO's
-        billing counts an approved invoice's lines on, and in what order, when lines alike are shared out
-        (``po.PoBilling``, D-320, B-2915). Read only then, of those invoices: most POs have no lines alike, and read
-        with every invoice a kept match doubled the time a PO's invoices take to read."""
+        it, "2.000"; "" for a charge keyed on an account of its own; the PO line's order suffix, "" the order's own,
+        B-3072) of each row of its kept voucher match in order, None without one)} of each of ``ids`` approved (or
+        approved once, waiting for a second approver): what the PO's billing counts an approved invoice's lines on,
+        and in what order, when lines alike are shared out (``po.PoBilling``, D-320, B-2915). Read only then, of those
+        invoices: most POs have no lines alike, and read with every invoice a kept match doubled the time a PO's
+        invoices take to read."""
         if not ids:
             return {}
         with self._conn() as conn:
             found = conn.execute(_KEPT_ROWS, (APPROVED, PENDING, json.dumps(ids))).fetchall()
-        out: dict[int, tuple[Any, tuple[tuple[Any, str], ...] | None]] = {}
+        out: dict[int, tuple[Any, tuple[tuple[Any, str, str], ...] | None]] = {}
         for n, at, kept in found:
             keyed = None
             try:
                 rows = json.loads(kept) if kept is not None else None
                 if isinstance(rows, list) and rows:
                     keyed = tuple((row.get("invoice_line"), str(row.get("line") or "") if row.get("on_po", True)
-                                   else "") for row in rows)  # fmt: skip
+                                   else "", str(row.get("order_suffix") or "")) for row in rows)  # fmt: skip
             except (AttributeError, ValueError):  # (not rows as kept: shared out as any other)
                 keyed = None
             out[n] = (at, keyed)

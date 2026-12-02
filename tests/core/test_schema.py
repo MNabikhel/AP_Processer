@@ -162,3 +162,11 @@ def test_a_line_keeps_its_remark_and_one_without_is_stored_byte_for_byte_as_befo
     ground_truth["line_items"][0]["remark_from"] = "somebody"
     with pytest.raises(ValidationError):
         InvoiceCoding.model_validate(ground_truth)
+
+
+def test_the_chat_models_tax_type_says_what_an_other_tax_may_be_as_its_instructions_do():
+    """B-3162: the schema's tax_type said OTHER is "a non-Canadian tax", while the chat model's instructions (B-3150)
+    also make BC's Municipal and Regional District Tax on a hotel bill an OTHER tax line, of province BC: the
+    description now names both, so the schema never tells the model otherwise."""
+    said = build_json_schema()["properties"]["tax_lines"]["items"]["properties"]["tax_type"]["description"]
+    assert "non-Canadian" in said and "Municipal and Regional District Tax" in said and "BC" in said, said

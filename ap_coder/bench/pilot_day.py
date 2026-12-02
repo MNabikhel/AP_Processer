@@ -52,6 +52,7 @@ from typing import Any
 from . import content as C
 from . import jde_group as G
 from .fake_model import CHAT, READER, FakeModel
+from .jde_exports import PULL_PART_ROWS, PULL_TABLES
 
 # The day's invoices: (category, how many in a full run, what it is).
 CATEGORIES = (
@@ -773,11 +774,12 @@ class App:
         return snap.get("result") or {}
 
 
-def load_files(app: App, books: G.GroupBooks, folder: Path) -> list[str]:
+def load_files(app: App, books: G.GroupBooks, folder: Path, whole: bool = False) -> list[str]:
     """Setup → JD Edwards files as the guide has it: the master workbook uploaded and every sheet loaded with Load all,
-    then the whole chart from its text file on the command line. What each said."""
+    then the whole chart from its text file on the command line. What each said. ``whole``: the group's whole set
+    (``jde_group.group_workbook_xlsx``'s receipts, AAIs and fiscal date patterns too)."""
     said = []
-    workbook = G.group_workbook_xlsx(books)
+    workbook = G.group_workbook_xlsx(books, whole)
     (folder / "jde_reports.xlsx").write_bytes(workbook)
     up = app.post("/jde-files/workbook/upload", files={"file": ("jde_reports.xlsx", workbook)})
     token = re.search(r"workbook=([^&#]+)", up.get("redirect", ""))
@@ -797,6 +799,37 @@ def load_files(app: App, books: G.GroupBooks, folder: Path) -> list[str]:
         raise Failed(f"the chart was not loaded: {done.stderr[-800:] or done.stdout[-800:]}")
     said.append(" ".join(line.strip() for line in done.stdout.splitlines() if "rows read..." not in line)[:1500])
     return said
+
+
+def load_pull(app: App, books: G.GroupBooks, folder: Path, whole: bool, part_rows: int) -> tuple[list[str], dict]:
+    """The same tables as a pull of JD Edwards' tables gives them (D-386), loaded with ``python -m ap_coder jde
+    import FOLDER`` in a process of its own, as the guide's command line has it (docs/JDE_E1.md): every table, the
+    chart too, in CSV parts of at most ``part_rows`` rows (``jde_group.pull_csvs``). What it said, and the pull: each
+    table's rows and parts, the seconds and the import's peak memory (its process's largest resident size, MB; None
+    where the platform does not say, as on Windows)."""
+    from .companies_speed import _peak_mb_of_children
+
+    written = G.pull_csvs(folder / "pull", books, whole, part_rows)
+    rows = G.pull_rows(books, whole)
+    env = {**os.environ, "PYTHONPATH": str(Path(__file__).resolve().parents[2]), "AP_PRIVATE_DIR": str(app.data)}
+    started = time.perf_counter()
+    done = subprocess.run([sys.executable, "-m", "ap_coder", "--db", str(app.store.path), "jde", "import",
+                           str(folder / "pull"), "--json"], capture_output=True, text=True, env=env, check=False,
+                          timeout=3600)  # fmt: skip
+    seconds = round(time.perf_counter() - started, 1)
+    if done.returncode:
+        raise Failed(f"the pull was not loaded: {done.stderr[-800:] or done.stdout[-800:]}")
+    result = json.loads(done.stdout)
+    said = [f"jde import, {table}: {t.get('read', 0):,} rows read, {t.get('imported', 0):,} loaded, "
+            f"{t.get('skipped', 0):,} skipped" + "".join(f"; {w}" for w in t.get("warnings") or [])[:600]
+            for table, t in result["tables"].items()]  # fmt: skip
+    pull = {"tables": {PULL_TABLES[key]: {"rows": len(rows[key]), "parts": len(paths)}
+                       for key, paths in written.items()},
+            "loaded": {table: {k: t.get(k) for k in ("read", "imported", "skipped")}
+                       for table, t in result["tables"].items()},
+            "seconds": seconds, "peak_mb": _peak_mb_of_children(),
+            "part_rows": part_rows}  # fmt: skip
+    return said, pull
 
 
 def make_settings(app: App, books: G.GroupBooks, po_keying: str = "match") -> list[str]:
@@ -1254,12 +1287,17 @@ def remove_folder(folder: Path, wait: float = 5.0) -> list[str]:
 
 
 def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, keep: bool = False,
-        on: dt.date | None = None, counts: dict[str, int] | None = None,
-        po_keying: str = "match") -> dict[str, Any]:  # fmt: skip
+        on: dt.date | None = None, counts: dict[str, int] | None = None, po_keying: str = "match",
+        load: str = "workbook", whole: bool = False, history: int = G.HISTORY_SUPPLIERS,
+        part_rows: int = PULL_PART_ROWS) -> dict[str, Any]:  # fmt: skip
     """The pilot day in ``out`` (its data folder ``out/data`` removed after, unless ``keep``): the report. ``counts``:
     how many of each category (default ``CATEGORIES``', or ``QUICK_SHARE`` of them). ``po_keying``: "match" (PO-matched
     vouchers ticked, each PO invoice keyed by matching its PO lines) or "gl" (left unticked, as it starts: keyed with
-    G/L lines, coded by "Use the PO's coding")."""
+    G/L lines, coded by "Use the PO's coding"). ``load``: "workbook" (the master workbook and the chart's text file,
+    as the guide has the pilot tester do) or "pull" (every table as a pull's CSV parts of ``part_rows`` rows at most,
+    by ``jde import``: ``load_pull``). ``whole``: the group's whole set of tables, ``history`` suppliers of history
+    beside the books' and their receipts, the AAIs and the fiscal date pattern (``jde_group.with_history``); the day's
+    invoices are the same either way."""
     started = time.perf_counter()
     out.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out / "data", ignore_errors=True)
@@ -1274,7 +1312,12 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
         with StandIn() as fake:
             app = App(out / "data", fake.base_url)
             step = time.perf_counter()
-            loaded = load_files(app, books, out)
+            tables = G.with_history(books, history) if whole else books
+            pull: dict[str, Any] = {}
+            if load == "pull":
+                loaded, pull = load_pull(app, tables, out, whole, part_rows)
+            else:
+                loaded = load_files(app, tables, out, whole)
             settings = make_settings(app, books, po_keying)
             took["loading"] = round(time.perf_counter() - step, 1)
             step = time.perf_counter()
@@ -1301,8 +1344,10 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
     took["all"] = round(time.perf_counter() - started, 1)
     report = {
         "config": {"seed": seed, "quick": quick, "scanned": scanned, "day": books.on.isoformat(),
-                   "invoices": len(invoices), "scans": sum(i.scanned for i in invoices), "po_keying": po_keying},
-        "seconds": took, "loaded": loaded, "settings": settings, "data_left": left,
+                   "invoices": len(invoices), "scans": sum(i.scanned for i in invoices), "po_keying": po_keying,
+                   **({"load": load} if load != "workbook" else {}),
+                   **({"whole_set": history} if whole else {})},
+        **({"pull": pull} if pull else {}), "seconds": took, "loaded": loaded, "settings": settings, "data_left": left,
         "read": [r.get("label") for r in read], "rejected": rejected, "approved": done, "work": work,
         "model": {k: asked.get(k) for k in ("requests", "by_kind") if k in asked},
         "scorecard": card, "misses": [vars(m) for m in misses],
@@ -1349,12 +1394,28 @@ def markdown(report: dict[str, Any]) -> str:
              f"{c['seed']}{', quick' if c['quick'] else ''}: {s['all']:g} s in all (files {s['files']:g}, loading "
              f"{s.get('loading', 0):g}, reading {s.get('reading', 0):g}, review and approvals {s.get('review', 0):g}).",
              "", f"PO invoices keyed {KEYED[c.get('po_keying', 'match')]}. {_work_line(report.get('work') or {})}",
+             *_loaded_lines(report),
              "", "Right of scored, per category and measure:", "", *scorecard_lines(report["scorecard"]), "",
              f"## Every miss ({len(report['misses'])})", ""]  # fmt: skip
     for m in report["misses"]:
         lines.append(f"- {m['invoice']} ({m['file']}) · {m['measure']}: expected {m['expected']}; got {m['got']}")
     lines += ["", "## Loading", "", *(f"- {text}" for text in report["loaded"] + report["settings"])]
     return "\n".join(lines) + "\n"
+
+
+def _loaded_lines(report: dict[str, Any]) -> list[str]:
+    """How the tables were loaded, when not from the workbook alone: the whole set, and the pull's parts by table."""
+    c, pull = report["config"], report.get("pull") or {}
+    out = []
+    if "whole_set" in c:
+        out.append(f"The group's whole set of tables: {c['whole_set']} suppliers of history beside the books', the "
+                   "receipts, the AAIs and the fiscal date pattern.")  # fmt: skip
+    if pull:
+        parts = ", ".join(f"{table} {t['rows']:,} rows in {t['parts']}" for table, t in pull["tables"].items())
+        out.append(f"Loaded as a pull by jde import, CSV parts of at most {pull['part_rows']:,} rows ({parts}): "
+                   f"{pull['seconds']:g} s, " + (f"peak memory {pull['peak_mb']:g} MB." if pull["peak_mb"] is not None
+                                                 else "peak memory not measured on this platform."))  # fmt: skip
+    return ["", *out] if out else []
 
 
 def add_parser(sub: Any) -> argparse.ArgumentParser:
@@ -1370,12 +1431,21 @@ def add_parser(sub: Any) -> argparse.ArgumentParser:
     p.add_argument("--po-keying", choices=PO_KEYING, default="match", help="match (default): PO-matched vouchers "
                    "ticked, each PO invoice keyed by matching its PO lines; gl: left unticked, as it starts, each PO "
                    "invoice keyed with G/L lines, its coding set by \"Use the PO's coding\"")  # fmt: skip
+    p.add_argument("--load", choices=("workbook", "pull"), default="workbook", help="workbook (default): the master "
+                   "workbook and the chart's text file, as the guide has it; pull: every table as a pull's CSV parts, "
+                   "loaded by python -m ap_coder jde import")  # fmt: skip
+    p.add_argument("--whole-set", action="store_true", help="the group's whole set of tables: suppliers of history "
+                   "beside the books' (the big tables past 10,000 rows), the receipts, the AAIs and the fiscal date "
+                   "pattern")  # fmt: skip
+    p.add_argument("--part-rows", type=int, default=PULL_PART_ROWS, help="--load pull: the rows of a CSV part at most "
+                   f"(default {PULL_PART_ROWS:,})")  # fmt: skip
     p.set_defaults(run=main)
     return p
 
 
 def main(a: argparse.Namespace) -> int:
-    report = run(Path(a.out), a.seed, a.quick, a.scanned, a.keep, po_keying=a.po_keying)
+    report = run(Path(a.out), a.seed, a.quick, a.scanned, a.keep, po_keying=a.po_keying, load=a.load,
+                 whole=a.whole_set, part_rows=a.part_rows)  # fmt: skip
     print("\n".join(scorecard_lines(report["scorecard"])))
     print(f"{len(report['misses'])} misses; report: {Path(a.out) / 'pilot_day.md'}")
     return 0

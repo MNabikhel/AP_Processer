@@ -304,16 +304,19 @@ def ready_problems(store: Store, invoice_ids: list[int], files: bool = True) -> 
     invoices with 1,100 ready, at every visit before: D-206). Making a batch checks its invoices again
     (``_create_batch``). Shared: read it, don't change it."""
     # (checked by the very settings it is kept for, not read again: B-2075), with JD Edwards' companies as a batch
-    # made reads them (each one's currency, B-2697)
+    # made reads them (each one's currency, B-2697), and the supplier master's marks as a batch reads them too
+    # (``jde_settings.with_suppliers``: the companies of the group, each supplier's offset class, B-3160)
     text, table = store.get_setting(jde_settings.SETTING_KEY), store.get_setting(companies.COMPANIES_SETTING)
     areas = store.get_setting(jde_settings.TAX_AREAS_SETTING)  # (what each tax area holds: D-367)
+    settings = jde_settings.with_suppliers(jde_settings.from_texts(text, table, areas), store)
+    marks = (sorted(settings.group_suppliers.items()), sorted(settings.gl_offsets.items()))
 
     def work() -> list[dict[str, Any]]:
         invoices = store.get_invoices(invoice_ids)
-        problems = jde_problems(store, invoices, jde_settings.from_texts(text, table, areas), files)
+        problems = jde_problems(store, invoices, settings, files)
         return problem_rows(store, problems, invoices)
 
-    asked = (invoice_ids, text, table, areas, dt.date.today().isoformat(), store.rates_stamp(), files)
+    asked = (invoice_ids, text, table, areas, dt.date.today().isoformat(), store.rates_stamp(), files, marks)
     return store.shared_answer("jde_ready", work, version=READY_FORMAT,
                                changes=("register", "vendors", "purchase_orders"), asked=asked)  # fmt: skip
 

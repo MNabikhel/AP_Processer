@@ -332,13 +332,15 @@ def look(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
 
 
 def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompany: Any = None, tax: Any = None,
-         retainage: Any = None, anyway: bool = False, actor: str | None = None) -> tuple[str, list[str]]:  # fmt: skip
+         retainage: Any = None, anyway: bool = False, actor: str | None = None,
+         once: bool = False) -> tuple[str, list[str]]:  # fmt: skip
     """Look at the journal file ``data`` (``look``) and keep it. Returns (what was done, what to say, a line each:
     the summary, then what was done or why nothing was). What was done: ``DONE`` (loaded); ``SAME_FILE`` (this very
     file is loaded already: nothing to do); ``DIFFERS`` (not loaded: the lines read do not add up to the report's
     total, and ``anyway`` was not given); ``REFUSED`` (not loaded, for the reason said). The objects a journal was
     loaded with are saved for the next one; of a file with its payable lines left out, which has no line to say them
-    by, the payable objects saved stay unless given (B-2749)."""
+    by, the payable objects saved stay unless given (B-2749). ``once``: a pull's chunk (``Store.import_journal``'s,
+    B-3175), each voucher kept once."""
     seen = look(store, data, name, trade=trade, intercompany=intercompany, tax=tax, retainage=retainage)
     said = list(seen.said)
     if seen.state == SAME_FILE:
@@ -348,7 +350,8 @@ def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
     try:
         result = store.import_journal(seen.journal, source_name=name, source_hash=seen.hash, actor=actor,
                                       objects=seen.objects,
-                                      dates_read="day first" if seen.journal.day_first else "month first")  # fmt: skip
+                                      dates_read="day first" if seen.journal.day_first else "month first",
+                                      once=once)  # fmt: skip
     except ValueError as exc:
         return REFUSED, [*said, f"Not loaded: {exc}"]
     if not seen.journal.vouchers:  # (only voids: no line to tell the payable and tax objects by)
@@ -370,6 +373,13 @@ def loaded_line(result: dict[str, Any]) -> str:
     if result["already"]:
         said += (f"; {plural(result['already'], 'voucher')} already there from another file "
                  f"({'it is' if result['already'] == 1 else 'they are'} not counted twice)")  # fmt: skip
+    if result.get("kept_before"):  # (a pull's chunk, B-3175)
+        said += (f"; {plural(result['kept_before'], 'voucher')} kept from an earlier load with the same lines: not "
+                 "stored again")  # fmt: skip
+    if result.get("replaced"):
+        one = result["replaced"] == 1
+        said += (f"; {plural(result['replaced'], 'voucher')} whose lines changed since "
+                 f"{'replaces' if one else 'replace'} what was kept")  # fmt: skip
     if result.get("unlearned"):  # (B-3107)
         one = result["unlearned"] == 1
         said += (f"; {plural(result['unlearned'], 'voucher')} kept from an earlier file {'is' if one else 'are'} "

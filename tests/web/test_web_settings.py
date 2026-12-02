@@ -435,6 +435,19 @@ def test_jde_po_line_statuses_that_close_a_line_emptied_are_jd_edwards_980_again
     assert jde_settings.po_statuses(jde_settings.load(store)).closing == {"980"}
 
 
+def test_the_statuses_typed_to_close_a_po_line_are_said_to_replace_980(client, store):
+    """B-3148: the statuses typed in "PO line statuses that close a line" replace 980 (the field read alone: ``985``
+    closes 985's lines and no longer 980's, J-55), but its help said "980 (cancelled) and your own", as if 980 always
+    closed a line. The help says the typed statuses replace 980, so a company that cancels with 980 types it too."""
+    import re
+
+    follow(client, post(client, "/settings/jde", general_form(po_closed_statuses="985")))
+    assert jde_settings.po_statuses(jde_settings.load(store)).closing == {"985"}
+    page = client.get("/settings/jde").text
+    (said,) = re.findall(r'name="po_closed_statuses"[^>]*>\s*<small class="muted">([^<]*)</small>', page)
+    assert "replace 980" in said and "type 980 too" in said and "980 (cancelled) and your own" not in said, said
+
+
 def test_jde_po_line_statuses_waiting_for_an_approval_are_none_until_a_company_types_its_own(client, store):
     """D-345: no PO line status waits for an approval by default (each company sets up its own); one typed (a made-up
     333) is kept, a form without the field keeps it, anything but three digits is refused."""

@@ -396,33 +396,34 @@ def test_a_tip_that_is_a_share_of_the_lines_before_it_carries_no_tax():
 
 
 def _party(gratuity, gst):
-    """An Alberta dinner for a party of 8: 200.00 of food and ``gratuity`` on the meals account, both
+    """An Alberta dinner for a party of 12: 340.00 of food and ``gratuity`` on the meals account, both
     marked GST as the reader marks them, ``gst`` printed."""
     from tests.erp.test_jde_gl_mode import doc, line, tl
 
-    lines = [line(1, 200.0, MEALS, ["GST"], desc="Food"),
-             line(2, gratuity, MEALS, ["GST"], desc="Gratuity 18% (party of 8)")]  # fmt: skip
-    return doc(lines, [tl("GST", "", 0.05, 200.0 + gratuity, gst)], prov="AB", vendor_name="Riverbend Bistro")
+    lines = [line(1, 340.0, MEALS, ["GST"], desc="Food"),
+             line(2, gratuity, MEALS, ["GST"], desc="Gratuity 15% (party of 12)")]  # fmt: skip
+    return doc(lines, [tl("GST", "", 0.05, 340.0 + gratuity, gst)], prov="AB", vendor_name="Riverbend Bistro")
 
 
 def test_a_gratuity_the_bill_taxes_is_a_service_charge_and_a_voluntary_tip_carries_no_tax():
-    """B-3095 (T-06): a gratuity the bill imposes is consideration for the meal and taxed with it (CRA
-    Notice 340; Revenu Quebec, Tips and service charges); only a voluntary tip is not. GST 11.80 on 200.00 of food and
-    an 18% large-party gratuity of 36.00 is 5% of both, yet the gratuity was taken for a tip by its words: all 11.80
+    """B-3095, B-3177 (T-06): a gratuity the bill imposes is consideration for the meal and taxed with it (CRA
+    Notice 340; Revenu Quebec, Tips and service charges); only a voluntary tip is not. GST 19.55 on 340.00 of food and
+    a 15% large-party gratuity of 51.00 is 5% of both, yet the gratuity was taken for a tip by its words: all 19.55
     went on the food, in the posting and the JD Edwards pay items. Told by the arithmetic (D-310's): the tax printed is
-    the rate on the lines with it, a service charge; on the other lines alone (10.00), a tip, whatever its words."""
-    charged = _party(36.0, 11.8)
-    assert _tips(charged) == [(False, 10.0), (False, 1.8)]
-    assert _split(_dist(charged)) == ([(MEALS, 5.0, 205.0), (MEALS, 0.9, 36.9)], [("2310", 5.9)])  # Σ 241.90
+    the rate on the lines with it, a service charge; on the other lines alone (17.00), a tip, whatever its words."""
+    charged = _party(51.0, 19.55)
+    assert _tips(charged) == [(False, 17.0), (False, 2.55)]
+    # (the claim cut down to the cent: 8.50 of 17.00 and 1.27 of 2.55; Σ 348.50 + 52.28 + 9.77 = 410.55)
+    assert _split(_dist(charged)) == ([(MEALS, 8.5, 348.5), (MEALS, 1.28, 52.28)], [("2310", 9.77)])
     final = {**charged, "gl_distribution": _dist(charged)}
     settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX)
     voucher = jde_voucher._prepare({"id": 1, "final_output": final}, settings, "10023")
-    assert (voucher.gross, voucher.atxa, voucher.stam) == (24780, 23600, 590)
-    assert jde_zfiles._claimed_shares(voucher) == [500, 90]
+    assert (voucher.gross, voucher.atxa, voucher.stam) == (41055, 39100, 977)
+    assert jde_zfiles._claimed_shares(voucher) == [850, 127]
     # The same words, the GST 5% of the food alone: a voluntary tip, none of the tax on it
-    voluntary = _party(36.0, 10.0)
-    assert _tips(voluntary) == [(False, 10.0), (True, 0.0)]
-    assert _split(_dist(voluntary)) == ([(MEALS, 5.0, 205.0), (MEALS, 0.0, 36.0)], [("2310", 5.0)])
+    voluntary = _party(51.0, 17.0)
+    assert _tips(voluntary) == [(False, 17.0), (True, 0.0)]
+    assert _split(_dist(voluntary)) == ([(MEALS, 8.5, 348.5), (MEALS, 0.0, 51.0)], [("2310", 8.5)])
 
 
 def test_a_gratuity_the_bill_taxes_beside_an_exempt_line_or_a_second_gratuity_is_a_service_charge():
@@ -439,18 +440,18 @@ def test_a_gratuity_the_bill_taxes_beside_an_exempt_line_or_a_second_gratuity_is
         found = invoice_taxes(InvoiceCoding.model_validate(doc(lines, printed, prov=prov)), _setup())
         return [(ln.tip, [t.amount for t in ln.taxes]) for ln in found.lines]
 
-    food, water = line(1, 200.0, MEALS, ["GST"], desc="Food"), line(2, 50.0, MEALS, exempt=["GST"], desc="Water")
-    gratuity = line(3, 36.0, MEALS, ["GST"], desc="Gratuity 18% (party of 8)")
-    assert taxes([food, water, gratuity], 11.8) == [(False, [10.0]), (False, []), (False, [1.8])]
-    tip = line(3, 36.0, MEALS, desc="Tip")
-    assert taxes([food, water, tip], 10.0) == [(False, [10.0]), (False, []), (True, [])]
-    banquet = [line(1, 1000.0, MEALS, ["GST"], desc="Banquet dinner"), line(2, 400.0, MEALS, ["GST"], desc="Bar"),
-               line(3, 180.0, MEALS, ["GST"], desc="Gratuity on food 18%"),
-               line(4, 72.0, MEALS, ["GST"], desc="Gratuity on beverages 18%")]  # fmt: skip
-    assert taxes(banquet, 82.6) == [(False, [50.0]), (False, [20.0]), (False, [9.0]), (False, [3.6])]
-    assert [t for t, _ in taxes([*banquet, line(5, 50.0, MEALS, desc="Tip")], 82.6)] == [False] * 4 + [True]
-    twins = [food, line(2, 36.0, MEALS, desc="Gratuity"), line(3, 36.0, MEALS, desc="Gratuity")]
-    assert [t for t, _ in taxes(twins, 11.8)] == [False, True, True]
+    food, water = line(1, 340.0, MEALS, ["GST"], desc="Food"), line(2, 60.0, MEALS, exempt=["GST"], desc="Water")
+    gratuity = line(3, 51.0, MEALS, ["GST"], desc="Gratuity 15% (party of 12)")
+    assert taxes([food, water, gratuity], 19.55) == [(False, [17.0]), (False, []), (False, [2.55])]
+    tip = line(3, 51.0, MEALS, desc="Tip")
+    assert taxes([food, water, tip], 17.0) == [(False, [17.0]), (False, []), (True, [])]
+    banquet = [line(1, 1240.0, MEALS, ["GST"], desc="Banquet dinner"), line(2, 360.0, MEALS, ["GST"], desc="Bar"),
+               line(3, 186.0, MEALS, ["GST"], desc="Gratuity on food 15%"),
+               line(4, 54.0, MEALS, ["GST"], desc="Gratuity on beverages 15%")]  # fmt: skip
+    assert taxes(banquet, 92.0) == [(False, [62.0]), (False, [18.0]), (False, [9.3]), (False, [2.7])]
+    assert [t for t, _ in taxes([*banquet, line(5, 40.0, MEALS, desc="Tip")], 92.0)] == [False] * 4 + [True]
+    twins = [food, line(2, 51.0, MEALS, desc="Gratuity"), line(3, 51.0, MEALS, desc="Gratuity")]
+    assert [t for t, _ in taxes(twins, 19.55)] == [False, True, True]
     # Each tax on its own: in BC the PST on the wine alone (the food marked PST-exempt) leaves the GST to say
     bc = [line(1, 100.0, MEALS, ["GST"], exempt=["PST"], desc="Food"), line(2, 50.0, MEALS, ["GST", "PST"]),
           line(3, 30.0, MEALS, ["GST"], desc="Gratuity 20%")]  # fmt: skip

@@ -233,3 +233,30 @@ def test_an_account_whose_posting_edit_code_is_x_takes_a_line_with_no_subledger(
     output, report = finalise_coding(coding, reference, Settings(), store=store)
     assert not [i.code for i in report.issues if i.code.startswith(("ACCOUNT_", "JDE_S"))], report.issues
     assert "subledger" not in output["line_items"][0]
+
+
+def test_an_account_whose_posting_edit_code_is_s_takes_a_line_only_with_a_subledger_once_s_is_ticked(store):
+    """B-3142 (J-21, J-26): posting edit code S takes postings with a subledger and its type, posted in summary, as L
+    does. Once a person makes S an account AP may post to, a line on one was let through with no subledger, which JD
+    Edwards refuses: it now needs one (JDE_SUBLEDGER_NEEDED, saying S), keeps one typed, and is filled as an L
+    account's is. S not ticked (the default) leaves the account not postable, as before."""
+    from dataclasses import replace
+
+    store.import_business_units([BuRow(MAIN, "Yard Operations", "00420", "AD", "ACT")])
+    store.import_chart([ChartRow(MAIN, "", "", "Yard Operations", 3, "N"),
+                        ChartRow(MAIN, "5485", "", "Job Costs, Summarized", 6, "S"),
+                        ChartRow(MAIN, "2310", "", "GST Paid", 6, "")])  # fmt: skip
+    store.set_tax_treatment("GST", "recoverable", "2310")
+    coding = _coding(("5485", 250.0, 1))
+    _output, report = finalise_coding(coding, store.reference_data(), Settings(), store=store)
+    assert "ACCOUNT_NOT_POSTABLE" in {i.code for i in report.issues} and _found(report) == []
+    store.save_chart_settings(replace(store.chart_settings(), postable_codes=("", "L", "U", "X", "S")))
+    reference = store.reference_data()
+    assert posting_edits.needed(reference, coding.line_items[0]) == posting_edits.SUBLEDGER
+    _output, report = finalise_coding(coding, reference, Settings(), store=store)
+    assert _found(report) == [(1, "JDE_SUBLEDGER_NEEDED")]
+    assert "posting edit code is S" in next(i.message for i in report.issues if i.code == "JDE_SUBLEDGER_NEEDED")
+    coding.line_items[0].subledger, coding.line_items[0].subledger_type = "4500123", "W"
+    output, report = finalise_coding(coding, reference, Settings(), store=store)
+    kept = output["line_items"][0]
+    assert _found(report) == [] and (kept["subledger"], kept["subledger_type"]) == ("4500123", "W")

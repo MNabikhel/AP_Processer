@@ -228,12 +228,15 @@ class JournalMixin:
 
     def import_journal(self, journal: Any, *, source_name: str, source_hash: str, actor: str | None = None,
                        objects: Mapping[str, Sequence[str]] | None = None,
-                       dates_read: str = "") -> dict[str, Any]:  # fmt: skip
+                       dates_read: str = "", once: bool = False) -> dict[str, Any]:  # fmt: skip
         """Keep a journal as read (``erp/journal.read_journal``'s ``Journal``): every voucher and every line, marked
         as the reader marked them. ``source_name``: the file's name; ``source_hash``: the SHA-256 of its bytes, by
         which the same file again is known; ``objects``: the payable and tax objects it was read with ({"trade",
         "intercompany", "tax"}), kept with the file for the record; ``dates_read``: how its G/L dates that read two
         ways were read ("day first", "month first"); '' not said, as for a file loaded before it was kept (B-2543).
+        ``once`` (a pull's chunk, ``jde import``: B-3175): a voucher of a document already kept with the same lines
+        is not stored again, and one whose lines changed since replaces what was kept (every copy of that document),
+        so a rolling pull loaded every day keeps each voucher once.
 
         Returns {"file_id", "name", "loaded" (False: this very file is loaded already and nothing was written),
         "first_date", "last_date" (the G/L dates covered, YYYY-MM-DD), "vouchers", "lines", "coding_lines",
@@ -242,12 +245,14 @@ class JournalMixin:
         vouchers now counted that were not before), "already" (the file's vouchers that were there from another
         file: kept with this file, not counted twice), "unlearned" (vouchers of other files counted before that this
         file voids, B-3107), "voided_before" (the file's vouchers a file loaded before voids: not counted),
-        "skipped" ({why: how many vouchers})}. One event in the
+        "skipped" ({why: how many vouchers}), "kept_before" and "replaced" (with ``once``: the vouchers not stored
+        again, and those that replaced what was kept)}. One event in the
         activity log (``journal_imported``) when the file was loaded. ``ValueError``, nothing written, for a journal
         with no voucher. Written a few hundred vouchers a transaction, unless the caller holds one open."""
         vouchers = journal.vouchers
         result = {"file_id": None, "name": source_name, "loaded": False, **_counts(journal), "added": 0,
-                  "already": len(vouchers), "unlearned": 0, "voided_before": 0, "skipped": {}}  # fmt: skip
+                  "already": len(vouchers), "unlearned": 0, "voided_before": 0, "skipped": {},
+                  **({"kept_before": 0, "replaced": 0} if once else {})}  # fmt: skip
         with self.session():
             with self._conn() as conn:
                 dialect.begin_write(conn)
@@ -262,6 +267,8 @@ class JournalMixin:
                 stopped = conn.execute("SELECT id FROM journal_files WHERE done = 0 AND (hash = ? OR loaded_at < ?)",
                                        (source_hash, long_ago))  # fmt: skip
                 self._forget_files(conn, [r["id"] for r in stopped])
+                if once:
+                    vouchers, result["kept_before"], result["replaced"] = self._kept_once(conn, vouchers)
                 detail = {key: result[key] for key in ("payable_lines", "tax_lines", "affiliates", "unbalanced",
                                                        "credits", "learned_vouchers", "learned_lines")}  # fmt: skip
                 detail["objects"] = {name: list((objects or {}).get(name, ())) for name in SETTING_KEYS}
@@ -294,6 +301,28 @@ class JournalMixin:
         if finished is None:
             raise ValueError(TAKEN_OVER)
         return result
+
+    @staticmethod
+    def _kept_once(conn: sqlite3.Connection, vouchers: Sequence[Any]) -> tuple[list[Any], int, int]:
+        """(the vouchers to store, how many are kept already with the same lines, how many replace what was kept) of
+        a file's ``vouchers``, by their documents (company, type and number: ``journal_vouchers.document``); every
+        kept copy of a document whose lines changed is removed here. A voucher with no document (the Transaction
+        Journal's) is stored as before."""
+        keyed = {(company_code(v.company), v.doc_type, v.document): v for v in vouchers if v.document}
+        if not keyed:
+            return list(vouchers), 0, 0
+        held: dict[tuple[str, str, str], list[sqlite3.Row]] = {}
+        for row in conn.execute("SELECT id, company, doc_type, document, identity FROM journal_vouchers WHERE "
+                                f"{_in_list('document')}", (json.dumps(sorted({k[2] for k in keyed})),)):  # fmt: skip
+            key = (company_code(row["company"]), row["doc_type"], row["document"])
+            if key in keyed:
+                held.setdefault(key, []).append(row)
+        same = {key for key, rows in held.items() if any(r["identity"] == voucher_identity(keyed[key]) for r in rows)}
+        gone = json.dumps([r["id"] for key, rows in held.items() if key not in same for r in rows])
+        conn.execute(f"DELETE FROM journal_lines WHERE {_in_list('voucher_id')}", (gone,))
+        conn.execute(f"DELETE FROM journal_vouchers WHERE {_in_list('id')}", (gone,))
+        kept = [v for v in vouchers if not v.document or (company_code(v.company), v.doc_type, v.document) not in same]
+        return kept, len(same), len(held) - len(same)
 
     @staticmethod
     def _write_journal_vouchers(conn: sqlite3.Connection, file_id: int, vouchers: Sequence[Any]) -> None:

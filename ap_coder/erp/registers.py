@@ -132,7 +132,8 @@ def vouchers_from_pay_items(
     another currency than their company's own (``home``: {company: its currency}, JD Edwards' companies, D-267; else
     Canadian dollars) kept at their gross for want of a foreign amount: a US company's in US dollars are at their own
     (B-2722). And what it covers (B-2164): ``voided``, the keys of the vouchers it shows adding up to nothing or voided;
-    ``complete``, its totals row is the sum of its rows (a file cut short has none, or one that is not); ``covers``,
+    ``no_pay_ext``, how many of its rows adjust a pay item or repeat one with no pay item extension column to tell them
+    by; ``complete``, its totals row is the sum of its rows (a file cut short has none, or one that is not); ``covers``,
     {"<company>-<type>-": (the first G/L date of its rows, the last)}: the period it covers, when the person says the
     grid was not filtered."""
     column = columns.get("invoice_date")
@@ -190,6 +191,10 @@ def vouchers_from_pay_items(
         rows.append(row)
     if "void_flag" in columns and (doubt := voids_doubted(voided_vouchers, len(vouchers))):
         read["voids_doubted"] = doubt
+    if "pay_ext" not in columns:  # (rows adjusting a pay item told by their adjusting type alone, or not at all)
+        unsure = read.get("repeated", 0) + sum(adjusting(item) for items in vouchers.values() for item in items)
+        if unsure:
+            read["no_pay_ext"] = unsure
     return rows, read
 
 
@@ -320,6 +325,11 @@ def vouchers_said(read: dict[str, Any]) -> str:
     if read.get("by_supplier"):
         said += (" The list has no document company or document type column: a voucher is told by its document "
                  "number and its supplier.")  # fmt: skip
+    if read.get("no_pay_ext"):  # (B-3097, B-3117: JD Edwards may stamp the adjusting type on the own row too)
+        said += (" The list has no Pay Ext column, so a row adjusting a pay item (a void, or a gross changed after "
+                 "posting) is told from the pay item's own row by its Adjust Doc Type alone, or taken for the pay "
+                 "item listed twice: add Pay Ext (F0411 SFXE, the pay item extension) to the voucher report and load "
+                 "it again.")  # fmt: skip
     out = [plural(read["totals_rows"], "totals row")] if read["totals_rows"] > 1 else []
     out = ["the totals row"] if read["totals_rows"] == 1 else out
     out += [f"{plural(vouchers, 'voucher')} {why} ({plural(items, 'pay item')})"

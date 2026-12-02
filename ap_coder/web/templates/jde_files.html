@@ -365,10 +365,10 @@
   <div class="table-wrap imp-journals"><table class="apc-table" aria-label="JD Edwards journals loaded">
     <thead><tr><th>File</th><th>G/L dates</th><th class="r">Vouchers</th><th class="r">Coding lines to learn from</th><th>Loaded</th><th></th></tr></thead>
     <tbody>{% for f in journals %}
-      <tr><td>{{ f.name }}</td><td>{{ f.first_date }} to {{ f.last_date }}</td>
-        <td class="r">{{ f.vouchers | num }}{% if f.counted != f.vouchers %}<br><span class="apc-muted">{{ f.counted | num }} in no other file</span>{% endif %}</td>
-        <td class="r">{{ f.learned_lines | num }}</td>
-        <td>{{ f.when }}{% if f.loaded_by %}<br><span class="apc-muted">{{ f.loaded_by }}</span>{% endif %}</td>
+      <tr><td data-label="File">{{ f.name }}</td><td data-label="G/L dates">{{ f.first_date }} to {{ f.last_date }}</td>
+        <td class="r" data-label="Vouchers">{{ f.vouchers | num }}{% if f.counted != f.vouchers %}<br><span class="apc-muted">{{ f.counted | num }} in no other file</span>{% endif %}</td>
+        <td class="r" data-label="Coding lines to learn from">{{ f.learned_lines | num }}</td>
+        <td data-label="Loaded">{{ f.when }}{% if f.loaded_by %}<br><span class="apc-muted">{{ f.loaded_by }}</span>{% endif %}</td>
         <td>{% if can("/jde-files/journal/forget") %}
           <form method="post" action="/jde-files/journal/forget" data-confirm="Forget {{ f.name }}? Its {{ f.vouchers | num }} vouchers are no longer learned from.">
             <input type="hidden" name="file_id" value="{{ f.id }}">

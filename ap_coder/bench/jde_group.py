@@ -744,11 +744,11 @@ GROUP_SHEETS = (("Companies", "companies", "reportsnow"), ("BUs", "units", "wrap
                 ("Terms", "payment_terms", "fields"), ("Tax areas", "tax_areas", "build"))  # fmt: skip
 
 
-def group_workbook_xlsx(books: GroupBooks) -> bytes:
-    """Every report of the build sheet but the chart in one workbook, a sheet each (``GROUP_SHEETS``): report 9 as
-    ReportsNow titles it by default, the business units and the open PO lines with their long titles wrapped, the
-    payment terms by JD Edwards' field names, the others by the build sheet's titles; a sheet of notes last."""
-    from .jde_exports import TAX_AREA_ROWS, TERMS_TABLE, _book, _date, _rows_of
+def _records(books: GroupBooks, whole: bool = False) -> dict[str, list[dict[str, Any]]]:
+    """{report: its records by JD Edwards' field names} of the group's files but the ledger and the G/L lines; with
+    ``whole`` (``whole_set``) report 9 with each company's fiscal date pattern, and the receipts, the AAIs and the
+    fiscal date pattern too."""
+    from .jde_exports import TAX_AREA_ROWS, TERMS_TABLE, _date
 
     units = [{"MCMCU": u.code.rjust(12), "MCDL01": u.name, "MCCO": u.company, "MCSTYL": u.type,
               "MCPECC": u.status or None, "MCLDM": "3" if u.type == "AD" else "4",
@@ -759,12 +759,147 @@ def group_workbook_xlsx(books: GroupBooks) -> bytes:
               **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFTJ": _date(dt.date(2013, 4, 1)),
               "TAEFDJ": _date(dt.date(2040, 12, 31))}
              for area, words, rates in (*TAX_AREA_ROWS, (US_AREA, "US purchases - no tax", (0,)))]  # fmt: skip
-    records = {"companies": [dict(zip(("CCCO", "CCNAME", "CCCRCD", "ALCTR"), c, strict=True)) for c in books.companies],
-               "units": units, "supplier_master": _supplier_records(books), "purchase_orders": _po_records(books),
-               "payment_terms": terms, "tax_areas": areas}  # fmt: skip
+    companies = [dict(zip(("CCCO", "CCNAME", "CCCRCD", "ALCTR"), c, strict=True)) for c in books.companies]
+    records = {"companies": companies, "units": units, "supplier_master": _supplier_records(books),
+               "purchase_orders": _po_records(books), "payment_terms": terms, "tax_areas": areas}  # fmt: skip
+    if whole:
+        begins = _date(dt.date(books.on.year, 1, 1))
+        records["companies"] = [{**c, "CCDTPN": "R", "CCDFYJ": begins} for c in companies]
+        records |= {"receivers": _receipt_records(books), "aai": _aai_records(books),
+                    "fiscal": _fiscal_records(books)}  # fmt: skip
+    return records
+
+
+def group_workbook_xlsx(books: GroupBooks, whole: bool = False) -> bytes:
+    """Every report of the build sheet but the chart in one workbook, a sheet each (``GROUP_SHEETS``): report 9 as
+    ReportsNow titles it by default, the business units and the open PO lines with their long titles wrapped, the
+    payment terms by JD Edwards' field names, the others by the build sheet's titles; a sheet of notes last. With
+    ``whole`` (the group's whole set, ``whole_set``): report 9 by the build sheet's titles with each company's fiscal
+    date pattern, and the receipts, the AAIs and the fiscal date patterns a sheet each too (``WHOLE_SHEETS``)."""
+    from .jde_exports import _book, _rows_of
+
+    records = _records(books, whole)
     halves = {"Ledger 1": _ledger_records(books, 1), "Ledger 2": _ledger_records(books, 2),
               "GL lines 1": _gl_records(books, 1), "GL lines 2": _gl_records(books, 2)}  # fmt: skip
+    chosen = [(t, k, "build" if whole and k == "companies" else how) for t, k, how in GROUP_SHEETS]
     sheets = [(title, _sheet_titles(key, how), _rows_of(key, halves.get(title) or records[key]), None)
-              for title, key, how in GROUP_SHEETS]  # fmt: skip
+              for title, key, how in [*chosen, *(WHOLE_SHEETS if whole else ())]]  # fmt: skip
     sheets.append(("Notes", ["Note"], [["Queried in ReportsNow from the build sheet; the chart saved as text."]], None))
     return _book(sheets)
+
+
+# --- The group's whole set of JD Edwards tables (``pilotday --whole-set``) ----------------------------------------
+# History at volume beside the books: suppliers of history only (never one of the day's), each billing one company
+# for a year, on its open jobs, with orders of their own all received; and the receipts, the AAIs and the fiscal date
+# pattern of the group. Enough that a pull of the voucher list, the G/L lines, the open PO lines and the receipts runs
+# past 10,000 rows (``jde_exports.PULL_PART_ROWS``): several CSV parts each.
+
+WHOLE_SHEETS = (("Receipts", "receivers", "build"), ("AAIs", "aai", "build"), ("Fiscal", "fiscal", "build"))
+HISTORY_SUPPLIERS = 400  # the suppliers of history only
+HISTORY_VOUCHERS = 32  # each one's vouchers over the year
+HISTORY_ORDERS, HISTORY_LINES = 6, 5  # each one's open orders, and each order's lines
+HISTORY_WORDS = ("QUARTZ", "VERDANT", "HALCYON", "ORIEL", "CINDER", "TAMARACK", "JUNIPER", "BASALT")
+HISTORY_CODES = ("5110", "5120", "5410", "5510")  # the job accounts they are coded to
+HISTORY_COMPANIES = ("00210", "00220", "00230", "00310")
+
+
+def with_history(books: GroupBooks, suppliers: int = HISTORY_SUPPLIERS) -> GroupBooks:
+    """``books`` and ``suppliers`` suppliers of history only (numbers 4480001 on, kind "history": never one of the
+    day's), each with ``HISTORY_VOUCHERS`` vouchers of the past year and ``HISTORY_ORDERS`` open orders of
+    ``HISTORY_LINES`` lines. The same books and count give the same history."""
+    rng = random.Random(f"construction-history:{books.on.isoformat()}:{suppliers}")
+    added: list[GroupSupplier] = []
+    vouchers: list[PastVoucher] = []
+    lines: list[GroupPoLine] = []
+    document, order = 2_000_000, 70_000
+    for k in range(suppliers):
+        company = HISTORY_COMPANIES[k % len(HISTORY_COMPANIES)]
+        province = SITES[company][0] if SITES[company][0] in AREAS else "WA"
+        code = HISTORY_CODES[k % len(HISTORY_CODES)]
+        name = f"{HISTORY_WORDS[k % len(HISTORY_WORDS)]} INDUSTRIAL SUPPLY {k + 1:03d} LTD"
+        s = GroupSupplier(4_480_001 + k, name, province, books.currency_of(company), "N", "history", (company,), code)
+        added.append(s)
+        jobs = open_jobs(company)
+        for n in range(HISTORY_VOUCHERS):
+            document += 1
+            unit = jobs[(k + n) % len(jobs)]
+            amounts = [_money(rng.uniform(80, 2600) * float(1 + provincial_rate(company)))
+                       for _ in range(1 + (rng.random() < 0.3))]  # fmt: skip
+            past = tuple(PastLine(f"{unit}.{code}", amount, f"{WORDS.get(code, ('Supplies',))[n % 3][:18]} H{k:03d}")
+                         for amount in amounts)  # fmt: skip
+            net = sum(amounts, Decimal(0)) / (1 + provincial_rate(company))
+            day = books.on - dt.timedelta(days=400 - n * (360 // HISTORY_VOUCHERS) - rng.randrange(5))
+            vouchers.append(PastVoucher(document, company, s.number, f"HS{k + 1:03d}-{n + 1:04d}", day, past,
+                                        _money(float(net * recovered_rate(company))), s.currency,
+                                        paid=True))  # fmt: skip
+        for _ in range(HISTORY_ORDERS):
+            order += 1
+            unit = jobs[order % len(jobs)]
+            for n in range(HISTORY_LINES):
+                lines.append(GroupPoLine(order, company, Decimal(n + 1), s.number,
+                                         WORDS.get(code, ("SUPPLIES",) * 3)[n % 3].upper()[:30],
+                                         Decimal(rng.choice((5, 10, 20, 50))), _money(rng.uniform(6, 180)), "EA",
+                                         f"{unit}.{code}", currency=s.currency,
+                                         tax_area=area_of(company)))  # fmt: skip
+    return GroupBooks(books.on, books.companies, books.units, books.accounts, [*books.suppliers, *added],
+                      [*books.vouchers, *vouchers], [*books.po_lines, *lines])  # fmt: skip
+
+
+def _receipt_records(books: GroupBooks) -> list[dict[str, Any]]:
+    """The receipts of the open PO lines (F43121, match type 1, J-54): every line received in full when ordered, its
+    whole quantity open to voucher, as the open PO lines say (``_po_records``: received the quantity ordered)."""
+    from .jde_exports import COST_FORMAT, LINE_FORMAT, _date, _number
+
+    return [{"PRMATC": "1", "PRDOCO": li.order, "PRDCTO": li.order_type, "PRKCOO": li.company, "PRSFXO": "000",
+             "PRLNID": (float(li.line), LINE_FORMAT), "PRNLIN": 1, "PRDOC": 8_000_000 + n, "PRDCT": "OV",
+             "PRKCO": li.company, "PRUREC": _number(li.ordered), "PRAREC": _number(li.amount),
+             "PRUOPN": _number(li.ordered), "PRAOPN": _number(li.amount),
+             "PRRCDJ": _date(books.on - dt.timedelta(days=33)), "PRPRRC": (float(li.unit_cost), COST_FORMAT),
+             "PRCRCD": li.currency} for n, li in enumerate(books.po_lines)]  # fmt: skip
+
+
+def _aai_records(books: GroupBooks) -> list[dict[str, Any]]:
+    """Each company's AAIs (F0012, J-46): the trade payable (PC) and the tax (PT), on its office."""
+    out = []
+    for company, *_ in books.companies:
+        for n, (item, obj, words) in enumerate((("PC", PAYABLE, "Accounts payable - trade"),
+                                                ("PT", TAX_OBJECT, "GST/HST receivable")), 1):  # fmt: skip
+            out.append({"KGITEM": item, "KGCO": company, "KGMCU": office_of(company), "KGOBJ": obj, "KGSUB": None,
+                        "KGDL01": words, "KGSEQN": n})  # fmt: skip
+    return out
+
+
+def _fiscal_records(books: GroupBooks) -> list[dict[str, Any]]:
+    """The regular fiscal date pattern R of the books' year (F0008, J-61): a period a month, 13 and 14 not used."""
+    from .jde_exports import _date
+
+    year = books.on.year
+    ends = [dt.date(year + month // 12, month % 12 + 1, 1) - dt.timedelta(days=1) for month in range(1, 13)]
+    return [{"CDDTPN": "R", "CDDFYJ": _date(dt.date(year, 1, 1)),
+             **{f"CDD{n:02d}J": _date(day) for n, day in enumerate(ends, 1)}}]  # fmt: skip
+
+
+def pull_rows(books: GroupBooks, whole: bool = False) -> dict[str, list[list[Any]]]:
+    """{report: its rows} of the group's files as a pull of JD Edwards' tables gives them (``jde_exports.BUILD_SHEET``
+    order): the chart (F0901, every company's) beside the reports of ``group_workbook_xlsx``, the ledger and the G/L
+    lines of the whole year, each voucher's rows together; with ``whole``, the receipts, the AAIs and the fiscal date
+    pattern too."""
+    from .jde_exports import _rows_of
+
+    records = _records(books, whole)
+    chart = [{"GMCO": row.company, "GMMCU": row.bu, "GMOBJ": row.object, "GMSUB": row.subsidiary or None,
+              "GMDL01": row.description, "GMLDA": str(row.lod), "GMPEC": row.posting_edit or None,
+              "GMAID": f"{20_000_000 + n:08d}"} for n, row in enumerate(books.accounts)]  # fmt: skip
+    rows = {"chart": _rows_of("chart", chart), **{key: _rows_of(key, found) for key, found in records.items()}}
+    rows["vouchers"] = _rows_of("vouchers", _ledger_records(books, 1) + _ledger_records(books, 2))
+    rows["gl_lines"] = _rows_of("gl_lines", _gl_records(books, 1) + _gl_records(books, 2))
+    return rows
+
+
+def pull_csvs(folder: Any, books: GroupBooks, whole: bool = False, part_rows: int | None = None) -> dict[str, list]:
+    """Every table of the group as a pull writes it in ``folder``: CSV files of at most ``part_rows`` rows
+    (``jde_exports.PULL_PART_ROWS`` by default), named by their table (``F0911_GROUP_P01.csv``). {report: its files}."""
+    from .jde_exports import PULL_PART_ROWS, write_pull
+
+    return {key: write_pull(folder, key, rows, "GROUP", part_rows or PULL_PART_ROWS)
+            for key, rows in pull_rows(books, whole).items()}  # fmt: skip

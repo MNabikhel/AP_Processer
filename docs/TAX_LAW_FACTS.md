@@ -36,15 +36,21 @@ advice: a company's tax team has the last word.
     Edwards voucher dated after the change and charging 15% is held with words that say 15% was the rate until 31
     March 2025, to key by hand with the supply's Service/Tax date if the tax was due before (`erp/jde_voucher.py`
     `_check_area_rate`, check code JDE_TAX_RATE, D-371); a change more than a year from the invoice date is no
-    transition (B-3139).
+    transition (B-3139). On the review screen that hold is `TAX_RATE_BY_HAND`: the invoice is approved anyway with a
+    reason (the deposit's date) and keyed by hand, so it is in the approved invoices' reports and the learning, never
+    in a batch (B-3144).
 - **T-02** · confirmed · The rates: GST 5% (AB, NT, NU, YT); BC 5% + 7% PST; MB 5% + 7% RST; SK 5% + 6% PST; QC 5%
   + 9.975% QST; HST 13% in ON, 14% in NS, 15% in NB, NL and PE. NB and NL went to 15% on 1 July 2016, PE on
-  1 October 2016. No other general rate changed in 2024 to 2026.
+  1 October 2016. No other general rate changed in 2024 to 2026. Saskatchewan's PST was 5%, the GST's rate, until
+  22 March 2017 and is 6% from 23 March 2017.
   - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate/calculator.html>;
-    <https://www.canada.ca/content/canadasite/en/revenue-agency/services/forms-publications/publications/notice297/notice297-hst-rate-increases-new-brunswick-newfoundland-labrador-questions-answers-on-general-transitional-rules-personal-property-services>
+    <https://www.canada.ca/content/canadasite/en/revenue-agency/services/forms-publications/publications/notice297/notice297-hst-rate-increases-new-brunswick-newfoundland-labrador-questions-answers-on-general-transitional-rules-personal-property-services>;
+    Saskatchewan's 2017 budget: <https://www.saskatchewan.ca/~/media/news%20release%20backgrounders/2017/mar/fin%20-%20revenue%20tax%20backgrounder.pdf>
   - AP Coder: `data/canada_tax_rates.csv` holds them, with their dates. A company's own names for its tax areas (ZGST,
     ZONH) are company practice, read from its loaded F4008 with each row's dates, the row in force on a day compared
-    with these rates (`erp/jde_settings.py` `tax_areas_compared`, D-342; JDE_E1_FACTS.md, J-01).
+    with these rates (`erp/jde_settings.py` `tax_areas_compared`, D-342; JDE_E1_FACTS.md, J-01). A rate line two
+    taxes of a province share on the day (Saskatchewan's 5% before 23 March 2017) is read as the GST, the first in
+    `erp/jde_tax_areas.py` `ORDER`, on every run (B-3167).
 - **T-03** · confirmed · From 14 December 2024 to 15 February 2025, restaurant and catered food and drinks (beer and
   wine within limits, no spirits) were zero-rated when paid for and provided in that window. Optional tips are not
   taxable; a mandatory one follows the supply.
@@ -73,10 +79,17 @@ advice: a company's tax team has the last word.
     VAT Expense) is read apart and said, never added to the area's rate (D-343; JDE_E1_FACTS.md, J-04). Not yet: a
     rate the company's own F4008 area holds is not accepted as lawful.
 - **T-22** · confirmed · BC charges 8% PST on short-term accommodation, and a Municipal and Regional District Tax of
-  up to 3% in the places that take part, a tax apart from PST.
-  - Source: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/accommodation>
-  - AP Coder: not yet: `coding/tax.py` `LAWFUL_OTHER_RATES` has BC's 10% on liquor only, so a BC hotel bill's 8% gets
-    `TAX_RATE_NONSTANDARD` (a warning).
+  up to 3% in the places that take part ("The maximum MRDT rate is 3%"), a tax apart from PST: a line of its own on
+  the bill, on a return of its own. The City of Vancouver adds a Major Events MRDT of 2.5% on top of the PST and the
+  MRDT, from 1 February 2023 to 31 January 2030.
+  - Source: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/accommodation> (checked December
+    2026)
+  - AP Coder: `coding/tax.py` `LAWFUL_OTHER_RATES` takes BC's 8% PST on accommodation (and 10% on liquor) without
+    `TAX_RATE_NONSTANDARD`. The MRDT, read as an OTHER tax line (the chat model is told to name it BC), is kept in
+    the expense as any tax not recoverable, and is not said to be a foreign tax: on a supply in BC, a line named BC
+    at 3% or less (5.5% while the Major Events MRDT is in force, on any BC supply: the city is not told apart), or
+    one from a supplier in Canada at 3% or less beside the PST (`_bc_mrdt`, `MRDT_MOST`, `MAJOR_EVENTS`, B-3150,
+    B-3176); a line named BC at a higher rate is said as a foreign tax.
 
 ## Input tax credits and refunds
 
@@ -91,7 +104,9 @@ advice: a company's tax team has the last word.
   - AP Coder: halves the tax of each line coded to a meals account (`coding/tax.py` `meals_parts`, `half_down`;
     D-90), the ITC report too (`coding/taxreturn.py`); which accounts are meals accounts is each company's (GL accounts
     & tax). A JD Edwards voucher all of meals on a meals tax area (`erp/jde_voucher.py` `_meals_area`, D-372) sends the
-    sum of each meals line's half as the share JD Edwards keeps (VLNRTA), a taxed service charge's included. Not yet: the review screen's note (`coding/tax.py` `MEALS_NOTE`) does not name meals at a remote or
+    share JD Edwards keeps (VLNRTA) as JD Edwards works it out, 50% of the pay item's whole tax rounded once (J-04,
+    B-3172), a taxed service charge's included: with several meals lines a cent or two more is claimed in JD Edwards
+    than the lines' halves added, never more than half the tax. Not yet: the review screen's note (`coding/tax.py` `MEALS_NOTE`) does not name meals at a remote or
     special work site, whose tax is all claimable.
 - **T-06** · contradicted in part · A voluntary tip is not paid for the supply and carries no GST/HST or QST. A
   gratuity the bill imposes or suggests (a service charge, a set percent for a large party) is part of the price and
@@ -170,7 +185,8 @@ advice: a company's tax team has the last word.
     <https://www.ifrs.org/content/dam/ifrs/meetings/2021/march/ifric/ap03-non-refundable-vat-on-lease-payments.pdf>
   - AP Coder: posts no self-assessment itself: `coding/tax.py` `build_gl_distribution` leaves it to the
     Self-assessment report, booked by journal entry, and a PST JD Edwards accrues is not booked again
-    (`coding/taxreturn.py` `JDE_ACCRUES`).
+    (`coding/taxreturn.py` `JDE_ACCRUES`); with JD Edwards' AAIs loaded, that note names AAI PT's object, where its
+    post credits the use tax (J-33, J-46), a note only (D-385).
 - **T-15** · confirmed · A registrant bringing goods or services into an HST province for use exclusively (90% or
   more) in its commercial activities does not self-assess the provincial part of the HST (ETA ss.220.05 to 220.08).
   - Sources: <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/notice266/draft-GST-HST-Technical-Information-Bulletin-Harmonized-Sales-Tax-Self-assessment-provincial-part-HST-respect-property-services-brought-into-participating-province.html>;
@@ -204,10 +220,13 @@ advice: a company's tax team has the last word.
     <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-128.html>;
     <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/14-5/election-nil-consideration.html>;
     <https://cpaquebec.ca/en/media-centre/news-and-publications/gst-qst-election-for-closely-related-persons>
-  - AP Coder: an invoice from another company of the group is checked as any supplier's (one with no GST/HST gets
-    `NO_TAX_CHARGED`). Which suppliers are companies of the group is marked by codes a company types
-    (`Store.intercompany`, D-353), and nothing acts on the mark yet. Not yet: which pairs of companies are in an
-    election, company practice, is not a setting.
+  - AP Coder: the suppliers in an election with the company are lists on GL accounts & tax (ETA s.156's and the
+    QST's, `Store.intercompany_elected`, D-354): one listed charging nothing gets no `NO_TAX_CHARGED`, one charging
+    the GST/HST (or QST) gets `INTERCOMPANY_TAX_NOT_PAYABLE` (`coding/tax.py`), and the email to the supplier asks for
+    an invoice without the tax the election covers (`coding/vendor_mail.py`, D-384). Any other invoice from a company of
+    the group is checked as any supplier's. The suppliers JD Edwards' supplier master marks as companies of the group
+    (`Store.intercompany`, D-353) are offered on that card to tick into a list, never put in one alone, since a
+    company of the group may not have filed the election (`web/pages/accounts.py` `group_offered`, D-380).
 - **T-17** · confirmed · Under a written construction contract (or an Act), the GST/HST on a holdback is payable on
   the earlier of the day it is paid and the day it becomes payable (ETA s.168(7)). Both billings are lawful: GST on
   the whole billing at once (the ITC claimable then), or GST on the billing less the holdback, the rest due on the

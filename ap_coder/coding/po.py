@@ -756,6 +756,7 @@ class LineMatch:
     # unit of measure, account string and quantity open as the PO file had them.
     matched_quantity: float | None = 0.0
     po_erp_line: str = ""
+    po_order_suffix: str = ""  # the PO line's order suffix: a change order's ("001"); "" the order's own (B-3072)
     po_uom: str = ""
     po_account: str = ""
     po_open_quantity: float | None = None
@@ -1004,6 +1005,7 @@ def _from_po_line(m: LineMatch, li: dict[str, Any], pl: dict[str, Any], cost_cen
     m.po_amount, m.amount_only = pl["amount"], bool(pl.get("amount_only"))
     m.po_gl, m.po_cc = pl.get("gl_code") or "", (pl.get("cost_center") or "") if cost_centers else ""
     m.po_erp_line, m.po_uom, m.po_open_quantity = pl.get("erp_line") or "", pl.get("uom") or "", pl.get("open_quantity")
+    m.po_order_suffix = pl.get("order_suffix") or ""
     m.po_account = join_account(pl.get("cost_center"), pl.get("gl_code"))
     m.po_tax = (pl.get("tax_flag") or "", pl.get("tax_code") or "", pl.get("tax_area") or "")
     m.po_subledger = (pl.get("subledger") or "", pl.get("subledger_type") or "")
@@ -1302,6 +1304,9 @@ class MatchRow:
     billed_before: float = 0.0
     quantity_from: str = ""  # a line printed with no quantity: how its quantity matched came (``LineMatch``, D-283)
     unit_cost: float | None = None  # the PO line's
+    # The PO line's order suffix (SFXO, part of its key with ``line``, J-29): a change order's ("001"); "" the order's
+    # own (000 or none, B-3072)
+    order_suffix: str = ""
 
 
 @dataclass
@@ -1376,7 +1381,8 @@ def voucher_match(match: PoMatch | None, number: str, charge_account: str = "") 
                 m.invoice_line, m.description, str(po.get("po_number") or number), po.get("order_type") or "",
                 po.get("order_company") or "", m.po_erp_line, m.matched_quantity, m.po_uom, m.amount, m.po_account,
                 m.po_open_quantity, m.amount_only, m.po_tax, subledger=m.po_subledger, retainage=m.po_retainage,
-                billed_before=round(before, 2), quantity_from=m.quantity_from, unit_cost=m.po_unit_price))  # fmt: skip
+                billed_before=round(before, 2), quantity_from=m.quantity_from, unit_cost=m.po_unit_price,
+                order_suffix=m.po_order_suffix))  # fmt: skip
     return out
 
 
@@ -1385,7 +1391,8 @@ def kept_match(matched: VoucherMatch) -> dict[str, Any] | None:
     rows, when it has rows and nothing holds it; None otherwise (made again from the purchase orders loaded)."""
     if not matched.rows or matched.held:
         return None
-    return {"rows": [asdict(row) for row in matched.rows]}
+    # (a row's order suffix only when it is a change order's: what was kept before it was read stays as it was)
+    return {"rows": [{k: v for k, v in asdict(row).items() if k != "order_suffix" or v} for row in matched.rows]}
 
 
 def kept_voucher_match(final: dict[str, Any]) -> VoucherMatch | None:
@@ -1418,8 +1425,9 @@ def kept_as_loaded(matched: VoucherMatch, store: Store) -> VoucherMatch:
             heads = [o for o in store.orders_numbered(po_key(row.order_number))
                      if ((o.get("order_type") or ""), (o.get("order_company") or "")) == order[1:]]  # fmt: skip
             po = store.purchase_order(heads[0]["po_key"]) if len(heads) == 1 else None
-            loaded[order] = {str(pl.get("erp_line") or ""): pl for pl in (po or {}).get("lines") or []}
-        pl = loaded[order].get(row.line) if row.on_po and row.line else None
+            loaded[order] = {(pl.get("order_suffix") or "", str(pl.get("erp_line") or "")): pl
+                             for pl in (po or {}).get("lines") or []}  # fmt: skip
+        pl = loaded[order].get((row.order_suffix, row.line)) if row.on_po and row.line else None
         if pl is not None:
             tax = (pl.get("tax_flag") or "", pl.get("tax_code") or "", pl.get("tax_area") or "")
             row = replace(row, tax=tax if any(tax) else row.tax,
@@ -1568,20 +1576,23 @@ class PoBilling:
                        [*approved[:at], own, *approved[at:]])[at]  # fmt: skip
 
 
-def _by_erp_line(po_lines: list[dict[str, Any]]) -> dict[str, int]:
-    """A PO's lines' line_numbers by their line number as JD Edwards names them ("2.000")."""
-    return {str(pl["erp_line"]): int(pl["line_number"]) for pl in po_lines if pl.get("erp_line")}
+def _by_erp_line(po_lines: list[dict[str, Any]]) -> dict[tuple[str, str], int]:
+    """A PO's lines' line_numbers by their order suffix and line number as JD Edwards names them (("", "2.000"); a
+    change order's ("001", "2.000"), another line, B-3072)."""
+    return {(pl.get("order_suffix") or "", str(pl["erp_line"])): int(pl["line_number"]) for pl in po_lines
+            if pl.get("erp_line")}  # fmt: skip
 
 
-def _keyed_lines(keyed: Any, lines: list[dict[str, Any]], by_erp: dict[str, int]) -> list[int | None] | None:
+def _keyed_lines(keyed: Any, lines: list[dict[str, Any]],
+                 by_erp: dict[tuple[str, str], int]) -> list[int | None] | None:  # fmt: skip
     """The PO line (its line_number; None: none of those loaded, ``by_erp``) each of an approved invoice's ``lines`` is
     keyed on, by position, from what its kept voucher match keys (``keyed``: ``Store.approved_matches``', D-284),
     which the sharing out counts first and never shares again (D-320). None when it has none, or not a row for each
     of its lines."""
     if not keyed or len(keyed) != len(lines) or any(
-            n != li.get("line_number") for (n, _), li in zip(keyed, lines, strict=True)):  # fmt: skip
+            n != li.get("line_number") for (n, *_), li in zip(keyed, lines, strict=True)):  # fmt: skip
         return None
-    return [by_erp.get(line) if line else None for _, line in keyed]
+    return [by_erp.get((suffix, line)) if line else None for _, line, suffix in keyed]
 
 
 def _added(invoices: list[dict[str, Any]], shares: dict[int, list[int | Alike | None]],

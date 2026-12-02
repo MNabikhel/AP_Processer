@@ -57,6 +57,7 @@ COLUMN_ALIASES: dict[str, tuple[str, ...]] = {
     "currency": ("currencycode", *_pr("CRCD"), "currencycodefrom"),
     "updated_on": ("dateupdated", *_pr("UPMJ")),
 }
+DATES = ("received_on", "updated_on")
 # F43121's key (J-29): a row is told from another by all of it, so a file lacking part of it is refused (B-3125): no
 # order suffix would count a change order's receipts for the order's own line (B-3072), no receipt document would keep
 # two receipts of a line as one, no order type or company would keep receipts no order is found by.
@@ -94,9 +95,16 @@ def _company(value: Any) -> str:
     return text.zfill(5) if text.isdigit() else text.upper()
 
 
-def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) -> tuple[list[dict[str, Any]], int]:
+def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
+                      orders: dict[str, bool | None] | None = None) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """The receipts and reversals of a sheet's rows (``map_columns`` output): (rows, skipped). A row of another match
-    type (a voucher's), or with no order number or line, is skipped."""
+    type (a voucher's), or with no order number or line, is skipped. Its dates are kept as YYYY-MM-DD, as a CSV
+    writes them and a .xlsx's date and time read (``statements.read_date``; one that is no date, or reads two ways
+    and nothing tells which, as it is), each column read one way: ``orders`` (``date_orders``, of the whole file read
+    in parts), else these rows'."""
+    from ..erp.statements import read_date
+
+    orders = date_orders(records, columns) if orders is None else orders
     rows: list[dict[str, Any]] = []
     skipped = 0
     for rec in records:
@@ -117,11 +125,27 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str]) ->
             "received_quantity": parse_amount(get("received_quantity")),
             "received_amount": parse_amount(get("received_amount")),
             "open_quantity": parse_amount(get("open_quantity")), "open_amount": parse_amount(get("open_amount")),
-            "received_on": _text(get("received_on")), "invoice_number": _text(get("invoice_number")),
+            "received_on": read_date(_text(get("received_on")), orders.get("received_on")),
+            "invoice_number": _text(get("invoice_number")),
             "unit_price": parse_amount(get("unit_price")), "currency": _text(get("currency")).upper(),
-            "updated_on": _text(get("updated_on")),
+            "updated_on": read_date(_text(get("updated_on")), orders.get("updated_on")),
         })  # fmt: skip
     return rows, skipped
+
+
+def date_orders(records: list[dict[str, Any]], columns: dict[str, str]) -> dict[str, bool | None]:
+    """How the receipts' date columns write their dates, each one way (``statements.orders_of``)."""
+    from ..erp.statements import orders_of
+
+    return orders_of(records, columns, DATES)
+
+
+def dates_said(records: list[dict[str, Any]], columns: dict[str, str], orders: dict[str, bool | None]) -> list[str]:
+    """What a date column that reads two ways says (``statements.two_ways``): [] when there is none."""
+    from ..erp.statements import two_ways, two_ways_said
+
+    unread = two_ways(records, columns, orders)
+    return [two_ways_said(unread, "the receipts")] if unread else []
 
 
 def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = False) -> list[str]:
@@ -132,7 +156,9 @@ def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = Fal
     if lacking := missing(columns):
         raise ValueError("Not loaded: the receivers file has no " + " or ".join(_NAMED[f] for f in lacking)
                          + " column. Add it to the query, export it again and load that file.")  # fmt: skip
-    rows, skipped = rows_from_records(df.to_dict("records"), columns)
+    records = df.to_dict("records")
+    orders = date_orders(records, columns)
+    rows, skipped = rows_from_records(records, columns, orders)
     if not rows:
         raise ValueError(
             f"No receipt or reversed receipt (match type 1 or 4) with an order number and a line "
@@ -141,4 +167,4 @@ def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = Fal
     result = store.import_receipts(rows, replace=replace, actor=actor)
     said = f"Receipts: {result['added']} added, {result['updated']} updated"
     return [said + (f", {plural(skipped, 'row')} skipped (a voucher's match, or no order number or line)."
-                    if skipped else ".")]  # fmt: skip
+                    if skipped else "."), *dates_said(records, columns, orders)]  # fmt: skip

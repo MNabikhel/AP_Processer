@@ -28,7 +28,7 @@ def _nothing_charged(prov="AB"):
     return doc([line(1, 12400.0, "5100")], [], prov=prov, vendor_name="Northgate Fabrication Ltd.")
 
 
-def test_a_supplier_in_the_election_charging_nothing_is_not_told_to_charge_gst_11a(reference):
+def test_a_supplier_in_the_election_charging_nothing_is_not_told_to_charge_gst(reference):
     """Supplier 20001, in the election list, bills 12,400.00 and charges nothing: under the election the supply
     is deemed made for no consideration (ETA s.156(2)), so no GST/HST is due and NO_TAX_CHARGED is not said."""
     codes = _codes(_nothing_charged(), reference)
@@ -38,7 +38,7 @@ def test_a_supplier_in_the_election_charging_nothing_is_not_told_to_charge_gst_1
     assert not {"NO_TAX_CHARGED", "TAX_REGIME_MISMATCH"} & set(_codes(_nothing_charged("ON"), reference))
 
 
-def test_a_supplier_not_in_the_election_charging_nothing_is_told_as_today_11b(reference):
+def test_a_supplier_not_in_the_election_charging_nothing_is_told_as_today(reference):
     """The same invoice from a supplier not listed (another number, or no list at all): NO_TAX_CHARGED, as
     before the election lists (a pair that never filed RC4616 charges GST like any supplier)."""
     for supplier, elected in ((SUPPLIER, ()), ("20002", (SUPPLIER,)), ("", (SUPPLIER,))):
@@ -46,7 +46,7 @@ def test_a_supplier_not_in_the_election_charging_nothing_is_told_as_today_11b(re
         assert codes["NO_TAX_CHARGED"].startswith("no sales tax charged on a supply in Alberta; confirm it is exempt")
 
 
-def test_a_supplier_in_the_election_charging_gst_is_warned_it_is_not_payable_11c(reference):
+def test_a_supplier_in_the_election_charging_gst_is_warned_it_is_not_payable(reference):
     """Supplier 20001, in the election list, charges GST 620.00 on 12,400.00: the tax isn't payable under the
     election, so it can't be claimed (INTERCOMPANY_TAX_NOT_PAYABLE, a warning). Not listed: no such warning."""
     d = doc([line(1, 12400.0, "5100", ["GST"])], [tl("GST", "", 0.05, 12400.0, 620.0)], prov="AB",

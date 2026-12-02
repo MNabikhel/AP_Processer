@@ -402,3 +402,36 @@ def test_in_a_browser_the_users_buttons_are_in_view_beside_the_menus_words(serve
     off = page.locator('tr[data-user="clara"] button', has_text="Turn off").bounding_box()
     assert off["x"] + off["width"] <= card["x"] + card["width"] + 1, (off, card)
     page.close()
+
+
+# The elements past the window's right edge, by the card they are in, and the tables wider than their scrolling box
+_PAST = """() => { const w = innerWidth, card = (e) => (e.closest('section[id]') || {id: '?'}).id;
+  const past = [...document.querySelectorAll('body *')].filter((e) => { const r = e.getBoundingClientRect();
+    return r.width > 0 && r.right > w + 1 && getComputedStyle(e).position !== 'fixed'; });
+  const wide = [...document.querySelectorAll('.table-wrap')].filter((e) => e.scrollWidth > e.clientWidth + 1);
+  return {past: [...new Set(past.map(card))], wide: [...new Set(wide.map(card))]}; }"""
+
+
+def test_in_a_browser_every_card_of_the_jde_files_page_fits_a_laptop_zoomed_in_and_a_phone(chromium, chart_company,
+                                                                                            tmp_path):  # fmt: skip
+    """B-3158: at 390 px the JD Edwards files page's table of the journals loaded was 555 px wide in its card, its
+    Loaded and Forget columns out of sight; each file is a block of its own there now. Every card fits at 1366, 911,
+    683 and 390 px, the receipts', the AAIs' and the fiscal date patterns' with their files loaded too."""
+    from ap_coder.bench import jde_exports as made
+    from ap_coder.ops import jde_import
+
+    made.pull_csvs(tmp_path / "pull", chart_company.truth, part_rows=60)
+    parts, _unknown = jde_import.discover([str(tmp_path / "pull")])
+    result = jde_import.run(chart_company.store, parts, only=["receivers", "aai", "fiscal"], actor="test")
+    assert result["ok"] and set(result["tables"]) == {"receivers", "aai", "fiscal"}, result
+    app = create_app(web_settings(), chart_company.store, start_reader=False)
+    with browser_on(chromium, app) as (browser, base):
+        wrong = {}
+        for width in (1366, 911, 683, 390):
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            page.goto(f"{base}/jde-files")
+            assert page.locator("#journal .imp-journals").count() == 1
+            if (look := page.evaluate(_PAST)) != {"past": [], "wide": []}:
+                wrong[width] = look
+            page.close()
+        assert wrong == {}

@@ -210,3 +210,52 @@ def test_a_dollar_line_received_to_the_cent_is_not_flagged_with_no_tolerance(sto
     assert _found(store, _bill([("SITE SUPERVISION", 1, 0.31, 0.31)])) == [
         ("PO_NOT_RECEIVED", "$0.31 billed but only $0.30 received on PO 4512 line 3")
     ]
+
+
+def test_a_receipts_dates_are_kept_as_dates_whichever_file_brings_them(store, tmp_path):
+    """B-3152: a receipt's received and updated dates were kept as the file wrote them: '2026-09-08 00:00:00' from a
+    .xlsx (pandas gives a date and time), '2026-09-08' from a CSV. Each is kept as YYYY-MM-DD, and rows kept before
+    are put right when the data folder is opened; a value that is no date is kept as it is."""
+    from ap_coder.core.store import Store
+
+    titles = [*_FIELDS, "PRRCDJ", "PRUPMJ"]
+    stamp = pd.Timestamp("2026-09-08 00:00:00")
+    key = ["1", 4512, "OP", "00001", "000", 1, 1]
+    rows = [[*key, "7101", "OV", "00001", 12, 120.0, stamp, "2026-09-09 00:00:00"],
+            [*key, "7102", "OV", "00001", 3, 30.0, "2026-09-10", "126254"]]  # fmt: skip
+    receipts.load_receivers(store, pd.DataFrame(rows, columns=titles), "tester")
+
+    def kept(s):
+        with s._conn() as conn:
+            return [tuple(r) for r in conn.execute(
+                "SELECT document, received_on, updated_on FROM po_receipts ORDER BY document").fetchall()]  # fmt: skip
+
+    assert kept(store) == [("7101", "2026-09-08", "2026-09-09"), ("7102", "2026-09-10", "126254")]
+    with store._conn() as conn:  # (as an earlier build kept them)
+        conn.execute("UPDATE po_receipts SET received_on = '2026-09-08 00:00:00', updated_on = '2026-09-09T00:00:00' "
+                     "WHERE document = '7101'")  # fmt: skip
+    assert kept(Store(store.path)) == [("7101", "2026-09-08", "2026-09-09"), ("7102", "2026-09-10", "126254")]
+
+
+def test_a_receipts_date_column_is_read_one_way_and_one_that_reads_two_ways_is_said(store):
+    """Receipt dates written month/day/year: 09/03/2026 reads two ways alone, 09/21/2026 in the same column tells
+    the order, so the column is read month first (the updated dates too, which tell nothing of their own: the file's
+    order). A file whose every date reads two ways keeps them as written and the load says so, never a guess
+    (B-3156)."""
+    titles = [*_FIELDS, "PRRCDJ", "PRUPMJ"]
+    key = ["1", 4512, "OP", "00001", "000", 1, 1]
+    rows = [[*key, "7201", "OV", "00001", 5, 50.0, "09/03/2026", "10/02/2026"],
+            [*key, "7202", "OV", "00001", 2, 20.0, "09/21/2026", "10/05/2026"]]  # fmt: skip
+    said = receipts.load_receivers(store, pd.DataFrame(rows, columns=titles), "tester")
+    assert not any("two ways" in s for s in said), said
+
+    def kept():
+        with store._conn() as conn:
+            found = conn.execute("SELECT document, received_on, updated_on FROM po_receipts ORDER BY document")
+            return [tuple(r) for r in found.fetchall()]
+
+    assert kept() == [("7201", "2026-09-03", "2026-10-02"), ("7202", "2026-09-21", "2026-10-05")]
+    rows[1][-2] = "09/11/2026"
+    said = receipts.load_receivers(store, pd.DataFrame(rows, columns=titles), "tester")
+    assert kept() == [("7201", "09/03/2026", "10/02/2026"), ("7202", "09/11/2026", "10/05/2026")]
+    assert any("PRRCDJ (09/03/2026) read two ways" in s for s in said), said

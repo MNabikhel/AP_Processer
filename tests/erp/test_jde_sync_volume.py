@@ -1,8 +1,8 @@
 """The JD Edwards sync at the company's size against the stand-in AIS server (D-181): 30,000 suppliers and 600,000
 vouchers (730 days at 25,000 invoices a month, one supplier with 20,000 of them). The first sync, the next night's
 (only what changed, and the last weeks' vouchers), a whole read interrupted and resumed, and the week's whole read:
-each timed, the longest a tiny write elsewhere waited for the sync's write lock measured, and the register compared
-with the stand-in's vouchers after each (the voided ones gone).
+each timed, how long a tiny write elsewhere waited for the sync's write lock and the sync's longest transaction
+measured, and the register compared with the stand-in's vouchers after each (the voided ones gone).
 
 ``python -m tests.erp.test_jde_sync_volume --suppliers 30000 --vouchers 600000`` prints the numbers; the test runs it
 at that size (slow: a few minutes).
@@ -104,14 +104,50 @@ class Prober:
         return sorted(self.waits)[int(len(self.waits) * 0.99)]
 
 
+class Holds:
+    """The longest the sync held the write lock in one transaction: from its BEGIN to its COMMIT (or ROLLBACK), on the
+    connections this thread opens to the database (not the Prober's); one never ended, to the end. The commit's
+    write-ahead log checkpoint is not in it: SQLite runs it once the write lock is let go (``sqlite3_wal_hook``)."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.thread, self.longest = str(path), threading.current_thread(), 0.0
+        self.connect = sqlite3.connect
+        self.open: list[list[float]] = []  # each connection's transaction under way: when it began
+
+    def __enter__(self) -> Holds:
+        sqlite3.connect = self._connect  # type: ignore[assignment]
+        return self
+
+    def __exit__(self, *exc: Any) -> None:
+        sqlite3.connect = self.connect  # type: ignore[assignment]
+        for began in self.open:  # (a connection closed in a transaction: no COMMIT or ROLLBACK said)
+            self.longest = max([self.longest, *(time.perf_counter() - b for b in began)])
+
+    def _connect(self, database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
+        conn = self.connect(database, *args, **kwargs)
+        if threading.current_thread() is self.thread and str(database) == self.path:
+            began: list[float] = []
+            self.open.append(began)
+
+            def traced(sql: str) -> None:
+                said = sql.lstrip()[:11].upper()
+                if said.startswith("BEGIN") and not began:
+                    began.append(time.perf_counter())
+                elif said.startswith(("COMMIT", "ROLLBACK")) and said != "ROLLBACK TO" and began:
+                    self.longest = max(self.longest, time.perf_counter() - began.pop())
+
+            conn.set_trace_callback(traced)
+        return conn
+
+
 def _timed(store: Store, label: str, out: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
-    with Prober(store.path) as probe:
+    with Prober(store.path) as probe, Holds(store.path) as holds:
         began = time.perf_counter()
         report = jde_sync.sync(store, **kwargs)
         took = time.perf_counter() - began
     reads = {p: r.get("read", 0) for p, r in report["parts"].items()}
     out[label] = {"seconds": round(took, 1), "longest_write_wait": round(probe.longest, 3),
-                  "p99_write_wait": round(probe.p99, 3), "read": reads,
+                  "p99_write_wait": round(probe.p99, 3), "longest_hold": round(holds.longest, 3), "read": reads,
                   "ok": report["ok"], "errors": report["errors"]}  # fmt: skip
     return report
 
@@ -184,10 +220,11 @@ def test_the_sync_at_the_companys_size(folder, monkeypatch):
         assert found[run]["register_right"], (run, found)
     # Another writer beside the sync (an approval) waits as long as the sync's write under way, and more when SQLite's
     # busy timeout, retrying after 1, 2, 5, 10 ms... then every 100 ms, misses the moments between its short writes:
-    # its single longest wait swings run to run (0.1-1.4 s, CI and here) while the p99 stays small. The p99 holds the
-    # writes short; the longest keeps a long one out (a page in one transaction, B-1918; a 52 s write, D-181).
+    # its single longest wait swings run to run (0.1-1.4 s, CI and here; 3.7 s once, B-3170) while the p99 stays small.
+    # The p99 holds the writes short; the sync's own longest transaction keeps a long one out (a 52 s write, D-181; a
+    # part in one transaction; the pages' size: B-1918's test), the waiter's misses not in it: 0.01-0.34 s here, loaded.
     for run in ("first", "next_night", "full_interrupted", "full_resumed"):
-        assert found[run]["p99_write_wait"] < 0.5 and found[run]["longest_write_wait"] < 3.0, (run, found)
+        assert found[run]["p99_write_wait"] < 0.5 and found[run]["longest_hold"] < 3.0, (run, found)
     night = found["next_night"]
     assert night["read"]["suppliers"] == 50 and night["removed"] == 30
     assert night["read"]["vouchers"] < 40_000  # 1,000 new and the last 31 days' (~26,500), not 600,000

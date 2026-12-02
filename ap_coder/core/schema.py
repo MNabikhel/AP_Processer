@@ -82,6 +82,12 @@ def line_gl_codes(reference: ReferenceData) -> list[str]:
     return reference.line_accounts()
 
 
+# What a tax line's tax_type may be, as the chat model's instructions say it (``ai/prompts.py``, B-3150, B-3162)
+TAX_TYPE_SAID = ("GST, HST, PST (incl. MB RST), QST, or OTHER for any other tax: a non-Canadian tax (US sales tax, "
+                 "VAT) with an empty province, or BC's Municipal and Regional District Tax on a hotel bill with "
+                 "province BC.")  # fmt: skip
+
+
 def build_json_schema(reference: ReferenceData | None = None, *, constrain_codes: bool = True) -> dict[str, Any]:
     """Build the strict JSON Schema for the target output.
 
@@ -136,7 +142,7 @@ def build_json_schema(reference: ReferenceData | None = None, *, constrain_codes
         "tax_type": {
             "type": "string",
             "enum": list(TAX_TYPES),
-            "description": "GST, HST, PST (incl. MB RST), QST, or OTHER for a non-Canadian tax.",
+            "description": TAX_TYPE_SAID,
         },
         "province": {
             "type": "string",

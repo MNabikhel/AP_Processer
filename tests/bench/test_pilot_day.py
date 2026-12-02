@@ -98,3 +98,24 @@ def test_a_data_folder_with_a_read_only_file_is_removed_and_what_cannot_be_is_sa
     monkeypatch.setattr(pilot_day.shutil, "rmtree", refused)
     left = pilot_day.remove_folder(folder, wait=0.3)
     assert len(left) == 1 and left[0].endswith("held.txt: in use") and folder.exists()
+
+
+def test_a_pull_is_loaded_and_reported_where_the_platform_gives_no_peak_memory(tmp_path, monkeypatch):
+    """B-3163: ``pilotday --load pull`` stopped on Windows with ModuleNotFoundError: the import's peak memory was
+    asked of ``resource``, which only POSIX has (CI's Windows cells run the slow tests). Where there is none, the pull
+    is loaded and reported all the same, its peak memory said to be unknown."""
+    import json
+    import subprocess
+    import sys
+    from types import SimpleNamespace
+
+    books = jde_group.construction_books(1)
+    said = {"ok": True, "tables": {"vouchers": {"read": 3, "imported": 3, "skipped": 0}}}
+    ran = subprocess.CompletedProcess([], 0, stdout=json.dumps(said), stderr="")
+    monkeypatch.setattr(pilot_day.subprocess, "run", lambda *a, **k: ran)
+    monkeypatch.setitem(sys.modules, "resource", None)  # (as on Windows: import resource raises ImportError)
+    app = SimpleNamespace(data=tmp_path / "data", store=SimpleNamespace(path=tmp_path / "data" / "ap_coder.db"))
+    loaded, pull = pilot_day.load_pull(app, books, tmp_path, False, 10_000)
+    assert loaded == ["jde import, vouchers: 3 rows read, 3 loaded, 0 skipped"] and pull["peak_mb"] is None
+    report = {"config": {"whole_set": 12}, "pull": pull}
+    assert "peak memory not measured on this platform" in "\n".join(pilot_day._loaded_lines(report))

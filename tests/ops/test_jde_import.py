@@ -203,6 +203,45 @@ def test_a_second_pull_of_only_new_and_changed_rows_loses_nothing_and_doubles_no
     assert _run(store, tmp_path / "two")["ok"] and len(store.journal_vouchers()) == len(truth.vouchers) - 1
 
 
+def _stored(store: Store) -> int:
+    """Every voucher the past coding's tables hold, counted or not (a copy kept from another file too)."""
+    with store._conn() as conn:
+        return int(conn.execute("SELECT COUNT(*) FROM journal_vouchers").fetchone()[0])
+
+
+def test_a_rolling_pull_stores_a_voucher_kept_before_once_and_replaces_one_whose_lines_changed(tmp_path, truth):
+    """B-3175: a daily pull of a rolling window (months 1 to 8, then 5 to 12) stores a voucher kept from the first
+    pull once, said, and one whose lines changed since (a remark) replaces what was kept, said; a void still
+    un-learns its original (B-3107). The Learning page's own load of a file keeps the copy, as before."""
+    rows = made.pull_rows(truth)
+    head = {title: n for n, title in enumerate(made._titles("gl_lines"))}
+    month = {str(v.document): v.gl_date.month for v in truth.vouchers}
+    store = Store(tmp_path / "ap.db")
+    made.write_pull(tmp_path / "one", "gl_lines", [r for r in rows["gl_lines"] if month[str(r[0])] <= 8], "00210")
+    assert _run(store, tmp_path / "one")["ok"]
+    first = sum(1 for m in month.values() if m <= 8)
+    assert _stored(store) == len(store.journal_vouchers()) == first
+    changed = next(d for d, m in month.items() if m == 6)
+    voided = next(d for d, m in sorted(month.items()) if m == 7)
+    late = [[*r[: head["Remark"]], "changed since", *r[head["Remark"] + 1 :]] if str(r[0]) == changed else r
+            for r in rows["gl_lines"] if month[str(r[0])] >= 5]  # fmt: skip
+    late = [[*r[: head["Reverse or Void"]], "V", *r[head["Reverse or Void"] + 1 :]] if str(r[0]) == voided else r
+            for r in late]  # fmt: skip
+    made.write_pull(tmp_path / "two", "gl_lines", late, "00210")
+    second = _run(store, tmp_path / "two")
+    assert second["ok"], second
+    kept_before = sum(1 for m in month.values() if 5 <= m <= 8) - 2  # (the one changed and the one voided aside)
+    said = json.dumps(second)
+    assert f"{kept_before} vouchers kept from an earlier load with the same lines: not stored again" in said, said
+    assert "1 voucher whose lines changed since replaces what was kept" in said, said
+    assert _stored(store) == len(month)  # each voucher once (the voided one kept, no longer counted)
+    assert len(store.journal_vouchers()) == len(month) - 1
+    with store._conn() as conn:
+        remarks = {r[0] for r in conn.execute("SELECT l.remark FROM journal_lines l JOIN journal_vouchers v ON "
+                                              "v.id = l.voucher_id WHERE v.document = ?", (changed,))}  # fmt: skip
+    assert remarks == {"changed since"}
+
+
 def test_a_table_another_lane_adds_is_loaded_in_its_place(tmp_path, truth, pull, monkeypatch):
     """The importer's registry: a report added (receivers, AAIs, fiscal patterns are their own changes) is told by
     its file's name, loaded in its place in the order, its parts streamed to its loader."""
@@ -503,3 +542,20 @@ def test_a_replace_that_empties_every_company_is_compared_with_every_companys_vo
         assert "every company" in " ".join(refused["tables"][table]["warnings"]), refused["tables"][table]
     assert _run(store, tmp_path / "mine", only=["vouchers"], mode="replace", by_company=True)["ok"]
     assert _companies(store) == {"00210", "00211"}
+
+
+def test_a_receipts_date_column_is_read_one_way_across_the_chunks_of_a_pull(tmp_path, truth):
+    """Receipt dates written month/day/year, loaded a row at a time: the first rows' dates (10/02/2026) read two ways
+    alone and only the last row's (10/23/2026) tells the order; every row is read month first all the same, as the
+    whole column is, never one chunk's way (B-3156)."""
+    rows = made.pull_rows(truth)["receivers"]
+    (part,) = made.write_pull(tmp_path / "pull", "receivers", rows, "00210")
+    count = len(rows)
+    days = iter([*range(2, 2 + count - 1), 23])
+    _rewrite(part, lambda row: {**row, "Receipt Date": f"10/{next(days):02d}/2026"})
+    store = Store(tmp_path / "ap.db")
+    result = _run(store, tmp_path / "pull", chunk_rows=1)
+    assert result["ok"], result
+    with store._conn() as conn:
+        kept = sorted(r[0] for r in conn.execute("SELECT received_on FROM po_receipts").fetchall())
+    assert kept == sorted([*(f"2026-10-{d:02d}" for d in range(2, 2 + count - 1)), "2026-10-23"])

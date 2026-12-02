@@ -223,8 +223,10 @@ def load_table(store: Store, card: str, df: Any, actor: str | None = None) -> li
     row can be read."""
     table, left = _table_of(card, df)
     what = TABLE_WHAT[card]
+    unread = companies.fiscal_unread(df.to_dict("records"), match_columns([str(c) for c in df.columns],
+                                     companies.FISCAL_ALIASES)) if card == "fiscal" else ""  # fmt: skip
     if not table:
-        raise ValueError(f"No {what} of this file can be read: nothing was loaded.")
+        raise ValueError(f"No {what} of this file can be read: nothing was loaded." + (f" {unread}" if unread else ""))
     key = TABLE_SETTING[card]
     store.set_setting(key, json.dumps(table, sort_keys=True), actor=actor)
     store.log_event(TABLE_EVENT, actor=actor, detail={"table": SPECS[CARDS[card][1][0]].key, "rows": len(table)})
@@ -248,6 +250,7 @@ def load_table(store: Store, card: str, df: Any, actor: str | None = None) -> li
                     "voucher itself: nothing is set until you click one." if offered else
                     "No object to offer: each payable and tax object they give is saved already.")  # fmt: skip
     elif card == "fiscal":
+        said += [unread] if unread else []
         said.append(_periods_said(store))
     elif card == "terms":
         worked = [code for code, row in sorted(table.items()) if not jde_unsupported(row)]
@@ -371,8 +374,8 @@ def survey(content: bytes, name: str) -> dict[str, Any]:
     sheets: dict[str, dict[str, Any]] = {}
 
     def pick(title: str, head: list[list[str]]) -> tuple[int, int | None] | None:
-        key, at = next(((import_specs.workbook_report(row), n) for n, row in enumerate(head)
-                        if import_specs.workbook_report(row)), (None, 0))  # fmt: skip
+        key, at = next(((key, n) for n, row in enumerate(head)
+                        if (key := import_specs.workbook_report(row, head[n + 1 :]))), (None, 0))  # fmt: skip
         sheets[title] = {"title": title, "key": key, "at": at, "headers": head[at] if key else [], "rows": 0,
                          "companies": {}}  # fmt: skip
         if not key:

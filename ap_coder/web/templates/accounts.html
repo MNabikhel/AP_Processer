@@ -177,6 +177,12 @@
       <textarea name="elected" rows="3" placeholder="the supplier number, as in the vendor master">{{ elected }}</textarea></label>
     <label class="field">Suppliers in the QST's election too (form FP-4616-V), optional
       <textarea name="elected_qst" rows="2">{{ elected_qst }}</textarea></label>
+    {% if group %}<fieldset class="stack">
+      <legend>Companies of the group in JD Edwards' supplier list: tick those in the election to add them</legend>
+      {% for g in group %}<div>{{ g.name or "Supplier" }} {{ g.number }} <span class="muted">({{ g.why }})</span>:
+        {% if g.elected %}<span class="muted">in the election list</span>{% else %}<label class="check"><input type="checkbox" name="add" value="{{ g.number }}"> In the election (ETA s.156)</label>{% endif %}
+        {% if g.elected_qst %}<span class="muted">in the QST's list</span>{% else %}<label class="check"><input type="checkbox" name="add_qst" value="{{ g.number }}"> In the QST's election</label>{% endif %}</div>
+      {% endfor %}</fieldset>{% endif %}
     {% if edit %}<button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save election lists</button>{% endif %}
   </fieldset></form>
 </section>

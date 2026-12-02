@@ -30,7 +30,7 @@ def prototype():
     return js
 
 
-def bc_gst_only(amounts=(2400.0, 1600.0)):
+def bc_gst_only(amounts=(1416.0, 944.0)):
     """A BC supply charged the GST only, the PST owed on every line (self-assessed)."""
     lines = [line(n, a, f"60{n}0", ["GST"]) for n, a in enumerate(amounts, 1)]
     sub = round(sum(amounts), 2)
@@ -60,29 +60,29 @@ def z(header):
 
 
 def test_code_b_on_an_area_that_holds_the_pst_sends_the_gst_and_the_use_tax_and_the_gross():
-    """B-3118, Oracle's B (J-33, J-34): the tax amount is the GST and the use tax (200.00 + 280.00), the gross the
+    """B-3118, Oracle's B (J-33, J-34): the tax amount is the GST and the use tax (118.00 + 165.20), the gross the
     goods and the GST (VLAG sent, as the three amounts no longer add up to it: J-08), the G/L lines the goods and the
     use tax."""
     inv = bc_gst_only()
     js = company()
     (header,), dist, _ = rows(inv, js)
     assert (header["VLEXR1"], header["VLTXA1"]) == ("B", "ZBCGP")
-    assert z(header) == (420000, 400000, 0, 48000)
-    assert [r["VNAA"] for r in dist] == [256800, 171200]  # 2,400 + 168 and 1,600 + 112: the use tax by net amount
+    assert z(header) == (247800, 236000, 0, 28320)
+    assert [r["VNAA"] for r in dist] == [151512, 101008]  # 1,416 + 99.12 and 944 + 66.08: the use tax by net amount
     assert held(inv, js) == []
-    assert jde._gross_of(header, False) == 420000  # the dry run and the API read the gross the supplier is paid
-    assert jde_voucher.sent_tax(inv, js, SUPPLIER) == 480.0  # as E1's F0411 STAM holds it (pilot score)
+    assert jde._gross_of(header, False) == 247800  # the dry run and the API read the gross the supplier is paid
+    assert jde_voucher.sent_tax(inv, js, SUPPLIER) == 283.2  # as E1's F0411 STAM holds it (pilot score)
     assert jde_voucher.accrues_use_tax(inv["final_output"], js)
 
 
 def test_code_b_on_the_keying_sheet_says_the_use_tax_in_the_tax_amount_the_lines_and_the_check_line():
     voucher = keyed(bc_gst_only(), company())
-    assert (voucher.tax_code, voucher.tax_area, voucher.gross) == ("B", "ZBCGP", 4200.0)
-    assert (voucher.tax, voucher.taxable, voucher.accrued) == (480.0, 4000.0, 280.0)
-    assert [li.amount for li in voucher.lines] == [2568.0, 1712.0]
-    assert voucher.balanced and jde_keying._check(voucher) == "4,280.00 + 200.00 - 280.00 = 4,200.00: balanced"
+    assert (voucher.tax_code, voucher.tax_area, voucher.gross) == ("B", "ZBCGP", 2478.0)
+    assert (voucher.tax, voucher.taxable, voucher.accrued) == (283.2, 2360.0, 165.2)
+    assert [li.amount for li in voucher.lines] == [1515.12, 1010.08]
+    assert voucher.balanced and jde_keying._check(voucher) == "2,525.20 + 118.00 - 165.20 = 2,478.00: balanced"
     said = " ".join(voucher.notes)
-    assert "Code B: JD Edwards accrues 280.00 BC PST (self-assessed)" in said
+    assert "Code B: JD Edwards accrues 165.20 BC PST (self-assessed)" in said
     assert "it has added the PST itself: don't key it again" in said
     assert "Self-assessment report, which lists it" not in said  # (the GST-only area's note, B-2343)
 
@@ -92,8 +92,8 @@ def test_code_b_with_the_gross_only_sends_the_gross_and_the_use_tax_in_the_lines
     js = company(amount_mode=jde_settings.AMOUNT_GROSS)
     inv = bc_gst_only()
     (header,), dist, _ = rows(inv, js)
-    assert header["VLAG"] == 420000 and not header.get("VLSTAM")
-    assert sum(r["VNAA"] for r in dist) == 428000 and held(inv, js) == []
+    assert header["VLAG"] == 247800 and not header.get("VLSTAM")
+    assert sum(r["VNAA"] for r in dist) == 252520 and held(inv, js) == []
 
 
 def test_code_b_split_into_a_pay_item_a_line_gives_each_its_share_of_the_use_tax():
@@ -101,8 +101,8 @@ def test_code_b_split_into_a_pay_item_a_line_gives_each_its_share_of_the_use_tax
     js = company(line_numbering=jde_settings.MATCH_HEADER)
     inv = bc_gst_only()
     headers, dist, _ = rows(inv, js)
-    assert [z(h) for h in headers] == [(252000, 240000, 0, 28800), (168000, 160000, 0, 19200)]
-    assert [r["VNAA"] for r in dist] == [256800, 171200]
+    assert [z(h) for h in headers] == [(148680, 141600, 0, 16992), (99120, 94400, 0, 11328)]
+    assert [r["VNAA"] for r in dist] == [151512, 101008]
     assert held(inv, js) == []
 
 
@@ -143,10 +143,10 @@ def test_the_prototypes_code_b_on_its_gst_only_area_is_unchanged():
     inv = bc_gst_only()
     (header,), dist, _ = rows(inv, js)
     assert (header["VLEXR1"], header["VLTXA1"]) == ("B", "ZGST")
-    assert z(header) == (None, 400000, 0, 20000) and sum(r["VNAA"] for r in dist) == 400000
+    assert z(header) == (None, 236000, 0, 11800) and sum(r["VNAA"] for r in dist) == 236000
     voucher = keyed(inv, js)
-    assert (voucher.tax, voucher.accrued) == (200.0, 0.0)
-    assert jde_keying._check(voucher) == "4,000.00 + 200.00 = 4,200.00: balanced"
+    assert (voucher.tax, voucher.accrued) == (118.0, 0.0)
+    assert jde_keying._check(voucher) == "2,360.00 + 118.00 = 2,478.00: balanced"
     assert "book it from AP Coder's Self-assessment report" in voucher.notes[-1]
     assert not jde_voucher.accrues_use_tax(inv["final_output"], js)
 
@@ -155,17 +155,17 @@ def test_code_b_is_unchanged_with_the_tax_coded_to_gl_accounts_and_on_a_po_match
     inv = bc_gst_only()
     gl = company(amount_mode=jde_settings.AMOUNT_GL)
     (header,), dist, _ = rows(inv, gl)
-    assert header["VLEXR1"] == "E" and sum(r["VNAA"] for r in dist) == 420000
+    assert header["VLEXR1"] == "E" and sum(r["VNAA"] for r in dist) == 247800
     po = bc_gst_only()
-    po["final_output"]["po_number"] = "4500001"
+    po["final_output"]["po_number"] = "4500318"
     (header,), dist, _ = rows(po, company(po_matched=True))
-    assert header["VLEXR1"] == "B" and header["VLSTAM"] == 20000 and dist == []  # Voucher Match works it out
+    assert header["VLEXR1"] == "B" and header["VLSTAM"] == 11800 and dist == []  # Voucher Match works it out
 
 
 # --- Code U for a Canadian PST self-assessed -------------------------------------------------------------------------
 
 
-def bc_nothing_charged(amounts=(3000.0,), exempt=()):
+def bc_nothing_charged(amounts=(2640.0,), exempt=()):
     """A supplier outside Canada ships goods to BC and charges no tax: the PST is owed (self-assessed)."""
     from ap_coder.coding.tax import OUTSIDE_CANADA
 
@@ -184,14 +184,14 @@ def test_a_bc_pst_owed_and_not_charged_goes_with_code_u_on_the_use_tax_area_set_
     js = with_use_areas()
     (header,), dist, _ = rows(inv, js)
     assert (header["VLEXR1"], header["VLTXA1"]) == ("U", "ZBCUSE")
-    assert z(header) == (300000, 300000, 0, 21000) and [r["VNAA"] for r in dist] == [321000]
+    assert z(header) == (264000, 264000, 0, 18480) and [r["VNAA"] for r in dist] == [282480]
     assert held(inv, js) == [] and jde_voucher.accrues_use_tax(inv["final_output"], js)
-    assert jde_voucher.sent_tax(inv, js, SUPPLIER) == 210.0
+    assert jde_voucher.sent_tax(inv, js, SUPPLIER) == 184.8
     voucher = keyed(inv, js)
-    assert (voucher.tax_code, voucher.tax_area, voucher.tax, voucher.taxable) == ("U", "ZBCUSE", 210.0, 3000.0)
-    assert [li.amount for li in voucher.lines] == [3210.0]
-    assert jde_keying._check(voucher) == "3,210.00 + 0.00 - 210.00 = 3,000.00: balanced"
-    assert "Code U: JD Edwards accrues 210.00 BC PST (self-assessed)" in " ".join(voucher.notes)
+    assert (voucher.tax_code, voucher.tax_area, voucher.tax, voucher.taxable) == ("U", "ZBCUSE", 184.8, 2640.0)
+    assert [li.amount for li in voucher.lines] == [2824.8]
+    assert jde_keying._check(voucher) == "2,824.80 + 0.00 - 184.80 = 2,640.00: balanced"
+    assert "Code U: JD Edwards accrues 184.80 BC PST (self-assessed)" in " ".join(voucher.notes)
 
 
 @pytest.mark.parametrize("numbering", [jde_settings.SEQUENTIAL, jde_settings.MATCH_HEADER])
@@ -211,7 +211,7 @@ def test_code_u_is_not_taken_without_the_setting_nor_where_it_does_not_fit():
     PO-matched voucher and the tax coded to G/L accounts are keyed as before."""
     inv = bc_nothing_charged()
     (header,), dist, _ = rows(inv, company())
-    assert (header["VLEXR1"], header["VLTXA1"]) == ("E", "ZBCGP") and sum(r["VNAA"] for r in dist) == 300000
+    assert (header["VLEXR1"], header["VLTXA1"]) == ("E", "ZBCGP") and sum(r["VNAA"] for r in dist) == 264000
     assert not jde_voucher.accrues_use_tax(inv["final_output"], company())
 
     js = with_use_areas()
@@ -221,7 +221,7 @@ def test_code_u_is_not_taken_without_the_setting_nor_where_it_does_not_fit():
     problems = held(mixed, js)
     assert problems and "code U" in problems[0]
     po = bc_nothing_charged()
-    po["final_output"]["po_number"] = "4500001"
+    po["final_output"]["po_number"] = "4500318"
     assert rows(po, with_use_areas(po_matched=True))[0][0]["VLEXR1"] == "E"
     gl = with_use_areas(amount_mode=jde_settings.AMOUNT_GL)
     assert rows(inv, gl)[0][0]["VLEXR1"] == "E" and not jde_voucher.accrues_use_tax(inv["final_output"], gl)
@@ -268,7 +268,7 @@ def test_the_self_assessment_report_says_jd_edwards_accrues_a_pst_keyed_with_cod
     jde_settings.save(store, with_use_areas())
     items = {s.invoice_id: s for s in taxreturn.self_assessment(store, day, day)}
     assert (items[ids[0]].note, items[ids[1]].note) == (taxreturn.JDE_ACCRUES, taxreturn.JDE_WILL_ACCRUE)
-    assert items[ids[0]].estimate == 210.0  # the tax amount the voucher sends
+    assert items[ids[0]].estimate == 184.8  # the tax amount the voucher sends
 
 
 def test_the_use_tax_areas_are_set_on_the_tax_areas_card(client, store):
@@ -295,9 +295,9 @@ def test_under_the_exempt_code_a_pst_owed_and_not_charged_is_said_on_the_keying_
     the sheet said nothing of the PST owed: AP is now sent to the Self-assessment report, as for B on a GST-only one."""
     inv = bc_nothing_charged()
     voucher = keyed(inv, company())
-    assert (voucher.tax_code, voucher.tax, [li.amount for li in voucher.lines]) == ("E", None, [3000.0])
+    assert (voucher.tax_code, voucher.tax, [li.amount for li in voucher.lines]) == ("E", None, [2640.0])
     said = [n for n in voucher.notes if "owed and not charged" in n]
-    assert said == ["PST 210.00 is owed and not charged (BC PST on 3,000.00): book it from AP Coder's "
+    assert said == ["PST 184.80 is owed and not charged (BC PST on 2,640.00): book it from AP Coder's "
                     "Self-assessment report, which lists it."]  # fmt: skip
     for quiet in (keyed(inv, with_use_areas()), keyed(bc_nothing_charged((1000.0,), exempt=(1,)), company()),
                   keyed(bc_gst_only(), company())):  # fmt: skip
@@ -306,12 +306,49 @@ def test_under_the_exempt_code_a_pst_owed_and_not_charged_is_said_on_the_keying_
 
 @pytest.mark.parametrize(
     ("make", "settings", "said"),
-    [(bc_gst_only, company, "distribution 4,280.00 = gross 4,200.00 - tax E1 posts 200.00 + PST E1 accrues 280.00"),
+    [(bc_gst_only, company, "distribution 2,525.20 = gross 2,478.00 - tax E1 posts 118.00 + PST E1 accrues 165.20"),
      (bc_nothing_charged, with_use_areas,
-      "distribution 3,210.00 = gross 3,000.00 - tax E1 posts 0.00 + PST E1 accrues 210.00")],
+      "distribution 2,824.80 = gross 2,640.00 - tax E1 posts 0.00 + PST E1 accrues 184.80")],
 )  # fmt: skip
 def test_the_batch_readme_balances_a_voucher_whose_pst_jd_edwards_accrues(make, settings, said):
-    """B-3122: the dry run's (README's) balance line said "tax E1 posts -80.00" for code B (-210.00 for U): the PST
+    """B-3122: the dry run's (README's) balance line said "tax E1 posts -47.20" for code B (-184.80 for U): the PST
     E1 accrues is in the G/L lines, not a tax E1 posts less, so it is said on its own."""
     (voucher,) = jde.dry_run([make()], settings(), lambda f: SUPPLIER)["vouchers"]
     assert voucher["balance"].startswith(said), voucher["balance"]
+
+
+def test_the_self_assessment_report_names_the_use_tax_payable_object_of_aai_pt_when_the_aais_are_loaded(tmp_path):
+    """A PST JD Edwards accrues (code U on BC's use tax area) is credited by its post to AAI PT's account, the tax
+    area as subsidiary (J-35, J-46; T-13): with the AAIs loaded, the report's note names PT's object, the voucher's
+    company's own PT first, else company 00000's (J-45). A note only: nothing is posted, and without a PT nothing
+    is added (D-385)."""
+    import datetime as dt
+    import json
+
+    from ap_coder.coding import taxreturn
+    from ap_coder.core.headers import match_columns
+    from ap_coder.core.store import Store
+    from ap_coder.erp import jde_aai
+    from tests.conftest import SAMPLES
+
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    final = bc_nothing_charged()["final_output"]
+    invoice = store.add_invoice(next(SAMPLES.glob("*.pdf")), final, {"requires_review": True})
+    store.approve_invoice(invoice, final, "Pat Tester")
+    store.create_export_batch([invoice], jde_keying.FORMAT, actor="Pat Tester")
+    day = dt.date.fromisoformat(final["invoice_date"])
+    jde_settings.save(store, with_use_areas())
+
+    def note(*rows):
+        head = ["KGITEM", "KGCO", "KGOBJ"]
+        records = [dict(zip(head, r, strict=True)) for r in rows]
+        table, _left = jde_aai.aai_table(records, match_columns(head, jde_aai.AAI_ALIASES))
+        store.set_setting(jde_aai.AAI_SETTING, json.dumps(table))
+        (item,) = taxreturn.self_assessment(store, day, day)
+        return item.note
+
+    assert note(["PC", "00000", "2110"]) == taxreturn.JDE_ACCRUES
+    said = note(["PC", "00000", "2110"], ["PT", "00000", "2350"])
+    assert said.startswith(taxreturn.JDE_ACCRUES) and "AAI PT of company 00000, object 2350" in said, said
+    said = note(["PT", "00000", "2350"], ["PT", "00001", "2365"])
+    assert "AAI PT of company 00001, object 2365" in said and "2350" not in said, said

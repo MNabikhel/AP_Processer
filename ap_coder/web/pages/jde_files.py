@@ -499,8 +499,8 @@ def _known_report(name: str, content: bytes) -> ImportSpec | None:
     if name.lower().endswith(".xlsx") and rows and (_cells(rows[0])[:1] == [journal.REPORT] or any(
             import_specs.check(import_specs.JOURNAL, row).found for row in rows)):  # fmt: skip
         return import_specs.JOURNAL  # (the journal saved as a workbook)
-    for row in rows:
-        if found := import_specs.identify(row) or SPECS.get(import_specs.recognise(row) or ""):
+    for n, row in enumerate(rows):
+        if found := import_specs.identify(row) or SPECS.get(import_specs.recognise(row, rows[n + 1 :]) or ""):
             return found
     return None
 
@@ -1062,10 +1062,12 @@ def _table_look(store: Store, card: str, token: str) -> dict[str, Any]:
             "problem": "" if rows else "No row has a PO number and a description: nothing can be loaded.",
         }
     if card == "receivers":
-        rows, skipped = receipts.rows_from_records(df.to_dict("records"), look["check"].found)
+        records, found = df.to_dict("records"), look["check"].found
+        orders = receipts.date_orders(records, found)
+        rows, skipped = receipts.rows_from_records(records, found, orders)
         said = [f"{ui.plural(len(rows), 'receipt')} to load (receipts and reversed receipts)"
                 + (f"; {ui.plural(skipped, 'row')} of another match type, or without an order or line, left out."
-                   if skipped else ".")]  # fmt: skip
+                   if skipped else "."), *receipts.dates_said(records, found, orders)]  # fmt: skip
         said += [line for line in [_by_company(df, look["check"].found.get("order_company"))] if line]
         return {**look, "kept": len(rows), "said": said,
                 "problem": "" if rows else "No row is a receipt or a reversed receipt (match type 1 or 4) with an "

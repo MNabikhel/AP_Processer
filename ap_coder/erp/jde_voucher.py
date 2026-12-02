@@ -32,9 +32,10 @@ from .jde_settings import (
     domestic_of,
     for_voucher,
     gl_date_of,
+    is_group_supplier,
     period_problem,
 )
-from .jde_tax_areas import ORDER, Period, _federal, area_taxes, misfit, periods
+from .jde_tax_areas import ORDER, AreaTaxes, Period, _federal, area_taxes, misfit, periods
 
 # The two reasons an invoice is held back for its supplier number: the Exports page links them to Settings → JD
 # Edwards E1 → Supplier address numbers (``an8_problem``).
@@ -66,7 +67,7 @@ RECOVERABLE_BY_CODE: dict[str, frozenset[str]] = {
 MAP_CODES = frozenset({"V", "C", "B", "E", ""})
 
 # Where a voucher's terms code comes from (``terms_code``); a credit memo is sent without one (B-896).
-TERMS_TABLE, TERMS_DEFAULT, TERMS_CREDIT = "table", "default", "credit"
+TERMS_TABLE, TERMS_DEFAULT, TERMS_CREDIT, TERMS_GROUP = "table", "default", "credit", "group"
 PTC_WIDTH = 3  # VLPTC
 
 
@@ -102,6 +103,9 @@ class _Voucher:
     accrued: int = 0
     # The tax on the pay item at a rate no tax area has on the day (``_check_area_rate``): said, not held. "": none.
     rate_said: str = ""
+    # The tax holds that tell the person to key the voucher by hand (a rate before a change, T-01; a tax area that
+    # doesn't fit the pay item's taxes, B-3129): approved anyway with a reason as a holdback is, still never batched.
+    by_hand: list[str] = field(default_factory=list)
     gl_moved: dt.date | None = None  # a G/L date in a closed period, moved to ``gl_day`` (D-182)
     gl_day: dt.date | None = None
 
@@ -174,14 +178,17 @@ def sent_due(final: dict[str, Any], invoice: dict[str, Any] | None = None) -> dt
     return _date((invoice or {}).get("due_date")) or payment(final).due
 
 
-def terms_code(final: dict[str, Any], settings: JdeSettings) -> tuple[str, str, str]:
-    """(VLPTC, the meaning of the printed terms, where the code comes from) of a voucher (D-91): the code of the
-    printed terms' meaning in the table ("30 days" and "N30" are "Net 30"), else the default code, else blank (E1
-    takes the supplier's own terms). A credit memo: blank, as its due date is not sent: a code can carry a discount
-    (2/10 Net 30) that E1 would work out on the credit (B-896; to confirm with the JDE team, D-91)."""
+def terms_code(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> tuple[str, str, str]:
+    """(VLPTC, the meaning of the printed terms, where the code comes from) of a voucher (D-91) for supplier ``an8``:
+    a company of the group's, Settings' intercompany terms code (``TERMS_GROUP``); else the code of the printed terms'
+    meaning in the table ("30 days" and "N30" are "Net 30"), else the default code, else blank (E1 takes the
+    supplier's own terms). A credit memo: blank, as its due date is not sent: a code can carry a discount (2/10 Net
+    30) that E1 would work out on the credit (B-896; to confirm with the JDE team, D-91)."""
     key = terms_key(str(final.get("payment_terms") or ""))
     if _negative(final.get("grand_total")):
         return "", key, TERMS_CREDIT
+    if settings.intercompany_terms_code and is_group_supplier(settings, an8):
+        return settings.intercompany_terms_code, key, TERMS_GROUP
     code = settings.terms_codes.get(key, "").strip() if key else ""
     if code:
         return code, key, TERMS_TABLE
@@ -189,10 +196,10 @@ def terms_code(final: dict[str, Any], settings: JdeSettings) -> tuple[str, str, 
     return (default, key, TERMS_DEFAULT) if default else ("", key, "")
 
 
-def terms_unmapped(final: dict[str, Any], settings: JdeSettings) -> str:
+def terms_unmapped(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> str:
     """The meaning of the printed terms when the terms table is in use and has no code for them, nor a default: ""
     otherwise (no table: E1 takes the supplier's own terms, as before D-91; terms not understood: TERMS_NOT_FOUND)."""
-    code, key, source = terms_code(final, settings)
+    code, key, source = terms_code(final, settings, an8)
     return key if settings.terms_codes and key and not code and source != TERMS_CREDIT else ""
 
 
@@ -542,7 +549,11 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
         v.meals = meals
         v.recoverable -= meals
         if area := _meals_area(v, final, settings, bool(po)):  # the full tax, JD Edwards keeping the half (D-372)
-            v.tax_area, v.nrta = area, meals
+            # (a rate no area has: said of the area it is keyed on, at the regular area's rate)
+            v.rate_said = v.rate_said.replace(f"tax area {v.tax_area} is", f"tax area {area} is", 1)
+            # (JD Edwards keeps the area's share of the pay item's whole tax, not the meals lines' halves added: J-04)
+            v.tax_area, v.nrta = area, area_half(v.stam)
+            v.recoverable += meals - v.nrta
         else:
             v.stam -= meals
     v.po_matched = bool(settings.po_matched and po)
@@ -624,6 +635,19 @@ def _held_back(v: _Voucher, final: dict[str, Any]) -> str:
 def _holdback(v: _Voucher) -> int:
     """The holdback of the voucher's billing as read (``PROGRESS_BILLING``, D-274), in cents: 0 for any other."""
     return _units((v.final.get(PROGRESS_BILLING) or {}).get("holdback") or 0, v.decimals)
+
+
+def is_progress_billing(final: dict[str, Any], settings: JdeSettings) -> bool:
+    """Whether an invoice is a subcontract's progress billing: read as one (``PROGRESS_BILLING``, D-274), or its kept
+    voucher match keys a row of a subcontract (an order type of Settings' subcontracts, or a line holding back a
+    retainage percent: ``po.is_subcontract``'s rule, D-273)."""
+    from ..coding.po import kept_voucher_match
+
+    if final.get(PROGRESS_BILLING):
+        return True
+    kept = kept_voucher_match(final)
+    types = {t.upper() for t in settings.po_subcontract_types}
+    return kept is not None and any(r.on_po and (r.retainage or r.order_type.upper() in types) for r in kept.rows)
 
 
 def files_held(v: _Voucher) -> str:
@@ -762,11 +786,41 @@ def _check_area_fits(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
             )
         v.add(f"tax area {v.tax_area} holds the {held.said()}, but this voucher's tax amount is the {carried} only"
               f"{why}: JD Edwards would share it out between the area's taxes, {then}", "JDE_TAX_AREA")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
     elif missing:
         extra = " and ".join(missing)
         v.add(f"tax area {v.tax_area} holds the {held.said()} only, but this voucher's tax amount has the {extra} too: "
               f"JD Edwards would take it as the area's tax. Give {v.province} a tax area that holds the {extra} in "
               "Settings → JD Edwards E1 → tax areas, or key it by hand", "JDE_TAX_AREA")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
+    else:
+        _check_one_base(v, held, settings)
+
+
+def _check_one_base(v: _Voucher, held: AreaTaxes, settings: JdeSettings) -> None:
+    """That each tax of the area the pay item carries is charged on all of its taxable amount (VLATXA): with a tax
+    amount, JD Edwards works every tax of the area out on that one amount (J-08, J-39), so a PST charged on some lines
+    only would be worked out on all of them. Held to key by hand (B-3144) when not. The keying sheet keys the voucher
+    as one pay item, so a voucher split into a pay item a line is held too. Not with the gross alone (no tax amount:
+    B-921's check), nor with the GST and the HST both on it (two tax areas, held as such)."""
+    on_item = {t["tax_type"] for t in v.charged if t["tax_type"] not in v.expensed}
+    if settings.amount_mode == AMOUNT_GROSS or {"GST", "HST"} <= on_item:
+        return
+    bases: dict[str, int] = {}
+    for t in v.charged:
+        if t["tax_type"] not in v.expensed and _federal(t["tax_type"]) in {_federal(h) for h in held.taxes}:
+            bases[t["tax_type"]] = bases.get(t["tax_type"], 0) + _units(t.get("taxable_amount"), v.decimals)
+    slack = 10 ** (2 - v.decimals)  # (a cent of rounding in a taxable amount printed)
+    short = {t: b for t, b in bases.items() if b and abs(v.atxa - b) > slack}
+    if not short:
+        return
+    whole = f"{v.atxa / 100:,.{v.decimals}f}"
+    parts = " and ".join(f"the {t} is charged on {b / 100:,.{v.decimals}f} of it" for t, b in short.items())
+    v.add(f"tax area {v.tax_area} holds the {held.said()}, and JD Edwards works each of them out on the pay item's one "
+          f"taxable amount, {whole}, but {parts}: JD Edwards would work the {' and '.join(short)} out on all {whole}. "
+          "Check the lines' tax codes, or key it by hand as a pay item for each set of lines that carry the same "
+          "taxes (exempt lines in the non-taxable amount)", "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
 
 
 def _check_area_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
@@ -814,6 +868,7 @@ def _check_area_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
         v.add(f"{_pct(then.rate)} {was} {v.tax_area}'s rate {when}; on {on} it is {_pct(rate)}. If the supply was made "
               f"or paid for {how}, key this voucher by hand with the Service/Tax date of the supply; otherwise ask "
               "the supplier for a corrected invoice", "JDE_TAX_RATE")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
         return
     supplier = _norm(final.get("supplier_province"))
     for province, row in sorted(settings.tax_map.items(), key=lambda pr: pr[0] != supplier):
@@ -838,7 +893,8 @@ def _meals_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings, po: b
     meals' tax is halved, and the area halves the whole tax), the pay item's tax the GST or the HST alone, and the
     area, in JD Edwards' tax areas as loaded, of that one tax on the invoice date, with 50% kept on its VAT Expense
     line (J-04: the share is of the whole tax, against the first authority, so never a two-tax area: Quebec's meals
-    stay as they are)."""
+    stay as they are). Its rate on the invoice date must be the regular area's: one left at a rate before a change
+    would have JD Edwards work the tax out at it, so the voucher is held (``JDE_TAX_RATE``) and stays where it is."""
     area = settings.meals_areas.get(v.province, "")
     if not area or v.tax_code != "V" or settings.tax_on_gl or settings.amount_mode == AMOUNT_GROSS:
         return ""
@@ -847,10 +903,52 @@ def _meals_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings, po: b
     item = {t["tax_type"] for t in v.charged if t["tax_type"] not in v.expensed}
     if len(item) != 1 or not item <= {"GST", "HST"} or any(t["tax_type"] == "QST" for t in v.charged):
         return ""
-    held = area_taxes(area, v.province, _date(final.get("invoice_date")), settings, _rates())
+    on = _date(final.get("invoice_date"))
+    held = area_taxes(area, v.province, on, settings, _rates())
     if held is None or not held.loaded or held.taxes != item or abs(held.kept - 50) > 0.0005:
         return ""
-    return area if _meals_only(final) else ""
+    if not _meals_only(final):
+        return ""
+    (tax,) = item
+    regular = area_taxes(v.tax_area, v.province, on, settings, _rates())
+    was = regular.rates.get(tax) if regular is not None else None
+    if was is not None and abs(was - held.rates[tax]) > 0.0005:
+        # (which is out of date: the one not at the law's rate that day; the meals area when the law tells neither)
+        law = round(100 * (_rates().rate_for(tax, v.province, on) or 0.0), 4)
+        behind = [a for a, rate in ((area, held.rates[tax]), (v.tax_area, was)) if abs(rate - law) > 0.0005]
+        behind = behind if law and behind else [area]
+        why = (f"{' and '.join(behind)} {'is' if len(behind) == 1 else 'are'} out of date (the law's rate is "
+               f"{_pct(law)}). " if law else "")  # fmt: skip
+        owners = " and ".join(f"{a}'s" for a in behind)
+        # (taking the meals area out helps only when it alone is behind: else the voucher goes on a stale area)
+        out = f", or take {area} out of Settings → JD Edwards E1 → tax areas" if behind == [area] else ""
+        v.add(f"the meals tax area {area} is {_pct(held.rates[tax])} on {on} in JD Edwards' tax areas as loaded, but "
+              f"{v.tax_area} is {_pct(was)}: JD Edwards would work the meals' tax out at the wrong rate. {why}Have "
+              f"{owners} {'rate' if len(behind) == 1 else 'rates'} brought up to date in JD Edwards and its tax "
+              f"areas loaded again{out}", "JDE_TAX_RATE")  # fmt: skip
+        return ""
+    return area
+
+
+def area_half(tax: int) -> int:
+    """The share a meals tax area keeps of a pay item's whole tax ``tax`` (in the currency's units): 50% of it rounded
+    once, the half unit away from zero (J-04: JD Edwards multiplies the area's percent by the whole tax; Oracle's page
+    does not say how it rounds, so half up is AP Coder's guess, said on the keying sheet)."""
+    return (abs(tax) + 1) // 2 * (1 if tax >= 0 else -1)
+
+
+def _keep_area_half(v: _Voucher) -> None:
+    """On the meals' tax area: each meals G/L line keeps its own half of its tax (its "nrta"), and the largest the
+    difference to what JD Edwards keeps of the whole tax (``v.nrta``), so the lines carry exactly that between them."""
+    kept = [_units(e.get("meals_tax"), v.decimals) if e.get("kind") == "expense" else 0 for e in v.entries]
+    if not any(kept):
+        return
+    largest = max(range(len(kept)), key=lambda i: (kept[i] != 0, abs(v.entries[i]["cents"])))
+    moved = v.nrta - sum(kept)
+    kept[largest] += moved
+    v.entries[largest]["cents"] += moved
+    for e, part in zip(v.entries, kept, strict=True):
+        e["nrta"] = part
 
 
 def _meals_only(final: dict[str, Any]) -> bool:
@@ -935,6 +1033,8 @@ def _check_distribution(v: _Voucher, final: dict[str, Any], settings: JdeSetting
     _distribution_entries(v, settings, dist)
     if v.accrued and v.entries:
         _spread_accrued(v, final)
+    if v.nrta:
+        _keep_area_half(v)
     from .exports import entry_lines
 
     for e, li in zip(v.entries, entry_lines(v.entries, final.get("line_items") or []), strict=True):

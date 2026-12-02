@@ -305,7 +305,8 @@ def _each_tax_line(check: _TaxCheck) -> None:
     for tl in check.tax_lines:
         _tax_line_amount(check, tl, places)
         if tl.tax_type == "OTHER":
-            check.foreign += tl.tax_amount if not nil(tl.tax_amount) else 0.0  # said once, below (B-814)
+            if not _bc_mrdt(check, tl):  # (BC's own tax on accommodation: kept in the expense, nothing to say)
+                check.foreign += tl.tax_amount if not nil(tl.tax_amount) else 0.0  # said once, below (B-814)
             continue
         if nil(tl.tax_amount):
             continue  # "GST 0.00" / "exempt" printed: nothing charged, nothing to allocate or verify
@@ -776,6 +777,26 @@ QST_NOT_CHARGED = (
 # Rates a province lawfully charges besides its general one: BC PST on short-term accommodation is 8% (BC, "PST on
 # accommodation"; the MRDT beside it is a tax of its own), on liquor 10%.
 LAWFUL_OTHER_RATES = {("PST", "BC"): (0.08, 0.1)}
+MRDT_MOST = 0.03  # BC's Municipal and Regional District Tax on accommodation: up to 3% (T-22)
+# Vancouver's Major Events MRDT beside it, 2.5% from 1 February 2023 to 31 January 2030 (T-22, B-3176)
+MAJOR_EVENTS = (0.025, dt.date(2023, 2, 1), dt.date(2030, 1, 31))
+
+
+def _bc_mrdt(check: _TaxCheck, tl: Any) -> bool:
+    """Whether a tax line read as OTHER (no GST, HST, PST or QST) is BC's Municipal and Regional District Tax on
+    accommodation (T-22): a provincial tax apart from the PST, not recoverable, so kept in the expense as a foreign tax
+    is, but none to warn of. On a supply in BC: named BC at a rate it can have (3% at most, 5.5% while Vancouver's
+    Major Events MRDT is in force: B-3176; a rate not read, worked out from the amount and its base), or from a
+    supplier in Canada at the MRDT's rate or less beside the PST (charged on accommodation as the MRDT is)."""
+    if check.prov != "BC" or tl.province not in ("BC", ""):
+        return False
+    abroad = check.coding.supplier_province == OUTSIDE_CANADA
+    if tl.province == "BC":
+        rate = tl.rate or (abs(tl.tax_amount / tl.taxable_amount) if tl.taxable_amount else 0.0)
+        extra, start, end = MAJOR_EVENTS
+        most = MRDT_MOST + (extra if check.on is not None and start <= check.on <= end else 0.0)
+        return rate <= most + 0.0005  # (a rate worked out from rounded amounts)
+    return not abroad and "PST" in check.charged and 0 < tl.rate <= MRDT_MOST + 1e-9
 
 
 def _unexplained(lines: list[Any], tax_type: str, tax: float, rate: float, name: str) -> tuple[str, bool]:
@@ -1062,7 +1083,7 @@ _MOST_WORDED_TOGETHER = 8
 
 def _taxed_charge(lines: list[Any], texts: list[str], worded: set[int], i: int, tax_lines: Any) -> bool:
     """Whether the tip-worded line at ``i`` is a service charge its bill taxes, not a voluntary tip (T-06): a gratuity
-    the bill imposes or suggests ("18% for parties of 8") is consideration for the meal and taxed with it, a voluntary
+    the bill imposes or suggests ("15% for parties of 12") is consideration for the meal and taxed with it, a voluntary
     one is not (CRA Notice 340; Revenu Quebec, Tips and service charges). Told by the arithmetic, never by its words:
     a tax printed on its bill (``_printed``) is not its rate on the bill's other lines that may carry it (not marked
     exempt, zero-rated or out of scope from it) and is its rate on them and this one, alone or with the bill's other

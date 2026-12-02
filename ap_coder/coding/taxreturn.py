@@ -255,13 +255,14 @@ def setup_key(store: Store) -> tuple[Any, ...]:
     """What ``build`` and ``self_assessment`` read beside the invoices' summary: the tax setup, the rate table, our
     provinces, and whether JD Edwards accrues the PST (its settings, its batches): an answer of theirs kept for a page
     is one for these (the Sales tax page's, D-179), so that a change of one of them is worked out at once."""
-    from ..erp import jde_settings
+    from ..erp import jde_aai, jde_settings
 
     batches = [
         b["id"] for b in store.export_batches() if b.get("format") in jde_settings.FORMATS and not b.get("undone_at")
     ]
     return (store.tax_treatments(), TaxRateTable.load(), store.our_province(), store.site_provinces(), batches,
-            jde_settings.in_use(store), store.get_setting(jde_settings.SETTING_KEY))  # fmt: skip
+            jde_settings.in_use(store), store.get_setting(jde_settings.SETTING_KEY),
+            store.get_setting(jde_aai.AAI_SETTING))  # fmt: skip
 
 
 def tax_facts(row: dict[str, Any], approval: dict[str, Any] | None) -> dict[str, Any]:
@@ -438,7 +439,8 @@ JDE_WILL_ACCRUE = (
 def _jde_accruing(store: Store) -> Any:
     """The note of a coded invoice whose PST JD Edwards accrues itself with the self-assessed code (B): exported to
     JD Edwards (in a batch not undone), or not exported yet while JD Edwards is the export in use ("" otherwise)."""
-    from ..erp import jde_settings, jde_voucher
+    from ..erp import jde_aai, jde_settings, jde_voucher
+    from .companies import DEFAULT_COMPANY
 
     batches = {
         b["id"] for b in store.export_batches() if b.get("format") in jde_settings.FORMATS and not b.get("undone_at")
@@ -447,12 +449,24 @@ def _jde_accruing(store: Store) -> Any:
     if not batches and not pending:
         return lambda batch, doc: ""
     settings = jde_settings.load(store)
+    # AAI PT of each company, as loaded (card 11): where JD Edwards' post credits the use tax (J-33, J-35, J-46)
+    taxes = {str(row.get("company")): row for row in jde_aai.loaded(store) if row.get("item") == jde_aai.TAXES}
+
+    def credited(final: dict[str, Any]) -> str:
+        """Where JD Edwards credits the PST it accrues: the voucher's company's AAI PT, else company 00000's (J-45);
+        a note only, AP Coder posts nothing ("" without one loaded)."""
+        company = jde_settings.company_of(final, settings)
+        row = taxes.get(company) or taxes.get(DEFAULT_COMPANY)
+        if not row or not str(row.get("object") or "").strip():
+            return ""
+        return (f". Its post credits it to AAI PT of company {row['company']}, object {row['object']}, the tax area "
+                "as subsidiary")  # fmt: skip
 
     def note(batch: Any, doc: Any) -> str:  # ``doc``: the coding, read when it is needed
-        if batch in batches:
-            return JDE_ACCRUES if jde_voucher.accrues_use_tax(doc(), settings) else ""
-        if batch is None and pending:
-            return JDE_WILL_ACCRUE if jde_voucher.accrues_use_tax(doc(), settings) else ""
+        if batch in batches or batch is None and pending:
+            final = doc()
+            if jde_voucher.accrues_use_tax(final, settings):
+                return (JDE_ACCRUES if batch in batches else JDE_WILL_ACCRUE) + credited(final)
         return ""
 
     return note

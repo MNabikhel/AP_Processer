@@ -81,6 +81,7 @@ class MatchLine:
     # A subcontract's (D-273): the PO line's retainage percent, and the Retained Amount of the row
     retainage: float | None = None
     retained: float = 0.0
+    order_suffix: str = ""  # the PO line's order suffix: a change order's ("001"); "" the order's own (B-3072)
 
 
 @dataclass
@@ -243,7 +244,7 @@ def keyed_match(v: _Voucher, matched: VoucherMatch, settings: JdeSettings) -> Ke
             row.account, taxed, code, at, line_remark(li), on_po=row.on_po,
             subledger=row.subledger[0] or str(li.get("subledger") or ""),
             subledger_type=row.subledger[1] or str(li.get("subledger_type") or ""),
-            retainage=row.retainage))  # fmt: skip
+            retainage=row.retainage, order_suffix=row.order_suffix if row.on_po else ""))  # fmt: skip
         if not row.on_po:
             out.notes.append(f"Line {row.invoice_line} “{row.description[:40]}” ({row.amount:,.2f}) is not on "
                              f"PO {str(final.get('po_number') or '').strip()}: it is keyed as a G/L line of its own on "
