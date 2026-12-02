@@ -42,6 +42,10 @@ When a doc and the code disagree, the code is right: fix the doc.
   Before a build is handed out to the laptops: `python scripts/release_proof.py --from OLD.zip --to NEW.zip` (Linux or
   a Mac, with `AP_ALLOW_INTERNET=1`; the two ZIPs downloaded from the company repository's releases): an older build
   installed and used, then updated, its data compared table by table.
+- **Check the facts, then build.** A change resting on how JD Edwards, tax law, a file format or someone else's
+  spec works lists its claims first and looks each up in `docs/JDE_E1_FACTS.md` or `docs/TAX_LAW_FACTS.md`, else
+  in its primary source; it builds only on confirmed facts, and a company's own practice becomes a setting
+  (`.claude/agents/developer.md`, *Facts first*; a large piece: `.claude/workflows/check-then-build.js`).
 - **Reviews** (a branch, a pull request) follow the checklist in `.claude/agents/reviewer.md`: every claim re-run,
   each new test failing on the parent commit, the launcher with older builds, Windows, server mode, CI.
 - **Parallel branches** are merged with `python scripts/combine.py BRANCH...` (`--trial` says what would conflict):

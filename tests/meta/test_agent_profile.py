@@ -42,3 +42,16 @@ def test_the_scripts_a_profile_names_are_there(name):
     or gone would leave the agent a rule it can't follow."""
     named = set(re.findall(r"scripts/[\w/]+\.\w+", PROFILES[name].read_text(encoding="utf-8")))
     assert named and not [s for s in sorted(named) if not (ROOT / s).is_file()]
+
+
+def test_the_saved_workflows_run_only_the_agents_held_here():
+    """A saved workflow (``.claude/workflows/``, run by the Workflow tool) starts with its ``meta`` as a plain literal
+    and starts only the agent profiles held here (a profile renamed would leave it an agent that is not there), with
+    no clock, chance or Node API, which the tool does not allow."""
+    workflows = sorted((ROOT / ".claude" / "workflows").glob("*.js"))
+    assert workflows
+    for path in workflows:
+        text = path.read_text(encoding="utf-8")
+        assert text.startswith("export const meta = {"), path.name
+        assert set(re.findall(r"agentType: '([\w-]+)'", text)) <= set(PROFILES), path.name
+        assert not re.search(r"Date\.now|Math\.random|\brequire\(|^import\b", text, re.M), path.name

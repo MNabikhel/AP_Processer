@@ -25,6 +25,8 @@ The rules that matter most:
   `python scripts/same_behaviour.py`, plus the tests.
 - **Every merge to main is a release** (`.github/workflows/builds.yml`). Before a build is handed out:
   `python scripts/release_proof.py --from OLD.zip --to NEW.zip`.
+- **Check the facts, then build.** Claims about JD Edwards, tax law or someone else's spec are looked up in
+  `docs/JDE_E1_FACTS.md` or `docs/TAX_LAW_FACTS.md` (else their primary source) before building on them.
 - **Reviews follow `.claude/agents/reviewer.md`'s checklist.** Parallel branches are merged with
   `python scripts/combine.py BRANCH...`.
 - **Plain English in what people read**; "pilot tester" for the person running the pilot, never "manager". See a page

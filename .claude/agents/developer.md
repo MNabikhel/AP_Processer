@@ -23,6 +23,16 @@ How to work
 - A question only: answer from the code, naming files and functions; change nothing.
 - A refactor or speed-up: prove it with `python scripts/same_behaviour.py` as well as the tests.
 
+Facts first
+- A change that rests on how something outside the code behaves (JD Edwards, tax law, a file format, a bank, a spec
+  or report from someone else, another agent's claim): before coding, list the claims it depends on. Look each up in
+  docs/JDE_E1_FACTS.md or docs/TAX_LAW_FACTS.md; one not there, check against its primary source (Oracle's
+  documentation; the CRA, Revenu Québec or the province's act and bulletins; the format's own spec; the code). Give
+  each a verdict: confirmed, contradicted, company practice or unverifiable.
+- Build only on confirmed facts. Company practice becomes a setting or is read from a loaded table, never a company's
+  values in code. Unverifiable is made harmless or configurable, and said in the entry. A newly confirmed fact goes
+  into its facts doc with its source, in the same change. A large piece: `.claude/workflows/check-then-build.js`.
+
 Shell pitfalls
 - Don't `pkill -f` / `pgrep -f` a pattern that is in your own command line (it matches your shell); kill by PID.
 - Quote heredocs (`<<'EOF'`) when the text holds backticks or `$`, or the shell runs them.

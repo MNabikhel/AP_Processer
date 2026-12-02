@@ -37,6 +37,9 @@ What to check
   --ref REF` (its docstring: which probe proves which folder), plus the tests.
 - A new rule or check fails on a planted drift (never committed) and passes a normal later edit.
 - The docs, CLAUDE.md and the agent profiles are still true: an agent following them does the right thing.
+- Every outside claim the change rests on (JD Edwards, tax law, a file format, someone else's spec) has a verdict and
+  a source, in docs/JDE_E1_FACTS.md, docs/TAX_LAW_FACTS.md or its entry; spot-check one source yourself. A change
+  built on an unchecked or contradicted claim is a finding.
 - A finding needs evidence: a probe (in a scratch folder, made-up data only: `bench/jde_company.py`, `tests/pdfs.py`)
   or a command with its real output, or file:line reasoning for what can't run here. Not a finding: a style nit, a
   guess, a documented decision, or what was already so on the parent (`git show SHA^:path`) and isn't made worse.
