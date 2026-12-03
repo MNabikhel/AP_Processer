@@ -195,6 +195,47 @@ def _line_key(number: Any, erp_line: Any, suffix: Any) -> tuple[str, str]:
     return str(suffix or ""), str(erp_line or number or "")
 
 
+class UnnumberedRefresh(ValueError):
+    """A refresh of PO lines refused (``import_purchase_orders``' ``merge``), nothing written: it gives ``orders``
+    (their keys) lines with no JD Edwards line number that may be ``lines`` of their lines kept with one
+    (``_beside``), which would stay beside them, kept twice (B-3519)."""
+
+    def __init__(self, orders: list[str], lines: int) -> None:
+        super().__init__(f"Lines with no JD Edwards line number may be {lines} lines kept of {len(orders)} orders.")
+        self.orders, self.lines = orders, lines
+
+
+def _beside(numbered: set[tuple[str, str]], unnumbered: int, kept: Iterable[tuple[str, str]]) -> int:
+    """How many lines kept of an order with a JD Edwards line number (``kept``: each line kept, its order suffix and
+    JD Edwards line number, "" for none) a refresh merged by line (``_merged_lines``) would keep beside ``unnumbered``
+    lines it gives with none, when those may be them; 0 when they may not. ``numbered``: the keys (``_line_key``) of
+    the lines it gives with one. A line with no number has no key to merge by (F4311's ends with it, J-29), so any of
+    the lines kept that the refresh does not give by number may be it; it stands for a line kept with none only when
+    the refresh gives line numbers too (a pull with the column) and the order is kept with such a line (B-3508)."""
+    if not unnumbered:
+        return 0
+    kept = list(kept)
+    if numbered and any(not line for _suffix, line in kept):
+        return 0
+    return sum(1 for key in kept if key[1] and key not in numbered)
+
+
+def given_keys(rows: Iterable[dict[str, Any]]) -> tuple[set[tuple[str, str]], int]:
+    """Of an order's PO lines given (``po.rows_from_records``' rows): the keys of those with a JD Edwards line number
+    (``_line_key``), and how many have none (``_beside``)."""
+    numbered, unnumbered = set(), 0
+    for row in rows:
+        if row.get("erp_line"):
+            numbered.add(_line_key(None, row["erp_line"], row.get("order_suffix")))
+        else:
+            unnumbered += 1
+    return numbered, unnumbered
+
+
+def _kept_keys(lines: list[dict[str, Any]]) -> list[tuple[str, str]]:
+    return [(str(r["order_suffix"] or ""), str(r["erp_line"] or "")) for r in lines]
+
+
 def _lines_changed(was: dict[tuple[str, str], tuple], after: dict[tuple[str, str], tuple]) -> dict[str, int]:
     """What a refresh changed of an order's lines kept (``was``, as ``_merged_lines`` gives them) once merged
     (``after``), by their key (``_line_key``): lines added, changed and closed, and those kept with no JD Edwards line
@@ -229,7 +270,8 @@ class PurchasingMixin:
         order kept (``_merged_lines``), the order's other lines kept; an order whose lines and header come out as kept
         is not written again. Counted as ``lines_merged``: {"added", "changed", "closed", "unnumbered": taken out, with
         no JD Edwards line number} lines of the orders kept,
-        ``changed``: the orders changed (``headers``: by their header alone), ``first``: the first ``CHANGED_NAMED``."""
+        ``changed``: the orders changed (``headers``: by their header alone), ``first``: the first ``CHANGED_NAMED``.
+        A merge that would keep lines twice is refused, nothing written (``UnnumberedRefresh``, B-3519)."""
         orders: dict[str, dict[str, Any]] = {}
         for row in rows:
             key = order_key_of(row)  # (the same number in two companies: two orders, D-267)
@@ -341,7 +383,9 @@ class PurchasingMixin:
         line number has no key to merge by, so none is kept beside the rows given: they stand for it (B-3508); a line
         given closed (``po.CLOSED``) takes its own out, and with no line left open, every line stays and the order is
         closed, as a whole pull keeps it (``po.open_lines``). An order not kept: its rows given, closed lines out.
-        Returns {order kept: (its header as compared, {line: its values as written})}."""
+        Returns {order kept: (its header as compared, {line: its values as written})}. ``UnnumberedRefresh`` when the
+        rows given with no JD Edwards line number may be lines kept with one (``_beside``), which would be kept twice
+        (B-3519): read before anything is written."""
         keys = (json.dumps(sorted(orders)),)
         heads = {r["po_key"]: dict(r) for r in conn.execute(
             f"SELECT * FROM purchase_orders WHERE {_in_list('po_key')}", keys)}  # fmt: skip
@@ -349,10 +393,15 @@ class PurchasingMixin:
         for r in conn.execute(f"SELECT * FROM po_lines WHERE {_in_list('po_key')} ORDER BY po_key, line_number", keys):
             lines.setdefault(r["po_key"], []).append(dict(r))
         kept: dict[str, tuple[tuple[Any, ...], dict]] = {}
+        doubled: list[str] = []
+        twice = 0
         for key, order in orders.items():
             given = order["lines"]
             head = heads.get(key)
             if head is not None:
+                if beside := _beside(*given_keys(given), _kept_keys(lines.get(key, []))):
+                    doubled.append(key)
+                    twice += beside
                 status = CLOSED if head["status"] != OPEN else OPEN
                 carried = {f: head[f] for f in ("currency", "order_type", "order_company", "supplier_number",
                                                 "vendor_name", "approval_status")}  # fmt: skip
@@ -369,7 +418,25 @@ class PurchasingMixin:
                 )  # fmt: skip
             opened = [r for r in given if r.get("status") != CLOSED]
             order["lines"] = opened or given
+        if doubled:
+            raise UnnumberedRefresh(sorted(doubled), twice)
         return kept
+
+    def unnumbered_beside(self, given: dict[str, tuple[set[tuple[str, str]], int]]) -> tuple[list[str], int]:
+        """What a refresh of PO lines merged by line (``import_purchase_orders``' ``merge``) would be refused for
+        (``UnnumberedRefresh``), read before it is loaded (``jde import``, whose pull is loaded a chunk at a time):
+        (the orders, how many of their lines kept would be kept twice). ``given``: {order key: (the keys of its lines
+        given with a JD Edwards line number, ``_line_key``; how many it is given with none)}."""
+        given = {key: of for key, of in given.items() if of[1]}  # (an order given none without a number: never)
+        if not given:
+            return [], 0
+        lines: dict[str, list[dict[str, Any]]] = {}
+        with self._conn() as conn:
+            for r in conn.execute(f"SELECT po_key, order_suffix, erp_line FROM po_lines WHERE {_in_list('po_key')}",
+                                  (json.dumps(sorted(given)),)):  # fmt: skip
+                lines.setdefault(r["po_key"], []).append(dict(r))
+        found = {key: n for key in sorted(lines) if (n := _beside(*given[key], _kept_keys(lines[key])))}
+        return list(found), sum(found.values())
 
     def open_orders_missing(self, rows: list[dict[str, Any]]) -> int:
         """How many open orders of the companies and order types of ``rows`` (``po.rows_from_records``' rows: a file

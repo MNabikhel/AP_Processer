@@ -227,6 +227,7 @@ class Journal:
     # (the account ledger as a table) the documents JD Edwards reverses by itself next period (a line marked R), left
     # out: (company, type, number) each; its lines of another ledger, by ledger; its title and total rows, skipped
     reversing: tuple[tuple[str, str, str], ...] = ()
+    reversing_rows: int = 0  # (the account ledger as a table) the rows of ``reversing``, left out with them
     ledgers: tuple[tuple[str, int], ...] = ()
     titles_totals: tuple[int, int] = (0, 0)
     left_out: int = 0  # (the account ledger as a table) its rows neither a line kept nor a void's (B-3486)
@@ -279,6 +280,7 @@ class _Seen:
     dates: str = ""  # how the dates that read two ways were read, and why (none: no date did)
     voided: set[tuple[str, str, str]] = field(default_factory=set)  # documents voided (V): left out
     reversing: set[tuple[str, str, str]] = field(default_factory=set)  # documents reversed by themselves (R): left out
+    reversing_rows: int = 0  # their rows
     ledgers: Counter[str] = field(default_factory=Counter)  # the lines of another ledger than ACTUAL, by ledger
     automatic: int = 0  # the rows of JD Edwards' automatic entries (AUTOMATIC): left out
     repeated: int = 0  # the rows of a key read before in the file (``row_key``): each kept once, the last read
@@ -600,6 +602,7 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
         if key in marked:
             (seen.voided if marked[key] == VOIDED else seen.reversing).add(key)
             seen.left_out += marked[key] != VOIDED  # (a void's rows take its voucher out of the learning: B-3107)
+            seen.reversing_rows += marked[key] != VOIDED
             continue
         date = _gl_date(_cell(row, where["gl_date"]), day_first=day_first)
         day = date.isoformat() if date else ""
@@ -629,7 +632,8 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
                    voided=tuple(sorted(seen.voided)), order_guessed=guessed,
                    other_ledgers=seen.ledgers.total(), automatic=seen.automatic, repeated=seen.repeated,
                    unnumbered=seen.unnumbered, unreadable=tuple(seen.unreadable),
-                   reversing=tuple(sorted(seen.reversing)), ledgers=tuple(sorted(seen.ledgers.items())),
+                   reversing=tuple(sorted(seen.reversing)), reversing_rows=seen.reversing_rows,
+                   ledgers=tuple(sorted(seen.ledgers.items())),
                    titles_totals=(seen.titles, seen.total_rows), left_out=seen.left_out)  # fmt: skip
 
 
@@ -717,11 +721,13 @@ def voided_said(count: int) -> str:
             f"learned from {them}.")  # fmt: skip
 
 
-def reversing_said(count: int) -> str:
-    """What is said of ``count`` entries JD Edwards reverses by itself next period (``REVERSING``), left out."""
+def reversing_said(count: int, rows: int = 0) -> str:
+    """What is said of ``count`` entries JD Edwards reverses by itself next period (``REVERSING``), left out, and
+    of their ``rows`` when given (a load that counts the rows it left out says them, so its counts add up)."""
     were, them = ("was", "it") if count == 1 else ("were", "them")
+    rows_said = f"; {plural(rows, 'row')}" if rows else ""
     return (f"{plural(count, 'entry', 'entries')} JD Edwards reverses by itself in the next period (a line marked "
-            f"{REVERSING}, an accrual) {were} left out: nothing is learned from {them}.")  # fmt: skip
+            f"{REVERSING}, an accrual{rows_said}) {were} left out: nothing is learned from {them}.")  # fmt: skip
 
 
 def ledgers_said(ledgers: Iterable[tuple[str, int]]) -> str:
@@ -741,10 +747,10 @@ def skipped_said(titles: int, totals: int) -> str:
 def left_out_said(left: dict[str, Any]) -> list[str]:
     """What is said of the documents and rows a G/L table's reader left out but those it could not read
     (``unreadable_said``) and JD Edwards' automatic entries (``automatic_said``): ``left`` a ``Journal``'s, or several
-    chunks' put together (B-3486): its ``voided`` and ``reversing`` documents, its ``ledgers`` (ledger, lines) and its
-    ``titles_totals`` (title rows, total rows)."""
+    chunks' put together (B-3486): its ``voided`` and ``reversing`` documents (and ``reversing_rows``, their rows),
+    its ``ledgers`` (ledger, lines) and its ``titles_totals`` (title rows, total rows)."""
     said = [voided_said(len(left["voided"]))] if left.get("voided") else []
-    said += [reversing_said(len(left["reversing"]))] if left.get("reversing") else []
+    said += [reversing_said(len(left["reversing"]), left.get("reversing_rows", 0))] if left.get("reversing") else []
     said += [ledgers_said(left["ledgers"])] if left.get("ledgers") else []
     said += [skipped_said(*left["titles_totals"])] if any(left.get("titles_totals", ())) else []
     return said

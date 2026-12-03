@@ -23,7 +23,7 @@ from ap_coder.bench import jde_exports as made
 from ap_coder.coding import receipts
 from ap_coder.core.store import Store
 from ap_coder.erp import import_specs, jde_settings
-from ap_coder.ops import chart_cmd, cli, jde_dates, jde_import, jde_loads
+from ap_coder.ops import chart_cmd, cli, jde_dates, jde_import, jde_loads, journal_cmd
 
 
 @pytest.fixture(scope="module")
@@ -2143,6 +2143,51 @@ def test_the_help_of_yes_names_the_set_up_tables_a_short_replace_of_which_it_loa
     assert not _run(store, tmp_path / "short", mode="replace")["ok"]
     assert _run(store, tmp_path / "short", mode="replace", yes=True)["ok"]
     assert len(store.jde_terms_table()) == 1
+
+
+def test_the_help_of_yes_and_the_guide_name_every_refusal_that_says_give_yes():
+    """``jde import``'s refusals that say "give --yes" (every string of ``jde_import`` saying so, and the dates' own),
+    each named by the help of --yes and by docs/JDE_E1.md, no more and no fewer: the help left out a replace of the
+    past coding some rows of which cannot be read (B-3495) and numbered parts in two file types (B-3503), the guide
+    the second. (B-3514)"""
+    import argparse
+    import ast
+    import inspect
+
+    from ap_coder.ops import jde_dates
+
+    # (a refusal's own words -> how the help names it, how the guide names it)
+    named = {
+        "could not be read (the account, the amount or the voucher": ("some rows of which cannot be read",
+                                                                       "rows of which can't be read"),
+        "fewer than half, so a part of the pull may be missing": ("fewer than half the vouchers, documents or receipts",
+                                                                  "fewer than half the vouchers"),
+        "and the chart was left as it was": ("under half the accounts of a company in the chart",
+                                             "under half its accounts is refused as cut short unless `--yes`"),
+        "Pull the whole report": ("payment terms, tax areas, companies, AAIs or fiscal date patterns",
+                                  "refused when the pull lists under half the rows loaded unless `--yes`"),
+        "would close {closed}": ("close more open purchase orders than it lists", "would close more open orders"),
+        "Copy the missing file in with the others, or give": ("numbered parts skip one", "numbered parts skip one"),
+        "Save the parts alike and load them again": ("saved in two file types", "saved in two file types"),
+        "Copy the missing file in with the others and save": ("numbered parts skip one", "saved in two file types"),
+        "Check that every file of the pull is there, or give --yes to load": ("under half its business units",
+                                                                              "under half its units unless `--yes`"),
+        "Check the file, or give --yes": ("other order (day or month first)", "unless `--yes`, which keeps its order"),
+    }  # fmt: skip
+    strings = [node.value for node in ast.walk(ast.parse(inspect.getsource(jde_import)))
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)]  # fmt: skip
+    texts = [text for text in strings if "ive --yes" in text]
+    texts.append(jde_dates.CLI_ANYWAY)
+    for text in texts:
+        assert [fragment for fragment in named if fragment in text], f"a refusal the help may not name: {text}"
+    assert len(texts) == len(named), texts
+    jde = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["jde"]
+    (yes,) = [a for a in jde._actions if "--yes" in a.option_strings]
+    helped = " ".join(yes.help.split())
+    guide = " ".join((Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8").split())
+    for help_said, guide_said in named.values():
+        assert help_said in helped, (help_said, helped)
+        assert guide_said in guide, guide_said
 
 
 _PO = [name for name, _title in made.BUILD_SHEET["purchase_orders"]]
@@ -4342,11 +4387,30 @@ def test_g_l_rows_and_documents_the_reader_leaves_out_are_said_once_for_the_tabl
     reader = jde_import.journal
     for line in (
         reader.voided_said(1),
-        reader.reversing_said(1),
+        reader.reversing_said(1, 2),
         reader.ledgers_said([("BA", 2), ("BU", 1)]),
         reader.skipped_said(0, 1),
     ):
         assert said["said"].count(line) == 1, (line, said["said"])
+
+
+def test_the_rows_of_entries_jd_edwards_reverses_by_itself_are_said_so_the_rows_left_out_add_up(tmp_path):
+    """G/L lines holding two entries JD Edwards reverses by itself next period (R), cut across chunks, and a total
+    row: the load counted their rows as skipped but said the entries alone ("2 entries ... were left out"), so the
+    rows read did not add up to the rows loaded and the rows said left out. Their rows are said too (B-3513)."""
+    first, second = _gl_rows(7321, 3), _gl_rows(7324, 3)
+    for row in first[2:4] + second[0:2]:  # (7322 and 7324 reversed by themselves)
+        row[9] = "R"
+    second.append(["", "", "", "", "", "", "418.30", "", "", "", ""])  # (a total row)
+    folder = _gl_parts(tmp_path / "pull", [first, second])
+    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (13, 8, 5), said
+    reversing = (
+        "2 entries JD Edwards reverses by itself in the next period (a line marked R, an accrual; 4 rows) were left "
+        "out: nothing is learned from them."
+    )
+    assert said["said"].count(reversing) == 1 and jde_import.journal.skipped_said(0, 1) in said["said"], said
 
 
 def test_open_po_lines_skipped_for_no_po_number_are_not_counted_as_loaded(tmp_path, truth):
@@ -4370,6 +4434,20 @@ def test_open_po_lines_skipped_for_no_po_number_are_not_counted_as_loaded(tmp_pa
         said = json.loads(out)["tables"]["pos"]
         assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows), len(rows) - 3, 3), said
         assert "3 rows skipped (no PO number" in " ".join(said["said"]), said
+
+
+def test_open_po_lines_given_twice_by_overlapping_parts_are_counted_once_as_loaded(tmp_path, truth):
+    """Open PO lines whose parts overlap, two lines given twice with their line numbers: the load kept each once and
+    said so ("2 rows repeat a row of the same key ... each was kept once"), but counted every row read as loaded, where
+    the voucher list and the G/L lines count such rows as skipped. They are counted as skipped (B-3515)."""
+    rows = made.pull_rows(truth)["purchase_orders"]
+    made.write_pull(tmp_path / "pull", "purchase_orders", [*rows, rows[0], rows[2]], "00001", part_rows=5)
+    code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["pos"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows) + 2, len(rows), 2), said
+    assert any(line.startswith("2 rows repeat a row of the same key") for line in said["said"]), said
+    with Store(tmp_path / "ap.db")._conn() as conn:
+        assert conn.execute("SELECT COUNT(*) FROM po_lines").fetchone()[0] == len(rows)
 
 
 def test_chart_rows_the_load_rejects_are_not_counted_as_loaded(tmp_path, truth):
@@ -4519,6 +4597,49 @@ def test_a_g_l_pull_none_of_whose_rows_can_be_read_is_refused_and_forgets_nothin
         assert code == 1 and said["imported"] == 0, (mode, said)
         assert any("No voucher could be read" in line for line in said["warnings"]), (mode, said)
         assert _journal_rows(db) == before, mode
+
+
+def test_a_refusal_in_the_readers_own_words_says_not_loaded_once_under_its_table(tmp_path, truth):
+    """A table refused for a reason whose own words begin "Not loaded:" (the past coding's reader, the chart's and the
+    business units' cut-short guards: a card says them alone) was said under the table's label as "journal: not
+    loaded. Not loaded: No voucher could be read from this file.", in the text and under --json. It is said once
+    (B-3516)."""
+    db = tmp_path / "ap.db"
+    rows = _gl_rows(7611, 4)
+    for row in rows:
+        row[6] = "n/a"
+    folder = _gl_parts(tmp_path / "gl", [rows[:5], rows[5:]])
+    once = "journal: not loaded. No voucher could be read from this file."
+    for mode in ("upsert", "replace"):
+        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--mode", mode, db=db)
+        assert code == 1 and out.splitlines() == [once], (mode, out)
+        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--mode", mode, "--json", db=db)
+        said = json.loads(out)["tables"]["journal"]
+        assert code == 1 and said["warnings"] == [once] and said["said"] == [], (mode, said)
+    printed = tmp_path / "printed"
+    printed.mkdir()
+    (printed / "R09321_00001.csv").write_text(
+        "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,11/03/2026,09:40:00\r\n"
+        "Number,  Co, G/L Date,                       Account Number,,,,               Description,,      Debit "
+        "Amount,,     Credit Amount,,             Remark,, Number,                   Name\r\n",
+        encoding="utf-8",
+        newline="",
+    )
+    code, out = _cli(str(printed), "--json", db=db)
+    assert code == 1 and json.loads(out)["tables"]["journal"]["warnings"] == [once], out
+    store = Store(db)
+    assert _run(store, _units_and_chart(tmp_path / "whole", truth))["ok"]
+    pulled = made.pull_rows(truth)
+    part = _units_and_chart(tmp_path / "part", truth, pulled["units"][:3])
+    _chart_pull(part, [r for r in pulled["chart"] if r[2]][:5])
+    code, out = _cli(str(part), "--mode", "replace", db=db)
+    tables = json.loads(_cli(str(part), "--mode", "replace", "--json", db=db)[1])["tables"]
+    assert code == 1 and "Not loaded" not in out, out
+    for table, words in (("chart", "The file has less than half the accounts loaded now of company 00210"),
+                         ("units", "Loading this file in place of the business units kept would leave")):  # fmt: skip
+        warnings = tables[table]["warnings"]
+        assert [line for line in out.splitlines() if line.startswith(f"{table}: not loaded.")] == warnings, out
+        assert warnings[0].startswith(f"{table}: not loaded. {words}"), warnings
 
 
 def test_a_replace_of_g_l_lines_with_rows_that_cannot_be_read_is_refused_unless_yes(tmp_path):
@@ -4760,6 +4881,125 @@ def test_open_po_lines_whose_line_number_is_negative_are_each_kept_with_no_line_
         assert all(li["line_number"] > 0 for li in kept), kept
 
 
+_NUMBERED_PO = [("7450", "ZB", "1.000", "FENCE POST", "8", "11.25", "90.00"),
+             ("7450", "ZB", "2.000", "POST CAP", "8", "1.85", "14.80"),
+             ("7450", "ZB", "3.000", "WIRE MESH", "3", "27.40", "82.20"),
+             ("7451", "ZB", "1.000", "GRAVEL BAG", "20", "6.35", "127.00"),
+             ("7451", "ZB", "2.000", "EDGING", "10", "4.60", "46.00"),
+             ("7452", "ZM", "1.000", "PAVER", "40", "2.15", "86.00"),
+             ("7452", "ZM", "2.000", "SAND", "6", "9.90", "59.40")]  # fmt: skip
+
+
+def _po_tables(db: Path) -> tuple[list, list]:
+    """The purchase orders and their lines kept, row for row, their times of update too."""
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        return (conn.execute("SELECT * FROM purchase_orders ORDER BY po_key").fetchall(),
+                conn.execute("SELECT * FROM po_lines ORDER BY po_key, line_number").fetchall())  # fmt: skip
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["no line number column", "line numbers blank"])
+def test_a_refresh_without_line_numbers_of_orders_kept_with_them_is_refused_not_kept_twice(tmp_path, numbered):
+    """Open PO lines kept with their JD Edwards line numbers, then the same lines given without them (the column
+    dropped from the report, or its cells blank) in the default mode: each line given has no key to merge by (F4311's
+    key ends with the line number, J-29), so every line kept was carried over beside them, 7 lines kept as 14 and each
+    order's amount doubled, said as "7 added, 7 changed". The refresh is refused for the whole table before a chunk
+    is written, even when its first chunk is a new order that is fine, saying how many orders and lines and what to
+    do, in the text, under --json and in a dry run, the lines kept row for row as they were; --yes does not load it;
+    the whole pull loaded with --mode replace holds each line given once (B-3519)."""
+    db = tmp_path / "ap.db"
+    _po_load(_po_parts(tmp_path / "numbered", [_NUMBERED_PO]), db)
+    before = _po_tables(db)
+    assert len(before[1]) == 7 and round(sum(row[5] for row in before[1]), 2) == 505.40, before
+    blank = [(order, kind, "", *rest) for order, kind, _line, *rest in _NUMBERED_PO]
+    new = [("7449", "ZB", "", "TROWEL", "2", "8.45", "16.90"), ("7449", "ZB", "", "GLOVES", "4", "3.75", "15.00")]
+    folder = _po_parts(tmp_path / "given", [new + blank[:3], blank[3:]], numbered)
+    refused = (
+        "pos: not loaded. Open PO lines with no JD Edwards line number were given for 3 orders kept with line numbers "
+        "(00001-ZB-7450, 00001-ZB-7451, 00001-ZM-7452): such lines can't be merged by line, so the 7 lines kept that "
+        "they may be would stay beside them, kept twice. Nothing of the open PO lines was loaded. Put the Line Number "
+        "column back in the report and pull it again, or load the whole pull with --mode replace, which makes each "
+        "order's lines the ones it lists (--yes doesn't load it: the lines would be kept twice)."
+    )
+    for more in ([], ["--yes"], ["--dry-run"]):
+        code, out = _cli(str(folder), "--only", "pos", "--chunk-rows", "2", "--json", *more, db=db)
+        said = json.loads(out)["tables"]["pos"]
+        assert code == 1 and said["warnings"] == [refused] and said["imported"] == 0, (more, said)
+        assert _po_tables(db) == before, more
+    code, out = _cli(str(folder), "--only", "pos", "--chunk-rows", "2", db=db)
+    assert code == 1 and refused in out, out
+    assert _po_tables(db) == before
+    said = _po_load(folder, db, "--mode", "replace")
+    assert said["said"][0] == "Open purchase order lines: 1 added, 3 updated (4 orders with 9 lines).", said
+    lines = _po_tables(db)[1]
+    assert len(lines) == 9 and not any(row[11] for row in lines), lines  # (erp_line: none)
+    assert round(sum(row[5] for row in lines), 2) == 537.30, lines
+
+
+def test_a_refresh_of_an_order_kept_numbered_giving_a_line_with_no_number_is_refused_when_it_may_be_one_kept(
+        tmp_path):  # fmt: skip
+    """An order kept with numbered lines, given by a refresh one numbered line and one without a number: the line
+    without one may be a line kept the refresh does not give by number, which would then be kept twice, so the
+    refresh is refused. Given every line kept by its number beside one without a number, nothing kept can be that
+    one: it is loaded, added once, and the same refresh again changes nothing (B-3519)."""
+    db = tmp_path / "ap.db"
+    _po_load(_po_parts(tmp_path / "numbered", [_NUMBERED_PO]), db)
+    before = _po_tables(db)
+    some = [("7450", "ZB", "1.000", "FENCE POST", "10", "11.25", "112.50"),
+            ("7450", "ZB", "", "POST CAP", "8", "1.85", "14.80")]  # fmt: skip
+    code, out = _cli(str(_po_parts(tmp_path / "some", [some])), "--only", "pos", "--json", db=db)
+    said = json.loads(out)["tables"]["pos"]
+    assert code == 1 and said["warnings"][0].startswith(
+        "pos: not loaded. Open PO lines with no JD Edwards line number were given for 1 order kept with line numbers "
+        "(00001-ZB-7450): such lines can't be merged by line, so the 2 lines kept that they may be would stay beside "
+        "them, kept twice."
+    ), said
+    assert _po_tables(db) == before
+    every = [some[0], *_NUMBERED_PO[1:3], ("7450", "ZB", "", "GATE LATCH", "2", "7.80", "15.60")]
+    folder = _po_parts(tmp_path / "every", [every])
+    _po_load(folder, db)
+    _po_load(folder, db)
+    kept = Store(db).purchase_order("00001-ZB-7450")["lines"]
+    assert sorted((li["description"], li["erp_line"], li["amount"]) for li in kept) == [
+        ("FENCE POST", "1.000", 112.5), ("GATE LATCH", "", 15.6), ("POST CAP", "2.000", 14.8),
+        ("WIRE MESH", "3.000", 82.2)], kept  # fmt: skip
+
+
+def test_invoices_matched_to_numbered_po_lines_keep_their_match_after_a_refused_refresh(tmp_path):
+    """An approved invoice whose voucher match keys lines 1.000 and 2.000 of an order kept with line numbers: a
+    refresh of the order without line numbers is refused, so both rows of its match still find their PO line, the
+    order's total as it was (B-3519)."""
+    from ap_coder.coding import po as po_mod
+    from ap_coder.core.schema import VOUCHER_MATCH, InvoiceCoding
+    from tests.erp.test_jde_gl_mode import coded, doc, line, tl
+
+    db = tmp_path / "ap.db"
+    _po_load(_po_parts(tmp_path / "numbered", [_NUMBERED_PO]), db)
+    store = Store(db)
+    lines = [line(1, 90.0, desc="FENCE POST"), line(2, 14.8, desc="POST CAP")]
+    lines[0].update(quantity=8, unit_price=11.25)
+    lines[1].update(quantity=8, unit_price=1.85)
+    final = coded(doc(lines, [tl("GST", "", 0.05, 104.8, 5.24)], prov="AB", vendor_name="SOUTHWIND",
+                      invoice_number="SW-310", po_number="7450"))["final_output"]  # fmt: skip
+    coding = InvoiceCoding.model_validate({k: v for k, v in final.items() if k != "gl_distribution"})
+    matched = po_mod.voucher_match(po_mod.match_invoice(coding, store), "7450")
+    assert matched.held == [] and [r.line for r in matched.rows] == ["1.000", "2.000"], matched
+    final[VOUCHER_MATCH] = po_mod.kept_match(matched)
+    invoice_id = store.add_invoice(tmp_path / "SW-310.pdf", final, {})
+    store.approve_invoice(invoice_id, final, "Pat Tester")
+
+    def keyed() -> tuple[list, float]:
+        po = store.purchase_order("00001-ZB-7450")
+        found = po_mod._keyed_lines(store.approved_matches([invoice_id])[invoice_id][1], final["line_items"],
+                                    po_mod._by_erp_line(po["lines"]))  # fmt: skip
+        return found, round(sum(li["amount"] for li in po["lines"]), 2)
+
+    was = keyed()
+    assert len([n for n in was[0] if n is not None]) == 2 and was[1] == 187.0, was
+    blank = [(order, kind, "", *rest) for order, kind, _line, *rest in _NUMBERED_PO[:3]]
+    code, _out = _cli(str(_po_parts(tmp_path / "given", [blank], numbered=False)), "--only", "pos", db=db)
+    assert code == 1 and keyed() == was
+
+
 def test_numbered_parts_of_one_table_in_two_file_types_are_said_so_not_as_a_part_missing(tmp_path):
     """G/L lines in two numbered parts, the first a CSV file and the second a workbook: `jde import` said
     "F0911_00001_P01.xlsx is missing" (the parts were told apart by file type), and a replace was refused for it. A
@@ -4844,6 +5084,28 @@ def test_the_same_pull_of_g_l_rows_left_out_loaded_again_counts_what_it_loaded_t
     assert _journal_rows(tmp_path / "ap.db") == kept
 
 
+def test_the_rows_of_chunks_loaded_before_are_counted_as_the_loads_line_counts_them(tmp_path):
+    """The same G/L file loaded again, two of its rows unreadable: its line said "8 rows read, 6 loaded" (as the first
+    load, B-3504) and under it "8 rows of chunks loaded before: nothing added.", the rows read, beside 6 loaded. The
+    rows of chunks loaded before are counted as the line counts the rows loaded; a first load says no such line
+    (B-3517)."""
+    rows = _gl_rows(8801, 4)
+    rows[1][6] = "abc"  # (8801's payable line)
+    rows[6][0] = ""  # (8804's cost: no document)
+    folder = _gl_parts(tmp_path / "pull", [rows])
+    first = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", db=tmp_path / "ap.db")[1].splitlines()
+    assert first[0] == "journal: 1 file, 8 rows read, 6 loaded." and not any("loaded before" in x for x in first), first
+    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", db=tmp_path / "ap.db")
+    lines = out.splitlines()
+    assert code == 0 and lines[0] == "journal: 1 file, 8 rows read, 6 loaded.", out
+    assert "  6 rows of chunks loaded before: nothing added." in lines, out
+    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert (said["read"], said["imported"]) == (8, 6) and "6 rows of chunks loaded before: nothing added." in said[
+        "said"
+    ], said
+
+
 def _saying_the_same(numbers: list[int], day: str, amount: str) -> list[list[str]]:
     """G/L lines of documents that say the same (made up): each a cost and its payable, supplier 20001, on ``day``."""
     rows = []
@@ -4858,6 +5120,49 @@ def _saying_the_same(numbers: list[int], day: str, amount: str) -> list[list[str
 def _documents_counted(db: Path) -> list[str]:
     with contextlib.closing(sqlite3.connect(db)) as conn:
         return sorted(r[0] for r in conn.execute("SELECT document FROM journal_vouchers WHERE counted = 1"))
+
+
+def test_a_printed_journal_and_the_g_l_lines_of_the_same_months_are_said_counted_twice_once_for_the_table(tmp_path):
+    """The printed Transaction Journal and the G/L lines of the same months (JD Edwards' automatic entries left out,
+    J-90) count each voucher twice: jde import said nothing of it. It says it once among the table's warnings (text
+    and --json), whether both come in one pull or the printed journal was imported before or after; a pull of the
+    G/L lines alone says nothing of it (B-3520)."""
+    from tests.core.test_journal_store import _gl_posted, _printed_whole
+
+    def folder(name: str, printed: bool = True, gl: bool = True) -> str:
+        (tmp_path / name).mkdir()
+        if printed:
+            (tmp_path / name / "R09321_00001.csv").write_bytes(_printed_whole())
+        if gl:
+            (tmp_path / name / "F0911_00001_P01.csv").write_bytes(_gl_posted())
+        return str(tmp_path / name)
+
+    def said(printed_id: int) -> str:
+        return journal_cmd.TWICE.format(vouchers="2 vouchers", are="are", files=f"journal {printed_id}, "
+                                        "R09321_00001.csv", ids=printed_id)  # fmt: skip
+
+    for order in ("one pull", "printed first", "g/l first"):
+        db = tmp_path / f"{order.replace('/', '')}.db"
+        Store(db).save_journal_objects(trade=["4110"], tax=["4220"])  # (as JD Edwards' AAIs name them)
+        if order == "one pull":
+            code, out = _cli(folder("both"), "--only", "journal", "--json", db=db)
+            printed_id = 1
+        else:
+            first, second = ("printed", "gl") if order == "printed first" else ("gl", "printed")
+            if not (tmp_path / first).exists():
+                folder(first, printed=first == "printed", gl=first == "gl")
+                folder(second, printed=second == "printed", gl=second == "gl")
+            code, out = _cli(str(tmp_path / first), "--only", "journal", "--json", db=db)
+            assert "counted twice" not in out, out
+            code, out = _cli(str(tmp_path / second), "--only", "journal", "--json", db=db)
+            printed_id = 1 if order == "printed first" else 2
+        warnings = json.loads(out)["tables"]["journal"]["warnings"]
+        assert code == 0 and warnings.count(said(printed_id)) == 1, warnings
+    code, out = _cli(str(tmp_path / "both"), "--only", "journal", "--json", db=tmp_path / "one pull.db")
+    warnings = json.loads(out)["tables"]["journal"]["warnings"]  # (both reports again: each finds it, said once)
+    assert code == 0 and warnings.count(said(1)) == 1, warnings
+    code, text = _cli(folder("text"), "--only", "journal", db=tmp_path / "text.db")
+    assert code == 0 and text.count("counted twice") == 1, text
 
 
 def _learned_of_ridgeway(db: Path) -> tuple:

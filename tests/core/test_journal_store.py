@@ -11,6 +11,7 @@ import io
 import sqlite3
 import time
 from dataclasses import replace
+from decimal import Decimal
 
 import pytest
 
@@ -744,6 +745,144 @@ def test_a_printed_journal_of_one_voucher_loaded_before_two_g_l_documents_that_s
     _pulled(store, _same(5101), "chunk 1.csv")
     _pulled(store, _same(5102), "chunk 2.csv")
     assert _counted(store) == [("printed.csv", "")]
+
+
+_PRINTED_HEAD = (
+    "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,10/02/2026,08:15:00\r\n"
+    "Number,  Co, G/L Date,                       Account Number,,,,               Description,,      Debit "
+    "Amount,,     Credit Amount,,             Remark,, Number,                   Name\r\n"
+)
+
+
+def _printed_whole(month: int = 9) -> bytes:
+    """Two vouchers of supplier 20001 (made up) as the printed Transaction Journal has them: AP's coding, and the GST
+    (1000.4220) and payable (1000.4110) lines JD Edwards' post adds."""
+    return (_PRINTED_HEAD
+            + f"ZP,00001,{month}/16/2026,  1110.6300,,,,Supplies,,318.62,,,,Sept gravel,,20001,RIDGEWAY\r\n"
+            ",,,  1000.4220,,,,GST,,15.93,,,,Sept gravel,,20001,RIDGEWAY\r\n"
+            ",,,  1000.4110,,,,Trade Payables,,,,334.55,,Sept gravel,,20001,RIDGEWAY\r\n"
+            f"ZP,00001,{month}/23/2026,  1110.6420,,,,Freight,,47.10,,,,Sept freight,,20001,RIDGEWAY\r\n"
+            ",,,  1110.6300,,,,Supplies,,85.00,,,,Sept gravel,,20001,RIDGEWAY\r\n"
+            ",,,  1000.4220,,,,GST,,6.61,,,,Sept freight,,20001,RIDGEWAY\r\n"
+            ",,,  1000.4110,,,,Trade Payables,,,,138.71,,Sept freight,,20001,RIDGEWAY\r\n").encode()  # fmt: skip
+
+
+def _gl_posted(month: int = 9, numbers: tuple[int, int] = (8601, 8602), whole: bool = False, tax_keyed: bool = False,
+               void: str = "") -> bytes:  # fmt: skip
+    """The same two vouchers as a pull of the G/L lines has them: AP's coding alone, JD Edwards' automatic entries
+    (the GST and payable lines) left out (J-90); ``whole``: with them, as the printed copy has them; ``tax_keyed``: the
+    first with its GST line keyed by hand among its own; ``void`` "V": voided in JD Edwards."""
+    first, second = numbers
+    rows = [(first, 16, "1110.6300", "318.62", "Sept gravel"), (second, 23, "1110.6420", "47.10", "Sept freight"),
+            (second, 23, "1110.6300", "85.00", "Sept gravel")]  # fmt: skip
+    if whole or tax_keyed:
+        rows.insert(1, (first, 16, "1000.4220", "15.93", "Sept gravel"))
+    if whole:
+        rows[2:2] = [(first, 16, "1000.4110", "-334.55", "Sept gravel")]
+        rows += [(second, 23, "1000.4220", "6.61", "Sept freight"), (second, 23, "1000.4110", "-138.71",
+                                                                     "Sept freight")]  # fmt: skip
+    body = "".join(f"{n},ZP,00001,2026-{month:02d}-{day},{line},{account},{amount},{remark},20001,{void}\n"
+                   for line, (n, day, account, amount, remark) in enumerate(rows, 1))  # fmt: skip
+    return (_SAME_HEAD + body).encode()
+
+
+def _keep(store, data: bytes, name: str, tax: tuple[str, ...] = ("4220",)) -> dict:
+    """``data`` read with trade payable object 4110 and these tax objects, and kept: the store's result."""
+    journal = jr.read_journal(data, payable_objects=jr.PayableObjects(trade=("4110",)), tax_objects=tax)
+    return store.import_journal(journal, source_name=name, source_hash=hashlib.sha256(data).hexdigest())
+
+
+def test_a_printed_journal_and_the_g_l_lines_of_the_same_vouchers_are_told_as_counted_twice_until_one_is_forgotten(
+    tmp_path,
+):
+    """The printed Transaction Journal holds the payable and tax lines JD Edwards' post adds; a pull of the G/L lines
+    leaves them out (J-90). So a voucher's two copies do not say the same and both are counted: the same months
+    loaded both ways counted each voucher twice, with nothing to tell. The store now names the printed files whose
+    vouchers a G/L document is a copy of, by AP's coding (a G/L document's lines all among the printed copy's, the
+    others JD Edwards' own, whether or not a tax object was known), in either order, until the printed file is
+    forgotten (B-3520)."""
+    for order in ("printed first", "g/l first", "tax keyed by hand", "no tax object known"):
+        store = Store(tmp_path / f"{order}.db")
+        unknown = () if order == "no tax object known" else ("4220",)
+        printed = {"name": "R09321_sept.csv", "data": _printed_whole(), "tax": unknown}
+        gl = {"name": "F0911_sept.csv", "data": _gl_posted(tax_keyed=order == "tax keyed by hand"),
+              "tax": () if order == "tax keyed by hand" else unknown}  # fmt: skip
+        first, second = (printed, gl) if order == "printed first" else (gl, printed)
+        kept = {f["name"]: _keep(store, f["data"], f["name"], f["tax"]) for f in (first, second)}
+        assert store.journal_voucher_count() == 4, order  # (both copies counted: unchanged)
+        assert store.journal_printed_twice() == [
+            {"id": kept["R09321_sept.csv"]["file_id"], "name": "R09321_sept.csv", "twice": 2}
+        ], order
+        store.forget_journal(kept["R09321_sept.csv"]["file_id"])
+        assert store.journal_printed_twice() == [] and store.journal_voucher_count() == 2, order
+
+
+def test_a_printed_journal_beside_g_l_lines_is_not_told_as_counted_twice_where_each_voucher_counts_once(tmp_path):
+    """Not told: the printed journal alone, the G/L lines alone, two G/L documents that say the same (two vouchers,
+    D-404), a printed journal and G/L lines of other months, a printed copy and a G/L copy that say the same (counted
+    once already), and G/L copies voided in JD Edwards (not counted); nor a G/L document whose lines differ from a
+    printed voucher's coding."""
+    cases = {
+        "printed alone": [("p.csv", _printed_whole())],
+        "g/l alone": [("g.csv", _gl_posted())],
+        "two g/l documents that say the same": [("g.csv", _gl_posted()), ("h.csv", _gl_posted(numbers=(8611, 8612)))],
+        "other months": [("p.csv", _printed_whole(month=9)), ("g.csv", _gl_posted(month=10))],
+        "saying the same": [("p.csv", _printed_whole()), ("g.csv", _gl_posted(whole=True))],
+        "g/l voided": [("p.csv", _printed_whole()), ("g.csv", _gl_posted()), ("v.csv", _gl_posted(void="V"))],
+    }
+    for case, files in cases.items():
+        store = Store(tmp_path / f"{case}.db")
+        for name, data in files:
+            _keep(store, data, name)
+        assert store.journal_printed_twice() == [], case
+    assert store.journal_voucher_count() == 2  # (the printed copies, the G/L ones voided)
+    store = Store(tmp_path / "some lines.db")  # (a G/L document holding only some of a printed voucher's coding)
+    printed = _keep(store, _printed_whole(), "p.csv")
+    _keep(store, _gl_posted().replace(b"8602,ZP,00001,2026-09-23,3,1110.6300,85.00", b"8602,ZP,00001,2026-09-23,3,"
+                                      b"1110.6300,58.00"), "g.csv")  # fmt: skip
+    assert store.journal_printed_twice() == [{"id": printed["file_id"], "name": "p.csv", "twice": 1}]
+
+
+def _printed_day(*vouchers: list[tuple[str, str, str]]) -> bytes:
+    """Vouchers of supplier 20001 on 2026-10-14 (made up) as the printed Transaction Journal has them: each its coding
+    lines (account, amount, remark), then the GST at 5% (1000.4220) and payable (1000.4110) JD Edwards' post adds."""
+    rows = []
+    for lines in vouchers:
+        cost = sum(Decimal(amount) for _account, amount, _remark in lines)
+        gst, remark = (cost * Decimal("0.05")).quantize(Decimal("0.01")), lines[0][2]
+        for n, (account, amount, said) in enumerate(lines):
+            head = "ZP,00001,10/14/2026" if n == 0 else ",,"
+            rows.append(f"{head},  {account},,,,Cost,,{amount},,,,{said},,20001,RIDGEWAY\r\n")
+        rows += [f",,,  1000.4220,,,,GST,,{gst},,,,{remark},,20001,RIDGEWAY\r\n",
+                 f",,,  1000.4110,,,,Trade Payables,,,,{cost + gst},,{remark},,20001,RIDGEWAY\r\n"]  # fmt: skip
+    return (_PRINTED_HEAD + "".join(rows)).encode()
+
+
+def _gl_day(*documents: list[tuple[str, str, str]]) -> bytes:
+    """The same supplier's G/L documents of that day, numbered from 8701, AP's coding alone (J-90)."""
+    body = "".join(f"{8701 + d},ZP,00001,2026-10-14,{n},{account},{amount},{remark},20001,\n"
+                   for d, lines in enumerate(documents)
+                   for n, (account, amount, remark) in enumerate(lines, 1))  # fmt: skip
+    return (_SAME_HEAD + body).encode()
+
+
+def test_each_g_l_document_is_told_as_the_copy_of_one_printed_voucher_holding_all_its_coding(tmp_path):
+    """A supplier's vouchers of one day, printed and in the G/L lines: each G/L document is the copy of one printed
+    voucher, and only of one whose coding it holds all of. Two equal invoices printed beside one G/L document are one
+    voucher counted twice, not two; a document holding some of a voucher's coding is the copy of the voucher whose
+    coding it is, not of the larger one it is among (B-3520)."""
+    gravel, freight = ("1110.6300", "142.80", "Oct gravel"), ("1110.6420", "36.25", "Oct freight")
+    cases = {
+        "two equal invoices printed, one of them in the G/L lines": ([[gravel], [gravel]], [[gravel]], 1),
+        "one voucher's coding among another's": ([[gravel, freight], [gravel]], [[gravel], [gravel, freight]], 2),
+    }
+    for case, (printed, documents, twice) in cases.items():
+        store = Store(tmp_path / f"{len(printed)}{len(documents[-1])}.db")
+        kept = _keep(store, _printed_day(*printed), "R09321_oct.csv")
+        _keep(store, _gl_day(*documents), "F0911_oct.csv")
+        assert store.journal_voucher_count() == len(printed) + len(documents), case  # (counted as before)
+        told = [{"id": kept["file_id"], "name": "R09321_oct.csv", "twice": twice}]
+        assert store.journal_printed_twice() == told, case
 
 
 def test_the_same_g_l_document_in_two_files_is_still_counted_once(tmp_path):

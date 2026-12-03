@@ -241,6 +241,34 @@ def test_forget_one_journal_or_all(tmp_path, capsys, truth):
     assert store.journal_files() == [] and store.journal_vouchers() == []
 
 
+def test_a_printed_journal_and_the_g_l_lines_of_the_same_months_are_said_counted_twice_until_one_is_forgotten(
+    tmp_path, capsys
+):
+    """The printed Transaction Journal and the G/L lines (JD Edwards' automatic entries left out, J-90) of the same
+    months, imported in either order: each voucher was counted twice with nothing said. The second import says it
+    once, naming the printed file as `journal list` does and how to forget it; `journal list` says it while it holds;
+    after `journal forget` of the printed file neither says it and the G/L lines' own vouchers are counted (B-3520)."""
+    from tests.core.test_journal_store import _gl_posted, _printed_whole
+
+    for order in ("printed first", "g/l first"):
+        folder = tmp_path / order.replace("/", "")
+        folder.mkdir()
+        (folder / "R09321_sept.csv").write_bytes(_printed_whole())
+        (folder / "F0911_sept.csv").write_bytes(_gl_posted())
+        files = ["R09321_sept.csv", "F0911_sept.csv"][:: 1 if order == "printed first" else -1]
+        outs = [_run(folder, capsys, "import", folder / name, "--trade", "4110", "--tax", "4220") for name in files]
+        assert [code for code, _out, _err in outs] == [0, 0], outs
+        printed_id = 1 if order == "printed first" else 2
+        said = journal_cmd.TWICE.format(vouchers="2 vouchers", are="are", ids=printed_id,
+                                        files=f"journal {printed_id}, R09321_sept.csv")  # fmt: skip
+        assert said not in outs[0][1] and outs[1][1].count(said) == 1, outs[1][1]
+        code, out, _err = _run(folder, capsys, "list")
+        assert out.splitlines()[-1] == said and f"  {printed_id}: R09321_sept.csv," in out, out
+        assert _run(folder, capsys, "forget", printed_id)[0] == 0
+        code, out, _err = _run(folder, capsys, "list")
+        assert "counted twice" not in out and _store(folder).journal_voucher_count() == 2, out
+
+
 def test_a_control_total_that_differs_stops_the_load_unless_asked_to_go_on(tmp_path, capsys, truth):
     rows = jde_exports.journal_rows(truth)
     rows[-1][AT["debit"]] = "383307.90"

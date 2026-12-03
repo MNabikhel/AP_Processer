@@ -46,11 +46,13 @@ that fails part way keeps nothing of it and leaves what was kept as it was.
 
 Modes (``--mode``): ``upsert`` (the default) adds and updates and never closes or deletes: a delta pull keeps the
 orders it does not list open, and the lines it does not list of an order it lists (a line it marks closed or
-cancelled leaves, B-3279); ``replace`` makes the pull the whole of its table: the purchase orders of its companies
-and order types it no longer lists are closed (D-344, D-361), the voucher list is emptied first (with
-``--by-company``, only the vouchers of the pull's companies: ``Store.clear_erp_register``), every journal file is
-forgotten first (never by company: a journal file holds several companies' vouchers), and the suppliers are refused
-(they are never deleted); a voucher list or G/L lines with no row is refused, emptying nothing (B-3124), and so is
+cancelled leaves, B-3279), and refuses the whole table, writing nothing, when its open PO lines with no JD Edwards line
+number may be lines kept with one, which would be kept twice (``_doubles``, B-3519); ``replace`` makes the pull the
+whole of its table: the purchase orders of its companies and order types it no longer lists are closed (D-344,
+D-361), the voucher list is emptied first (with ``--by-company``, only the vouchers of the pull's companies:
+``Store.clear_erp_register``), every journal file is forgotten first (never by company: a journal file holds several
+companies' vouchers), and the suppliers are refused (they are never deleted);
+a voucher list or G/L lines with no row is refused, emptying nothing (B-3124), and so is
 one with fewer than half the vouchers (or G/L documents) now kept for its companies (of every company when the
 replace empties every company's, B-3138), unless ``--yes`` (D-369); so is a purchase order pull that would close more
 open orders than it lists (B-3194), the count said, in a dry run too; and so is a table whose numbered parts skip one
@@ -61,8 +63,9 @@ P02.xlsx, B-3503), which it loads as one table, saying so.
 what is kept, and only when up to date): a table its replace would refuse is said as the real run says it, a set-up
 table, the chart or the business units refused as short too (``_refused_as_short``), and so is one its load refuses
 by the command's options, the files' type or their having no row alone (``_refused_before``, which the load calls
-too: B-3483); a refusal that needs each row read (a date or number that is not one) is the load's alone. A report's
-bank columns are said as not read, as its load says them (``jde_loads.banks_said``).
+too: B-3483), and so are the open PO lines a refresh refuses as kept twice, told by their first pass (``_doubles``,
+the database read when up to date); a refusal that needs each row read (a date or number that is not one) is the
+load's alone. A report's bank columns are said as not read, as its load says them (``jde_loads.banks_said``).
 
 The receivers (F43121, ``receivers``) are kept by the table's own key (J-29), a row loaded again replacing itself, so
 their rows need no order and are loaded ``--chunk-rows`` at a time; ``replace`` clears the receipts first (with
@@ -102,11 +105,11 @@ from ..coding.vendors import master_columns
 from ..core import chart, chart_file, import_lock
 from ..core.csvio import sniff_delimiter
 from ..core.headers import match_columns
-from ..core.keys import company_code, order_key
+from ..core.keys import company_code, order_key, order_key_of
 from ..core.safe import parse_amount
 from ..core.store import SCHEMA_VERSION, Store, database_schema, dialect
 from ..core.store.chart import ChartCutShort
-from ..core.store.purchasing import CHANGED_NAMED
+from ..core.store.purchasing import CHANGED_NAMED, given_keys
 from ..core.ui import plural
 from ..erp import import_specs, jde_raw, jde_settings, journal, registers, statements
 from ..erp.import_specs import SPECS
@@ -998,6 +1001,42 @@ def _closes(run: Run, key: str, parts: list[Part]) -> tuple[str, str]:
     return CLOSES.format(closed=plural(closed, "open order"), listed=f"{listed:,}") if refused else "", note
 
 
+def _doubles(run: Run, key: str, parts: list[Part], kept: Store | None) -> str:
+    """Why a refresh of the open PO lines (the default mode) is refused before any of it is written ("" when it is
+    not), ``--yes`` or not: lines it gives with no JD Edwards line number may be lines kept with one of their orders,
+    which would stay beside them, kept twice (``Store.unnumbered_beside``, B-3519). ``kept``: the database (a dry
+    run's, read only; None: none to compare with). A CSV pull is told by its first pass (``_orders_seen``), read again
+    only for the orders given lines of both kinds."""
+    if run.mode == "replace" or kept is None or key != "purchase_orders":
+        return ""
+    given: dict[str, tuple[set[tuple[str, str]], int]] = {}
+    if not _all_csv(parts):
+        for row in jde_loads._order_rows(kept, run.frame(parts), closed=True)[0]:
+            _line_given(given, row)
+    elif (seen := _orders_seen(run, parts)).unnumbered:
+        given = {k: (set(), 1) for k in seen.unnumbered - seen.numbered}
+        if both := seen.unnumbered & seen.numbered:
+            names = _frame_names(parts[0].headers)
+            columns = po.map_columns(names)
+            rows = iter(run.rows(parts))
+            while chunk := list(itertools.islice(rows, run.chunk_rows)):
+                read = jde_loads.order_rows(kept, _records(names, chunk), columns, closed=True, raw=seen.raw)[0]
+                for row in read:
+                    if order_key_of(row) in both:
+                        _line_given(given, row)
+    orders, lines = kept.unnumbered_beside(given)
+    return jde_loads.unnumbered_refused(orders, lines, jde_loads.UNNUMBERED_COMMAND) if orders else ""
+
+
+def _line_given(given: dict[str, tuple[set[tuple[str, str]], int]], row: dict[str, Any]) -> None:
+    """Add a PO line given to its order's in ``given`` (``purchasing.given_keys``)."""
+    if key := order_key_of(row):
+        numbered, unnumbered = given.get(key, (set(), 0))
+        mine, none = given_keys([row])
+        numbered |= mine
+        given[key] = (numbered, unnumbered + none)
+
+
 def _receipt_rows(run: Run, parts: list[Part]) -> tuple[int, set[str]]:
     """(how many rows the receivers' CSV parts have, their orders' companies), read once a run, with how each date
     column writes its dates in all of them (``run.receipt_dates``: a column read one way whichever chunk a row is
@@ -1398,7 +1437,8 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     said = _forget_journals(run, "gl_lines", text)
     first, already, unread, undated, kept, refusal = 1, 0, 0, 0, False, ""
     # (what the reader left out besides, put together over the chunks and said once: B-3486)
-    left: dict[str, Any] = {"voided": set(), "reversing": set(), "ledgers": Counter(), "titles_totals": [0, 0]}
+    left: dict[str, Any] = {"voided": set(), "reversing": set(), "reversing_rows": 0, "ledgers": Counter(),
+                            "titles_totals": [0, 0]}  # fmt: skip
     documents: dict[str, list[str]] = {"replaced": [], "kept_as_was": []}  # (what the pull changed of what was kept)
     pull = journal_cmd.pull_objects(store, _gl_sample(run, text))  # (a line's kind whatever its chunk, B-3255)
     masters = journal_cmd.Masters()  # (the vendor master and the chart read once, again only when changed)
@@ -1418,7 +1458,8 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         _journal_said(outcome, lines)
         for kind, numbers in loaded.get("documents", {}).items():
             documents[kind] += numbers
-        already += len(chunk) if outcome == journal_cmd.SAME_FILE else 0
+        # (its rows loaded before, counted as the load's line counts them: those its reader leaves out apart, B-3517)
+        already += len(chunk) - loaded.get("left_out", 0) if outcome == journal_cmd.SAME_FILE else 0
         said += [] if outcome in (journal_cmd.SAME_FILE, journal_cmd.NOTHING_KEPT) else [lines[-1]]
         kept |= outcome != journal_cmd.NOTHING_KEPT
         refusal = refusal or (lines[-1] if outcome == journal_cmd.NOTHING_KEPT else "")
@@ -1428,6 +1469,7 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         run.done += len(chunk) - loaded.get("left_out", 0)
         left["voided"] |= set(loaded.get("voided", ()))
         left["reversing"] |= set(loaded.get("reversing", ()))
+        left["reversing_rows"] += loaded.get("reversing_rows", 0)
         left["ledgers"].update(dict(loaded.get("ledgers", ())))
         left["titles_totals"] = [
             a + b for a, b in zip(left["titles_totals"], loaded.get("titles_totals", (0, 0)), strict=True)
@@ -1524,13 +1566,16 @@ class OrdersSeen:
     """What a first pass over a pull's open PO lines (its CSV parts) tells of them all, before any is loaded: how many
     rows and PO lines they have, how each column of line numbers is written (``po.raw_lines``: B-3227, B-3256), each
     order (its key: its ``po_number``, ``order_type`` and ``order_company``) and the order of each line whose retainage
-    percent is above 100 (``po.retainage_over``)."""
+    percent is above 100 (``po.retainage_over``); the orders given a line with no JD Edwards line number
+    (``unnumbered``) and those given one with a number (``numbered``), by key (``_doubles``, B-3519)."""
 
     count: int
     lines: int
     raw: dict[str, bool]
     orders: dict[str, dict[str, str]]
     over: list[str]
+    unnumbered: set[str] = field(default_factory=set)
+    numbered: set[str] = field(default_factory=set)
 
 
 def _all_csv(parts: Sequence[Part]) -> bool:
@@ -1569,6 +1614,7 @@ def _orders_seen(run: Run, parts: list[Part]) -> OrdersSeen:
     apart = run.apart.setdefault("purchase_orders", set())
     orders: dict[str, dict[str, str]] = {}
     over: list[str] = []
+    marked: tuple[set[str], set[str]] = (set(), set())  # (the orders given a line without a number, with one)
     count = lines = 0
     batch: list[list[str]] = []
 
@@ -1579,6 +1625,7 @@ def _orders_seen(run: Run, parts: list[Part]) -> OrdersSeen:
         for row in read:
             if key := order_key(row["po_number"], row["order_type"], row["order_company"]):
                 orders.setdefault(key, {f: row[f] for f in ("po_number", "order_type", "order_company")})
+                marked[bool(row["erp_line"])].add(key)
         return len(read)
 
     for row in run.rows(parts):
@@ -1597,7 +1644,7 @@ def _orders_seen(run: Run, parts: list[Part]) -> OrdersSeen:
             batch = []
     lines += tell(batch) if batch else 0
     run.checked["purchase_orders"] = (count, set())  # (for ``_chunks``)
-    run.orders = OrdersSeen(count, lines, {f: bool(t) for f, t in told.items()}, orders, over)
+    run.orders = OrdersSeen(count, lines, {f: bool(t) for f, t in told.items()}, orders, over, *marked)
     return run.orders
 
 
@@ -1674,7 +1721,9 @@ def _load_orders_streamed(run: Run, parts: list[Part]) -> tuple[int, list[str]]:
         run.changed = {"orders": changed, "lines": sum(moved.values()), "first": first[:CHANGED_SHOWN]}
     raw = [po.RAW_LINES] if any(seen.raw.values()) else []
     more = [*raw, *amounts.said(), *po.retainage_unread([], {}, seen.over)]
-    return seen.count - skipped, jde_loads.orders_said(counts, lines, skipped, merge, more)
+    # (a row given again, kept once as last read, is counted as skipped, as the voucher list's are: B-3515)
+    loaded = seen.count - skipped - run.twice.get("purchase_orders", 0)
+    return loaded, jde_loads.orders_said(counts, lines, skipped, merge, more)
 
 
 def _load_receivers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]]:
@@ -1835,6 +1884,21 @@ def _decided(run: Run, key: str, dated: jde_dates.Seen, said: list[str], setting
     said += found.said
 
 
+def unlabelled(why: str) -> str:
+    """A refusal said under its table's "not loaded." without the "Not loaded: " its own words begin with (the past
+    coding's reader's, the chart's and the business units' guards, as a card says them alone): said once (B-3516)."""
+    rest = why.removeprefix("Not loaded: ")
+    return rest[:1].upper() + rest[1:] if rest != why else why
+
+
+def _not_loaded(label: str, exc: Exception, stopped: str, others: list[str]) -> str:
+    """What ``run`` says of a table it could not load: why (the database busy past the wait, or the refusal said once,
+    ``unlabelled``), what of it was undone or kept (``stopped``), and the tables loaded before it, which stay."""
+    before = f" The tables loaded before it stay loaded ({', '.join(others)})." if others else ""
+    why = BUSY if dialect.busy(exc) else unlabelled(str(exc))
+    return f"{label}: not loaded. {why}{stopped}{before}"
+
+
 def _dates_kept(store: Store | None, dates: jde_dates.Dates) -> bool:
     """Keep the order a table's dates showed once its rows are saved (``jde_dates.keep``): False when the database was
     busy past the wait (its rows stay saved: ``DATES_BUSY``, B-3440)."""
@@ -1945,7 +2009,7 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
                 then = BOTH_REFUSED if gap and mixed else GAP_REFUSED if gap else MIXED_REFUSED
                 raise ValueError(" ".join(text for text in (gap, mixed) if text) + then)
             said["warnings"] += [text for text in (gap, mixed) if text]
-            if refusal := _shrinks(work, label, key, table) or closes:
+            if refusal := _shrinks(work, label, key, table) or closes or _doubles(work, key, mine, kept):
                 raise ValueError(refusal)
             if dry_run:
                 _dry_run_said(work, key, mine, said, note, kept)
@@ -1968,9 +2032,7 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
                 work.done, work.cleared = 0, cleared
             said["imported"] += work.done
             said["skipped"] += work.read - work.done
-            others = [t for t in loaded if t != report.table]
-            before = f" The tables loaded before it stay loaded ({', '.join(others)})." if others else ""
-            said["warnings"].append(f"{label}: not loaded. {BUSY if dialect.busy(exc) else exc}{stopped}{before}")
+            said["warnings"].append(_not_loaded(label, exc, stopped, [t for t in loaded if t != report.table]))
             continue
         said["imported"] += imported
         said["skipped"] += max(0, work.read - imported)
@@ -1984,6 +2046,8 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
             said["said"].append(TWICE.format(rows=plural(work.twice[key], "row"), key=ROW_KEY[key],
                                              repeat="repeats" if work.twice[key] == 1 else "repeat"))  # fmt: skip
         said["warnings"] += work.notes
+        if EMPTIED.get(key) == "past coding":  # (a printed journal's vouchers the G/L lines hold too: once, J-90)
+            said["warnings"] = journal_cmd.twice_said(store, said["warnings"])
         if work.changed:
             said["changed"] = {**said.get("changed", {}), **work.changed}
         said["done"].append(key)

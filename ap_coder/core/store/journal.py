@@ -22,8 +22,10 @@ when they hold as many, so a later file replaces nothing), 0 on the others; and 
 number (the G/L lines', whose key is the document: J-29), 1 on the first kept copy of each other document that says
 the same too: two equal invoices keyed one after the other are two vouchers, whichever files or chunks hold them
 (``recount``). Every read here is of the counted ones; the others wait, and take their place when the file that had
-it is forgotten. A file half written (the computer stopped) is never read: its vouchers are counted only once it is
-whole (``journal_files.done``).
+it is forgotten. A pull of the G/L lines leaves out the payable and tax lines JD Edwards' post adds (J-90), which the
+printed copy holds: those two copies of a voucher do not say the same and both are counted, which
+``journal_printed_twice`` tells. A file half written (the computer stopped) is never read: its vouchers are counted
+only once it is whole (``journal_files.done``).
 
 A year is about 25,000 lines: written a few hundred vouchers a transaction (``VOUCHERS_A_WRITE``), so no other
 writer waits long (as the JD Edwards sync's vouchers, B-1918). ``journal_stamp`` counts the changes, for a caller
@@ -111,6 +113,19 @@ _LINES_FOR = """SELECT v.id AS voucher_id, l.n, v.gl_date, v.company, v.doc_type
     l.subledger, l.subledger_type, l.units, v.coding_lines AS voucher_coding_lines, v.affiliate, v.credit, v.balanced
     FROM journal_vouchers v JOIN journal_lines l ON l.voucher_id = v.id
     WHERE v.supplier_key = ? AND v.counted = 1 AND """
+# The lines of the counted vouchers with coding of a type, company, G/L date and supplier that both a printed copy (no
+# document number) and a G/L document have: what ``journal_printed_twice`` compares (by the supplier's index).
+_PRINTED_BESIDE = """WITH printed AS (SELECT DISTINCT doc_type, upper(ltrim(company, '0')) AS company, gl_date,
+        supplier_key FROM journal_vouchers WHERE counted = 1 AND document = '' AND coding_lines > 0)
+    SELECT v.id, v.file_id, v.document != '', p.doc_type, p.company, p.gl_date, p.supplier_key, l.object, l.kind,
+        l.account, l.amount, l.remark
+    FROM printed p JOIN journal_vouchers v ON v.supplier_key = p.supplier_key AND v.gl_date = p.gl_date
+        AND v.doc_type = p.doc_type AND upper(ltrim(v.company, '0')) = p.company
+    JOIN journal_lines l ON l.voucher_id = v.id
+    WHERE v.counted = 1 AND v.coding_lines > 0 AND EXISTS (SELECT 1 FROM journal_vouchers g WHERE g.counted = 1
+        AND g.document != '' AND g.supplier_key = p.supplier_key AND g.gl_date = p.gl_date AND g.doc_type = p.doc_type
+        AND upper(ltrim(g.company, '0')) = p.company)
+    ORDER BY v.id, l.n"""
 _SUPPLIERS = """SELECT MAX(v.supplier_number) AS supplier_number, MAX(v.supplier_name) AS supplier_name,
     COUNT(DISTINCT v.id) AS vouchers, SUM(v.affiliate) AS affiliate_vouchers, COUNT(l.n) AS coding_lines,
     COUNT(DISTINCT l.account) AS accounts, MIN(v.gl_date) AS first_date, MAX(v.gl_date) AS last_date
@@ -631,6 +646,49 @@ class JournalMixin:
                 "ORDER BY f.id DESC"
             ).fetchall()
         return [_file(row) for row in rows]
+
+    def journal_printed_twice(self) -> list[dict[str, Any]]:
+        """The printed journals whose counted vouchers a counted G/L document is a copy of, by AP's coding: the same
+        document type, company, G/L date and supplier, and the document's lines (account, amount and remark) all
+        among the printed copy's, the printed copy's other lines JD Edwards' own: read as payable or tax, or on an
+        object no G/L document compared has AP's coding on, nor any copy a payable or tax line (its tax line, read
+        as coding where no tax object was known; where none is, and a G/L document has a tax line keyed by hand
+        among its coding, those are not told). The printed copy holds the payable and tax lines JD Edwards' post
+        adds, which a pull of the G/L lines leaves out (J-90), so the two copies do not say the same
+        (``voucher_identity``) and both are counted. Each {"id", "name" (``journal_files``'), "twice" (how many of
+        its vouchers are counted twice so)}, by id; [] when none. One read of the vouchers of the suppliers' days
+        both have (none, found by the document's index, when no printed copy is counted); nothing is written."""
+        copies: dict[tuple[Any, ...], dict[int, tuple[int, int, list[Any]]]] = {}  # (by supplier and day)
+        chosen: set[str] = set()  # (the objects of AP's coding on the G/L documents)
+        theirs: set[str] = set()  # (and of JD Edwards' own lines)
+        with self._conn() as conn:
+            for voucher_id, file_id, numbered, *head, obj, kind, account, amount, remark in conn.execute(
+                _PRINTED_BESIDE
+            ):
+                lines = copies.setdefault(tuple(head), {}).setdefault(voucher_id, (file_id, numbered, []))[2]
+                lines.append(((account, round(amount * 100), remark), kind == CODING, obj))
+                if kind != CODING:
+                    theirs.add(obj)
+                elif numbered:
+                    chosen.add(obj)
+            chosen -= theirs
+            twice: Counter[int] = Counter()
+            for vouchers in copies.values():
+                documents = [Counter(said for said, _coding, _obj in lines)
+                             for _file_id, numbered, lines in vouchers.values() if numbered]  # fmt: skip
+                for file_id, numbered, lines in vouchers.values():
+                    if numbered or not documents:
+                        continue
+                    whole = Counter(said for said, _coding, _obj in lines)
+                    ours = {said for said, coding, obj in lines if coding and obj in chosen}
+                    for n, document in enumerate(documents):  # (each G/L document a copy of one printed voucher)
+                        if document <= whole and not ours & (whole - document).keys():
+                            twice[file_id] += 1
+                            del documents[n]
+                            break
+            names = {r["id"]: r["name"] for r in conn.execute(
+                f"SELECT id, name FROM journal_files WHERE {_in_list('id')}", (json.dumps(list(twice)),))}  # fmt: skip
+        return [{"id": file_id, "name": names[file_id], "twice": twice[file_id]} for file_id in sorted(twice)]
 
     def journal_already(self, journal: Any) -> int:
         """How many of the vouchers of a journal as read (not loaded) are there already from the files loaded: what

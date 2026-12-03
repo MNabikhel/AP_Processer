@@ -2137,6 +2137,37 @@ def test_the_g_l_lines_card_counts_documents_that_say_the_same_in_two_uploads_on
     assert "in no other file" not in client.get("/jde-files").text
 
 
+def test_the_card_and_learning_say_a_printed_journal_and_the_g_l_lines_of_the_same_months_count_twice(tmp_path):
+    """The printed Transaction Journal and the G/L lines of the same months (JD Edwards' automatic entries left out,
+    J-90), loaded on the card or on the Learning page in either order, counted each voucher twice with nothing said.
+    The second load says it, and the JD Edwards files page and Learning, which list the journals loaded, say it
+    while it holds; once the printed journal is forgotten neither says it and the G/L lines' own are counted
+    (B-3520)."""
+    from ap_coder.core.store import Store
+    from tests.core.test_journal_store import _gl_posted, _printed_whole
+    from tests.webclient import client_for
+
+    printed, gl = ("R09321_sept.csv", _printed_whole()), ("F0911_sept.csv", _gl_posted())
+    for where, first, second in (("/jde-files", printed, gl), ("/learning", gl, printed)):
+        store = Store(tmp_path / f"{where.strip('/')}.db")
+        store.save_journal_objects(trade=["4110"], tax=["4220"])  # (as JD Edwards' AAIs name them)
+        client = client_for(store)
+        pages = []
+        for name, data in (first, second):
+            token = _token(_send_bytes(client, "/jde-files/journal/upload", name, data))
+            pages.append(follow(client, client.post(f"{where}/journal/load", data={"token": token}, headers=PAGE)))
+        (printed_id,) = [f["id"] for f in store.journal_files() if f["name"] == "R09321_sept.csv"]
+        said = str(escape(journal_cmd.TWICE.format(vouchers="2 vouchers", are="are", ids=printed_id,
+                                                   files=f"journal {printed_id}, R09321_sept.csv")))  # fmt: skip
+        assert said not in pages[0] and pages[1].count(said) == 2, where  # (by the load, and above the list)
+        for page in ("/jde-files", "/learning"):
+            assert said in client.get(page).text, (where, page)
+        follow(client, client.post(f"{where}/journal/forget", data={"file_id": printed_id}, headers=PAGE))
+        for page in ("/jde-files", "/learning"):
+            assert "counted twice" not in client.get(page).text, (where, page)
+        assert store.journal_voucher_count() == 2
+
+
 def test_the_open_po_card_and_load_all_given_the_same_lines_with_no_line_number_again_add_nothing(tmp_path):
     """Open PO lines with no JD Edwards line number (blank, 'x') loaded twice by card 6, as the lines changed since
     (merged by line) and as the whole pull (each order's lines replaced), and by Load all of a workbook (the whole
@@ -2178,3 +2209,74 @@ def test_the_open_po_card_and_load_all_given_the_same_lines_with_no_line_number_
         follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
         kept.append(_orders_kept(store))
     assert len(kept[0]["po_lines"]) == 3 and kept[1] == kept[0]
+
+
+def test_open_po_lines_without_line_numbers_for_orders_kept_with_them_are_refused_as_a_refresh_not_kept_twice(
+        tmp_path):  # fmt: skip
+    """Open PO lines kept with their JD Edwards line numbers, then given without them: card 6 told they are the lines
+    changed since merged them by line, and with no line number to merge by kept every line twice. It refuses them in
+    the page's words, nothing kept changed; told they are the whole pull, the card makes each order's lines the ones
+    given, once, and so does Load all of a workbook without the Line Number column (B-3519)."""
+    from ap_coder.core.store import Store
+    from tests.webclient import client_for
+
+    titles = ["Order Number", "Or Ty", "Order Co", "Line Number", "Supplier Name", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Original Ordered Amount", "Last Status", "Next Status"]  # fmt: skip
+    lines = [("7460", "1.000", "LUMBER 2X4", "24", "4.85", "116.40"),
+             ("7460", "2.000", "PLYWOOD", "6", "38.20", "229.20"),
+             ("7460", "3.000", "NAILS", "3", "12.95", "38.85"),
+             ("7461", "1.000", "CAULK", "5", "6.40", "32.00")]  # fmt: skip
+    once = [("00001-ZB-7460", "LUMBER 2X4", "", 116.4), ("00001-ZB-7460", "NAILS", "", 38.85),
+            ("00001-ZB-7460", "PLYWOOD", "", 229.2), ("00001-ZB-7461", "CAULK", "", 32.0)]  # fmt: skip
+
+    def table(numbered: bool) -> list[list[str]]:
+        return [titles, *[[order, "ZB", "00001", number if numbered else "", "SOUTHWIND", *rest, "220", "400"]
+                          for order, number, *rest in lines]]  # fmt: skip
+
+    def text(rows: list[list[str]]) -> str:
+        out = io.StringIO()
+        csv.writer(out, lineterminator="\r\n").writerows(rows)
+        return out.getvalue()
+
+    def card(client, rows: list[list[str]], choice: str):
+        answer = client.post("/jde-files/orders/upload-table", files={"file": ("F4311.csv", text(rows))},
+                             headers=PAGE)  # fmt: skip
+        token = re.search(r"orders=([^&#]+)", answer.json()["redirect"]).group(1)
+        return client.post("/jde-files/orders/load-table", headers=PAGE, data={"token": token, "pull": choice})
+
+    def lines_kept(store) -> list[tuple]:
+        return sorted((r["po_key"], r["description"], r["erp_line"], r["amount"]) for r in
+                      _orders_kept(store)["po_lines"])  # fmt: skip
+
+    for choice in ("changed", "whole"):
+        store = Store(tmp_path / f"{choice}.db")
+        client = client_for(store)
+        follow(client, card(client, table(True), "whole"))
+        before = _orders_kept(store)
+        assert len(before["po_lines"]) == 4 and all(r["erp_line"] for r in before["po_lines"]), before
+        answer = card(client, table(False), choice)
+        if choice == "changed":
+            assert answer.status_code == 400 and answer.json()["error"] == (
+                "Open PO lines with no JD Edwards line number were given for 2 orders kept with line numbers "
+                "(00001-ZB-7460, 00001-ZB-7461): such lines can't be merged by line, so the 4 lines kept that they "
+                "may be would stay beside them, kept twice. Nothing of the open PO lines was loaded. Put the Line "
+                "Number column back in the report and pull it again, or load this file as the whole pull, which "
+                "makes each order's lines the ones it lists."
+            ), answer.text
+            assert _orders_kept(store) == before
+            continue
+        follow(client, answer)
+        assert lines_kept(store) == once
+    store = Store(tmp_path / "workbook.db")
+    client = client_for(store)
+    follow(client, card(client, table(True), "whole"))
+    book = openpyxl.Workbook()
+    for row in table(False):
+        book.active.append([cell for i, cell in enumerate(row) if i != 3])  # (no Line Number column)
+    saved = io.BytesIO()
+    book.save(saved)
+    answer = client.post("/jde-files/workbook/upload", files={"file": ("reports.xlsx", saved.getvalue())},
+                         headers=PAGE)  # fmt: skip
+    token = re.search(r"workbook=([^&#]+)", answer.json()["redirect"]).group(1)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert lines_kept(store) == once

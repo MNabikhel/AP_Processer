@@ -1012,6 +1012,39 @@ def test_a_card_or_load_all_meeting_a_database_busy_past_the_wait_says_so_plainl
     assert store.jde_terms_table() == before
 
 
+def test_load_all_says_a_sheet_refused_in_its_readers_own_words_not_loaded_once(client, monkeypatch):
+    """A sheet its reader refuses in words that begin "Not loaded: " (the past coding with no voucher, a chart cut
+    short) was said by Load all as "…: not loaded. Not loaded: …"; it is said once, as ``jde import`` says it
+    (B-3518)."""
+    from ap_coder.web.pages import jde_workbook
+
+    book, _page = _upload(client, _terms_sheet(range(3, 7)), "terms.xlsx")
+
+    def refused(*args, **kwargs):
+        raise ValueError("Not loaded: No voucher could be read from this file.")
+
+    monkeypatch.setattr(jde_workbook, "_load_sheet", refused)
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": book}, headers=PAGE)))
+    assert "): not loaded. No voucher could be read from this file." in page and "Not loaded: " not in page, page
+
+
+def test_load_all_says_g_l_lines_in_two_sheets_none_of_which_can_be_read_not_loaded_once(client, workbook):
+    """The G/L lines in two sheets (a half-year each, as the build sheet has them) are one table loaded by ``jde
+    import`` (``_load_together``); none of their rows read, Load all said "…: not loaded. journal: not loaded. No
+    voucher …", the command's own table name and "not loaded" again. Said once, as one sheet of them is (B-3521)."""
+    book = openpyxl.load_workbook(io.BytesIO(_sheet_of(workbook, "GL lines H1", "GL lines H2")))
+    for sheet in book.worksheets:
+        at = [cell.value for cell in sheet[1]].index("Amount")
+        for row in sheet.iter_rows(min_row=2):
+            row[at].value = "n/a"
+    data = io.BytesIO()
+    book.save(data)
+    token, _page = _upload(client, data.getvalue(), "gl.xlsx")
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    said = "GL lines H1, GL lines H2 (Past invoice coding (G/L lines)): not loaded. No voucher could be read"
+    assert said in page and "journal: not loaded" not in page, page
+
+
 def test_a_workbook_with_a_sheet_of_bank_accounts_is_refused_whole_and_nothing_of_it_kept(client, store, workbook):
     """B-3428: a workbook's sheet of JD Edwards' bank accounts was kept with the workbook until Load all (D-353)."""
 
@@ -1163,3 +1196,29 @@ def test_load_all_counts_g_l_documents_that_say_the_same_once_each_as_jde_import
     parts, _unknown = jde_import.discover([str(tmp_path / "pull")])
     assert jde_import.run(pulled, parts, actor="test", chunk_rows=2)["ok"]
     assert store.journal_voucher_count() == pulled.journal_voucher_count() == 4
+
+
+def test_load_all_says_once_that_a_printed_journal_and_the_g_l_lines_of_the_same_months_count_twice(tmp_path):
+    """The printed Transaction Journal loaded, then Load all of a workbook of the G/L lines of the same months (JD
+    Edwards' automatic entries left out, J-90), in one sheet or two: each voucher was counted twice with nothing
+    said. Load all says it once (B-3520)."""
+    from ap_coder.ops import journal_cmd
+    from tests.core.test_journal_store import _gl_posted, _printed_whole
+
+    head, *rows = [line.split(",") for line in _gl_posted().decode().splitlines()]
+    for sheets in ([rows], [rows[:1], rows[1:]]):
+        store = Store(tmp_path / f"{len(sheets)}.db")
+        store.save_journal_objects(trade=["4110"], tax=["4220"])  # (as JD Edwards' AAIs name them)
+        assert journal_cmd.load(store, _printed_whole(), "R09321_sept.csv")[0] == journal_cmd.DONE
+        out, wb = io.BytesIO(), openpyxl.Workbook()
+        wb.remove(wb.active)
+        for n, sheet in enumerate(sheets, 1):
+            ws = wb.create_sheet(f"GL {n}")
+            for row in [head, *sheet]:
+                ws.append(row)
+        wb.save(out)
+        with client_for(store) as client:
+            token, _page = _upload(client, out.getvalue(), "gl.xlsx")
+            page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        said = journal_cmd.TWICE.format(vouchers="2 vouchers", are="are", files="journal 1, R09321_sept.csv", ids=1)
+        assert html.unescape(page).count(said) == 2, len(sheets)  # (said by the load, and above the journals listed)

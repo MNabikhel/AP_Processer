@@ -1396,7 +1396,7 @@ def _journal_load(request: Request, token: str, anyway: bool) -> JSONResponse:
                                      day_first=read.given("gl_date"), once=journal.numbered_lines(data))  # fmt: skip
     if outcome in (journal_cmd.REFUSED, journal_cmd.DIFFERS):
         return refuse(said[-1])
-    said += kept_dates(get_store(request), read)
+    said += kept_dates(get_store(request), read) + journal_cmd.twice_said(get_store(request))
     current_store().drop_ephemeral(learning.JOURNAL_KIND, token)
     _loaded(token)
     return _said(request, "journal", [line.strip() for line in said])

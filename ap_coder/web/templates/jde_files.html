@@ -407,7 +407,8 @@
   {{ imp.file_box("/jde-files/journal/upload", ".csv,.txt,.xlsx", "Report R09321 saved as CSV (.csv) or Unicode Text (.txt); or the G/L lines (.xlsx or .csv)", "Reading…") }}
   {% endif %}
   {% if journals %}
-  <div class="table-wrap imp-journals"><table class="apc-table" aria-label="JD Edwards journals loaded">
+  {% for line in journals_twice %}<div class="flash warn" id="journals-twice"><span class="ms" aria-hidden="true">warning</span><div>{{ line }}</div></div>
+  {% endfor %}<div class="table-wrap imp-journals"><table class="apc-table" aria-label="JD Edwards journals loaded">
     <thead><tr><th>File</th><th>G/L dates</th><th class="r">Vouchers</th><th class="r">Coding lines to learn from</th><th>Loaded</th><th></th></tr></thead>
     <tbody>{% for f in journals %}
       <tr><td data-label="File">{{ f.name }}</td><td data-label="G/L dates">{{ f.first_date }} to {{ f.last_date }}</td>

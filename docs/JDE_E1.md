@@ -850,7 +850,9 @@ Journal"**, and keeps it apart from what it learns from approved invoices (`ap_c
 vouchers under, such as debit memos PD, manual vouchers PM, recurring PR, logged PL, a PO's voucher match OV, and any
 code of your own), the **company**, and the G/L dates to learn from, and save the report **as CSV**. Any period is read, and nothing limits it to a year: the more history, the better the
 suggestions (a year is about 25,000 lines; two journals of different years can both be loaded, a voucher in both
-counted once). Leave the file as it comes: the title rows, the page headers and the total rows are
+counted once). The G/L lines of the same months, pulled without JD Edwards' automatic entries (J-90), count each
+voucher twice beside it, as the printed copy holds the payable and tax lines they leave out (J-137): each load,
+`journal list` and the pages listing the journals say how many and in which printed file, to forget one or the other. Leave the file as it comes: the title rows, the page headers and the total rows are
 expected, and the `Grand Total` row at the end is what the load is checked against.
 
 **Load it.** Either way shows a summary first and writes nothing until asked:
@@ -1087,7 +1089,13 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   the refresh's rows', and it stays waiting for an approval while a line kept is on it (B-3287). A line with no line
   number (the pull has no such column, or its cell is blank or not a number) has no key to merge by: an order the
   refresh gives keeps the refresh's own such lines, those kept before taken out (the load says how many), so a pull
-  without line numbers can be loaded whole, not refreshed line by line (B-3508). Joined to their
+  without line numbers can be loaded whole, not refreshed line by line (B-3508). Lines with no line number given for
+  an order kept with numbered lines that they may be (the pull gives the order no line with a number, or gives some
+  by number but not every line kept, none of which is without one) would leave those lines kept beside them, twice:
+  such a refresh is refused for the whole table before any of it is written, a dry run saying so too, with how many
+  orders and lines kept, and `--yes` does not load it; put the Line Number column back in the report and pull again,
+  or load the whole pull with `--mode replace` (on the page: as the whole pull; Load all loads a workbook so)
+  (B-3519). Joined to their
   header (F4301), pull the lines whose own Date Updated or whose header's is on or after the last pull: an order
   whose header alone changed (a hold put on or taken off, its retainage) then comes with every line, each merged by
   its key, the header's values taken, nothing doubled or counted as received again, and said as the header alone
@@ -1106,7 +1114,8 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   amount, account or document number can't be read is left out too, said once for the table under its warnings (in
   `--json` too) with the files it is in, and counted as skipped, not loaded (B-3485); so are the documents voided in
   JD Edwards (V) or that it reverses by itself next period (R), the lines of another ledger and total rows, each said once in
-  the reader's words (a void's rows count as loaded: they take its voucher out of the learning, B-3486). Without the pay item extension a voucher list replaces each voucher it lists, as before; without the line
+  the reader's words, the entries it reverses with their rows, so the rows said add up to those skipped (a void's
+  rows count as loaded: they take its voucher out of the learning, B-3486, B-3513). Without the pay item extension a voucher list replaces each voucher it lists, as before; without the line
   number a document is never replaced by fewer lines that do not balance: it is kept as it was. Every load says what
   it changed of what was kept: the vouchers whose gross and the documents whose lines it changed, and those kept as
   they were, the first ten by document number (in `--json` too). A voucher kept by an older build, or by the JD
@@ -1135,7 +1144,9 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   the two counts, unless `--yes` is given (D-369); and a purchase order pull that would close more open orders of its
   companies and order types than it lists (a part missing), saying how many it would close, unless `--yes` (B-3194);
   and a table whose numbered parts skip one (P01 and P03 without P02, or P02 without P01), naming the file missing,
-  unless `--yes` (B-3214; the default mode loads it, saying so); and G/L lines or a printed Transaction Journal some
+  unless `--yes` (B-3214; the default mode loads it, saying so), or whose numbered parts are saved in two file types
+  (P01.csv beside P02.xlsx, or one part saved as both), unless `--yes` (B-3503; the default mode loads them as one
+  table, saying so); and G/L lines or a printed Transaction Journal some
   rows of which can't be read (an amount, account or document number), saying how many and in which files, unless
   `--yes`, which replaces the past coding without them (B-3495; the default mode loads the rest, saying so, as the
   JD Edwards files page's card does, which replaces nothing). G/L lines none of whose rows can be read are refused

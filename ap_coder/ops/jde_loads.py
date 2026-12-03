@@ -43,6 +43,7 @@ from ap_coder.core import chart, chart_file, import_lock, ui
 from ap_coder.core.headers import match_columns
 from ap_coder.core.keys import order_key_of
 from ap_coder.core.store import Store, dialect
+from ap_coder.core.store.purchasing import UnnumberedRefresh
 from ap_coder.core.store.vendor_master import JDE_FILES
 from ap_coder.erp import import_specs, jde_aai, jde_raw, jde_settings, jde_tax_areas, journal, registers
 from ap_coder.erp.import_specs import SPECS
@@ -230,7 +231,11 @@ def load_orders(store: Store, frames: list[Any], close_missing: bool = False, ac
         raise ValueError(NO_ORDER_LINE.format(skipped=ui.plural(skipped, "row")))
     # (the whole pull: an order of the companies and order types loaded that the file no longer has is closed, as it
     # closed in JD Edwards and aged out of report 6, gate PO-LIN-27; a part of a pull closes none, D-344)
-    result = store.import_purchase_orders(list(rows.values()), actor=actor, close_missing=close_missing, merge=merge)
+    try:
+        result = store.import_purchase_orders(list(rows.values()), actor=actor, close_missing=close_missing,
+                                              merge=merge)  # fmt: skip
+    except UnnumberedRefresh as exc:  # (the card's lines changed since: refused in the page's words, B-3519)
+        raise ValueError(unnumbered_refused(exc.orders, exc.lines, UNNUMBERED_PAGE)) from exc
     if results is not None:
         results.append({**result, "rows_skipped": skipped})
     return orders_said(result, len(rows), skipped, merge, [*po_mod.lines_said(rows.values()), *amounts.said(),
@@ -249,6 +254,33 @@ UNNUMBERED_TAKEN = (
     "it without the others. A pull without line numbers can be loaded whole (jde import: --mode replace; on the "
     "page: as the whole pull), not refreshed line by line."
 )
+
+
+# (lines with no JD Edwards line number given for orders kept with numbered lines they may be: refused whole, nothing
+# written, as they would be kept beside them, B-3519)
+UNNUMBERED_REFUSED = (
+    "Open PO lines with no JD Edwards line number were given for {orders} kept with line numbers ({named}): such lines "
+    "can't be merged by line, so the {lines} kept that they may be would stay beside them, kept twice. Nothing of the "
+    "open PO lines was loaded. {then}"
+)
+UNNUMBERED_COMMAND = (
+    "Put the Line Number column back in the report and pull it again, or load the whole pull with --mode replace, "
+    "which makes each order's lines the ones it lists (--yes doesn't load it: the lines would be kept twice)."
+)
+UNNUMBERED_PAGE = (
+    "Put the Line Number column back in the report and pull it again, or load this file as the whole pull, which "
+    "makes each order's lines the ones it lists."
+)
+UNNUMBERED_NAMED = 3  # the orders named of those a refusal counts
+
+
+def unnumbered_refused(orders: list[str], lines: int, then: str) -> str:
+    """Why a refresh of open PO lines is refused (``UnnumberedRefresh``): ``orders``, ``lines``, and what to do
+    (``then``: ``UNNUMBERED_COMMAND`` or ``UNNUMBERED_PAGE``)."""
+    named = ", ".join(orders[:UNNUMBERED_NAMED]) + (
+        f" and {len(orders) - UNNUMBERED_NAMED} more" if len(orders) > UNNUMBERED_NAMED else "")  # fmt: skip
+    return UNNUMBERED_REFUSED.format(orders=ui.plural(len(orders), "order"), named=named,
+                                     lines=ui.plural(lines, "line"), then=then)  # fmt: skip
 
 
 def orders_said(result: dict[str, Any], lines: int, skipped: int, merge: bool, more: list[str]) -> list[str]:
@@ -856,7 +888,7 @@ def _load_sheet(store: Store, key: str, content: bytes, name: str, sheet: dict[s
             told.append(journal.unreadable_said(len(loaded["unreadable"]), f"in {name} ({title})"))
         told += journal.left_out_said(loaded)  # (B-3486)
         return [said[-1], *told, *(line for line in said if line == jde_raw.RAW_AMOUNTS),
-                *kept_dates(store, read, dates)]  # fmt: skip
+                *kept_dates(store, read, dates), *journal_cmd.twice_said(store)]  # fmt: skip
     df = _frame(content, name, sheet)
     if key == "supplier_master":
         return load_supplier_master(store, df, actor)

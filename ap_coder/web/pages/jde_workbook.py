@@ -340,8 +340,8 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
                 except TableShort as exc:  # (a part of the report, or a refresh: J-95)
                     more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {exc} {SHORT_SHEET}")
                     continue
-                except (ValueError, files.SheetError) as exc:  # (a ChartError too)
-                    more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {exc}")
+                except (ValueError, files.SheetError) as exc:  # (a ChartError too; said once: B-3518)
+                    more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {jde_import.unlabelled(str(exc))}")
                     continue
                 loaded += sheet.get("sheets", 1)
                 more += [f"{sheet['title']} ({sheet['report']}): {lines[0]}", *lines[1:]]
@@ -383,9 +383,9 @@ def _load_together(store: Store, key: str, name: str, content: bytes, sheets: li
         path.write_bytes(content)
         parts = [jde_import.Part(path, key, s["headers"], s["at"], sheet=s) for s in sheets]
         result = jde_import.run(store, parts, actor=reviewer(), anyway=jde_dates.PAGE_ANYWAY)
-    (table,) = result["tables"].values()
-    if not table["loaded"]:
-        raise ValueError(" ".join(table["warnings"]))
+    ((label, table),) = result["tables"].items()
+    if not table["loaded"]:  # (said under the sheets' own "not loaded.", without the command's: once)
+        raise ValueError(" ".join(line.removeprefix(f"{label}: not loaded. ") for line in table["warnings"]))
     return [*table["said"], *table["warnings"]]
 
 

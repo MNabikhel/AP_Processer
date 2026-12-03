@@ -447,7 +447,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     `--yes`, B-3304); and the open PO lines by F4311's key (J-29), each line
     taking the place of its own on its order kept, the order's other lines kept, one the pull marks closed or
     cancelled taken out (B-3279); a line with no line number has no such key, so an order the pull gives keeps the
-    pull's own lines without one, not those kept before (B-3508).
+    pull's own lines without one, not those kept before (B-3508), and a pull whose lines without one may be lines
+    kept with one (an order kept with numbered lines given without the column, or its cells blank) is refused whole,
+    as they would be kept twice: such a pull is loaded whole (B-3519).
     A pull of only the open lines changed since cannot show a line closed since: the
     refresh of the PO lines is pulled without an open-only filter, and a whole pull with `--mode replace` closes what
     it no longer lists. Whether every change of a row sets `UPMJ` is a question in the JDE worksheet
@@ -552,7 +554,21 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     pull without them wherever they are (`ops/jde_import.py` `_rows`); the past coding card, its preview, Load all,
     `journal import` and the Learning page's upload as they read the file. A file or chunk of only such rows keeps
     nothing and says so, no failure (`ops/journal_cmd.py` `AUTOMATIC_ONLY`). A company whose post wrote them under
-    another type would have them learned as payable and tax documents, as before (B-3390).
+    another type would have them learned as payable and tax documents, as before (B-3390). Beside the printed
+    Transaction Journal of the same months, which prints them (J-137), a voucher's G/L copy so pulled does not say
+    what its printed copy says, and both are counted: every load of the past coding, `journal list` and the pages
+    listing the journals say how many, in which printed file (`Store.journal_printed_twice`, B-3520).
+- **J-137** · confirmed · The Transaction Journal (R09321) "prints the debit and credit amounts that make up balanced
+  entries for invoices and vouchers. It uses the logic in the post program to print the original journal entry and
+  the corresponding offsets for the JD Edwards EnterpriseOne Accounts Receivable and JD Edwards EnterpriseOne Accounts
+  Payable systems, and for taxes"; several offsets of one entry print as one amount (as offset method S); only the AA
+  ledger, no intercompany settlements. So a voucher's printed copy holds the payable and tax offsets the post writes
+  as automatic entries (J-90), which a pull of the G/L lines without them leaves out.
+  - Source: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaga/r09321-transaction-journal.html>
+  - AP Coder: the reader tells the printed copy's payable and tax lines by their objects (`erp/journal.py`); a G/L
+    document whose lines are all among a printed voucher's, its other lines payable or tax ones, is the same voucher
+    counted twice, said on each load and while it holds (`Store.journal_printed_twice`, B-3520). The count is not
+    changed: a printed copy and a G/L copy are one voucher only when they say the same (`voucher_identity`, D-404).
 - **J-91** · confirmed · F0911's posted code (`GLPOST`): blank unposted; on an F0911 transaction P is posted (on
   other tables P means the post tried and failed, D posted).
   - Source: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/posted-code-and-pc-posted-code.html>

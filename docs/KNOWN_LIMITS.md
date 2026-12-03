@@ -78,7 +78,11 @@ pilot, Phase 1, with up to 10 people).
       on its order, and so does a line closed since when the refresh of the PO lines is filtered to open lines only:
       only a whole pull loaded with `--mode replace` (or the page's card ticked as the whole pull, or Load all) takes
       it out (B-3279); a refresh that gives only some of an order's lines with no line number leaves the order
-      without the others, the load saying how many it took out (B-3508). Two rows of one order with no line
+      without the others, the load saying how many it took out (B-3508); one whose lines with no line number may
+      be lines kept with a number is refused whole, as they would be kept twice, and is loaded as the whole pull
+      (B-3519). An order kept with lines both with and without a line number, given some of its numbered lines
+      and others without a number, can still keep a line twice: once with its number as kept, once without as
+      given. Two rows of one order with no line
       number that say the same in every cell are kept as two lines, so one line given twice by overlapping files
       or pages is kept twice, with nothing said (a row with its line number is kept once, as last read, and
       said): pull the line number with the open PO lines (the build sheet lists it).
@@ -99,10 +103,21 @@ pilot, Phase 1, with up to 10 people).
     - Two G/L documents with the same document type, company, G/L date, supplier and lines (account, amount and
       remark), such as two equal invoices of a supplier on one day, are two vouchers, each counted once whatever
       chunks, parts or pulls hold them (D-404). The printed Transaction Journal has no document number, so beside it
-      a voucher is known by what it says alone and the file holding the most copies of it is counted: a printed
-      journal holding one such voucher, loaded before the two documents arrive in two files, counts one, as nothing
-      tells which document it is. Loading the G/L lines of those months without the printed journal (`journal
-      forget` it first) counts each document.
+      a voucher is known by what it says alone. It holds the payable and tax lines JD Edwards' post adds, which a pull
+      of the G/L lines leaves out (automatic entries, J-90), so a voucher's printed copy and its G/L copy do not say
+      the same and both are counted: the printed journal and the G/L lines of the same months count each voucher
+      twice. Each load of the past coding, `journal list` and the pages that list the journals loaded say how many
+      and in which printed file (B-3520): keep one or the other for those months (`journal forget` the printed
+      journal, or Forget beside it). A G/L pull holding only part of a voucher's coding (one filtered by business
+      unit or account) beside its printed copy can be told as that copy, one voucher too many in the sentence;
+      and the sentence is worked out each time it is asked for, a fraction of a second for a year's vouchers that
+      all overlap, longer at a large group's size, on each load of the past coding and each opening of the pages
+      that list the journals, while it holds. Only copies that say the same are counted once, in the file holding
+      the most of them: a printed copy and two G/L documents with the same lines, the two in two files, count one.
+    - A row given twice in one pull of the receipts, the suppliers, the payment terms or the tax areas is merged
+      into one and counted as loaded both times: there the load's "loaded" counts rows taken, not rows kept, and
+      the payment terms and the tax areas say nothing of the repeat (the voucher list, the G/L lines and the
+      open PO lines count such a row as skipped and say it).
     - A row kept with a cell that is not a number or a date is loaded with nothing said, as each reader of the
       table (the page's card, Load all, `jde import` and its dry run) reads it its own way. On an open PO line, a
       quantity, unit cost or amount that is not a number is read as blank and worked out from the other two. With

@@ -51,6 +51,7 @@ LEFT = (
     "unreadable",
     "voided",
     "reversing",
+    "reversing_rows",
     "ledgers",
     "titles_totals",
     "left_out",
@@ -73,6 +74,14 @@ KEPT_KIND = ("The past coding kept keeps the kind each of its lines was read wit
 AAI_KEPT = ("JD Edwards' AAIs name tax {objects} (item PT), but the past coding loaded before was read with no tax "
             f"object and its lines keep the kind they were read with: {RELOAD}, for a tax-account line keyed by hand "
             "to be told from AP's coding.")  # fmt: skip
+# (the vouchers of a printed journal the G/L lines loaded hold too: the printed copy has JD Edwards' payable and tax
+# lines, which a pull of the G/L lines leaves out, J-90, so they do not say the same and both are counted)
+TWICE_SAID = " counted twice: in the printed Transaction Journal ("
+TWICE = ("{vouchers} {are}" + TWICE_SAID + "{files}) and in the G/L lines loaded. "
+         "The printed copy holds the payable and tax lines JD Edwards' post adds, which a pull of the G/L lines leaves "
+         "out, so the two copies do not say the same and both are learned from. Keep one of the two for those months: "
+         "forget the printed journal (Forget beside it in the list of journals loaded, or python -m ap_coder journal "
+         "forget {ids}).")  # fmt: skip
 # (a tax object the AAIs or the lines show that the saved list lacks: never added by a load itself, said, B-3413)
 NOT_SAVED = "not among the tax objects saved"
 AAI_NOT_SAVED = ("JD Edwards' AAIs name tax {objects} (item PT), {not_saved} ({saved}): a line on {it} is "
@@ -628,8 +637,23 @@ def loaded_line(result: dict[str, Any]) -> str:
     return said + "."
 
 
+def twice_said(store: Store, said: Sequence[str] = ()) -> list[str]:
+    """``said`` and ``TWICE`` of the printed journals whose vouchers the G/L lines loaded hold too, each counted
+    twice (``Store.journal_printed_twice``), in place of a ``TWICE`` said before (a table of two reports, said once);
+    nothing more when there are none."""
+    said = [line for line in said if TWICE_SAID not in line]
+    files = store.journal_printed_twice()
+    if not files:
+        return said
+    count = sum(f["twice"] for f in files)
+    named = "; ".join(f"journal {f['id']}, {f['name']}" + (f": {f['twice']:,}" if len(files) > 1 else "")
+                      for f in files)  # fmt: skip
+    return [*said, TWICE.format(vouchers=plural(count, "voucher"), are="is" if count == 1 else "are", files=named,
+                                ids=", then ".join(str(f["id"]) for f in files))]  # fmt: skip
+
+
 def listed(store: Store) -> list[str]:
-    """The journals loaded, a line each."""
+    """The journals loaded, a line each, then ``twice_said``."""
     files = store.journal_files()
     if not files:
         return ["No journal is loaded."]
@@ -640,7 +664,7 @@ def listed(store: Store) -> list[str]:
                     f"{plural(f['vouchers'], 'voucher')}{counted}, {plural(f['learned_lines'], 'coding line')} "
                     f"to learn from, loaded {f['loaded_at'].replace('T', ' ')[:16]}"
                     f"{' by ' + f['loaded_by'] if f['loaded_by'] else ''}.")  # fmt: skip
-    return said
+    return said + twice_said(store)
 
 
 @import_lock.loading
@@ -704,7 +728,7 @@ def _import(args: argparse.Namespace, store: Store) -> int:
             said.append("To load it anyway, add --anyway.")
         elif state == DONE:
             jde_dates.keep(store, read)
-            said += read.said
+            said += read.said + twice_said(store)
     for line in said:
         write_line(line)
     return 1 if state == REFUSED or (state == DIFFERS and not args.dry_run) else 0

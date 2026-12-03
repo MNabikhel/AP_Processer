@@ -262,7 +262,8 @@ def _outline(said: tuple[str, ...]) -> list[dict[str, Any]]:
 def _journal_context(store: Store, token: str | None, q: Any) -> dict[str, Any]:
     """The journals loaded, and the uploaded one's summary (``journal_cmd.look``: the same as the command's)."""
     loaded = [{**f, "when": f["loaded_at"].replace("T", " ")[:16]} for f in store.journal_files()]
-    context: dict[str, Any] = {"journals": loaded, "journal": None}
+    context: dict[str, Any] = {"journals": loaded, "journal": None,
+                               "journals_twice": journal_cmd.twice_said(store) if loaded else []}  # fmt: skip
     kept = get_journal(token)
     if token and kept is None:
         context["upload_gone"] = True
@@ -888,7 +889,7 @@ def _journal_load(request: Request, form: Any) -> JSONResponse:
     if outcome in (journal_cmd.REFUSED, journal_cmd.DIFFERS):
         return refuse(said[-1])
     current_store().drop_ephemeral(JOURNAL_KIND, token)
-    text = " ".join([said[-1], *kept_dates(get_store(request), read)])
+    text = " ".join([said[-1], *kept_dates(get_store(request), read), *journal_cmd.twice_said(get_store(request))])
     return done(request, "/learning#history", text, tone="ok" if outcome == journal_cmd.DONE else "warn")
 
 
