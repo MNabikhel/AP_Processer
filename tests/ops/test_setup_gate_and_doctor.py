@@ -338,3 +338,27 @@ def test_the_doctor_says_when_a_laptops_admin_can_no_longer_sign_in(store, monke
     monkeypatch.setattr(users.time, "time", lambda: later)
     said = line()
     assert said.status == FAIL and "users reset-2fa pat" in said.detail and "3 days" in said.detail, said
+
+
+def test_the_doctor_says_when_vouchers_are_matched_to_receipts_and_no_receipt_is_loaded(store):
+    """Settings → JD Edwards E1 → Match to set to Receipts (3-way) and no receipt (F43121) ever loaded: the doctor
+    warns, saying what to do; matched to PO lines (2-way), or with a receipt kept, it says nothing of it (B-3297)."""
+    import pandas as pd
+
+    from ap_coder.coding import receipts
+    from ap_coder.erp import jde_settings
+    from ap_coder.ops.doctor import WARN, store_checks
+
+    def line():
+        return [c for c in store_checks(store, server=False) if c.area == "JD Edwards receipts"]
+
+    store.set_setting(jde_settings.SHOW_SETTING, "1")
+    jde_settings.save(store, jde_settings.JdeSettings(po_matched=True))
+    assert line() == []
+    jde_settings.save(store, jde_settings.JdeSettings(po_matched=True, po_match_to=jde_settings.MATCH_RECEIPTS))
+    (said,) = line()
+    assert said.status == WARN and said.detail == jde_settings.receipts_none_said()
+    receipts.load_receivers(store, pd.DataFrame([["1", 7610, "ZB", "00001", "000", "1.000", 1, "8930", 2]],
+                                                columns=["PRMATC", "PRDOCO", "PRDCTO", "PRKCOO", "PRSFXO", "PRLNID",
+                                                         "PRNLIN", "PRDOC", "PRUREC"]), "tester")  # fmt: skip
+    assert line() == []

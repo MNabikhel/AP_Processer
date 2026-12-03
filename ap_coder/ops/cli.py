@@ -31,7 +31,7 @@ from ..ai.pipeline import (
     write_outputs,
 )
 from ..coding.tax import TaxSetup, load_tax_mapping
-from ..core import ui
+from ..core import import_lock, ui
 from ..core.config import Settings
 from ..core.paths import PROJECT_DIR, env_path
 from ..core.reference_data import ReferenceData, load_reference_data, load_table, parse_policy_notes
@@ -1522,6 +1522,9 @@ def main(argv: list[str] | None = None) -> int:
     }
     try:
         return commands[args.command]()
+    except import_lock.Busy as exc:  # another load of JD Edwards' files holds the lock: nothing loaded (D-399)
+        print(exc, file=sys.stderr)
+        return import_lock.EXIT
     except PermissionError as exc:  # Windows locks a file open in Excel (or the folder is read-only)
         where = exc.filename or "a file"
         print(f"{where} could not be opened or written: it is open in another program (Excel?) or the folder is "

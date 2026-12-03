@@ -156,8 +156,9 @@ class Kept:
 # finds them): one whose entries grow with the database is a ``Bounded``, kept within its bytes.
 CACHES: dict[str, Kept] = {
     # The ones that grow with the database: bounded by bytes, the ones used longest ago going first.
-    "ap_coder.core.store.summary:_MEMO": Kept(112 * MB, "Bounded; 64 answers (the vendor list of 20,000 vendors: "
-                                                        "15 MB)"),
+    "ap_coder.core.store.summary:_MEMO": Kept(86 * MB, "Bounded; 64 answers (the vendor list of 20,000 vendors: "
+                                                       "15 MB); 26 MB of its 112 given to the journal as a whole "
+                                                       "(20), the column names folded (4) and a pull's dates (2)"),
     "ap_coder.core.store._base:_FEEDBACK": Kept(96 * MB, "Bounded; 8 memories of FEEDBACK_READ lessons (50,000: "
                                                          "64 MB)"),
     "ap_coder.core.store._base:_PAST_MEMORY": Kept(80 * MB, "Bounded; PAST_KEPT vendors, PAST_ROWS_KEPT lessons"),
@@ -167,9 +168,13 @@ CACHES: dict[str, Kept] = {
     "ap_coder.erp.jde_sync:_CACHE": Kept(32 * MB, "Bounded (CACHE_MOST); CACHE_SECONDS old at most (B-2025)"),
     "ap_coder.core.store._base:_VENDOR_LESSONS": Kept(8 * MB, "Bounded; VENDOR_LESSONS_KEPT vendors"),
     "ap_coder.ai.supplier_prior:_KEPT": Kept(6 * MB, "Bounded; the supplier priors (D-212: 4.6 KB a supplier, the "
-                                                     "950 of a year's journal 5 MB), the journal's names and each "
-                                                     "chart's account names (0.3 MB), and the journal as a whole "
-                                                     "while a new supplier is coded (D-226: the made-up year 1.5 MB)"),
+                                                     "950 of a year's journal 5 MB) and each chart's account names "
+                                                     "(0.3 MB)"),
+    "ap_coder.ai.supplier_prior:_WHOLE": Kept(20 * MB, "Bounded; the journal's names, its offices' words and the "
+                                                       "journal as a whole while a new supplier is coded (D-226: "
+                                                       "the made-up year 1.8 MB; a group's 50,000 suppliers' names "
+                                                       "16 MB), each read back from the database once let go "
+                                                       "(D-396: a varied journal's book, 127 MB, never kept)"),
     "ap_coder.coding.po:_KEPT": Kept(24 * MB, "Bounded (PO_KEPT_MOST); POs of PO_KEPT_FROM invoices or more (the "
                                               "300,000 seed's one, 3,382 invoices of 8 lines: 22.5 MB)"),
     "ap_coder.coding.po:_MATCHED": Kept(6 * MB, "Bounded (MATCHED_MOST); the matches of the POs read at each ask"),
@@ -226,6 +231,7 @@ CACHES: dict[str, Kept] = {
     "ap_coder.core.memory:_normalise_short": Kept(36 * MB, "131,072 texts of 300 characters at most, 0.25 KB each"),
     "ap_coder.capture.supplier:clean_fields_needed": Kept(4 * MB, "16,384 counts"),
     "ap_coder.core.memory:vendor_key": Kept(12 * MB, "16,384 names"),
+    "ap_coder.core.headers:_folded": Kept(4 * MB, "16,384 column names and cells, 0.2 KB each"),
     "ap_coder.coding.po:_tokens": Kept(8 * MB, "4,096 descriptions' words"),
     "ap_coder.capture.reader._common:_plain": Kept(8 * MB, "16,384 printed words"),
     "ap_coder.capture.supplier:_printed_key": Kept(6 * MB, "16,384 printed spans"),
@@ -234,6 +240,8 @@ CACHES: dict[str, Kept] = {
     "ap_coder.coding.terms:parse_terms": Kept(2 * MB, "4,096 terms"),
     "ap_coder.web.core:read_static": Kept(2 * MB, "the static files, read once"),
     "ap_coder.core.parsing:_one_for_one": Kept(1 * MB, "4,096 characters"),
+    "ap_coder.erp.journal:_gl_date": Kept(1 * MB, "4,096 dates as a pull prints them (0.8 MB, B-3405)"),
+    "ap_coder.erp.statements:_read_date": Kept(1 * MB, "4,096 dates as a file writes them (0.9 MB, B-3405)"),
     "ap_coder.capture.layout:_file_sha256": Kept(1 * MB, "256 files"),
     "ap_coder.web.document:_sha256": Kept(1 * MB, "256 files"),
     "ap_coder.web.document:_sizes_cached": Kept(1 * MB, "64 files' page sizes"),

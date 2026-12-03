@@ -7,6 +7,7 @@ field mapping: ``docs/JDE_E1.md``.
 from __future__ import annotations
 
 import csv
+import dataclasses
 import datetime as dt
 import hashlib
 import io
@@ -25,6 +26,7 @@ from .jde_settings import (
     AMOUNT_TAX,
     IMPLIED,
     MATCH_HEADER,
+    POINT,
     REMARKS_TYPED,
     GlMap,
     JdeSettings,
@@ -39,12 +41,13 @@ from .jde_voucher import (
     EXEMPT_STATUSES,
     PO_WIDTH,
     PTC_WIDTH,
+    _entry_tax,
     _prepare,
     _Voucher,
     _vouchers,
     area_half,
+    due_sent,
     is_progress_billing,
-    sent_due,
     terms_code,
     us_keyed,
 )
@@ -160,7 +163,7 @@ def voucher_rows(
     keys = _keys("VL", settings, batch, invoice, v.inv_id, site)
     invoice_date = _date(final.get("invoice_date")) or (on or dt.date.today())
     gl_date = gl_date_of(final, settings, on)[0]  # in the open period (D-182)
-    due = sent_due(final, invoice)  # a credit note: its invoice date; a guessed one is not sent (B-924)
+    due = due_sent(final, settings, vendor_an8, invoice)  # a credit: its invoice date; a guess: none (B-924)
     doc_type = _doc_type(v, settings)
     po = str(final.get("po_number") or "").strip()
     # VLPO, VLPDCT and VLPKCO go together (B-457); a PO longer than VLPO is not sent, only kept in the remark (D-87).
@@ -176,7 +179,7 @@ def voucher_rows(
         "VLCRR": _plain(rate, 7) if rate else "", "VLPTC": terms_code(final, settings, vendor_an8)[0][:PTC_WIDTH],
         # A due date E1 cannot hold is left blank, not an error: a batch downloaded again is not checked again (B-21),
         # and ``validate`` lists it for the README's "check before loading".
-        "VLDDJ": julian(due) if settings.send_due_date and due is not None and due.year in E1_YEARS else "",
+        "VLDDJ": julian(due) if due is not None and due.year in E1_YEARS else "",
         "VLPST": settings.pay_status.strip(),
         **dict(zip(("VLPO", "VLPDCT", "VLPKCO"), order, strict=True)),
         "VLRMK": _pay_item_remark(v, settings),
@@ -186,32 +189,14 @@ def voucher_rows(
     if settings.send_gl_offset:  # the supplier's own G/L offset class, as entry defaults it (J-45); blank: none
         common["VLGLC"] = gl_offset_of(settings, vendor_an8)
 
-    def amounts(gross: int, stam: int, atxa: int, code: str | None = None, accrued: int = 0) -> dict[str, Any]:
-        out: dict[str, Any] = {}
-        prefix = ("VLACR", "VLCTXA", "VLCTXN", "VLCTAM") if v.foreign else ("VLAG", "VLATXA", "VLATXN", "VLSTAM")
-        if settings.amount_mode in (AMOUNT_GROSS, AMOUNT_GL):  # with the tax on G/L lines, E1 takes no tax amount
-            out[prefix[0]] = _amount(gross, settings, v.decimals)
-        elif (v.tax_code if code is None else code) == use and atxa:  # use tax (D-312): taxable, JD Edwards' tax
-            out.update({prefix[1]: _amount(atxa, settings, v.decimals),
-                        prefix[2]: _amount(gross - atxa, settings, v.decimals),
-                        prefix[3]: _amount(0, settings, v.decimals)})  # fmt: skip
-        elif (v.tax_code if code is None else code) in ("E", "", exempt) or not stam:
-            out.update({prefix[1]: _amount(0, settings, v.decimals), prefix[2]: _amount(gross, settings, v.decimals),
-                        prefix[3]: _amount(0, settings, v.decimals)})  # fmt: skip
-        else:  # the PST E1 accrues (B, U) is in the tax amount, not in the gross: so the gross is sent (J-08, J-33)
-            out.update({prefix[1]: _amount(atxa, settings, v.decimals),
-                        prefix[2]: _amount(gross - atxa - stam + accrued, settings, v.decimals),
-                        prefix[3]: _amount(stam, settings, v.decimals),
-                        **({prefix[0]: _amount(gross, settings, v.decimals)} if accrued else {})})  # fmt: skip
-        return out
+    def amounts(gross: int, stam: int, atxa: int, accrued: int = 0) -> dict[str, Any]:
+        return _amounts(v, settings, gross, stam, atxa, None, accrued)
 
     extras = dict(settings.po_extra_columns) if settings.po_matched else {}
     if settings.send_gl_offset:  # the supplier's own class, never one typed in the extra columns (D-378, B-3143)
         extras.pop("VLGLC", None)
-    exempt = settings.exempt_code.strip().upper()
-    use = settings.use_tax_code.strip().upper() if us_keyed(final, settings) else None  # (a US company's, D-312)
     behind = entry_lines(v.entries, final.get("line_items") or [])
-    line_codes = _line_codes(v, final, behind, exempt)
+    line_codes = _line_codes(v, final, behind, settings.exempt_code.strip().upper())
     if v.po_matched:
         header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa), **extras}
         return [header], [], _match_rows(v, keys, common, settings, matched)
@@ -242,51 +227,13 @@ def voucher_rows(
                    for n, e in enumerate(v.entries, 1)]  # fmt: skip
         return headers, [dist_row(n, e) for n, e in enumerate(v.entries, 1)], []
     if settings.line_numbering == MATCH_HEADER and len(v.entries) > 1:
-        # One pay item per distribution line: each gets its share of each recoverable tax and of the taxable amount,
-        # split over the lines that carry that tax (an exempt line gets none). Its tax is that share plus the
-        # non-recoverable tax already in its line (e.g. PST charged on some lines only); a tax the Tax setup keeps
-        # in the expense under code V is not the pay item's (D-210): its tax is that share alone.
-        unit = 10 ** (2 - v.decimals)
-        taxes = _entry_taxes(v.entries, final.get("line_items") or [])
-        net = [_units(e.get("net_amount")) if e.get("kind") == "expense" else 0 for e in v.entries]
-        weights = net if any(net) else [e["cents"] for e in v.entries]
-
-        def carrying(tax_type: str) -> list[int]:
-            w = [n if tax_type in t else 0 for n, t in zip(net, taxes, strict=True)]
-            return w if any(w) else weights  # no line marked with it: by net amount
-
-        shares = [0] * len(v.entries)
-        for t in v.charged:
-            if t["tax_type"] in v.recoverable_types:
-                part = _split(_units(t.get("tax_amount"), v.decimals), carrying(t["tax_type"]), unit)
-                shares = [a + b for a, b in zip(shares, part, strict=True)]
-        bases = _taxable_by_tax(v)
-        widest = max(bases, key=lambda tax_type: abs(bases[tax_type]), default=None)
-        base = carrying(widest) if widest else weights  # the tax whose taxable amount is VLATXA
-        atxas = _split(v.atxa, base, unit)
-        # Half the tax on a meals line is in its expense amount (D-90): not E1's to post, so neither in its share
-        # of the recoverable tax nor in its tax.
-        meals = [_units(e.get("meals_tax"), v.decimals) if v.meals else 0 for e in v.entries]
-        shares = [s - m for s, m in zip(shares, meals, strict=True)]
-        own = _claimed_shares(v) if v.meals else None
-        if own is not None:  # the distribution's own shares, not split again with other cents (B-867)
-            shares = own
-        # The PST E1 accrues (code B on an area that holds it): each line's share in its tax amount, not its gross.
-        accrued = [int(e.get("accrued") or 0) for e in v.entries]
-        # (on the meals' tax area, a line's tax amount is all its tax: D-372)
-        stams = [(s if v.expensed else s + _units(e.get("non_recoverable_tax"), v.decimals) - m) + u + (v.nrta and m)
-                 for e, s, m, u in zip(v.entries, shares, meals, accrued, strict=True)]  # fmt: skip
-        stams[max(range(len(base)), key=lambda i: abs(base[i]))] += v.stam - sum(stams)
-        grosses, meals, entries = _pay_items_kept(v, shares, accrued, meals, stams)
-        # An exempt line's pay item says so (its own VLEXR1) only when no tax is put on it.
-        line_codes = [c if c != exempt or not s else v.tax_code for c, s in zip(line_codes, stams, strict=True)]
-        headers = [
-            {**common, "VLEDLN": n, "VLEXR1": line_codes[n - 1], **amounts(g, s, a, line_codes[n - 1], u),
-             **_nrta(v, settings, m), **extras}
-            for n, (g, s, a, u, m) in enumerate(zip(grosses, stams, atxas, accrued, meals, strict=True), 1)
-        ]  # fmt: skip
+        # One pay item per distribution line, each with its own line's amounts (``_line_pay_items``).
+        items, meals, entries = _split_amounts(v, settings)
+        line_codes = [item["VLEXR1"] for item in items]
+        headers = [{**common, "VLEDLN": n, **item, **_nrta(v, settings, m), **extras}
+                   for n, (item, m) in enumerate(zip(items, meals, strict=True), 1)]  # fmt: skip
         return headers, [dist_row(n, e) for n, e in enumerate(entries, 1)], []
-    header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa, accrued=v.accrued),
+    header = {**common, "VLEDLN": 1, **amounts(v.gross, v.stam, v.atxa, v.accrued),
               **_nrta(v, settings, v.nrta), **extras}  # fmt: skip
     return [header], [dist_row(n, e) for n, e in enumerate(v.entries, 1)], []
 
@@ -381,9 +328,181 @@ def _pay_items_kept(v: _Voucher, shares: list[int], accrued: list[int], meals: l
     grosses = [e["cents"] - u + s - c for e, s, u, c in zip(v.entries, shares, accrued, moved, strict=True)]
     if not v.nrta:
         return grosses, meals, v.entries
-    kept = [area_half(t) for t in stams]
+    kept = [area_half(t, 10 ** (2 - v.decimals)) for t in stams]
     entries = [{**e, "cents": e["cents"] - int(e.get("nrta") or 0) + k} for e, k in zip(v.entries, kept, strict=True)]
     return grosses, kept, entries
+
+
+def _amounts(v: _Voucher, settings: JdeSettings, gross: int, stam: int, atxa: int, code: str | None = None,
+             accrued: int = 0) -> dict[str, Any]:  # fmt: skip
+    """A pay item's gross, taxable, non-taxable and tax columns (the currency's own, J-08) for its amounts in cents
+    under explanation code ``code`` (None: the voucher's)."""
+    code = v.tax_code if code is None else code
+    exempt = settings.exempt_code.strip().upper()
+    use = settings.use_tax_code.strip().upper() if us_keyed(v.final, settings) else None  # (a US company's, D-312)
+    out: dict[str, Any] = {}
+    prefix = ("VLACR", "VLCTXA", "VLCTXN", "VLCTAM") if v.foreign else ("VLAG", "VLATXA", "VLATXN", "VLSTAM")
+    if settings.amount_mode in (AMOUNT_GROSS, AMOUNT_GL):  # with the tax on G/L lines, E1 takes no tax amount
+        out[prefix[0]] = _amount(gross, settings, v.decimals)
+    elif code == use and atxa:  # use tax (D-312): taxable, JD Edwards' tax
+        out.update({prefix[1]: _amount(atxa, settings, v.decimals),
+                    prefix[2]: _amount(gross - atxa, settings, v.decimals),
+                    prefix[3]: _amount(0, settings, v.decimals)})  # fmt: skip
+    elif code in ("E", "", exempt) or not stam:
+        out.update({prefix[1]: _amount(0, settings, v.decimals), prefix[2]: _amount(gross, settings, v.decimals),
+                    prefix[3]: _amount(0, settings, v.decimals)})  # fmt: skip
+    else:  # the PST E1 accrues (B, U) is in the tax amount, not in the gross: so the gross is sent (J-08, J-33)
+        out.update({prefix[1]: _amount(atxa, settings, v.decimals),
+                    prefix[2]: _amount(gross - atxa - stam + accrued, settings, v.decimals),
+                    prefix[3]: _amount(stam, settings, v.decimals),
+                    **({prefix[0]: _amount(gross, settings, v.decimals)} if accrued else {})})  # fmt: skip
+    return out
+
+
+def _split_amounts(v: _Voucher, settings: JdeSettings) -> tuple[list[dict[str, Any]], list[int],
+                                                                 list[dict[str, Any]]]:  # fmt: skip
+    """A voucher sent as a pay item a G/L line: (each pay item's explanation code and amounts, as ``_amounts`` sends
+    them, the tax each keeps in the expense, the G/L lines) from ``_line_pay_items``."""
+    grosses, stams, atxas, accrued, meals, entries, _fits = _line_pay_items(v, settings)
+    codes = _item_codes(v, settings, stams)
+    items = [{"VLEXR1": c, **_amounts(v, settings, g, s, a, c, u)}
+             for c, g, s, a, u in zip(codes, grosses, stams, atxas, accrued, strict=True)]  # fmt: skip
+    return items, meals, entries
+
+
+def meals_area_kept_sent(final: dict[str, Any], settings: JdeSettings) -> float | None:
+    """The share of the tax a meals tax area keeps in the expense on ``final``'s voucher as the batch files send it
+    (``jde_voucher.meals_area_kept``): with a pay item a G/L line, each pay item's own share added up
+    (``_pay_items_kept``, J-04), a cent or two more than the one pay item's; else the one pay item's. None on any
+    other area. The ITC report claims the rest of an invoice sent in these files (B-3335)."""
+    if not settings.meals_areas:
+        return None
+    v = _prepare({"final_output": final}, settings, "")
+    if not v.nrta:
+        return None
+    if settings.line_numbering == MATCH_HEADER and len(v.entries) > 1 and not settings.tax_on_gl:
+        return sum(_split_amounts(v, settings)[1]) / 100
+    return v.nrta / 100
+
+
+def _item_codes(v: _Voucher, settings: JdeSettings, stams: list[int]) -> list[str]:
+    """Each pay item's explanation code (a pay item a G/L line): its line's own (``_line_codes``), an exempt line's
+    the exempt code only when no tax is put on it (``stams``: each pay item's tax)."""
+    from .exports import entry_lines
+
+    exempt = settings.exempt_code.strip().upper()
+    behind = entry_lines(v.entries, v.final.get("line_items") or [])
+    codes = _line_codes(v, v.final, behind, exempt)
+    return [c if c != exempt or not s else v.tax_code for c, s in zip(codes, stams, strict=True)]
+
+
+def _sums(rows: list[dict[str, Any]], foreign: bool) -> tuple[Decimal, ...]:
+    """(gross, taxable, non-taxable, tax) of pay items ``rows`` added up, each as its file holds it (J-08)."""
+    gross_col = "VLACR" if foreign else "VLAG"
+    parts = ("VLCTXA", "VLCTXN", "VLCTAM") if foreign else ("VLATXA", "VLATXN", "VLSTAM")
+    out = [Decimal(0)] * 4
+    for row in rows:
+        each = [Decimal(str(row.get(p) or 0)) for p in parts]
+        gross = Decimal(str(row[gross_col])) if row.get(gross_col) not in ("", None) else sum(each, Decimal(0))
+        out = [a + b for a, b in zip(out, (gross, *each), strict=True)]
+    return tuple(out)
+
+
+def _line_pay_items(v: _Voucher, settings: JdeSettings) -> tuple[list[int], list[int], list[int], list[int],
+                                                                  list[int], list[dict[str, Any]], bool]:  # fmt: skip
+    """A voucher sent as a pay item a G/L line: (each pay item's gross, tax amount, taxable amount, PST JD Edwards
+    accrues, tax kept in the expense, the G/L lines) and whether they are sound. Each pay item gets its share of each
+    recoverable tax, split over the lines that carry that tax (an exempt line gets none). Its tax is that share plus
+    the non-recoverable tax of the pay item already in its line (code C's PST, charged on some lines only); a tax the
+    Tax setup keeps in the expense under code V, or one that is no Canadian tax (a US sales tax, a city's lodging
+    tax), is not the pay item's (D-210, B-3263): it stays in the line's non-taxable amount. Its taxable amount is its
+    own line's (``_taxable_shares``, B-3274), and the tax whose taxable amount that is goes by it (B-3284). Sound:
+    each pay item's taxable, non-taxable and tax amounts as sent are of one sign, and the kept tax could be told line
+    by line; else held (``split_held``)."""
+    unit = 10 ** (2 - v.decimals)
+    taxes = _entry_taxes(v.entries, v.final.get("line_items") or [])
+    net = [_units(e.get("net_amount")) if e.get("kind") == "expense" else 0 for e in v.entries]
+    weights = net if any(net) else [e["cents"] for e in v.entries]
+
+    def carrying(tax_type: str) -> list[int]:
+        w = [n if tax_type in t else 0 for n, t in zip(net, taxes, strict=True)]
+        # (no line marked with it: by net amount; a line of a stay with its own taxes in this tax's base, B-3245)
+        return [a + b for a, b in zip(w if any(w) else weights, _in_stay_base(v, tax_type), strict=True)]
+
+    shares = [0] * len(v.entries)
+    bases = _taxable_by_tax(v)
+    widest = max(bases, key=lambda tax_type: abs(bases[tax_type]), default=None)
+    on_widest = [0] * len(v.entries)  # (the shares of the recoverable tax whose taxable amount is VLATXA)
+    for t in v.charged:
+        if t["tax_type"] in v.recoverable_types:
+            part = _split(_units(t.get("tax_amount"), v.decimals), carrying(t["tax_type"]), unit)
+            shares = [a + b for a, b in zip(shares, part, strict=True)]
+            if t["tax_type"] == widest:
+                on_widest = [a + b for a, b in zip(on_widest, part, strict=True)]
+    base = carrying(widest) if widest else weights  # the tax whose taxable amount is VLATXA
+    # Half the tax on a meals line is in its expense amount (D-90): not E1's to post, so neither in its share of the
+    # recoverable tax nor in its tax.
+    meals = [_units(e.get("meals_tax"), v.decimals) if v.meals else 0 for e in v.entries]
+    shares = [s - m for s, m in zip(shares, meals, strict=True)]
+    own = _claimed_shares(v) if v.meals else None
+    if own is not None:  # the distribution's own shares, not split again with other cents (B-867)
+        shares = own
+    # The PST E1 accrues (code B on an area that holds it): each line's share in its tax amount, not its gross.
+    accrued = [int(e.get("accrued") or 0) for e in v.entries]
+    # (on the meals' tax area, a line's tax amount is all its tax: D-372; can't be told: held, ``split_held``)
+    kept = _kept_on_item(v, meals)
+    stams = [s + k + u + (v.nrta and m)
+             for s, k, m, u in zip(shares, kept or [0] * len(v.entries), meals, accrued, strict=True)]  # fmt: skip
+    stams[max(range(len(base)), key=lambda i: abs(base[i]))] += v.stam - sum(stams)
+    grosses, meals, entries = _pay_items_kept(v, shares, accrued, meals, stams)
+    # A pay item sends a taxable amount only with a tax on it (or under the use tax code), as one pay item does
+    # (``voucher_rows``' ``amounts``).
+    use = settings.use_tax_code.strip().upper() if us_keyed(v.final, settings) else None
+    taxed = v.tax_code not in ("E", "", settings.exempt_code.strip().upper())
+    sends = [c == use or (taxed and bool(s)) for c, s in zip(_item_codes(v, settings, stams), stams, strict=True)]
+    total = v.atxa if (v.tax_code == use and v.atxa) or (taxed and v.stam) else 0
+    caps = [g - s + u for g, s, u in zip(grosses, stams, accrued, strict=True)]  # (the most it can hold)
+    own_base = [b if on else 0 for b, on in zip(base, sends, strict=True)]
+    atxas = _taxable_shares(total, own_base, caps, meals, v.decimals)
+    if atxas is not None and any(on_widest) and own is None and not v.nrta and not any(meals):
+        # That tax shared by the taxable amounts, as JD Edwards works it out from each (J-38, B-3284); a pay item's
+        # amount without its tax, and so its non-taxable amount, stay as they are.
+        moved = [a - b for a, b in zip(_split(sum(on_widest), atxas, unit), on_widest, strict=True)]
+        again = [s + d for s, d in zip(stams, moved, strict=True)]
+        if [bool(s) for s in again] == [bool(s) for s in stams]:
+            stams, grosses = again, [g + d for g, d in zip(grosses, moved, strict=True)]
+    sent = [(a, g - a - s + u, s) if on else (0, g, 0)
+            for a, g, s, u, on in zip(atxas or own_base, grosses, stams, accrued, sends, strict=True)]  # fmt: skip
+    fits = kept is not None and atxas is not None and all(min(t) >= 0 or max(t) <= 0 for t in sent)
+    return grosses, stams, atxas or _split(v.atxa, base, unit), accrued, meals, entries, fits
+
+
+def _taxable_shares(total: int, base: list[int], caps: list[int], meals: list[int],
+                    decimals: int) -> list[int] | None:  # fmt: skip
+    """Each pay item's taxable amount, ``total`` cents in all (B-3274): its own line's base (``base``: the line's
+    amount and its part of a stay's taxes inside the tax's base; none on a line that sends no taxable amount), and
+    what the lines' bases don't account for (a tax billed as a line inside the GST's base, a tax kept in the expense
+    the GST was charged on too, a cent of rounding) on the lines with room for it: never past a line's amount
+    without its tax (``caps``, so no non-taxable amount below zero) nor across zero, first off the half of a meal's
+    tax kept in the expense (``meals``: no tax's base). None when the lines can't hold it so."""
+    unit = 10 ** (2 - decimals)
+    x = [_units(Decimal(b) / 100, decimals) for b in base]  # (in the currency's units)
+    lows = [min(0, c) if b else 0 for b, c in zip(base, caps, strict=True)]
+    highs = [max(0, c) if b else 0 for b, c in zip(base, caps, strict=True)]
+    x = [min(max(a, lo), hi) for a, lo, hi in zip(x, lows, highs, strict=True)]
+    for avoid in (meals, None):
+        for _ in range(2 * len(x) + 2):
+            gap = total - sum(x)
+            if not gap:
+                return x
+            room = [hi - a if gap > 0 else a - lo for a, lo, hi in zip(x, lows, highs, strict=True)]
+            if avoid is not None and (gap > 0) == (total > 0):
+                room = [max(0, r - abs(m)) for r, m in zip(room, avoid, strict=True)]
+            if not any(room):
+                break
+            part = _split(abs(gap), room, unit)
+            x = [a + (min(p, r) if gap > 0 else -min(p, r)) for a, p, r in zip(x, part, room, strict=True)]
+    return x if sum(x) == total else None
 
 
 def _nrta(v: _Voucher, settings: JdeSettings, cents: int) -> dict[str, Any]:
@@ -403,11 +522,88 @@ def _taxable_by_tax(v: _Voucher) -> dict[str, int]:
     return bases
 
 
+def _kept_on_item(v: _Voucher, meals: list[int]) -> list[int] | None:
+    """Each distribution line's part of the non-recoverable tax that is the pay item's (code C's PST, the area's sales
+    tax), in cents: the line's non-recoverable tax less its meals half (``meals``) and less its share of a tax not on
+    the pay item (one that is no Canadian tax: on the lines as the GL distribution spreads it, ``tax.tax_shares``, or
+    on a G/L line of its own). Nothing under a code whose pay item holds no such tax (V, B, E); None when the two
+    can't be told apart (held from the batch files: ``split_held``)."""
+    from ..coding.tax import invoice_tips, stay_parts, tax_shares
+    from ..core.schema import InvoiceCoding
+    from .exports import entry_lines
+
+    on_item = {t["tax_type"] for t in v.charged} - v.expensed
+    own = sum(_units(t.get("tax_amount"), v.decimals) for t in v.charged
+              if t["tax_type"] in on_item - v.recoverable_types)  # fmt: skip
+    if not own:
+        return [0] * len(v.entries)
+    room = [_units(e.get("non_recoverable_tax"), v.decimals) - m for e, m in zip(v.entries, meals, strict=True)]
+    apart = {_entry_tax(e) for e in v.entries if e.get("kind") == "tax"} - on_item  # (on G/L lines of their own)
+    kept = [0 if e.get("kind") == "tax" and _entry_tax(e) in apart else r for e, r in zip(v.entries, room, strict=True)]
+    outside = [t for t in v.final.get("tax_lines") or [] if isinstance(t, dict) and _units(t.get("tax_amount"))
+               and t.get("tax_type") not in on_item | apart]  # fmt: skip
+    if outside:
+        try:
+            coding = InvoiceCoding.model_validate({k: x for k, x in v.final.items() if k != "gl_distribution"})
+        except ValueError:
+            return None
+        items = v.final.get("line_items") or []
+        if len(coding.line_items) != len(items):
+            return None
+        tips = invoice_tips(coding, {str(e.get("gl_code") or "").strip() for e in v.entries if e.get("meals_tax")})
+        per_line = [0] * len(items)
+        for tl in coding.tax_lines:
+            if _units(tl.tax_amount) and tl.tax_type not in on_item | apart:
+                stay = stay_parts(coding, tl, v.decimals, tips)
+                for idx, share in tax_shares(coding.line_items, tl, v.decimals, coding.tax_lines, tips, stay):
+                    per_line[idx] += _units(share, v.decimals)
+        position = {id(li): i for i, li in enumerate(items)}
+        behind = [position.get(id(li)) if li is not None else None for li in entry_lines(v.entries, items)]
+        kept = [k - (per_line[i] if i is not None else 0) for k, i in zip(kept, behind, strict=True)]
+    # (each between none and its line's room, by that line's sign: a discount line's is negative, B-3269)
+    if sum(kept) != own or any(not min(0, r) <= k <= max(0, r) for k, r in zip(kept, room, strict=True)):
+        return None
+    return kept
+
+
+def split_held(v: _Voucher, settings: JdeSettings) -> str:
+    """Why a voucher sent as a pay item a G/L line (Settings → JD Edwards E1, ``MATCH_HEADER``) is held from the batch
+    files and the API ("" for any other): the non-recoverable tax of its pay item (code C's PST) and a tax kept in the
+    expense that is not (one that is no Canadian tax) can't be told apart line by line, so a pay item's tax amount
+    would not be its own line's (B-3263); or the taxable amount can't be shared over the pay items without one of
+    them sending an amount of the wrong sign (``_line_pay_items``, B-3274); or, whatever the cause, its pay items'
+    gross, taxable, non-taxable or tax amounts don't add up to what it sends as one pay item (B-3294). The keying
+    sheet keys it as one pay item."""
+    if (settings.line_numbering != MATCH_HEADER or len(v.entries) < 2 or settings.tax_on_gl or v.po_matched
+            or settings.amount_mode in (AMOUNT_GROSS, AMOUNT_GL)):  # fmt: skip
+        return ""
+    meals = [_units(e.get("meals_tax"), v.decimals) if v.meals else 0 for e in v.entries]
+    if _kept_on_item(v, meals) is None:
+        return ("a pay item a G/L line (Settings → JD Edwards E1): the tax kept in the expense on its lines can't be "
+                "shared between the pay items' tax amounts and their non-taxable amounts line by line, so a pay item "
+                "would not carry its own line's amounts: key it from the keying sheet, as one pay item")  # fmt: skip
+    if not _line_pay_items(v, settings)[-1]:
+        return ("a pay item a G/L line (Settings → JD Edwards E1): the taxable amount can't be shared over the pay "
+                "items so that each keeps its own line's amounts, none of them below zero (or above zero on a "
+                "credit): key it from the keying sheet, as one pay item")  # fmt: skip
+    plain = dataclasses.replace(settings, decimals=POINT)  # (in the currency's units, to say them)
+    one = _sums([_amounts(v, plain, v.gross, v.stam, v.atxa, None, v.accrued)], v.foreign)
+    each = _sums(_split_amounts(v, plain)[0], v.foreign)
+    if each == one:
+        return ""
+    names = ("gross", "taxable", "non-taxable", "tax")
+    said = ", ".join(f"{name} {a:,.{v.decimals}f} against {b:,.{v.decimals}f}"
+                     for name, a, b in zip(names, each, one, strict=True) if a != b)  # fmt: skip
+    return (f"a pay item a G/L line (Settings → JD Edwards E1): its pay items add up to other amounts than the voucher "
+            f"as one pay item ({said}), so JD Edwards would not take the voucher the keying sheet keys: key it from "
+            f"the keying sheet, as one pay item")  # fmt: skip
+
+
 def _claimed_shares(v: _Voucher) -> list[int] | None:
     """Each distribution line's claimable share of the recoverable taxes E1 posts, as the GL distribution has them
     (``tax.tax_shares``, half of a meals line's share: D-90), in the currency's units; None when the invoice's lines
     can't be read back or don't match the distribution lines (then the pay items split the tax themselves)."""
-    from ..coding.tax import half_down, invoice_tips, is_meals, tax_shares
+    from ..coding.tax import half_down, invoice_tips, is_meals, stay_parts, tax_shares
     from ..core.schema import InvoiceCoding
     from .exports import entry_lines
 
@@ -428,12 +624,43 @@ def _claimed_shares(v: _Voucher) -> list[int] | None:
     for tl in coding.tax_lines:
         if tl.tax_type not in v.recoverable_types or abs(tl.tax_amount) < 0.005:
             continue
-        for idx, share in tax_shares(coding.line_items, tl, places, coding.tax_lines, tips):
+        stay = stay_parts(coding, tl, places, tips)  # (a stay's own taxes on its lines, B-3245)
+        for idx, share in tax_shares(coding.line_items, tl, places, coding.tax_lines, tips, stay):
             meal = is_meals(coding.line_items[idx].predicted_gl_code, meals_codes)
             per_line[idx] += _units(half_down(share, places) if meal else share, v.decimals)
     shares = [per_line[i] if i is not None else 0 for i in lines]
     claimed = v.recoverable + v.nrta - v.meals if v.nrta else v.recoverable  # (the lines' halves, not the area's)
     return shares if sum(shares) == claimed else None
+
+
+def _in_stay_base(v: _Voucher, tax_type: str) -> list[int]:
+    """Each distribution line's part of the stay's own taxes ``tax_type`` is charged on too (``tax.stay_parts``:
+    Vancouver's PST and MRDTs, a lodging tax; B-3245), in cents: with its net amount, what that tax and its taxable
+    amount are split over the pay items by. Nothing on any other invoice."""
+    from ..coding.tax import invoice_tips, stay_parts
+    from ..core.schema import InvoiceCoding
+    from .exports import entry_lines
+
+    none = [0] * len(v.entries)
+    if tax_type not in ("GST", "HST", "QST"):
+        return none
+    try:
+        coding = InvoiceCoding.model_validate({k: x for k, x in v.final.items() if k != "gl_distribution"})
+    except ValueError:
+        return none
+    meals_codes = {str(e.get("gl_code") or "").strip() for e in v.entries if e.get("meals_tax")}
+    tips = invoice_tips(coding, meals_codes)
+    parts: dict[int, float] = {}
+    for tl in coding.tax_lines:
+        if tl.tax_type == tax_type:
+            for i, part in (stay_parts(coding, tl, v.decimals, tips) or {}).items():
+                parts[i] = parts.get(i, 0.0) + part
+    if not parts:
+        return none
+    items = v.final.get("line_items") or []
+    position = {id(li): i for i, li in enumerate(items)}
+    return [_units(parts.get(position[id(li)], 0.0)) if li is not None and id(li) in position else 0
+            for li in entry_lines(v.entries, items)]  # fmt: skip
 
 
 def _entry_taxes(entries: list[dict[str, Any]], items: list[dict[str, Any]]) -> list[set[str]]:

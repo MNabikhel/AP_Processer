@@ -216,12 +216,13 @@ def types_of(code: str) -> list[str]:
 # --- Words for the screen -------------------------------------------------------------------------------------------
 
 
-def tax_name(tax_type: str, province: str = "") -> str:
-    """A tax as the clerk knows it there: PST is RST in Manitoba; OTHER is a foreign tax."""
+def tax_name(tax_type: str, province: str = "", other: str = "") -> str:
+    """A tax as the clerk knows it there: PST is RST in Manitoba; OTHER is a foreign tax, or ``other`` when the
+    invoice's OTHER taxes are a stay's own the checks name (``tax.other_tax_name``: BC's MRDT, a lodging tax)."""
     if tax_type == "PST":
         return PST_NAMES.get(province, "PST")
     if tax_type == "OTHER":
-        return "Foreign tax"
+        return other or "Foreign tax"
     return tax_type
 
 

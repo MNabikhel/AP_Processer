@@ -38,7 +38,14 @@ from ..coding.claim import claim_findings
 from ..coding.po import kept_match, match_invoice, po_findings, voucher_match
 from ..coding.remark import fill_remarks
 from ..coding.rules import apply as apply_rules
-from ..coding.tax import PLACE_OF_SUPPLY, SUPPLY_OURS, SUPPLY_SITE, build_gl_distribution, supply_source
+from ..coding.tax import (
+    PLACE_OF_SUPPLY,
+    SUPPLY_OURS,
+    SUPPLY_SITE,
+    build_gl_distribution,
+    quebec_premium_tax,
+    supply_source,
+)
 from ..coding.terms import payment_findings
 from ..coding.validation import WARNING, Issue, ValidationReport, validate_coding
 from ..coding.vendors import vendor_findings
@@ -316,6 +323,8 @@ def finalise_coding(
     remarks_typed = js is not None and js.remarks == jde_settings.REMARKS_TYPED
     fill_remarks(coding, store, reference, wanted=reference.pairs is not None or remarks_typed)
     posting_edits.fill(coding, store, reference, exclude_invoice_id)  # an account's subledger or units (D-268)
+    if canadian_tax:  # Quebec's tax on insurance premiums read as the QST: a tax kept in the expense (T-26)
+        quebec_premium_tax(coding)
     output = coding.to_output()
     # No ship-to printed: where it is delivered to us (tax.supply_source); none for a company not checked for Canadian
     # tax (a US one: no province of ours is where it is delivered, B-2871).

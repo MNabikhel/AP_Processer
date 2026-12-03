@@ -318,7 +318,7 @@ def pilot_steps(store: Store) -> list[tuple[str, str, str]]:
     order the pilot needs them after the GL accounts (D-92): each supplier's address number (AN8) comes from
     the vendor master, the settings map the accounts, and the past coding warm-starts the coding of the first
     invoices."""
-    from ap_coder.erp import jde_accounts, jde_settings
+    from ap_coder.erp import import_specs, jde_accounts, jde_settings
     from ap_coder.ops.doctor import taxes_jde_posts
     from ap_coder.web.core import jde_shown
 
@@ -376,12 +376,12 @@ def pilot_steps(store: Store) -> list[tuple[str, str, str]]:
                           "set a Default BU, or map them, in Settings → JD Edwards E1"))  # fmt: skip
         elif saved and not problems and (offer := _company_offer(store)):  # (card 2 offers it: B-2440)
             steps.append(("todo", JDE_STEP, f"company {settings.company_code} saved, but every business unit loaded "
-                          f"is company {offer}: use it on JD Edwards files (2. Business units), or set yours in "
-                          "Settings → JD Edwards E1"))  # fmt: skip
+                          f"is company {offer}: use it on JD Edwards files ({import_specs.UNITS.card}), or set yours "
+                          "in Settings → JD Edwards E1"))  # fmt: skip
         elif saved and not problems and not _company_confirmed(store, settings):  # (B-2478)
             steps.append(("todo", JDE_STEP, f"company {settings.company_code} is the one a new installation starts "
-                          "with: load the business units on JD Edwards files (2. Business units), or set yours in "
-                          "Settings → JD Edwards E1"))  # fmt: skip
+                          f"with: load the business units on JD Edwards files ({import_specs.UNITS.card}), or set "
+                          "yours in Settings → JD Edwards E1"))  # fmt: skip
         elif saved and not problems:
             units = list(dict.fromkeys(bu for c in companies if (bu := jde_settings.of_company(settings, c)
                                                                  .default_bu.strip())))  # fmt: skip

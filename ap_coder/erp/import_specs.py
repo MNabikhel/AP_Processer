@@ -135,10 +135,12 @@ CHART = ImportSpec(
     source="JD Edwards' account master: list your company's accounts in its grid, every column shown, and export the "
            "grid to Excel (.xlsx).",
     more="Business unit, object and subsidiary make the account string (business unit.object.subsidiary). The "
-         "posting edit code tells a title from an account that can be posted to. A newer export replaces the "
-         "accounts of the companies it has (its Company column), the other companies' kept, so a chart split by "
-         "company loads a file at a time; without that column it replaces the chart whole. What you changed by hand "
-         "is kept.",
+         "posting edit code tells a title from an account that can be posted to. A newer export loaded on this "
+         "card, or a workbook by Load all, replaces the accounts of the companies it has (its Company column), the "
+         "other companies' kept, so a chart split by company loads a file at a time; without that column it replaces "
+         "the chart whole. CSV files loaded by Load all are merged as the command line's jde import merges a pull "
+         "into the chart by account (business unit, object and subsidiary), removing none, and its --mode replace "
+         "replaces the accounts of the companies the pull holds. What you changed by hand is kept.",
     report="JD Edwards' account master export (the chart of accounts)", file_types=(XLSX,), fix=JDE_FIX,
     columns=_columns(chart.CHART_ALIASES, (*chart.CHART_NEEDS, *chart.CHART_WANTS), {
         "business_unit": ("Business unit", "Business Unit"), "object": ("Object account", "Object Account"),
@@ -159,15 +161,20 @@ UNITS = ImportSpec(
     key="units", card="2. Business units", title="Business units", jde=True, page="/jde-files#units",
     purpose="Which business units are open, what they are called and the company each belongs to.",
     source="JD Edwards' business unit master: export its grid to Excel (.xlsx), every column shown.",
-    more="A newer export replaces the business units of the companies it has, the others kept; what you changed by "
-         "hand is kept.",
+    more="A newer export loaded on this card, or a workbook by Load all, replaces the business units of the companies "
+         "it has, the others kept; CSV files loaded by Load all are merged as the command line's jde import merges a "
+         "pull into them by their code, removing none, and its --mode replace replaces its companies' units. What you "
+         "changed by hand is kept.",
     report="JD Edwards' business unit master export", file_types=(XLSX,), fix=JDE_FIX,
     columns=_columns(chart.BU_ALIASES, chart.BU_NEEDS, {
         "code": ("Business unit", "Job Number"), "name": ("Name", "Job Name"), "company": ("Company", "Co"),
         "type": ("Business unit type", "BU Ty"), "status": ("Status", "Job Sts"),
+        "tax_area": ("Tax rate/area", "Tax Rate/Area"),
     }, {"code": "the business unit's number", "name": "the name shown beside its number",
         "company": "JD Edwards' company number, offered for the vouchers", "type": "kept with the business unit",
-        "status": "a closed business unit is never offered"}),
+        "status": "a closed business unit is never offered",
+        "tax_area": "the tax area JD Edwards offers a voucher on it, said on the keying sheet when it is not the one "
+                    "keyed"}),
     find=_matcher(chart.BU_ALIASES),
 )  # fmt: skip
 
@@ -289,8 +296,12 @@ GL_LINES = ImportSpec(
            "vouchers' document types, exported to Excel (.xlsx) or CSV; split by company or year into several files "
            "if it is large.",
     more="The lines of one document (company, type and number) are one voucher. The payable lines JD Edwards adds may "
-         "be left out of the export: a voucher without them is read as complete. Every company's lines are kept, "
-         "each voucher with its company. A second file adds to the first: a voucher in both counts once.",
+         "be left out of the export: a voucher without them is read as complete. Load the AAIs (card 11) first: "
+         "without the tax lines the post adds, their tax objects are what tells a tax-account line keyed by hand "
+         "from AP's coding. Every company's lines are kept, "
+         "each voucher with its company. A later file is merged into what is loaded: with the line number column "
+         "(F0911 JELN) a document kept takes the file's lines in the place of those of their number, its other lines "
+         "staying; a document in both with the same lines counts once.",
     report="the G/L lines of JD Edwards' vouchers (its account ledger, F0911, as a table)", file_types=(XLSX, CSV),
     fix="Add the column to the query, export it again and load that file.", one_of=("account", "object"),
     columns=_columns(journal.FLAT_ALIASES, journal.FLAT_NEEDS, {
@@ -339,7 +350,10 @@ VOUCHERS = ImportSpec(
     purpose="The invoices entered in JD Edwards already: one entered again is caught as a duplicate.",
     source="JD Edwards' supplier ledger inquiry: export its grid (a row for each pay item) to Excel (.xlsx).",
     more="The pay items of one voucher are added up into it. Without the document company and type columns a "
-         "voucher is told by its document number and supplier.",
+         "voucher is told by its document number and supplier. A newer list is added to the one loaded: with the pay "
+         "item extension column each pay item it lists takes the place of its own on the voucher kept, the "
+         "voucher's other pay items staying; without it, a voucher it lists is taken whole from it. Replace makes "
+         "it the whole list.",
     report="JD Edwards' voucher list (the supplier ledger inquiry's grid)", file_types=(XLSX, CSV), fix=JDE_FIX,
     columns=_columns(registers.VOUCHER_ALIASES, registers.VOUCHER_REQUIRED, _VOUCHER_LABELS, {
         "doc_type": "tells two vouchers of one number apart", "company": "tells two vouchers of one number apart",
@@ -391,10 +405,12 @@ TAX_AREAS = ImportSpec(
         **{f"authority{n}": (f"Tax authority {n}", f"Tax Authority {n}") for n in range(1, 6)},
         **{f"rate{n}": (f"Tax rate {n}", f"Tax Rate {n}") for n in range(1, 6)},
         "effective": ("Effective date", "Effective Date"), "expired": ("Expired date", "Expired Date"),
-        **{f"vat_expense{n}": (f"VAT expense {n}", f"VAT Expense {n}") for n in range(3, 6)},
+        **{f"vat_expense{n}": (f"VAT expense {n}", f"VAT Expense {n}") for n in range(1, 6)},
     }, {"area": "the tax area a voucher names", "rate1": "with the other rates, the area's rate",
         **{f"vat_expense{n}": f"line {n}'s rate is the share of the tax not recoverable, not part of the area's rate"
-           for n in range(3, 6)}}),
+           for n in range(3, 6)},
+        **{f"vat_expense{n}": f"line {n} is never so marked in JD Edwards: an area marked there is held"
+           for n in (1, 2)}}),
     find=_matcher(jde_settings.TAX_AREA_ALIASES),
 )  # fmt: skip
 
@@ -906,7 +922,7 @@ JDE_MARKS: dict[str, tuple[str, ...]] = {
                       *_fields("F0014", "PN", "PTC", "PTD", "DCP", "DCD", "NDTP"), "PTC", "PTD", "DCP", "DCD", "NDTP"),
     "tax_areas": (*(f"Tax Authority {n}" for n in range(1, 6)), *(f"Tax Rate {n}" for n in range(1, 6)),
                   *_fields("F4008", "TA", "TXA1", "TAXA", "DL01", "EFDJ", "EFTJ", *(f"TA{n}" for n in range(1, 6)),
-                           *(f"TXR{n}" for n in range(1, 6))),
+                           *(f"TXR{n}" for n in range(1, 6)), *(f"TT{n}" for n in range(1, 6))),
                   "EFDJ", "EFTJ", *(f"TXR{n}" for n in range(1, 6))),
     # (not "Co", "Name", "Company Name" or "Country": other lists' too; the build sheet's and ReportsNow's titles:
     # ``company_list``, D-267)
@@ -1037,6 +1053,120 @@ def workbook_report(headers: Iterable[Any], below: Sequence[Sequence[Any]] = ())
     if order_lines(named):
         return "purchase_orders"
     return "gl_lines" if journal.flat_header([named])[1] is not None else None
+
+
+# JD Edwards' bank accounts (F0030: suppliers' and the company's, J-48), never loaded from a file (D-353), told by a
+# row of titles (``bank_header``) with one of F0030's own column names (prefix AY, or with the table) for an account
+# (AYCBNK, or AYBNK in Oracle's own example: J-108), transit, IBAN or SWIFT number; or a bank account number (its form's
+# title, near spellings, the data item CBNK) by itself; or a routing number (the bank transit number, J-109, in its
+# usual spellings, IBAN, SWIFT) beside an account number
+BANK_COLUMNS = {key for item in ("CBNK", "BNK", "TNST", "IBAN", "SWFT")
+                for key in (f"ay{item.lower()}", f"f0030ay{item.lower()}")}  # fmt: skip
+BANK_NUMBER = {"bankaccountnumber", "bankaccount", "bankaccountno", "bankacctnumber", "bankacctno", "bankacct",
+               "bankaccountnum", "cbnk"}  # fmt: skip
+BANK_ROUTE = {"banktransitnumber", "banktransit", "banktransitno", "transitnumber", "transitno", "transit", "tnst",
+              "routingnumber", "routingno", "routing", "bankroutingnumber", "abaroutingnumber", "abanumber", "aba",
+              "iban", "swiftcode", "swift", "swft", "bic", "swiftbic"}  # fmt: skip
+ACCOUNT_NUMBER = {"accountnumber", "accountno", "acctnumber", "acctno", "account"}  # (beside a routing number)
+BANK_TITLES = BANK_COLUMNS | BANK_NUMBER | BANK_ROUTE  # (no alias of the supplier list's readers is one of them)
+# A title is read as its key (``bank_key``) without a data item's name in brackets after it ("(CBNK)") and the words
+# before it saying whose account it is; one holding "bank account" anywhere is a bank account number (B-3460), but a
+# G/L bank account's (the company's own, a voucher's GLBA) or the company's own list's code or name
+_ITEM_HINT = re.compile(r"\s*\(\s*[A-Za-z0-9.]+\s*\)\s*$")
+_WHOSE = ("supplier", "vendor", "payee", "eft")
+_OWN_BANK_TITLES = {key for field, keys in banks.ALIASES.items() if field != "account_number" for key in keys}
+
+
+def bank_key(title: Any) -> str:
+    """A column title's key as the look for bank accounts reads it (``header_key``): a trailing data item's name in
+    brackets and leading words saying whose account it is taken off ("Supplier Bank Account Number (CBNK)" ->
+    "bankaccountnumber"); an EFT account number is a bank account number."""
+    key = header_key(_ITEM_HINT.sub("", _text(title))) or header_key(title)
+    eft = False
+    while lead := next((word for word in _WHOSE if key.startswith(word) and len(key) > len(word)), None):
+        key, eft = key[len(lead) :], eft or lead == "eft"
+    return "bankaccountnumber" if eft and key in ACCOUNT_NUMBER else key
+
+
+def _bank_number(key: str) -> bool:
+    """Whether a title's key (``bank_key``) is a bank account number's: ``BANK_NUMBER``, or "bank account" in it but
+    a G/L bank account's or a title of the company's own list naming no number (``_OWN_BANK_TITLES``)."""
+    if key in BANK_NUMBER:
+        return True
+    return ("bankaccount" in key or "bankacct" in key) and not key.startswith("gl") and key not in _OWN_BANK_TITLES
+
+
+def bank_title(title: Any) -> bool:
+    """Whether a column title is a bank column's by itself (``BANK_TITLES``, or a bank account number under another
+    title: ``_bank_number``), as the pages and the command line both read it."""
+    return (key := bank_key(title)) in BANK_TITLES or _bank_number(key)
+
+
+def supplier_list(row: Iterable[Any]) -> bool:
+    """Whether a row of column titles is a supplier list's, bank columns beside them or not: the supplier master's
+    name and number, and a column only a supplier list has beside them (its search type, hold, terms, tax ID,
+    currency, address...: ``MASTER_ALIASES`` but a default GL account, or ``vendor_info.IN_MASTER``)."""
+    named = [_text(cell) for cell in row]
+    found = match_columns(named, MASTER_ALIASES)
+    if not set(SUPPLIER_MASTER_NEEDS) <= found.keys():
+        return False
+    rest = [name for name in named if name not in found.values()]
+    return bool(found.keys() - {*SUPPLIER_MASTER_NEEDS, "default_gl"} or match_columns(rest, vendor_info.IN_MASTER))
+
+
+def bank_header(row: Iterable[Any]) -> bool:
+    """Whether a row of column titles is JD Edwards' bank accounts' (an F0030 column of ``BANK_COLUMNS``, a bank
+    account number of ``BANK_NUMBER``, or a routing number of ``BANK_ROUTE`` beside an account number) and no report's:
+    not a supplier list's (``supplier_list``: a supplier's name and number alone beside bank columns are a bank
+    file's) nor any other titles a report's reader recognises (``workbook_report``). A report widened with bank
+    columns is that report, its bank columns never taken (no reader has a title of theirs) and said not read
+    (``jde_loads.banks_said``, B-3482)."""
+    row = list(row)
+    cells = {bank_key(cell) for cell in row} - {""}
+    routed = cells & BANK_ROUTE and cells & ACCOUNT_NUMBER
+    bank = len(cells) > 1 and bool(cells & BANK_COLUMNS or any(map(_bank_number, cells)) or routed)
+    return bank and not supplier_list(row) and workbook_report(row) in (None, "supplier_master")
+
+
+def own_banks(row: Iterable[Any]) -> bool:
+    """Whether a row of column titles is the company's own list of bank accounts, the ones its vouchers are paid from
+    (the Bank accounts tab of /accounts, ``BANK_ACCOUNTS``, its template's titles): a code and an account number, and
+    every other title one of that list's columns (``banks.ALIASES``). Never a supplier's bank accounts."""
+    named = [name for name in (_text(cell) for cell in row) if name]
+    found = match_columns(named, banks.ALIASES)
+    return {"code", "account_number"} <= found.keys() and len(found) == len({header_key(name) for name in named})
+
+
+def bank_columns(row: Iterable[Any]) -> list[str]:
+    """The titles of a row of column titles that hold supplier bank accounts, so that no page keeps the file (D-353):
+    an F0030 column (``BANK_COLUMNS``), a bank account number (``BANK_NUMBER``), an IBAN, or a routing number beside
+    an account number (``BANK_ROUTE``, ``ACCOUNT_NUMBER``), whether the row is a bank file's (``bank_header``) or a
+    supplier list's widened with them (``supplier_list``); none for the company's own list (``own_banks``)."""
+    row = [_text(cell) for cell in row]
+    cells = {bank_key(cell) for cell in row} - {""}
+    routed = bool(cells & BANK_ROUTE and cells & ACCOUNT_NUMBER)
+    if not (cells & (BANK_COLUMNS | {"iban"}) or any(map(_bank_number, cells)) or routed) or own_banks(row):
+        return []
+    return [cell for cell in row if bank_title(cell) or (routed and bank_key(cell) in ACCOUNT_NUMBER)]
+
+
+# A supplier's address number as JD Edwards titles it in F0030 (J-48: Set Up Bank Accounts By Address's title, the
+# data item AN8, its column AYAN8) and as a query tool titles the data item by default (``bench.jde_exports.DD_TITLES``)
+ADDRESS_NUMBER = {"addressnumber", "addressbooknumber", *(header_key(name) for name in jde_names("F0030", "AY", "AN8"))}
+
+
+def supplier_banks(row: Iterable[Any]) -> list[str]:
+    """The titles of a row of column titles that hold suppliers' bank accounts, on an upload that takes no file of JD
+    Edwards' data (the company's own bank accounts, a supplier's statement: B-3462): JD Edwards' bank accounts by
+    address, an address number beside a bank account number (F0030's AYAN8 and AYCBNK, by any of their titles: J-48,
+    J-108), or a supplier list widened with bank columns (``supplier_list``) that is not the company's own list with
+    columns of its own beside its code and account number (``banks.ALIASES``: a code, a name and a currency read as a
+    supplier list's too); none for a bank account number with no supplier beside it."""
+    row = [_text(cell) for cell in row]
+    own = {"code", "account_number"} <= match_columns(row, banks.ALIASES).keys()
+    if not ({bank_key(cell) for cell in row} & ADDRESS_NUMBER or (supplier_list(row) and not own)):
+        return []
+    return bank_columns(row)
 
 
 def elsewhere(key: str, card: str = "") -> str:

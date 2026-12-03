@@ -4,9 +4,12 @@ J-33, J-34, J-08, B-3118) and code U on a PST use tax area (D-362, J-35, J-36), 
 files alike; the prototype's B on a GST-only area unchanged (B-2343). Every company, supplier and tax area here is
 made up; the rates are the law's."""
 
+import datetime as dt
+import re
+
 import pytest
 
-from ap_coder.erp import jde, jde_keying, jde_prototype, jde_settings, jde_voucher, jde_zfiles
+from ap_coder.erp import jde, jde_keying, jde_prototype, jde_settings, jde_tax_areas, jde_voucher, jde_zfiles
 from tests.erp.test_jde_gl_mode import coded, doc, line, tl
 
 SUPPLIER = "10023"
@@ -149,6 +152,57 @@ def test_the_prototypes_code_b_on_its_gst_only_area_is_unchanged():
     assert jde_keying._check(voucher) == "2,360.00 + 118.00 = 2,478.00: balanced"
     assert "book it from AP Coder's Self-assessment report" in voucher.notes[-1]
     assert not jde_voucher.accrues_use_tax(inv["final_output"], js)
+
+
+def test_code_b_on_an_area_with_no_pst_goes_with_some_lines_owing_the_pst_and_some_exempt():
+    """B-3198: on the prototype's GST-only area code B has JD Edwards accrue no PST (B-2343), so lines some owing the
+    PST and some exempt from it are no reason to hold the voucher: the Self-assessment report works the PST out line
+    by line. Goods 1,630.00 owing it, an inspection 370.00 exempt, the GST 100.00 on both: sent as charged, the note
+    sending AP to the report for the PST on 1,630.00. On an area that holds the PST, held as before (PST_MIX)."""
+    lines = [line(1, 1630.0, "6010", ["GST"]), line(2, 370.0, "6020", ["GST"], exempt=["PST"], desc="Inspection")]
+    inv = coded(doc(lines, [tl("GST", "", 0.05, 2000.0, 100.0)], prov="BC", supplier_province="AB"))
+    js = prototype()
+    (header,), dist, _ = rows(inv, js)
+    assert (header["VLEXR1"], header["VLTXA1"]) == ("B", "ZGST") and held(inv, js) == []
+    assert z(header) == (None, 200000, 0, 10000) and sum(r["VNAA"] for r in dist) == 200000
+    voucher = keyed(inv, js)
+    assert "BC PST on 1,630.00" in voucher.notes[-1] and "Self-assessment report" in voucher.notes[-1]
+    assert held(inv, company()) == [jde_voucher.PST_MIX]
+
+
+def test_code_b_whose_pst_is_owed_on_more_than_the_taxable_amount_is_held_to_key_by_hand():
+    """B-3191: under code B JD Edwards works the GST and the PST out on the pay item's one taxable amount (J-33). Goods
+    2,140.00 with their GST 107.00 and a deposit of 60.00 with none, the PST owed on both: the PST is owed on 2,200.00
+    (154.00), JD Edwards would accrue 7% of 2,140.00 (149.80). Held on the batch files and the keying sheet alike,
+    both amounts said, keyed by hand on the review screen."""
+    from ap_coder.erp import jde_review
+
+    lines = [line(1, 2140.0, "6010", ["GST"]), line(2, 60.0, "6020", exempt=["GST"], desc="Pallet deposit")]
+    inv = coded(doc(lines, [tl("GST", "", 0.05, 2140.0, 107.0)], prov="BC", supplier_province="AB"))
+    js = company()
+    assert jde_voucher.accrues_use_tax(inv["final_output"], js)
+    (why,) = held(inv, js)
+    assert "2,200.00" in why and "2,140.00" in why and "149.80" in why and "154.00" in why, why
+    assert "by hand" in why
+    _ready, not_ready = jde_keying.vouchers([inv], js, lambda f: SUPPLIER)
+    assert not_ready and not_ready[0].why == [why]
+    found = {code for _s, code, _m, _l in jde_review.voucher_findings(inv["final_output"], js, SUPPLIER)}
+    assert "TAX_AREA_BY_HAND" in found and "JDE_TAX_AREA" not in found, found
+    # every line carrying the GST: the base is the taxable amount, and it goes as before
+    whole = coded(doc([line(1, 2140.0, "6010", ["GST"]), line(2, 60.0, "6020", ["GST"])],
+                      [tl("GST", "", 0.05, 2200.0, 110.0)], prov="BC", supplier_province="AB"))  # fmt: skip
+    assert held(whole, js) == []
+
+
+def test_code_b_whose_pst_is_owed_on_more_than_the_taxable_amount_says_yen_amounts_in_yen():
+    """B-3208: the hold of B-3191 on a yen voucher says its amounts in yen, as the voucher holds them in hundredths:
+    goods 31,400 yen with their GST 1,570 and a deposit of 900 with none, the PST owed on 32,300 (2,261), JD Edwards
+    accruing 7% of 31,400 (2,198)."""
+    lines = [line(1, 31400.0, "6010", ["GST"]), line(2, 900.0, "6020", exempt=["GST"], desc="Pallet deposit")]
+    inv = coded(doc(lines, [tl("GST", "", 0.05, 31400.0, 1570.0)], prov="BC", supplier_province="AB", currency="JPY"))
+    (why,) = held(inv, company(currencies=["JPY"]))
+    assert "taxable amount, 31,400, but the PST is owed on 32,300" in why, why
+    assert "accrue 2,198 of PST, not 2,261" in why, why
 
 
 def test_code_b_is_unchanged_with_the_tax_coded_to_gl_accounts_and_on_a_po_matched_voucher():
@@ -352,3 +406,214 @@ def test_the_self_assessment_report_names_the_use_tax_payable_object_of_aai_pt_w
     assert said.startswith(taxreturn.JDE_ACCRUES) and "AAI PT of company 00000, object 2350" in said, said
     said = note(["PT", "00000", "2350"], ["PT", "00001", "2365"])
     assert "AAI PT of company 00001, object 2365" in said and "2350" not in said, said
+
+
+def test_a_use_tax_area_jd_edwards_tax_areas_say_holds_other_than_the_provinces_pst_at_its_rate_is_held():
+    """B-3183: code U on Settings' PST use tax area was sent whatever JD Edwards' tax areas as loaded say that area
+    holds: one holding the GST alone, or the GST and the PST, went with the PST accrued as its tax amount, so JD
+    Edwards would post part or all of it as GST (J-39). With the tax areas loaded, the area must hold the province's
+    PST alone at its rate on the invoice date (one not in them holds none), else the voucher is held (JDE_TAX_AREA) on
+    the sheet and the batch files alike, to key by hand; not loaded, it goes as before."""
+    from tests.erp.test_jde_tax_areas import f4008
+
+    inv = bc_nothing_charged((1250.0, 380.0))  # (dated 2026-05-01: BC's PST is 7%)
+    areas = f4008(("ZGST", "2008-01-01", "", [5], 0), ("ZBCGP", "2013-04-01", "", [5, 7], 0),
+                  ("ZBCUSE", "2013-04-01", "", [7], 0))  # fmt: skip
+    fits = company(pst_use_tax_areas={"BC": "ZBCUSE"}, tax_areas=areas)
+    (header,), _, _ = rows(inv, fits)
+    assert (header["VLEXR1"], header["VLTXA1"], header["VLSTAM"]) == ("U", "ZBCUSE", 11410)
+    assert held(inv, fits) == [] and keyed(inv, fits).tax == 114.1
+
+    for area, said in (("ZGST", "the GST"), ("ZBCGP", "the GST and PST")):
+        js = company(pst_use_tax_areas={"BC": area}, tax_areas=areas)
+        why = (
+            f"tax area {area} holds {said} in JD Edwards' tax areas as loaded, but it is BC's PST use tax area: "
+            "JD Edwards would share the PST it accrues out between the area's taxes. Set one that holds BC's PST "
+            "alone at its rate (7% on 2026-05-01) in Settings → JD Edwards E1 → tax areas, or key it by hand"
+        )
+        assert held(inv, js) == [why], area
+        assert [held.why for held in jde_keying.vouchers([inv], js, lambda f: SUPPLIER)[1]] == [[why]]
+        v = jde_voucher._prepare(inv, js, SUPPLIER)
+        assert ("JDE_TAX_AREA", None) in v.codes and why in v.by_hand
+
+    stale = company(pst_use_tax_areas={"BC": "ZBCUSE"}, tax_areas=f4008(("ZBCUSE", "2013-04-01", "", [6], 0)))
+    assert "tax area ZBCUSE holds the PST at 6% in JD Edwards' tax areas as loaded" in held(inv, stale)[0]
+    missing = company(pst_use_tax_areas={"BC": "ZBCUSE"}, tax_areas=f4008(("ZGST", "2008-01-01", "", [5], 0)))
+    assert "tax area ZBCUSE is not in JD Edwards' tax areas as loaded on 2026-05-01" in held(inv, missing)[0]
+    assert held(inv, with_use_areas()) == []  # (JD Edwards' tax areas not loaded: as before)
+
+
+def test_the_tax_areas_card_says_a_use_tax_area_the_voucher_is_held_for():
+    """B-3210: Settings' tax areas card (``areas_compared``) said nothing of a PST use tax area JD Edwards' tax
+    areas as loaded say holds other than the province's PST alone at its rate, though a voucher on it is held (B-3183).
+    The card now says it in the words of the voucher's hold, from the same check; one that fits is not said."""
+    from tests.erp.test_jde_tax_areas import f4008
+
+    on = dt.date(2026, 5, 1)  # (BC's PST 7%)
+    areas = f4008(("ZGST", "2008-01-01", "", [5], 0), ("ZBCGP", "2013-04-01", "", [5, 7], 0),
+                  ("ZBCUSE", "2013-04-01", "", [7], 0), ("ZBCOLD", "2013-04-01", "", [6], 0))  # fmt: skip
+    inv = bc_nothing_charged((910.0, 465.0))  # (dated 2026-05-01)
+    fits = company(pst_use_tax_areas={"BC": "ZBCUSE"}, tax_areas=areas)
+    assert not [s for s in jde_tax_areas.areas_compared(areas, fits, on=on) if "use tax" in s]
+    for area, what in (("ZGST", "holds the GST"), ("ZBCGP", "holds the GST and PST"),
+                       ("ZBCOLD", "holds the PST at 6%"), ("ZNONE", "is not in JD Edwards' tax areas")):  # fmt: skip
+        js = company(pst_use_tax_areas={"BC": area}, tax_areas=areas)
+        (why,) = held(inv, js)
+        (said,) = [s for s in jde_tax_areas.areas_compared(areas, js, on=on) if "use tax" in s]
+        pattern = rf"tax area {area} (.*), but it is BC's PST use tax area: (.*)\. Set .*"
+        holds, then = re.fullmatch(pattern, why).groups()
+        assert holds.startswith(what), area
+        assert said == f"BC: the PST use tax area {area} {holds}: {then}, so a voucher on it is held to key by hand."
+
+
+def test_code_b_on_an_area_whose_pst_rate_is_not_the_laws_is_held_to_key_by_hand():
+    """B-3212: under code B JD Edwards accrues the PST at the tax area's own rate (J-33, J-39), while AP Coder works
+    it out at the law's: with the tax areas loaded, an area that holds the PST at another rate on the invoice date is
+    held to key by hand (JDE_TAX_AREA), both rates and both accruals said, on the sheet and the batch files alike. At
+    the law's rate, or the tax areas not loaded, it goes as before."""
+    from tests.erp.test_jde_tax_areas import f4008
+
+    inv = bc_gst_only((1180.0, 620.0))  # (1,800.00, its GST 90.00; BC's PST 7% on 2026-05-01: 126.00)
+    stale = company(tax_areas=f4008(("ZBCGP", "2013-04-01", "", [5, 6], 0)))
+    why = (
+        "tax area ZBCGP holds BC's PST at 6% in JD Edwards' tax areas as loaded, but BC's PST is 7% on 2026-05-01: "
+        "under code B JD Edwards would accrue 108.00 of PST, not 126.00. Have the area's rate brought up to date in "
+        "JD Edwards and its tax areas loaded again, or key it by hand"
+    )
+    assert held(inv, stale) == [why]
+    assert [h.why for h in jde_keying.vouchers([inv], stale, lambda f: SUPPLIER)[1]] == [[why]]
+    v = jde_voucher._prepare(inv, stale, SUPPLIER)
+    assert ("JDE_TAX_AREA", None) in v.codes and why in v.by_hand
+    for js in (company(tax_areas=f4008(("ZBCGP", "2013-04-01", "", [5, 7], 0))), company()):  # (the law's; not loaded)
+        assert held(inv, js) == [] and keyed(inv, js).accrued == 126.0
+
+
+def test_books_at_the_hsts_federal_part_beside_goods_at_the_hst_are_said_as_one_provinces_hst():
+    """B-3218: printed books in Ontario carry the HST's 5% federal part alone, its provincial part rebated at the
+    point of sale (T-25). Beside goods at the 13% HST the voucher is two pay items, rightly held, but its words said
+    "lines supplied in two provinces" and gave the 5% pay item the 13% HST area (or none). It now says one province's
+    HST with and without the rebate, and gives the 5% pay item the GST-only tax area (or one that holds the GST
+    alone), whether the 5% is read as the GST or as the HST."""
+    from tests.erp.test_jde_gl_mode import coded, doc, line, tl
+
+    for kind in ("GST", "HST"):
+        lines = [line(1, 760.0, "6010", ["HST"], desc="Shelving units"),
+                 line(2, 186.0, "6020", [kind], desc="Printed reference books")]  # fmt: skip
+        taxes = [tl("HST", "ON", 0.13, 760.0, 98.8), tl(kind, "ON" if kind == "HST" else "", 0.05, 186.0, 9.3)]
+        inv = coded(doc(lines, taxes, prov="ON"))
+        for js, area in ((company(), "one that holds the GST alone"), (company(gst_only_area="ZGST"), "ZGST")):
+            (why,) = held(inv, js)
+            assert why.startswith(
+                "the HST at 13% and its federal part alone at 5% are both charged in Ontario (the provincial part "
+                "rebated at the point of sale on some lines, as on printed books): a pay item has one tax area, so "
+                "this voucher is two pay items, to key by hand with the G/L lines as coded."
+            ), why
+            assert "two provinces" not in why
+            assert f"tax area {area}, code V, taxable amount 186.00, tax amount 9.30" in why, why
+            assert "tax area ZONH, code V, taxable amount 760.00, tax amount 98.80" in why, why
+
+
+def test_the_gst_of_lines_supplied_in_another_province_beside_ontarios_hst_is_not_said_as_the_rebate():
+    """B-3220: an Ontario invoice whose GST line names Alberta (lines supplied there) beside goods at Ontario's 13% HST
+    is two provinces, not the point-of-sale rebate (B-3218): it is said as lines supplied in two provinces, the GST's
+    pay item on Alberta's own tax area."""
+    from tests.erp.test_jde_gl_mode import coded, doc, line, tl
+
+    lines = [line(1, 1640.0, "6010", ["GST"], desc="Site trailer rental, Edmonton"),
+             line(2, 530.0, "6010", ["HST"], desc="Office partitions")]  # fmt: skip
+    inv = coded(doc(lines, [tl("GST", "AB", 0.05, 1640.0, 82.0), tl("HST", "ON", 0.13, 530.0, 68.9)], prov="ON"))
+    for js in (company(), company(gst_only_area="ZGSTNR")):
+        (why,) = held(inv, js)
+        assert why.startswith("GST 5% and HST 13% are both charged (lines supplied in two provinces)"), why
+        assert "rebated" not in why
+        assert "Pay item 001: tax area ZGST, code V, taxable amount 1,640.00, tax amount 82.00" in why, why
+
+
+def test_code_b_follows_what_jd_edwards_tax_areas_say_the_provinces_own_area_holds():
+    """B-3185: code B on a tax area the tax map gives BC alone was taken to hold BC's PST whatever JD Edwards' tax
+    areas as loaded said: one they say holds the GST alone had the PST accrued into the tax amount and the G/L lines
+    (JD Edwards accrues none there, J-33), and the Self-assessment report left it out as JD Edwards'. With the tax
+    areas loaded, the area in force on the invoice date decides: holding no PST, the voucher sends the GST alone and
+    the goods, and the report lists the PST to book; holding it, JD Edwards accrues it as before. The voucher and the
+    report never disagree: JD Edwards accrues it, or the report lists it."""
+    from tests.erp.test_jde_tax_areas import f4008
+
+    inv = bc_gst_only((1720.0, 530.0))  # (2,250.00, its GST 112.50, BC's PST owed 157.50)
+    final = inv["final_output"]
+    gst_alone = company(tax_areas=f4008(("ZBCGP", "2013-04-01", "", [5], 0)))  # (BC's own area: no PST in it)
+    (header,), dist, _ = rows(inv, gst_alone)
+    assert (header["VLEXR1"], header["VLTXA1"]) == ("B", "ZBCGP")
+    assert z(header) == (None, 225000, 0, 11250) and sum(r["VNAA"] for r in dist) == 225000  # (they add up: J-08)
+    assert held(inv, gst_alone) == []
+    assert not jde_voucher.accrues_use_tax(final, gst_alone) and jde_voucher.self_assessed_pst(final, gst_alone)
+    voucher = keyed(inv, gst_alone)
+    assert (voucher.tax, voucher.accrued, [li.amount for li in voucher.lines]) == (112.5, 0.0, [1720.0, 530.0])
+    said = " ".join(voucher.notes)
+    assert "PST to self-assess: BC PST on 2,250.00. Tax area ZBCGP holds no PST" in said
+    assert "accrues 157.50" not in said
+
+    for js in (company(tax_areas=f4008(("ZBCGP", "2013-04-01", "", [5, 7], 0))), company()):  # (loaded, or not)
+        (header,), dist, _ = rows(inv, js)
+        assert z(header) == (236250, 225000, 0, 27000) and sum(r["VNAA"] for r in dist) == 240750
+        assert jde_voucher.accrues_use_tax(final, js) and not jde_voucher.self_assessed_pst(final, js)
+
+
+def test_code_b_on_an_area_with_no_row_in_force_on_the_invoice_date_is_held_to_key_by_hand():
+    """B-3241: code B on a tax area JD Edwards' tax areas as loaded have, but with no row in force on the invoice date
+    (its only row takes effect later, or ended before), fell back to the tax map's shape and accrued the PST: JD
+    Edwards takes the area's rates from the row in force on the Service/Tax date (J-63), so whether it accrues any
+    can't be told. Held to key by hand, as a PST use tax area not in force is (B-3183)."""
+    from ap_coder.erp import jde_review
+    from tests.erp.test_jde_tax_areas import f4008
+
+    inv = bc_gst_only((1380.0, 470.0))  # (dated 2026-05-01)
+    for era in (("2026-07-01", ""), ("2013-04-01", "2026-03-31")):
+        js = company(tax_areas=f4008(("ZBCGP", *era, [5, 7], 0)))
+        (why,) = held(inv, js)
+        assert why.startswith("tax area ZBCGP has no row in force on 2026-05-01 in JD Edwards' tax areas"), why
+        codes = {f[1] for f in jde_review.voucher_findings(inv["final_output"], js, SUPPLIER)}
+        assert "TAX_AREA_BY_HAND" in codes, codes
+    js = company(tax_areas=f4008(("ZBCGP", "2026-04-01", "", [5, 7], 0)))  # (in force that day: accrued)
+    assert held(inv, js) == [] and jde_voucher.accrues_use_tax(inv["final_output"], js)
+
+
+def test_an_area_loaded_at_a_rate_no_tax_has_is_held_when_its_total_is_not_the_laws():
+    """B-3329: an area of JD Edwards' tax areas as loaded whose row in force holds a rate no tax has that day (a
+    province's area left at its rate before a change) can't be read as taxes, so no check held on it: under code B
+    AP Coder accrued the PST at the law's rate where JD Edwards accrues at the area's, under V or C the tax charged was
+    not the area's. Its total rate is now compared with the law's total of the taxes the code has JD Edwards work out
+    on it (the taxes charged, and under B the PST accrued): held to key by hand when they differ, both totals said, on
+    the sheet, the batch files and a PO-matched voucher alike; at the law's total, as before."""
+    from tests.erp.test_jde_tax_areas import f4008
+
+    bc = bc_gst_only((1180.0, 620.0))  # (1,800.00, its GST 90.00, BC's PST 7% owed on 2026-05-01: 126.00)
+    stale = company(tax_areas=f4008(("ZBCGP", "2013-04-01", "", [5, 6.5], 0)))
+    why = (
+        "tax area ZBCGP adds up to 11.5% in JD Edwards' tax areas as loaded, a rate no tax has on 2026-05-01, but "
+        "the GST and PST JD Edwards works out under code B (the PST accrued) add up to 12% that day: it would work out "
+        "207.00 of tax on 1,800.00, not 216.00. Have the area's rate brought up to date in JD Edwards and its tax "
+        "areas loaded again, or key it by hand"
+    )
+    assert held(bc, stale) == [why]
+    assert [h.why for h in jde_keying.vouchers([bc], stale, lambda f: SUPPLIER)[1]] == [[why]]
+    assert why in jde_voucher._prepare(bc, stale, SUPPLIER).by_hand
+
+    mb = coded(doc([line(1, 1640.0, "6010", ["GST"])], [tl("GST", "", 0.05, 1640.0, 82.0)], prov="MB"))
+    js = company(tax_areas=f4008(("ZMBGP", "2013-07-01", "", [5, 8], 0)))
+    js.tax_map["MB"] = jde_settings.TaxArea("ZMBGP", "C")
+    (why,) = held(mb, js)
+    assert why.startswith("tax area ZMBGP adds up to 13% in JD Edwards' tax areas as loaded"), why
+    assert "add up to 12% that day: it would work out 213.20 of tax on 1,640.00, not 196.80." in why, why
+
+    on = doc([line(1, 1240.0, "6010", ["HST"])], [tl("HST", "ON", 0.13, 1240.0, 161.2)], prov="ON")
+    for js, inv in ((company(), coded(on)), (company(po_matched=True), coded({**on, "po_number": "4471"}))):
+        js.tax_areas = f4008(("ZONH", "2010-07-01", "", [12], 0))
+        (why,) = held(inv, js)
+        assert why.startswith(
+            "tax area ZONH adds up to 12% in JD Edwards' tax areas as loaded, a rate no tax has on 2026-05-01, but "
+            "the HST JD Edwards works out under code V adds up to 13% that day: it would work out 148.80 of tax on "
+            "1,240.00, not 161.20."
+        ), why
+
+    same = company(tax_areas=f4008(("ZBCGP", "2013-04-01", "", [5, 3.5, 3.5], 0)))  # (12%: the law's total)
+    assert held(bc, same) == [] and keyed(bc, same).accrued == 126.0

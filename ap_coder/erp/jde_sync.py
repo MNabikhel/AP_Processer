@@ -50,9 +50,9 @@ from ..coding import po as po_mod
 from ..coding.posting_edits import SUBLEDGER, SUMMARIZED, UNITS
 from ..coding.vendor_info import kept_tax_id
 from ..coding.vendors import dropped_digits, entered_finding, master_rows, never_taken, norm_invoice_number
-from ..core import chart
+from ..core import chart, import_lock
 from ..core.caches import MB, Bounded
-from ..core.keys import order_key_of
+from ..core.keys import company_code, order_key_of
 from ..core.memory import vendor_key
 from ..core.safe import parse_amount
 from ..core.store.register import CLEARED_KEY
@@ -186,6 +186,8 @@ def _suppliers(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[st
     # (none: nine digits alone are kept as none); a row of a search type never taken is left out (D-349, D-359).
     never = never_taken(store.never_search_types())
     typed = any(r.get("search_type") is not None for r in found)  # (an answer without it says nothing of it: B-3098)
+    # the hold read with the supplier decides which number of a name is in use, not the one kept from the last sync
+    held = any(r.get("hold_code") is not None for r in found)
     dropped: dict[str, str] = {}
     for r in found:
         name, an8 = _text(r.get("name")), _text(r.get("an8"))
@@ -202,7 +204,7 @@ def _suppliers(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[st
             "vendor_name": name, "erp_id": an8, "gst": gst,
             "qst": second if quebec else "", "pst": "" if quebec else second,
             "terms": _text(r.get("terms")) or by_code.get(code.upper(), code),
-            "province": province, "search_type": _text(r.get("search_type")),
+            "province": province, "search_type": _text(r.get("search_type")), "hold": _text(r.get("hold_code")),
         })  # fmt: skip
         if an8:
             holds[an8] = _text(r.get("hold_code"))
@@ -213,7 +215,11 @@ def _suppliers(store: Any, found: list[dict[str, Any]], run: _Run, read: dict[st
     named = [(vendor_key(r["vendor_name"]), r["erp_id"]) for r in records]
     keys = {key for name, an8 in named for key in (name, f"{name} #{an8}")}
     before = store.master_vendors_of(keys, ids)
-    columns = {**SUPPLIER_COLUMNS, **({"search_type": "search_type"} if typed else {})}
+    columns = {
+        **SUPPLIER_COLUMNS,
+        **({"search_type": "search_type"} if typed else {}),
+        **({"hold": "hold"} if held else {}),
+    }
     rows = [{**row, "dropped": dropped.get(row["erp_id"] or "", "")} for row in master_rows(records, columns, never)]
     result = store.import_vendor_master(rows, actor=run.actor, by_erp_id=True, log=False)
     store.set_erp_bank_and_hold({an8: (banks.get(an8, ""), holds.get(an8, "")) for an8 in sorted(ids)})
@@ -402,12 +408,15 @@ def _date(value: Any, fmt: str) -> str:
 
 def voucher_rows(found: list[dict[str, Any]], names: dict[str, str], fmt: str = "%Y-%m-%d") -> list[dict[str, Any]]:
     """F0411 rows as the ERP invoice register's rows (``registers.rows_from_records`` output), with the voucher's key
-    and its supplier's number; ``fmt``: the mapping's ``date_format``."""
+    and its supplier's number; ``fmt``: the mapping's ``date_format``. The key is the voucher's own (company, type and
+    document, J-29), as a pull's voucher list keeps it, so one voucher read both ways is one (B-3353); the read's
+    ``Key`` (with the pay item) only for a row without them."""
     rows = []
     for r in found:
         name = _text(r.get("supplier_name")) or names.get(_text(r.get("an8")), "")
         number, total = _text(r.get("invoice_number")), parse_amount(r.get("gross"))
-        key = _text(r.get("key")) or "-".join(_text(r.get(f)) for f in ("company", "doc_type", "document"))
+        own = (company_code(r.get("company")), _text(r.get("doc_type")), _text(r.get("document")))  # (J-29)
+        key = "-".join(own) if all(own) else _text(r.get("key"))
         if name and number and total is not None:
             rows.append({"vendor_name": name, "invoice_number": number, "key": key, "an8": _text(r.get("an8")),
                          "invoice_date": _date(r.get("invoice_date"), fmt), "total": total})  # fmt: skip
@@ -633,6 +642,7 @@ def _sync_part(store: Any, client: jde_ais.AisClient, part: str, actor: str | No
     return run.report
 
 
+@import_lock.loading  # (one load of JD Edwards' data at a time: D-399)
 def sync(store: Any, *, parts: tuple[str, ...] = PARTS, client: jde_ais.AisClient | None = None,
          actor: str | None = None, allow_mass_close: bool = False, full: bool = False) -> dict[str, Any]:  # fmt: skip
     """Read each part from JD Edwards into the store. {"ok", "at", "parts": {part: report}, "errors": {part: why}}.
@@ -640,7 +650,8 @@ def sync(store: Any, *, parts: tuple[str, ...] = PARTS, client: jde_ais.AisClien
     under way (here or on another computer of the company server): nothing is tried, nothing saved; one that took
     over meanwhile (this one waited on JDE longer than its lease): this one stops there, nothing more saved.
     ``allow_mass_close``: close the POs (remove the vouchers) JDE no longer lists even when that is most or all of
-    them. ``full``: every part read whole (what JDE deleted, closed or voided is seen only so)."""
+    them. ``full``: every part read whole (what JDE deleted, closed or voided is seen only so). ``Busy`` while
+    another load of JD Edwards' data holds the lock (``core/import_lock``), nothing sent."""
     own = client is None
     client = client or jde_ais.client(store, need="step1")
     report: dict[str, Any] = {"at": _now().isoformat(timespec="seconds"), "parts": {}, "errors": {}}
@@ -921,6 +932,12 @@ def tick(store: Any, now: dt.datetime | None = None) -> list[str]:
         try:
             report = sync(store, actor="the nightly JD Edwards sync")
             done.append("synced" if report["ok"] else "sync failed")
+        except import_lock.Unlocked as exc:  # (the lock file can't be opened: no other load, said in the log, B-3435)
+            log.warning("the nightly JD Edwards sync did not run: %s", exc)
+            done.append(f"sync not run: {exc}")
+        except import_lock.Busy as exc:  # (a load or a restore: nothing tried or saved, tried again at the next look)
+            log.warning("the nightly JD Edwards sync did not run: %s", exc)  # (who holds it, since when: B-3444)
+            done.append("sync not run: another load of JD Edwards' files is under way")
         except jde_ais.AisError as exc:
             log.warning("the nightly JD Edwards sync did not run: %s", exc)
     if cfg.step2:

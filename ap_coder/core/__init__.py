@@ -6,5 +6,6 @@
 data folder ``paths``. Learning: ``memory`` (past approvals as examples; ``vendor_key``, a name's key). Values as
 people mean them: ``keys``, ``parsing``, ``headers`` (column names), ``csvio`` and ``safe`` (files read and written);
 a JD Edwards account string ``chart``, its file ``chart_file``. Signing in: ``permissions``, ``authenticator``.
-``audit``: what an approval changed; ``ui``: the dashboard's HTML pieces; ``caches``: what each process keeps.
+``audit``: what an approval changed; ``ui``: the dashboard's HTML pieces; ``caches``: what each process keeps;
+``import_lock``: one load of JD Edwards' files at a time.
 """

@@ -8,6 +8,7 @@ import csv
 import datetime as dt
 import hashlib
 import io
+import sqlite3
 import time
 from dataclasses import replace
 
@@ -563,3 +564,87 @@ def test_a_void_finds_an_original_an_older_build_kept_with_its_leading_zeros_in_
     later = load(Store(store.path), january, "january.csv")
     assert learned(store) == ["COURIER FEB", "COURIER JAN"] and later["voided_before"] == 1
     assert Store(store.path).journal_lines_for("41001")  # (then opening it again finds nothing to strip)
+
+
+def test_the_journals_remarks_are_counted_without_holding_every_line(store):
+    """A large group's journal (2,000,000 G/L lines a year) is counted by supplier, account and remark without every
+    line held at once (B-3281): here 24,000 coding lines of 400 suppliers, each to two accounts with three remarks,
+    come to 2,400 rows, read a few MB at most (a void cancelling the line it reverses:
+    ``test_a_voided_voucher_and_its_void_count_for_nothing_in_one_file_or_across_two``)."""
+    import tracemalloc
+
+    from tests.books import MAIN, load_journal
+
+    accounts = (f"{MAIN}.7340.3307", f"{MAIN}.7420.4207")
+    vouchers = [(70_000 + k, f"SUPPLIER {k:03d} LTD", dt.date(2025, 1 + n % 12, 1 + n % 28),
+                 [(accounts[j % 2], 40 + n, ("site", "freight", "tools")[(n + j) % 3]) for j in range(3)])
+                for k in range(400) for n in range(20)]  # fmt: skip
+    load_journal(store, vouchers)
+    count = lines = site = 0
+    tracemalloc.start()
+    try:
+        for row in store.journal_remarks():  # (as the supplier prior reads it, a row at a time)
+            count, lines = count + 1, lines + row["lines"]
+            if (row["supplier_key"], row["remark"], row["object"]) == ("70000", "site", "7340"):
+                site = row["lines"]
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert (count, lines, site) == (2_400, 24_000, 14)
+    assert peak < 6 * 2**20, f"{peak / 2**20:.1f} MB"
+
+
+def test_a_file_finished_counts_only_the_vouchers_it_may_change_not_every_voucher_kept(store):
+    """A file finished counted every voucher of the past coding twice (before and after its vouchers were counted), a
+    whole table read for each of a large pull's 200 chunks, so the load grew faster than its rows; it counts the
+    vouchers of its own identities and of the documents it voids alone, and says what it added as before (B-3322)."""
+    from tests.books import MAIN, load_journal, monthly
+
+    first = load_journal(store, monthly(7700, "BRAMBLE SUPPLY", f"{MAIN}.7340.3307", "{month} janitorial", 6))
+    seen: list[str] = []
+    with store.session(), store._conn() as conn:
+        conn.set_trace_callback(seen.append)
+        again = load_journal(store, monthly(7700, "BRAMBLE SUPPLY", f"{MAIN}.7340.3307", "{month} janitorial", 8),
+                             name="later.csv")  # fmt: skip
+        conn.set_trace_callback(None)
+    whole = [sql for sql in seen if "COUNT(*) FROM journal_vouchers WHERE counted = 1" in sql and "file_id" not in sql]
+    assert not whole, whole
+    assert (first["vouchers"], again["vouchers"], store.journal_voucher_count()) == (6, 8, 8)
+    assert (first["added"], again["added"], again["already"]) == (6, 2, 6)
+
+
+def test_a_refresh_stopped_before_its_merged_copies_are_written_loses_no_kept_line(tmp_path, monkeypatch):
+    """A document of three G/L lines kept, then a refresh of only its second line changed, merged by line number
+    into what is kept. The kept copy was taken out in the load's first transaction and its merged copy written in a
+    later one: a refresh stopped between them (a database error, a closed console) lost the lines only the kept copy
+    had, for good, and loading the same refresh again kept the one line as the whole document. The kept copy is now
+    taken out in the transaction that finishes the load (B-3340)."""
+    store = Store(tmp_path / "ap.db")
+    head = "Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number\n"
+
+    def gl(*lines) -> bytes:
+        return (head + "".join(f"4417,ZP,00001,2026-05-19,{n},{account},{amount},{remark},10023\n"
+                               for n, account, amount, remark in lines)).encode()  # fmt: skip
+
+    def load(data: bytes, name: str) -> str:
+        return journal_cmd.load(store, data, name, once=True)[0]
+
+    first = [(1, "1110.6300", "212.40", "fence posts"), (2, "1110.6420", "38.15", "wire"),
+             (3, "1000.4110", "-250.55", "")]  # fmt: skip
+    assert load(gl(*first), "first.csv") == journal_cmd.DONE
+    refresh = gl((2, "1110.6510", "38.15", "barbed wire"))
+
+    def stopped(*_args, **_kwargs):
+        raise sqlite3.OperationalError("database is locked")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(Store, "_write_journal_vouchers", staticmethod(stopped))
+        with pytest.raises(sqlite3.OperationalError):
+            load(refresh, "refresh.csv")
+    wanted = [("1110.6300", 212.40, "fence posts"), ("1110.6420", 38.15, "wire"), ("1000.4110", -250.55, "")]
+    (kept,) = store.journal_vouchers()
+    assert [(li["account"], li["amount"], li["remark"]) for li in kept["lines"]] == wanted
+    assert load(refresh, "refresh.csv") == journal_cmd.DONE
+    (kept,) = store.journal_vouchers()
+    wanted[1] = ("1110.6510", 38.15, "barbed wire")
+    assert [(li["account"], li["amount"], li["remark"]) for li in kept["lines"]] == wanted

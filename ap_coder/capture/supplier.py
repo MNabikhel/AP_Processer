@@ -1506,6 +1506,7 @@ ALWAYS_A_PERSON: dict[str, str] = {
     "INTERCOMPANY_TAX_NOT_PAYABLE": "the input tax credit is at risk",  # charged under a closely related election
     "TAX_RATE_NONSTANDARD": "a tax is charged at a rate that is not the province's",
     "TAX_TYPE_NOT_LEVIED": "a tax is charged that the province does not levy",
+    "TAX_PREMIUM_TO_CONFIRM": "a tax on insurance premiums is charged on a bill that does not say insurance",
     "TAX_REGIME_MISMATCH": "the tax charged is not the one the place of supply calls for",
     "HST_NOT_CHARGED": "HST is due but not charged",
     "PROVINCIAL_TAX_NOT_CHARGED": "a provincial tax is due but not charged",

@@ -8,6 +8,8 @@ data/bank_accounts.csv
 data/canada_tax_rates.csv
 data/chart_of_accounts.csv
 data/cost_centers.csv
+data/insurance_premium_taxes.csv
+data/lodging_taxes.csv
 data/purchase_orders.csv
 data/sample_statement_northwind.csv
 data/tax_gl_mapping.csv

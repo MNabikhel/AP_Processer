@@ -17,7 +17,9 @@ prepare the new version while the old one keeps serving (D-188):
 
 Then the switch, the service stopped (the downtime, printed and recorded):
 
-7. **Stop the service** (``service stop``).
+7. **Stop the service** (``service stop``), once the lock of one load of JD Edwards' files at a time is taken
+   (``hold_loads``, D-399): refused, nothing stopped or changed, while a load holds it (a scheduled ``jde import`` is
+   its own task); held until step 10 starts the service, and by ``--back`` while it puts the backup back.
 8. **Back up the database** and the files: ``backups/ap_coder-<time>-before-update-<version>.db`` and its list of
    files (``safety_copy``, D-143): the copy made ahead, brought up to date with what was written since (the log), so
    about as quick whatever the database's size. Its SHA-256 is read into the list once the service answers.
@@ -195,6 +197,36 @@ def put_back(backup: Path, db: Path) -> FilesRestored:
         copy_database(backup, db)
         carry_accounts_into(db, saved)
         return backup_files.restore_files(backup, db.parent)
+
+
+# The lock of one load of JD Edwards' files at a time (D-399), held while the database is backed up, migrated and
+# switched, or put back: a scheduled jde import runs as its own task, which stopping the service does not stop.
+UPDATE_WHO = "the server update"
+LOADING_NOW = ("{busy} Updating or going back now would change the database while it does: run server-update again "
+               "once it has finished, or stop its scheduled task first (docs/SERVER.md).")  # fmt: skip
+LOADING_ANYWAY = ("{busy} The backup is put back all the same, as the update has to go back: load those files again "
+                  "once it has finished.")  # fmt: skip
+
+
+def hold_loads(stack: contextlib.ExitStack, db: Path, say: Say, updating: bool = False) -> Exception | None:
+    """The lock of one load of JD Edwards' files at a time (``import_lock``) on ``db`` taken in ``stack``, said to be
+    the server update restoring a backup (``updating``: switching to another version, B-3481), so a load started
+    meanwhile is refused in the lock's words (none of the update's own steps takes it: the new version's migration
+    opens a ``Store``, which takes no lock). None once held; the
+    ``import_lock.Busy`` of the load (or restore) that holds it. A lock file that can't be opened or locked is said
+    and the update goes on without it, as an older build does."""
+    from ..core import import_lock
+
+    try:
+        stack.enter_context(
+            import_lock.held(db, UPDATE_WHO, doing=import_lock.UPDATE if updating else import_lock.RESTORE)
+        )
+    except import_lock.Unlocked as exc:
+        say(f"The file that keeps loads of JD Edwards' files one at a time, {exc.path}, could not be locked "
+            f"({exc.why}): a load started now is not kept out of the database while it changes.")  # fmt: skip
+    except import_lock.Busy as exc:
+        return exc
+    return None
 
 
 def private_copy(bundle: Path, folder: Path) -> Path:
@@ -655,17 +687,40 @@ def _install(bundle: Path, top: str, data: Path, db: Path, server: Server, insta
         return not_updated(f"The update was {why}.")
     times["prepare_s"] = _seconds(began)
     say(f"Prepared in {times['prepare_s']:g} s while AP Coder {old_version} kept serving.")
+    loads = contextlib.ExitStack()
     try:
-        return _switch_over(data, db, server, installed, plan, times, step, say, ahead)
+        if db.exists() and (busy := hold_loads(loads, db, say, updating=True)):  # (before the stop: refused)
+            return not_updated(LOADING_NOW.format(busy=busy))
+        return _switch_over(data, db, server, installed, plan, times, step, say, ahead, loads)
     finally:
+        loads.close()
         if ahead is not None:
             ahead.close()  # (once the safety copy is made, or the update went back before it)
 
 
+def _rolled_back(backup: Path, db: Path, loads: contextlib.ExitStack, say: Say) -> None:
+    """The backup made before the update put back, the update going back: the lock of one load at a time taken in
+    ``loads`` (held already, or let go when a version started), never a reason not to put it back (a load holding it
+    is said); whatever stops the put-back is said, the old version started again all the same (B-1565)."""
+    if busy := hold_loads(loads, db, say):
+        say(LOADING_ANYWAY.format(busy=busy))
+    try:
+        files = put_back(backup, db)
+        say(f"The database is back as it was before the update ({backup.name}); the user accounts are kept "
+            f"as they are, and everyone logs in again. The files: {files.words()}.")  # fmt: skip
+    except Exception as exc:  # noqa: BLE001 - said: the old version is started again all the same
+        say(f"The backup made before the update ({backup.name}) could not all be put back ({exc}): once the "
+            f"old version runs, restore it from Settings → Data & backups.")  # fmt: skip
+
+
 def _switch_over(data: Path, db: Path, server: Server, installed: bool, plan: dict, times: dict[str, float],
-                 step: Callable[[str], None], say: Say, ahead: CopyAhead | None = None) -> int:  # fmt: skip
+                 step: Callable[[str], None], say: Say, ahead: CopyAhead | None = None,
+                 loads: contextlib.ExitStack | None = None) -> int:  # fmt: skip
     """Stop, safety copy (``ahead``, made while the old version served, brought up to date), the database updated,
-    switched and started: the downtime, from the stop to the answer."""
+    switched and started: the downtime, from the stop to the answer. ``loads``: the lock of one load of JD Edwards'
+    files at a time (``hold_loads``), let go before a version starts (its own loads take it), taken again to put the
+    backup back, never refused: a load holding it then is said."""
+    loads = loads if loads is not None else contextlib.ExitStack()
     current, new = Path(plan["from_folder"]), Path(plan["to_folder"])
     old_version, new_version, label = plan["from"], plan["to"], plan["label"]
     backup: Path | None = None
@@ -681,13 +736,8 @@ def _switch_over(data: Path, db: Path, server: Server, installed: bool, plan: di
         if started:
             server.stop()
         if backup is not None:
-            try:  # whatever stops it, the old version is started again below: never a server left stopped (B-1565)
-                files = put_back(backup, db)
-                say(f"The database is back as it was before the update ({backup.name}); the user accounts are kept "
-                    f"as they are, and everyone logs in again. The files: {files.words()}.")  # fmt: skip
-            except Exception as exc:  # noqa: BLE001 - see above
-                say(f"The backup made before the update ({backup.name}) could not all be put back ({exc}): once the "
-                    f"old version runs, restore it from Settings → Data & backups.")  # fmt: skip
+            _rolled_back(backup, db, loads, say)
+        loads.close()  # (before the old version starts)
         switch_to(data, current)
         _record(data, {"from": old_version, "to": new_version, "result": f"rolled back: {reason}",
                        "backup": str(backup or ""), "bundle_hash": plan["bundle_hash"], "times": times})  # fmt: skip
@@ -733,6 +783,7 @@ def _switch_over(data: Path, db: Path, server: Server, installed: bool, plan: di
         step("switch")
         switch_to(data, new)
         step("start")
+        loads.close()  # (the new version's own loads take the lock once it runs)
         if installed:
             say("Starting the service...")
             mark = time.monotonic()
@@ -871,7 +922,12 @@ def _go_back(data: Path, db: Path, *, server: Server | None, dry_run: bool, yes:
         if answer != "yes":
             say("Nothing was changed.")
             return 1
+    loads = contextlib.ExitStack()  # (the lock of one load at a time, ``hold_loads``: let go before a version starts)
+    if db.exists() and (busy := hold_loads(loads, db, say)):
+        print(f"{LOADING_NOW.format(busy=busy)} Nothing was changed.", file=sys.stderr)
+        return 1
     if installed and not server.stop():
+        loads.close()
         print("The service did not stop: nothing was changed.", file=sys.stderr)
         return 1
 
@@ -908,6 +964,8 @@ def _go_back(data: Path, db: Path, *, server: Server | None, dry_run: bool, yes:
             from ..core.store import backup_files
 
             backup_files.restore_files(kept, db.parent)  # and the files
+    finally:
+        loads.close()
     running = previous if restored else current
     if installed:
         server.start()

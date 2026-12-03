@@ -28,6 +28,7 @@ from ap_coder.intake import inbox
 from ap_coder.web.core import done, get_store, invoice_dir, money, page_router, refuse, render, reviewer
 from ap_coder.web.files import (
     _MAX_BYTES,
+    STATEMENT_TAKES,
     TOO_BIG,
     XLSX,
     SheetError,
@@ -174,7 +175,7 @@ async def statements_upload(
     file: UploadFile = File(...),  # noqa: B008
 ) -> JSONResponse:
     """Keep the statement for the page (an hour, ``files.keep_upload``) and show its reconciliation."""
-    token, problem = await receive_sheet(file)
+    token, problem = await receive_sheet(file, banks=STATEMENT_TAKES)  # (no file of JD Edwards' data)
     if problem:
         return refuse(problem)
     ticked = {"open_items": "1"} if open_items else {}

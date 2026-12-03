@@ -256,7 +256,7 @@ def test_the_supplier_master_queried_with_its_address_book_carries_the_vendor_in
     assert set(found) == {"tax_id", "tax_id2", "currency", "terms", "address1", "address2", "address3", "address4",
                           "city", "state", "country", "postal_code", "email", "tax_area",
                           "person_or_corporation", "search_type", "gl_class", "pay_instrument",
-                          "subledger_inactive"}  # fmt: skip
+                          "subledger_inactive", "tax_code"}  # fmt: skip
     assert vendor_info.in_master(["ABAN8", "ABALPH", "ABTAX", "A6CRRP", "EAEMAL"]).keys() == {"tax_id", "currency",
                                                                                                "email"}  # fmt: skip
     records = [dict(zip(head, row, strict=False)) for row in (

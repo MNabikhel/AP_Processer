@@ -17,6 +17,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ap_coder.core import paths
+from ap_coder.core.store import dialect
 
 log = logging.getLogger(__name__)
 
@@ -25,6 +26,14 @@ LOG_LIMIT = 1_000_000  # bytes: a longer log is kept once as dashboard-errors.pr
 WHAT_TO_DO = (
     "Go back and try again. If it happens again, open Help → Report a problem: it says what to send so it can be "
     "fixed. Your invoices and settings are safe."
+)
+
+
+# A change that waited for the database longer than a write waits (another change held it: a large load of JD
+# Edwards' files, a backup): nothing of it was saved.
+LOCKED = (
+    "The database was busy with another change (a large load of JD Edwards' files, say) for longer than AP Coder "
+    "waits, so this was not saved. Try again in a minute."
 )
 
 
@@ -64,6 +73,8 @@ def response(request: Request, exc: BaseException) -> Response:
         logged = None
     wants_page = request.method == "GET" and "text/html" in request.headers.get("accept", "")
     if not wants_page:
+        if dialect.busy(exc):  # (past the wait for a write, D-399)
+            return JSONResponse({"ok": False, "error": LOCKED}, status_code=503)
         said = without_folders(summary(exc))
         return JSONResponse({"ok": False, "error": f"Something went wrong ({said}). {WHAT_TO_DO}"}, status_code=500)
     context: dict[str, Any] = {"code": 500, "title": "Something went wrong", "what_to_do": WHAT_TO_DO,

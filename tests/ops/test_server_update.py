@@ -742,3 +742,139 @@ def test_a_copy_ahead_that_fails_stops_nothing_and_leaves_nothing(server, monkey
     out = capsys.readouterr().out
     assert "No space left on device" in out and "AP Coder 0.3.0 kept serving" in out
     assert Store(server["db"]).backup_now("manual").exists()  # the backups' lock let go
+
+
+def _loading(db: Path, held, done) -> None:
+    """A load of JD Edwards' files holding the lock of one load at a time (another thread is refused as another
+    process is: ``import_lock``)."""
+    from ap_coder.core import import_lock
+
+    with import_lock.held(db, "the console (jde import)"):
+        held.set()
+        done.wait(20)
+
+
+def test_an_update_and_back_are_refused_with_nothing_changed_while_a_load_of_jd_edwards_files_runs(server, capsys):
+    """A scheduled jde import runs as its own task, which stopping the service does not stop: an update (or --back)
+    meanwhile migrated or put back the database that load was still writing into, the restored database holding part
+    of it. Both now refuse before the service is stopped, nothing changed, saying who loads and since when; once the
+    load is over they run as before (B-3461)."""
+    import threading
+
+    def while_loading(run):
+        held, done = threading.Event(), threading.Event()
+        other = threading.Thread(target=_loading, args=(server["db"], held, done))
+        other.start()
+        held.wait(10)
+        try:
+            return run()
+        finally:
+            done.set()
+            other.join(10)
+
+    before = server["db"].read_bytes()
+    fake = FakeServer()
+    assert while_loading(lambda: _install(_bundle(server["tmp"]), server["data"], server["db"], server=fake)) == 1
+    assert "stop" not in fake.calls and "migrate" not in fake.calls, fake.calls
+    assert server["db"].read_bytes() == before
+    assert service.read_config(server["data"])["folder"] == str(server["current"])
+    said = capsys.readouterr()
+    assert "The console (jde import) has been loading JD Edwards' files since" in said.out + said.err, said
+    assert "stop its scheduled task" in said.out + said.err and "AP Coder 0.3.0 kept serving" in said.out, said
+
+    assert _install(_bundle(server["tmp"], "0.4.1"), server["data"], server["db"], server=FakeServer()) == 0
+    Store(server["db"]).set_setting("marker", "work done on the new version")
+    before = server["db"].read_bytes()
+    fake = FakeServer()
+    assert while_loading(lambda: server_update.go_back(server["data"], server["db"], server=fake, yes=True)) == 1
+    assert fake.calls == [] and server["db"].read_bytes() == before
+    said = capsys.readouterr()
+    assert "has been loading JD Edwards' files since" in said.err and "Nothing was changed" in said.err, said
+    assert server_update.go_back(server["data"], server["db"], server=FakeServer(), yes=True) == 0
+    assert _marker(server["db"]) == "as before the update"
+
+
+def test_a_load_started_while_going_back_puts_the_backup_back_is_told_a_backup_is_being_restored(server, capsys):
+    """Going back puts the backup made before the update back: a load started while it does is told the server update
+    is restoring a backup, as a restore is said (B-3452), where the update itself is said as switching versions
+    (B-3481)."""
+    import threading
+
+    from ap_coder.core import import_lock
+
+    assert _install(_bundle(server["tmp"]), server["data"], server["db"], server=FakeServer()) == 0
+    refused: list[str] = []
+
+    def try_a_load() -> None:
+        try:
+            with import_lock.held(server["db"], "the console (jde import)"):
+                refused.append("")
+        except import_lock.Busy as exc:
+            refused.append(str(exc))
+
+    class Watched(FakeServer):
+        def stop(self) -> bool:
+            other = threading.Thread(target=try_a_load)
+            other.start()
+            other.join(10)
+            return super().stop()
+
+    assert server_update.go_back(server["data"], server["db"], server=Watched(), yes=True) == 0
+    assert refused and refused[0].startswith("The server update has been restoring a backup since"), refused
+
+
+def test_a_load_started_while_the_update_switches_the_database_is_refused_and_the_new_version_is_not(server, capsys):
+    """While the database is backed up, migrated and switched the update holds the lock of one load at a time, as a
+    restore: a load started then is refused in the lock's own words; the new version's migration is not refused, and
+    the service it starts finds the lock free. Should the new version not answer and a load have started since,
+    the backup is put back all the same, and said (B-3461)."""
+    from ap_coder.core import import_lock
+
+    refused: list[str] = []
+
+    def try_a_load(db: Path) -> None:
+        try:
+            with import_lock.held(db, "the console (jde import)"):
+                refused.append("")
+        except import_lock.Busy as exc:
+            refused.append(str(exc))
+
+    import threading
+
+    class Watched(FakeServer):
+        def migrate(self, folder: Path, db: Path) -> bool:
+            if "update-check" not in db.parts:
+                other = threading.Thread(target=try_a_load, args=(db,))
+                other.start()
+                other.join(10)
+            return super().migrate(folder, db)
+
+        def start(self) -> bool:
+            other = threading.Thread(target=try_a_load, args=(server["db"],))
+            other.start()
+            other.join(10)
+            return super().start()
+
+    assert _install(_bundle(server["tmp"]), server["data"], server["db"], server=Watched()) == 0
+    # (said as what it does, an update: it restores no backup, B-3481)
+    assert refused[0].startswith("The server update has been switching AP Coder to another version since"), refused
+    assert refused[1:] == [""], refused  # (the service started: the lock let go)
+
+    held, done = threading.Event(), threading.Event()
+
+    class LoadAfterStart(FakeServer):
+        def start(self) -> bool:
+            if not held.is_set():  # (the new version's start: a scheduled load begins at once)
+                threading.Thread(target=_loading, args=(server["db"], held, done)).start()
+                held.wait(10)
+            return super().start()
+
+    fake = LoadAfterStart(up_ok=False)
+    try:
+        assert _install(_bundle(server["tmp"], "0.4.1"), server["data"], server["db"], server=fake) == 1
+    finally:
+        done.set()
+    assert fake.calls[-4:] == ["up APProcessor-0.4.1", "stop", "start", "up APProcessor-0.4.0"], fake.calls
+    out = capsys.readouterr().out
+    assert "The database is back as it was before the update" in out, out
+    assert "The console (jde import) has been loading JD Edwards' files since" in out, out

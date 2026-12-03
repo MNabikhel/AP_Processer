@@ -128,3 +128,100 @@ def test_the_self_assessment_tile_leaves_out_what_jd_edwards_accrues(tmp_path):
     jde_settings.save(store, jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GL))
     items = taxreturn.self_assessment(store, dt.date(2026, 7, 1), dt.date(2026, 9, 30))
     assert {s.invoice_number: s.note for s in items}["B-2"] == ""  # not exported yet: to book from the report
+
+
+def test_the_itc_report_claims_what_the_voucher_on_a_meals_tax_area_has_jd_edwards_recover(tmp_path):
+    """B-3244: on a meals tax area JD Edwards keeps 50% of the pay item's whole tax, rounded once (J-04, B-3172); the
+    ITC report added each meals line's half, a cent or two less to claim than JD Edwards books as recoverable, with
+    two or more meals lines. Exported to JD Edwards (or to be), such an invoice's claim is the voucher's: the whole
+    tax less the share the area keeps, never more than half (T-05). On the regular area, the lines' halves as
+    before."""
+    import json
+
+    from tests.erp.test_jde_tax_areas import f4008
+
+    store = _store(tmp_path)
+    js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, company="00001", default_bu="HQ")
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+    jde_settings.save(store, js)
+    store.set_setting(
+        jde_settings.TAX_AREAS_SETTING,
+        json.dumps(f4008(("ZGST", "2008-01-01", "", [5], 0), ("ZGSTNR", "2008-01-01", "", [5, 0, 50], 3))),
+    )
+    meals = dict(invoice_date="2026-09-10", vendor_name="Bistro", ship_to_province="AB")
+    _approve(
+        store,
+        tmp_path,
+        doc(
+            [line(n, 12.10, "6320", ["GST"], cc="CC400", desc="Lunch") for n in range(1, 4)],
+            [tl("GST", "", 0.05, 36.30, 1.82)],
+            invoice_number="M-1",
+            **meals,
+        ),
+        fmt="jde",
+    )
+    _approve(
+        store,
+        tmp_path,
+        doc(
+            [
+                line(1, 23.30, "6320", ["GST"], cc="CC400", desc="Dinner"),
+                line(2, 45.50, "6320", ["GST"], cc="CC400", desc="Dinner"),
+            ],
+            [tl("GST", "", 0.05, 68.80, 3.44)],
+            invoice_number="M-2",
+            **meals,
+        ),
+        fmt=None,
+    )
+
+    def claimed():
+        report = taxreturn.build(store, dt.date(2026, 7, 1), dt.date(2026, 9, 30))
+        return {c.invoice_number: (c.amount, c.meals) for c in report.claims}
+
+    assert claimed() == {"M-1": (0.90, 0.92), "M-2": (1.71, 1.73)}  # (the lines' halves: on the regular area)
+    js.meals_areas = {"AB": "ZGSTNR"}
+    jde_settings.save(store, js)
+    # (JD Edwards keeps 0.91 of 1.82 and 1.72 of 3.44: half the whole tax, the half cent up)
+    assert claimed() == {"M-1": (0.91, 0.91), "M-2": (1.72, 1.72)}
+
+
+def test_the_itc_report_on_a_meals_tax_area_claims_what_the_batch_files_pay_items_have_jd_edwards_recover(tmp_path):
+    """B-3335: with a pay item a G/L line (Settings' line numbering on Match header), the batch files have JD Edwards
+    keep the meals area's share of each pay item's own tax (J-04, B-3172), a cent or two more than the share of the
+    one pay item's whole tax that B-3244 had the ITC report take. The report follows what was sent: the batch files'
+    pay items for an invoice exported in a batch of them with a pay item a line, the one pay item otherwise (the
+    keying sheet, the line numbering sequential, not exported yet)."""
+    import json
+
+    from ap_coder.erp import jde_zfiles
+    from tests.erp.test_jde_tax_areas import f4008
+
+    store = _store(tmp_path)
+    js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, company="00001", default_bu="HQ",
+                                  line_numbering=jde_settings.MATCH_HEADER, meals_areas={"AB": "ZGSTNR"})  # fmt: skip
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+    jde_settings.save(store, js)
+    store.set_setting(
+        jde_settings.TAX_AREAS_SETTING,
+        json.dumps(f4008(("ZGST", "2008-01-01", "", [5], 0), ("ZGSTNR", "2008-01-01", "", [5, 0, 50], 3))),
+    )
+    # Three coffees of 1.40, GST 0.21: the one pay item keeps half of 0.21, 0.11; three pay items of 0.07 keep 0.04
+    # each, 0.12
+    ids = {}
+    for number, fmt in (("C-1", "jde"), ("C-2", "jde_keying"), ("C-3", None)):
+        coffees = doc([line(n, 1.40, "6320", ["GST"], cc="CC400", desc="Coffee") for n in range(1, 4)],
+                      [tl("GST", "", 0.05, 4.20, 0.21)], invoice_number=number, invoice_date="2026-08-18",
+                      vendor_name="Bistro", ship_to_province="AB")  # fmt: skip
+        ids[number], _rep = _approve(store, tmp_path, coffees, fmt=fmt)
+
+    def claimed():
+        report = taxreturn.build(store, dt.date(2026, 7, 1), dt.date(2026, 9, 30))
+        return {c.invoice_number: (c.amount, c.meals) for c in report.claims}
+
+    headers, _dist, _match = jde_zfiles.voucher_rows(store.get_invoice(ids["C-1"]), "10023", jde_settings.load(store))
+    assert len(headers) == 3 and sum(int(h["VLNRTA"]) for h in headers) == 12  # (what the files have kept)
+    assert claimed() == {"C-1": (0.09, 0.12), "C-2": (0.10, 0.11), "C-3": (0.10, 0.11)}
+    js.line_numbering = jde_settings.SEQUENTIAL
+    jde_settings.save(store, js)
+    assert claimed()["C-1"] == (0.10, 0.11)

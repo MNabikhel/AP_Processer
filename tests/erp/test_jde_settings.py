@@ -126,7 +126,8 @@ def test_a_tax_areas_rows_by_date_are_kept_and_the_one_in_force_on_a_day_is_comp
     for day in (dt.date(2025, 3, 15), dt.date(2025, 4, 15)):  # (Nova Scotia's HST: 15%, then 14% from April 2025)
         assert jde_settings.tax_areas_compared(table, settings, on=day) == []
     assert jde_settings.tax_areas_compared(table, settings, on=dt.date(2019, 6, 1)) == [
-        "NS: the tax area ZZHST in Settings is not in force in JD Edwards on 2019-06-01."]  # fmt: skip
+        "NS: the tax area ZZHST in Settings is not in force in JD Edwards on 2019-06-01: a voucher on it dated then "
+        "is held to key by hand."]  # fmt: skip
     assert jde_settings.tax_areas_compared({"ZZHST": saved_before}, settings, on=dt.date(2026, 11, 1)) == [
         "NS: the tax area ZZHST adds up to 13% in JD Edwards, and NS's taxes to 14%."]  # fmt: skip
 
@@ -147,6 +148,41 @@ def test_a_tax_areas_dates_and_description_are_read_from_jd_edwards_own_fields()
                       ("ZZGST", "5", "2040-12-31", "2020-01-01"))  # fmt: skip
     era = jde_settings.area_in_force(table["ZZGST"], on)
     assert era is not None and (era["effective"], era["expired"]) == ("2020-01-01", "2040-12-31")
+
+
+def test_a_tax_areas_dates_are_read_by_their_columns_order_or_as_julian_and_one_that_does_not_read_is_said(tmp_path):
+    """F4008's dates were read value by value with no order: written month first or day first with a day of the first
+    12 (05/01/2018) they read as none, so the row was in force from any day and the later rate was the one in force
+    months early; a pull of the table's own CYYDDD dates (J-01) read none at all, its rows merged into one. Each date
+    column is read one way now, as the other readers read theirs (B-3156), JD Edwards' Julian dates are read, and a
+    row whose date does not read is left out and said, never merged with another (B-3184)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_loads
+
+    head = ["Tax Rate/Area", "Tax Rate 1", "Effective Date", "Expired Date"]
+    month_first = [("ZONH", "11.5", "05/01/2018", "09/30/2027"), ("ZONH", "12.25", "10/01/2027", "12/31/2039")]
+    day_first = [("ZONH", "11.5", "01/05/2018", "30/09/2027"), ("ZONH", "12.25", "01/10/2027", "31/12/2039")]
+    julian_dates = [("ZONH", "11.5", "118121", "127273"), ("ZONH", "12.25", "127274", "139365")]
+    for rows in (month_first, day_first, julian_dates):
+        table, left = _areas(head, *rows)
+        eras = [(era["effective"], era["expired"], era["rate"]) for era in table["ZONH"]["eras"]]
+        assert left == 0 and eras == [("2018-05-01", "2027-09-30", 11.5), ("2027-10-01", "2039-12-31", 12.25)], rows
+        assert jde_settings.area_in_force(table["ZONH"], dt.date(2026, 12, 2))["rate"] == 11.5
+        assert jde_settings.area_in_force(table["ZONH"], dt.date(2027, 10, 1))["rate"] == 12.25
+    # nothing tells the order (every day under 13), or a date that is none: those rows are left out, never merged
+    two_ways = [("ZONH", "11.5", "05/01/2018", "09/01/2027"), ("ZONH", "12.25", "10/01/2027", "12/01/2039")]
+    table, left = _areas(head, *two_ways)
+    assert table == {} and left == 2
+    store = Store(tmp_path / "ap.db")
+    said = " ".join(jde_loads.load_table(store, "areas", pd.DataFrame(
+        [*two_ways, ("ZGST", "5", "", "")], columns=head)))  # fmt: skip
+    assert "1 tax area loaded, 2 rows left out" in said and "Effective Date (05/01/2018) read two ways" in said, said
+    unread = [("ZONH", "11.5", "2018-05-01", "soon"), ("ZONH", "12.25", "2027-10-01", "2039-12-31")]
+    table, left = _areas(head, *unread)
+    assert left == 1 and [era["rate"] for era in table["ZONH"]["eras"]] == [12.25]
+    said = " ".join(jde_loads.load_table(store, "areas", pd.DataFrame(unread, columns=head)))
+    assert "1 row left out" in said and "Expired Date (soon) does not read as a date" in said, said
 
 
 def test_a_tax_area_rate_under_one_percent_is_never_read_as_a_fraction():
@@ -202,3 +238,60 @@ def test_an_older_ap_coder_still_reads_each_tax_areas_rate_after_the_areas_are_k
     table, _left = jde_settings.tax_area_table(records, columns, today=dt.date(2026, 11, 1))
     assert {area: row["rate"] for area, row in table.items()} == {"ZZHST": 14.0, "ZZGP": 12.0, "ZZOLD": 8.0}
     assert jde_settings.area_in_force(table["ZZHST"], dt.date(2025, 3, 15))["rate"] == 15.0  # (the rows still read)
+
+
+def test_tax_rates_written_without_their_decimal_point_are_read_with_three_decimals_and_said(tmp_path):
+    """A pull straight from F4008 writes each rate as the table keeps it, without its decimal point (5000 for 5.000%,
+    J-67): the rates were kept as 5000%, every area's rate check silently off and Settings saying an area adds up to
+    5000%. A file whose every rate is above 100 (no percent is) is read with three decimals now and said so; one where
+    only some are leaves those rows out and names them, never keeping a rate of 5000% (J-68, B-3224)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_loads
+
+    on, head = dt.date(2026, 12, 2), ["Tax Rate/Area", "Tax Rate 1", "Tax Rate 2", "Effective Date", "Expired Date"]
+    raw = [("ZGST", "5000", "0", "0", "0"), ("ZONH", "13000", "", "0", "0"), ("ZQCGQ", "5000", "9975", "0", "0")]
+    table, left = _areas(head, *raw)
+    rates = {area: jde_settings.area_in_force(row, on)["rates"] for area, row in table.items()}
+    assert left == 0 and rates == {"ZGST": [5.0, 0.0], "ZONH": [13.0], "ZQCGQ": [5.0, 9.975]}, rates
+    settings = jde_settings.JdeSettings(tax_map={"AB": jde_settings.TaxArea("ZGST", "V"),
+                                                 "ON": jde_settings.TaxArea("ZONH", "V"),
+                                                 "QC": jde_settings.TaxArea("ZQCGQ", "C")})  # fmt: skip
+    assert jde_settings.tax_areas_compared(table, settings, on=on) == []
+    assert jde_settings.raw_rates_said(table) == [jde_settings.RAW_RATES]
+    store = Store(tmp_path / "ap.db")
+    said = " ".join(jde_loads.load_table(store, "areas", pd.DataFrame(raw, columns=head)))
+    assert "3 tax areas loaded." in said and jde_settings.RAW_RATES in said and "5000%" not in said, said
+    assert "5000 as 5.000%" in jde_settings.RAW_RATES
+    # only some rows written so: they read no way, so they are left out and named
+    mixed = [("ZGST", "5", "", "0", "0"), ("ZONH", "13000", "", "0", "0"), ("ZBCGP", "5", "7000", "0", "0")]
+    table, left = _areas(head, *mixed)
+    assert set(table) == {"ZGST"} and left == 2 and jde_settings.raw_rates_said(table) == []
+    said = " ".join(jde_loads.load_table(Store(tmp_path / "mixed.db"), "areas", pd.DataFrame(mixed, columns=head)))
+    assert "1 tax area loaded, 2 rows left out" in said and "2 rows have a tax rate above 100 (ZONH, ZBCGP)" in said
+    assert jde_settings.RAW_RATES not in said, said
+    # a file read as before: no word of it
+    table, _left = _areas(head, ("ZGST", "5.000", "", "0", "0"), ("ZONH", "13", "", "0", "0"))
+    assert jde_settings.raw_rates_said(table) == []
+    assert jde_loads.areas_unread(pd.DataFrame([("ZGST", "5.000", "", "0", "0")], columns=head)) == []
+
+
+def test_a_row_left_out_for_another_reason_does_not_change_what_the_load_says_of_rates_without_their_decimal_point(
+    tmp_path,
+):  # fmt: skip
+    """Rates written without their decimal point beside a row the table leaves out anyway (no tax area, or a date that
+    does not read) carrying a rate as a percent: the table read the others with three decimals, but the load said
+    their rows were left out and their rates not used. It says what the table did now (B-3248)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_loads
+
+    head = ["Tax Rate/Area", "Tax Rate 1", "Effective Date", "Expired Date"]
+    for odd in (("", "7", "0", "0"), ("ZNSH", "15", "sometime", "0")):
+        rows = [("ZGST", "5000", "0", "0"), ("ZNBH", "15000", "0", "0"), odd]
+        table, left = _areas(head, *rows)
+        assert {a: r["rate"] for a, r in table.items()} == {"ZGST": 5.0, "ZNBH": 15.0} and left == 1, table
+        said = " ".join(
+            jde_loads.load_table(Store(tmp_path / f"{len(odd[0])}.db"), "areas", pd.DataFrame(rows, columns=head))
+        )
+        assert jde_settings.RAW_RATES in said and "rate above 100" not in said, said

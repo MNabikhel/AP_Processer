@@ -15,8 +15,11 @@ in their order:
 2. the made-up company in a second data folder (``set AP_PRIVATE_DIR=...``, ``demo --company``, ``serve``), deleted
    after, the first data folder untouched;
 3. the five JD Edwards files loaded on Setup -> JD Edwards files (each shown before it is kept), each
-   one's rows to see; the chart's settings, the meals accounts and the company number offered there; Sales tax
-   accounts as a new installation sets them; the province (Settings -> Review); a bank account (Bank accounts);
+   one's rows to see; a pull in many files loaded from its folder (``jde import "...\\JDE pull" --dry-run``, then
+   without it: the made-up company's every report in CSV parts, ``jde_exports.pull_csvs``), into a data folder of its
+   own, deleted after, so the rest of the day is the five files'; the chart's settings, the meals accounts and the
+   company number offered there; Sales tax accounts as a new installation sets them; the province (Settings ->
+   Review); a bank account (Bank accounts);
 4. ``pilot-score --journal --hold-out 2``; past invoices copied into the invoices folder and processed, then
    ``pilot-score --proposed --vouchers ... --journal ...``;
 5. the day's invoices chosen on Add invoices and processed; the review queue; one invoice opened (its Account box
@@ -60,6 +63,7 @@ WINDOWS = os.name == "nt"
 UP_WAIT = 300.0  # seconds a start has to answer (a first start works the reports out first)
 READ_WAIT = 600.0  # seconds the invoices have to be read and coded
 COMMAND_WAIT = 600.0  # seconds a command (demo, pilot-score, backup, doctor) has
+PULL_PART_ROWS = 60  # the rows of a pull's CSV part in the folder load (a voucher's rows cut across two parts)
 PAST = 6  # past invoices for pilot-score --proposed (the guide says about 50 of the tester's own)
 APPROVED = "one_line"  # the day's invoice approved: one line from a supplier that always goes to one account
 MENU = ("To review", "Add invoices", "To key into JDE", "Find an invoice", "What was learned", "Rules")
@@ -401,6 +405,29 @@ def section_3(client: Client, exports: Path) -> None:
     seen("each one's rows: a search, Excel and CSV downloads (leading zeros kept); Change on chart, units, suppliers")
 
 
+def section_3_pull(work: Path, truth: Any) -> None:
+    """A pull in many files, loaded from its folder as the guide says (``jde import FOLDER --dry-run``, then the load),
+    into a data folder of its own: the made-up company's every report, the long ones in parts."""
+    folder, tried = work / "JDE pull", work / "pull"
+    written = jde_exports.pull_csvs(folder, truth, part_rows=PULL_PART_ROWS)
+    parts = sum(len(paths) for paths in written.values())
+    step(f'3. a pull in many files ({parts} CSV files in "{folder.name}"): jde import --dry-run, then the load')
+    env, typed = child_env(tried, work), f"set AP_PRIVATE_DIR={tried}"
+    said = command(env, "jde", "import", str(folder), "--dry-run", typed_first=typed)
+    tables = [line for line in said.splitlines() if re.match(r"\w+: \d+ files?, ", line)]
+    check(len(tables) >= 10 and all("would be loaded" in line for line in tables), f"the dry run says: {said[-2000:]}")
+    seen(f"--dry-run: {len(tables)} tables would be loaded, nothing written")
+    said = command(env, "jde", "import", str(folder), typed_first=typed)
+    loaded = [line for line in said.splitlines() if re.match(r"\w+: \d+ files?, .* loaded\.$", line)]
+    check(len(loaded) == len(tables) and "not loaded" not in said, f"the load says: {said[-2000:]}")
+    seen("loaded: " + "; ".join(line.split(":")[0] for line in loaded))
+    for _ in range(10):  # (a file just closed may be held a moment on Windows)
+        shutil.rmtree(tried, ignore_errors=True)
+        if not tried.exists():
+            break
+        time.sleep(1)
+
+
 def section_3_settings(client: Client, truth: Any) -> None:
     step("3. the chart's settings, the meals accounts, the company number")
     company_ = truth.company
@@ -595,6 +622,7 @@ def run(work: Path, port: int, how: str) -> None:
         section_1(client)
         section_2(work, data)
         section_3(client, exports)
+        section_3_pull(work, truth)
         section_3_settings(client, truth)
         section_4(client, env, data, exports, past)
         section_5(client, work, today, day[APPROVED], truth.company.bank_account)

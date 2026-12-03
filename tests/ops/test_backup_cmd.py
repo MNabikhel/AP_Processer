@@ -216,3 +216,85 @@ def test_restore_onto_a_database_a_newer_ap_coder_made_says_so_in_one_line_not_a
     assert "made by a newer AP Coder" in capsys.readouterr().err
     assert cli.main(["--db", str(store.path), "backup", "now"]) == 1
     assert "Start the newer AP Coder instead" in capsys.readouterr().err
+
+
+def test_restore_is_refused_while_a_load_of_jd_edwards_files_runs(tmp_path, ground_truth, capsys):
+    """``backup restore`` while a load of JD Edwards' files holds the lock of one load at a time (D-399): refused in
+    the lock's words, who and since when, nothing changed; a backup made during that load says so once restored
+    (B-3432)."""
+    import threading
+
+    from ap_coder.core import import_lock
+
+    store, _data_folder = _data(tmp_path, ground_truth)
+    made = store.backup_now()
+    taken, done = threading.Event(), threading.Event()
+
+    def load() -> None:
+        with import_lock.held(store.path, "Jane Doe (jde import)"):
+            taken.set()
+            done.wait(20)
+
+    thread = threading.Thread(target=load)
+    thread.start()
+    assert taken.wait(20)
+    try:
+        during = store.backup_now("manual")
+        code = cli.main(["--db", str(store.path), "backup", "restore", made.name, "--yes"])
+        err = capsys.readouterr().err
+        assert code == 1 and "Not restored: Jane Doe (jde import) has been loading JD Edwards' files since" in err
+    finally:
+        done.set()
+        thread.join(20)
+    assert cli.main(["--db", str(store.path), "backup", "restore", during.name, "--yes"]) == 0
+    assert "was made while Jane Doe (jde import) was loading JD Edwards' files" in capsys.readouterr().out
+
+
+def _damage(db) -> bytes:
+    """The database file damaged as a bad disk block does (its log files gone): its bytes as they are now."""
+    for extra in ("-wal", "-shm"):
+        db.with_name(db.name + extra).unlink(missing_ok=True)
+    with open(db, "r+b") as f:
+        f.seek(4096 * 3)
+        f.write(os.urandom(4096 * 30))
+    return db.read_bytes()
+
+
+def _piped(db, *argv: str, read: bool) -> tuple[int, str, str]:
+    """``python -m ap_coder --db DB ARGV`` with its output read by a program that stops after the first line (``| head
+    -1``; ``read`` False: that reads nothing, gone before the command writes): (its exit code, that line, its standard
+    error)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    with subprocess.Popen([sys.executable, "-m", "ap_coder", "--db", str(db), *argv], cwd=root, env=env,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as running:  # fmt: skip
+        first = running.stdout.readline().decode() if read else ""
+        running.stdout.close()  # (the reader gone)
+        errors = running.stderr.read().decode()
+        code = running.wait(timeout=120)
+    return code, first, errors
+
+
+def test_a_restore_whose_reader_is_gone_puts_the_backup_back_whole(tmp_path, ground_truth):
+    """B-3475: with its output piped to a program that stopped reading (``| head -1``, a console window closed), a
+    line the restore said raised BrokenPipeError: said in the middle of the restore, after a damaged database was moved
+    aside and before the backup was put back, it ended in 'Not restored' with no database but an empty one. A gone
+    reader now stops only what is said: the restore goes on to its end, its exit code its own, with no traceback."""
+    for read in (True, False):
+        store, data = _data(tmp_path / str(read), ground_truth)
+        store.set_setting("policy_notes", "as backed up")
+        made = store.backup_now("manual")
+        db = store.path
+        del store
+        damaged = _damage(db)
+        code, first, errors = _piped(db, "backup", "restore", made.name, "--yes", read=read)
+        assert code == 0 and errors == "", (read, code, errors)
+        assert first.startswith("Restoring ") if read else first == ""
+        (aside,) = (data / "backups").glob("damaged-*")
+        assert (aside / db.name).read_bytes() == damaged
+        after = Store(db)
+        assert after.get_setting("policy_notes") == "as backed up" and sum(after.status_counts().values()) == 1

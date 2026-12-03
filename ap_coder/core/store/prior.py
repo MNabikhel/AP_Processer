@@ -4,16 +4,23 @@ journal prints its suppliers under (to find a vendor with no supplier number), t
 name, a vendor's approved lines counted by account (never every row: the biggest vendor has 50,000), and the
 journal's remarks counted by supplier and account (what a supplier it does not have is offered from, D-226).
 
-``prior_stamp`` tells whether what was worked out from these is still right. Nothing here writes.
+``prior_stamp`` tells whether what was worked out from these is still right. What the supplier prior works out of
+the journal as a whole (its names, the words of its offices, its latest date, the journal as a whole for a supplier it
+does not have) and the chart's codes offered are kept in ``learned_whole`` under the stamp they were worked out with
+(``learned``, ``keep_learned``): another stamp, and they are worked out again. Nothing else here writes.
 """
 
 from __future__ import annotations
 
+import json
+import sqlite3
 from collections import Counter
+from collections.abc import Iterator
 from itertools import groupby
 from operator import itemgetter
 from typing import Any
 
+from .dialect import in_list
 from .journal import VERSION_KEY, of_the_pilot, without_voids
 from .summary import fetch_rows
 
@@ -38,14 +45,54 @@ _NAMES = """SELECT supplier_key, MAX(supplier_number) AS supplier_number, suppli
     FROM journal_vouchers WHERE counted = 1 AND supplier_key != '' GROUP BY supplier_key, supplier_name
     ORDER BY supplier_key, supplier_name"""
 _LAST_DATE = "SELECT MAX(gl_date) FROM journal_vouchers WHERE counted = 1 AND gl_date != ''"
-_REMARKED = """SELECT v.supplier_key, v.company, l.business_unit, l.object, l.subsidiary, l.remark, l.account, l.amount
-    FROM journal_vouchers v JOIN journal_lines l ON l.voucher_id = v.id
-    WHERE v.counted = 1 AND v.affiliate = 0 AND v.balanced = 1 AND l.kind = 'coding'
-    ORDER BY v.supplier_key, v.gl_date, v.id, l.n"""
+_LEARNED = """FROM journal_vouchers v JOIN journal_lines l ON l.voucher_id = v.id
+    WHERE v.counted = 1 AND v.affiliate = 0 AND v.balanced = 1 AND l.kind = 'coding'"""
+_LEARNED_SUPPLIERS = "SELECT DISTINCT supplier_key FROM journal_vouchers WHERE counted = 1 ORDER BY supplier_key"
+# (every supplier's lines counted by SQL, by company too: the pilot's are told by ``of_the_pilot``, with their least
+# amount: of those with a negative coding line, whose voids are told line by line, ``without_voids``, their lines)
+_REMARKED = f"""SELECT v.supplier_key, v.company, l.business_unit, l.object, l.subsidiary, l.remark, l.account,
+    l.amount {_LEARNED} AND {in_list("v.supplier_key")} ORDER BY v.supplier_key, v.gl_date, v.id, l.n"""
+_REMARKS_COUNTED = f"""SELECT v.supplier_key, v.company, l.business_unit, l.object, l.subsidiary, l.remark,
+    COUNT(*) AS lines, MIN(l.amount) AS least {_LEARNED} AND {in_list("v.supplier_key")}
+    GROUP BY v.supplier_key, v.company, l.business_unit, l.object, l.subsidiary, l.remark"""
+SUPPLIERS_AT_ONCE = 2_000  # the journal's suppliers whose remarks are counted at a time
 _REMARK_KEY = ("supplier_key", "business_unit", "object", "subsidiary", "remark")
 
 
 class PriorMixin:
+    def learned(self, what: str, stamp: str) -> bytes | None:
+        """What was worked out as a whole and kept under ``what`` (``keep_learned``), when it was kept under ``stamp``;
+        None when nothing is, or under another stamp."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT stamp, value FROM learned_whole WHERE what = ?", (what,)).fetchone()
+        return bytes(row["value"]) if row is not None and row["stamp"] == stamp else None
+
+    def learned_stamps(self) -> dict[str, str]:
+        """{what: the stamp it is kept under} of what is kept as a whole (``keep_learned``)."""
+        with self._conn() as conn:
+            return {row[0]: row[1] for row in conn.execute("SELECT what, stamp FROM learned_whole")}
+
+    def keep_learned(self, kept: dict[str, tuple[str, bytes]], wait: bool = False) -> bool:
+        """Keep each of ``kept`` ({what: (its stamp, its value)}) in place of what was kept under it; False when the
+        database was busy or could not be written just now (then it is worked out again when next asked). ``wait``: as
+        long as any write waits for another (a load's), else a moment at most (a page's: never held up by a load)."""
+
+        def write() -> bool:
+            with self._conn() as conn:
+                conn.executemany(
+                    "INSERT INTO learned_whole (what, stamp, value) VALUES (?, ?, ?) ON CONFLICT(what) DO UPDATE SET "
+                    "stamp = excluded.stamp, value = excluded.value",
+                    [(what, stamp, value) for what, (stamp, value) in kept.items()],
+                )
+            return True
+
+        if not wait:
+            return self._briefly_or(write, False)
+        try:
+            return write()
+        except sqlite3.Error:
+            return False
+
     def prior_stamp(self, key: str) -> tuple[Any, ...]:
         """What tells whether a supplier's prior worked out before is still right: the journal's stamp
         (``journal_stamp``), the database's ``summary_id`` (another after a restore, which puts the counts back to
@@ -75,18 +122,38 @@ class PriorMixin:
             row = conn.execute(_LAST_DATE).fetchone()
         return str(row[0] or "") if row else ""
 
-    def journal_remarks(self) -> list[dict[str, Any]]:
+    def journal_remarks(self) -> Iterator[dict[str, Any]]:
+        """``journal_remark_counts``' rows as {"supplier_key", "business_unit", "object", "subsidiary", "remark",
+        "lines"}."""
+        for *key, n in self.journal_remark_counts():
+            yield {**dict(zip(_REMARK_KEY, key, strict=True)), "lines": n}
+
+    def journal_remark_counts(self) -> Iterator[tuple[Any, ...]]:
         """The journal's coding lines counted by supplier, account and remark, as ``journal_lines_for`` reads them
         (an affiliate's voucher, one that does not balance and one of a company outside the pilot left out):
-        {"supplier_key", "business_unit", "object", "subsidiary", "remark", "lines"}, in that order; a voucher voided
-        and its void left out (``without_voids``). A year of 25,000 lines is a few thousand rows."""
+        (supplier_key, business_unit, object, subsidiary, remark, lines), in that order, one at a time; a
+        voucher voided and its void left out (``without_voids``). A year of 25,000 lines is a few thousand rows. Never
+        every line or row at once (a large group's 2,000,000 lines come to over a million rows): ``SUPPLIERS_AT_ONCE``
+        suppliers at a time, counted by SQL, but a supplier with a negative coding line, whose lines are read and its
+        voids told line by line."""
         pilot = self.chart_settings().pilot
         with self._conn() as conn:
-            rows = of_the_pilot(fetch_rows(conn, _REMARKED), pilot)
-        counted: Counter[tuple[Any, ...]] = Counter()
-        for _, lines in groupby(rows, key=itemgetter("supplier_key")):
-            counted.update(tuple(line[k] for k in _REMARK_KEY) for line in without_voids(list(lines)))
-        return [{**dict(zip(_REMARK_KEY, key, strict=True)), "lines": n} for key, n in sorted(counted.items())]
+            suppliers = [row[0] for row in conn.execute(_LEARNED_SUPPLIERS)]
+        for start in range(0, len(suppliers), SUPPLIERS_AT_ONCE):
+            some = json.dumps(suppliers[start : start + SUPPLIERS_AT_ONCE])
+            counted: Counter[tuple[Any, ...]] = Counter()
+            with self._conn() as conn:
+                rows = conn.execute(_REMARKS_COUNTED, (some,)).fetchall()
+                voiding = {row[0] for row in rows if row[7] is not None and row[7] < 0}  # (a negative coding line)
+                for row in of_the_pilot(rows, pilot):
+                    if row[0] not in voiding:  # (supplier_key, company, business_unit, object, subsidiary, remark)
+                        counted[(row[0], row[2], row[3], row[4], row[5])] += row[6]
+                for _, lines in groupby(conn.execute(_REMARKED, (json.dumps(sorted(voiding)),)),
+                                        key=itemgetter("supplier_key")):  # fmt: skip
+                    counted.update(tuple(line[k] for k in _REMARK_KEY)
+                                   for line in without_voids(of_the_pilot(lines, pilot)))  # fmt: skip
+            for key, n in sorted(counted.items()):
+                yield (*key, n)
 
     def vendors_named(self, key: str) -> list[dict[str, Any]]:
         """The vendor list's rows that go by one name: the vendor under ``key`` and those kept under "<key> #<ERP

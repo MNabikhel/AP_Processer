@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import io
+import json
 import re
 import time
 from dataclasses import replace
@@ -507,3 +508,549 @@ def test_the_retainage_payable_object_given_is_saved_held_back_and_kept_for_the_
     code, out, _ = _run(tmp_path, capsys, "import", other)
     assert code == 0 and "  The retainage payable object: 2190 (as saved with the last journal loaded)." in out
     assert _store(tmp_path).journal_objects()["retainage"] == ("2190",)
+
+
+def test_g_l_lines_whose_amounts_have_no_cents_at_all_are_warned_on_and_kept_as_written(tmp_path):
+    """The G/L lines pulled straight from F0911 (an amount of 1,234.56 written 123456, J-67): 60 lines and not one
+    amount with cents say the amounts look written without their decimal point; nothing is changed, and a file with
+    cents says nothing (B-3233)."""
+    from ap_coder.erp import jde_raw
+
+    store = Store(tmp_path / "ap.db")
+    head = ("Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number,"
+            "Supplier Name\n")  # fmt: skip
+
+    def file(cents: str) -> bytes:
+        lines = [f"{700 + n},PV,00001,2026-04-{1 + n % 28:02d},1,1001.5100,{31000 + 113 * n}{cents},gravel,10023,"
+                 "Made-up Paving\n" for n in range(60)]  # fmt: skip
+        return (head + "".join(lines)).encode()
+
+    seen = journal_cmd.look(store, file(""), "gl.csv", trade="2110")
+    assert jde_raw.RAW_AMOUNTS in seen.said, seen.said
+    assert seen.journal.vouchers[0].lines[0].amount == 31000.0
+    assert jde_raw.RAW_AMOUNTS not in journal_cmd.look(store, file(".25"), "gl.csv", trade="2110").said
+
+
+def test_journal_import_of_g_l_lines_merges_by_line_number_and_reads_dates_in_the_order_kept(tmp_path, capsys):
+    """``journal import`` of the G/L lines as a table kept each file as its own copy and read its dates month first
+    whatever the order kept: a refresh of one line of a document kept the document twice, and 06/04/2026 read June
+    though the earlier loads of the G/L lines read day first. It now loads as the JD Edwards files page's card does:
+    merged by line when the file has the line number column (B-3293), its dates in the order kept, a file showing the
+    other order refused, and the order it showed kept (B-3320)."""
+    import json
+
+    from ap_coder.ops import jde_dates
+
+    head = "Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number\n"
+
+    def gl(name, date, *lines):
+        path = tmp_path / name
+        path.write_text(head + "".join(f"8801,ZP,00001,{date},{n},{account},{amount},{remark},20001\n"
+                                       for n, account, amount, remark in lines), encoding="utf-8")  # fmt: skip
+        return path
+
+    _store(tmp_path).set_setting(jde_dates.KEPT, json.dumps({"gl_lines": {"gl_date": jde_dates.DAY}}))
+    whole = [(1, "1110.6300", "143.20", "fence posts"), (2, "1110.6420", "26.85", "wire"),
+             (3, "1000.4110", "-170.05", "")]  # fmt: skip
+    code, _out, err = _run(tmp_path, capsys, "import", gl("gl_first.csv", "06/04/2026", *whole))
+    assert code == 0, err
+    code, out, err = _run(tmp_path, capsys, "import", gl("gl_refresh.csv", "06/04/2026",
+                                                         (2, "1110.6510", "26.85", "barbed wire")))  # fmt: skip
+    assert code == 0, err + out
+    (kept,) = _store(tmp_path).journal_vouchers()
+    assert kept["gl_date"] == "2026-04-06" and kept["balanced"], kept
+    assert [(li["account"], li["remark"]) for li in kept["lines"]] == [
+        ("1110.6300", "fence posts"), ("1110.6510", "barbed wire"), ("1000.4110", "")]  # fmt: skip
+    code, out, err = _run(tmp_path, capsys, "import", gl("gl_other.csv", "06/25/2026",
+                                                         (1, "1110.6300", "143.20", "fence posts")))  # fmt: skip
+    assert code == 1 and "Nothing of it was loaded" in out + err, out + err
+    assert len(_store(tmp_path).journal_vouchers()) == 1
+
+
+def test_what_is_worked_out_of_the_journal_as_a_whole_is_kept_with_each_load_and_each_file_forgotten(tmp_path, truth):
+    """A journal loaded, or a file of it forgotten, has what the supplier prior reads of the journal as a whole
+    worked out at once and kept under the journal's stamp, so the first invoice after it does not wait for it
+    (B-3306)."""
+    from ap_coder.ai import supplier_prior
+
+    store = _store(tmp_path)
+    outcome, _said = journal_cmd.load(store, _file(tmp_path, truth).read_bytes(), "R09321.csv")
+    assert outcome == journal_cmd.DONE
+
+    def stamps() -> set[str]:
+        kept = store.learned_stamps()
+        return {kept.get(what, "") for what in (supplier_prior.NAMES, supplier_prior.OFFICES, supplier_prior.LATEST,
+                                                supplier_prior.BOOK)}  # fmt: skip
+
+    now = {supplier_prior._stamp_text(store.prior_stamp("")[:3])}
+    assert stamps() == now
+    assert journal_cmd.forget(store, "all")[0]
+    assert stamps() == {supplier_prior._stamp_text(store.prior_stamp("")[:3])} != now
+
+
+def _pull_gl(folder, rows, *, chart=None):
+    """``jde import`` of the made-up company's G/L lines ``rows`` (its payable lines left out, as a pull leaves them),
+    with its chart and business units when ``chart`` (its ``pull_rows``) is given."""
+    from ap_coder.ops import jde_import
+
+    for key in ("chart", "units") if chart else ():
+        jde_exports.write_pull(folder, key, chart[key], "00210")
+    jde_exports.write_pull(folder, "gl_lines", rows, "00210")
+    parts, unknown = jde_import.discover([str(folder)])
+    return jde_import.run(_store(folder.parent), parts, unknown=unknown, actor="test")
+
+
+def _new_with_gst(rows, count, first):
+    """``count`` documents of the G/L lines ``rows`` with a GST line and another, as new vouchers numbered from
+    ``first``."""
+    fields = [name for name, _title in jde_exports.BUILD_SHEET["gl_lines"]]
+    doc, account = fields.index("GLDOC"), fields.index("GLANI")
+    documents: dict[str, list[list]] = {}
+    for row in rows:
+        documents.setdefault(str(row[doc]), []).append(list(row))
+    taxed = [lines for lines in documents.values() if len(lines) > 1 and any(".2420" in str(r[account]) for r in lines)]
+    return [[first + n if i == doc else cell for i, cell in enumerate(row)]
+            for n, lines in enumerate(taxed[:count]) for row in lines]  # fmt: skip
+
+
+def _kinds_on_2420(store, first, last):
+    with store._conn() as conn:
+        return {r[0] for r in conn.execute(
+            "SELECT l.kind FROM journal_lines l JOIN journal_vouchers v ON v.id = l.voucher_id WHERE "
+            "CAST(v.document AS INTEGER) BETWEEN ? AND ? AND l.object = '2420'", (first, last))}  # fmt: skip
+
+
+def test_a_refresh_of_a_few_new_vouchers_keeps_their_gst_lines_as_tax_and_the_tax_object(tmp_path):
+    """The made-up company's chart and G/L lines (payable lines left out) pulled whole, which tells the tax object
+    2420 by its lines; then refreshes of 1, 3 and 12 new vouchers with GST lines. A refresh too small to tell the tax
+    object by its own lines learned the GST lines as coding lines: the saved tax object is used whenever one is saved,
+    so they stay tax lines, the tax object stays, and so does the tally of the accounts held back (B-3339)."""
+    raw = jde_exports.pull_rows(jde_company.build(1, "small", 2024))
+    store = _store(tmp_path)
+    assert _pull_gl(tmp_path / "whole", raw["gl_lines"], chart=raw)["ok"]
+    tax, tally = store.journal_objects()["tax"], chart_cmd.tally_lines(store)
+    assert tax == ("2420",) and "never offered" in " ".join(tally), tally
+    for count in (1, 3, 12):
+        first = 700000 + count * 100
+        new = _new_with_gst(raw["gl_lines"], count, first)
+        assert len({row[0] for row in new}) == count
+        assert _pull_gl(tmp_path / f"refresh {count}", new)["ok"]
+        assert _kinds_on_2420(store, first, first + 99) == {"tax"}, count
+        assert store.journal_objects()["tax"] == tax and chart_cmd.tally_lines(store) == tally, count
+
+
+def test_a_tax_object_a_person_saved_is_kept_by_a_whole_pull_and_used_by_journal_import(tmp_path, capsys):
+    """A tax object a person adds on the JD Edwards files page (the AAIs' card) is kept by a whole pull of the G/L
+    lines, which tells only 2420 by its lines, as a trade payable object saved is kept; and ``journal import`` of a
+    file of one new voucher reads its GST lines with the objects saved (B-3339)."""
+    from ap_coder.erp import jde_aai
+
+    raw = jde_exports.pull_rows(jde_company.build(1, "small", 2024))
+    store = _store(tmp_path)
+    assert _pull_gl(tmp_path / "whole", raw["gl_lines"])["ok"]
+    jde_aai.use(store, "tax", ["2425"], actor="test")
+    again = raw["gl_lines"] + _new_with_gst(raw["gl_lines"], 2, 710000)
+    assert _pull_gl(tmp_path / "again", again)["ok"]
+    assert store.journal_objects()["tax"] == ("2420", "2425")
+    (path,) = jde_exports.write_pull(tmp_path / "one", "gl_lines", _new_with_gst(raw["gl_lines"], 1, 720000), "00210")
+    code, out, err = _run(tmp_path, capsys, "import", path)
+    assert code == 0, out + err
+    assert _kinds_on_2420(store, 720000, 720000) == {"tax"} and store.journal_objects()["tax"] == ("2420", "2425")
+
+
+def _on_another_tax_object(rows, every=2):
+    """The G/L lines ``rows`` with the GST lines (object 2420) of every ``every``-th document on object 2430: a new
+    tax's account."""
+    fields = [name for name, _title in jde_exports.BUILD_SHEET["gl_lines"]]
+    doc, account = fields.index("GLDOC"), fields.index("GLANI")
+    return [[str(cell).replace(".2420", ".2430") if i == account and int(row[doc]) % every == 0 else cell
+             for i, cell in enumerate(row)] for row in rows]  # fmt: skip
+
+
+def test_a_whole_pull_whose_tax_lines_show_a_tax_object_not_saved_says_it_and_keeps_the_saved_list(tmp_path, capsys):
+    """The made-up company's G/L lines pulled whole save the tax object 2420 its lines tell; then a whole pull with
+    the GST lines of half the documents on 2430 (a new tax's account first appearing). The saved list is kept (B-3339),
+    and nothing said 2430 was there: the load now names it, not saved, and where to add it (the AAIs card). A refresh
+    of a few vouchers on it, too small to tell, says nothing; ``journal import`` of a whole file says it (B-3413)."""
+    raw = jde_exports.pull_rows(jde_company.build(1, "small", 2024))
+    store = _store(tmp_path)
+    assert _pull_gl(tmp_path / "whole", raw["gl_lines"], chart=raw)["ok"]
+    assert store.journal_objects()["tax"] == ("2420",)
+    result = _pull_gl(tmp_path / "again", _on_another_tax_object(raw["gl_lines"]))
+    said = " ".join(result["tables"]["journal"]["said"])
+    assert result["ok"] and "2430" in said and "AAIs" in said and "not among the tax objects saved" in said, said
+    assert store.journal_objects()["tax"] == ("2420",)
+    few = _on_another_tax_object(_new_with_gst(raw["gl_lines"], 3, 730000), every=1)
+    result = _pull_gl(tmp_path / "few", few)
+    said = " ".join(result["tables"]["journal"]["said"])
+    assert result["ok"] and "not among the tax objects saved" not in said, said
+    (whole,) = jde_exports.write_pull(tmp_path / "one", "gl_lines", raw["gl_lines"], "00210")
+    (moved,) = jde_exports.write_pull(tmp_path / "two", "gl_lines", _on_another_tax_object(raw["gl_lines"], 3),
+                                      "00210")  # fmt: skip
+    cli_db = tmp_path / "cli"
+    cli_db.mkdir()
+    assert _run(cli_db, capsys, "import", whole)[0] == 0
+    code, out, err = _run(cli_db, capsys, "import", moved)
+    assert code == 0 and "2430" in out and "not among the tax objects saved" in out, out + err
+    assert _store(cli_db).journal_objects()["tax"] == ("2420",)
+
+
+def test_a_tax_object_the_aais_name_that_is_not_saved_is_said_by_every_load(tmp_path):
+    """The made-up company's G/L lines and AAIs pulled whole save the tax object 2420; AAIs loaded again with a second
+    tax item (PT on 2435) left it unsaved and unsaid, its lines learned as coding. A load now names it, not saved, and
+    where to add it (the AAIs card), a refresh of one voucher too; once added, nothing is said (B-3413)."""
+    from ap_coder.erp import jde_aai
+
+    raw = jde_exports.pull_rows(jde_company.build(1, "small", 2024))
+    assert _posted_pull(tmp_path / "whole", raw)["ok"]
+    store = Store(tmp_path / "whole.db")
+    assert store.journal_objects()["tax"] == ("2420",)
+    raw["aai"] = [*raw["aai"], ["PT", "00001", None, "2435", None, "Provincial tax paid", 5]]
+    jde_exports.write_pull(tmp_path / "aais", "aai", raw["aai"], "00210")
+    jde_exports.write_pull(tmp_path / "aais", "gl_lines", _new_with_gst(raw["gl_lines"], 1, 740000), "00210")
+    from ap_coder.ops import jde_import
+
+    parts, unknown = jde_import.discover([str(tmp_path / "aais")])
+    result = jde_import.run(store, parts, unknown=unknown, actor="test")
+    said = " ".join(result["tables"]["journal"]["said"])
+    assert result["ok"] and "2435" in said and "AAIs" in said and "not among the tax objects saved" in said, said
+    assert store.journal_objects()["tax"] == ("2420",)
+    jde_aai.use(store, "tax", ["2435"], actor="test")
+    jde_exports.write_pull(tmp_path / "next", "gl_lines", _new_with_gst(raw["gl_lines"], 1, 741000), "00210")
+    parts, unknown = jde_import.discover([str(tmp_path / "next")])
+    result = jde_import.run(store, parts, unknown=unknown, actor="test")
+    assert result["ok"] and "not among the tax objects saved" not in json.dumps(result), result
+
+
+def test_a_tax_object_a_file_shows_when_none_is_saved_is_said_without_empty_brackets(tmp_path, capsys, truth):
+    """A journal's trade payable objects saved with no tax object (a first file too small to tell it); a later
+    Transaction Journal whose lines show the tax object 2420 named it "not among the tax objects saved ()": the
+    brackets now say none is (B-3434)."""
+    assert _run(tmp_path, capsys, "import", _file(tmp_path, truth))[0] == 0
+    store = _store(tmp_path)
+    store.save_journal_objects(**{**store.journal_objects(), "tax": ()}, actor="test")
+    other = tmp_path / "R09321_other.csv"
+    other.write_bytes(jde_exports.journal_csv(jde_company.build(2, "small")))
+    code, out, err = _run(tmp_path, capsys, "import", other)
+    said = next((line for line in out.splitlines() if journal_cmd.NOT_SAVED in line), "")
+    assert code == 0 and "2420" in said and "()" not in said and "(none is saved)" in said, out + err
+    assert store.journal_objects()["tax"] == ()
+
+
+def test_a_refresh_with_the_order_of_dates_kept_never_takes_a_document_on_the_swapped_date_for_its_own(tmp_path):
+    """G/L lines pulled with a date that reads one way only (05/27/2026: month first, the order kept for the table),
+    a document of 05/03/2026 among them; then a refresh of only its void's reversal, dated 03/05/2026. The refresh took
+    the document kept on 3 May for the same voucher read the other way round and replaced it with the reversal. With
+    the order kept, the date read the other way is never looked up (B-3341)."""
+    from ap_coder.ops import jde_import
+
+    head = "Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number\n"
+
+    def pull(name, *rows):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "F0911_00001_P01.csv").write_text(head + "".join(f"{row}\n" for row in rows), encoding="utf-8")
+        parts, unknown = jde_import.discover([str(folder)])
+        return jde_import.run(_store(tmp_path), parts, unknown=unknown, actor="test")
+
+    assert pull("whole", "5530,ZP,00001,05/03/2026,1,1110.6300,412.30,culvert pipe,10023",
+                "5530,ZP,00001,05/03/2026,2,1000.4110,-412.30,,10023",
+                "5531,ZP,00001,05/27/2026,1,1110.6420,96.75,gravel,20001",
+                "5531,ZP,00001,05/27/2026,2,1000.4110,-96.75,,20001")["ok"]  # fmt: skip
+    assert pull("refresh", "5530,ZP,00001,03/05/2026,1,1110.6300,-412.30,reversal,10023",
+                "5530,ZP,00001,03/05/2026,2,1000.4110,412.30,,10023")["ok"]  # fmt: skip
+    kept = {(v["gl_date"], tuple(li["amount"] for li in v["lines"]))
+            for v in _store(tmp_path).journal_vouchers(supplier_number="10023")}  # fmt: skip
+    assert kept == {("2026-05-03", (412.30, -412.30)), ("2026-03-05", (-412.30, 412.30))}, kept
+
+
+def test_a_refresh_of_only_another_ledgers_rows_loads_nothing_and_is_no_failure(tmp_path):
+    """A refresh of the G/L lines whose only changed rows are of another ledger than the actual amounts (CA, the
+    foreign currency amounts, J-28) failed the table: "No voucher could be read from this file", and `jde import`
+    ended with exit code 1. It now says the file has nothing to learn from and keeps nothing, as a file of only voided
+    documents is loaded (B-3342)."""
+    from ap_coder.ops import jde_import
+
+    head = ("Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number,"
+            "Ledger Type\n")  # fmt: skip
+
+    def pull(name, *rows):
+        folder = tmp_path / name
+        folder.mkdir()
+        (folder / "F0911_00001_P01.csv").write_text(head + "".join(f"{row}\n" for row in rows), encoding="utf-8")
+        parts, unknown = jde_import.discover([str(folder)])
+        return jde_import.run(_store(tmp_path), parts, unknown=unknown, actor="test")
+
+    assert pull("whole", "7712,ZP,00001,06/18/2026,1,1110.6300,318.45,hydrant parts,10023,AA",
+                "7712,ZP,00001,06/18/2026,2,1000.4110,-318.45,,10023,AA",
+                "7712,ZP,00001,06/18/2026,1,1110.6300,241.90,hydrant parts,10023,CA")["ok"]  # fmt: skip
+    before = (_store(tmp_path).journal_vouchers(), len(_store(tmp_path).journal_files()))
+    result = pull("refresh", "7712,ZP,00001,06/18/2026,1,1110.6300,241.90,hydrant valves,10023,CA")
+    assert result["ok"], result
+    said = " ".join(result["tables"]["journal"]["said"])
+    assert "another ledger than the actual amounts" in said and "nothing was kept" in said, said
+    assert (_store(tmp_path).journal_vouchers(), len(_store(tmp_path).journal_files())) == before
+
+
+def test_a_file_of_only_jd_edwards_automatic_entries_keeps_nothing_and_says_why(tmp_path):
+    """A G/L file (the past coding card, Load all's sheet, journal import) whose rows are all JD Edwards' automatic
+    entries (document type AE: a voucher's payable and tax lines the post adds, J-90) was kept as a voucher of
+    payable and tax lines. It now keeps nothing and says so, as a file of only another ledger's lines; one with
+    vouchers beside them keeps the vouchers alone and says how many rows were left out (B-3390)."""
+    from ap_coder.ops import jde_loads
+
+    head = "Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number\n"
+    vouchers = ("8841,ZP,00001,05/11/2026,1,1110.6300,264.10,culvert pipe,10023\n"
+                "8841,ZP,00001,05/11/2026,2,1110.6410,73.55,culvert fittings,10023\n")  # fmt: skip
+    automatic = ("8841,AE,00001,05/11/2026,1,1000.4110,-354.48,,10023\n"
+                 "8841,AE,00001,05/11/2026,2,1000.4310,16.83,,10023\n")  # fmt: skip
+    store = _store(tmp_path)
+    outcome, said = journal_cmd.load(store, (head + automatic).encode(), "automatic.csv", actor="test")
+    assert outcome == journal_cmd.DONE, said
+    assert "every line of this file is one of JD Edwards' automatic entries (document type AE)" in said[-1], said
+    assert ("2 rows of JD Edwards' automatic entries (document type AE: the payable and tax lines the post adds) "
+            "left out: nothing to learn from them.") in said  # fmt: skip
+    assert store.journal_vouchers() == [] and store.journal_files() == []
+    outcome, said = journal_cmd.load(store, (head + automatic[:52] + vouchers + automatic[52:]).encode(), "both.csv",
+                                     actor="test")  # fmt: skip
+    assert outcome == journal_cmd.DONE, said
+    kept = store.journal_vouchers()
+    assert [(v["doc_type"], round(v["gross"], 2)) for v in kept] == [("ZP", 337.65)]
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    book.active.title = "GL lines"
+    for line in (head + vouchers.replace("8841", "8842") + automatic.replace("8841", "8842")).splitlines():
+        book.active.append(line.split(","))
+    content = io.BytesIO()
+    book.save(content)
+    said = jde_loads._load_sheet(store, "gl_lines", content.getvalue(), "pull.xlsx", {"title": "GL lines"},
+                                 actor="test")  # fmt: skip
+    assert jde_loads.journal.automatic_said(2) in said, said
+
+
+def test_a_refresh_says_its_changed_lines_take_the_place_of_theirs_and_the_others_stay(tmp_path):
+    """A refresh of a G/L document's changed lines merges them into the document kept (B-3259), but the load said
+    the vouchers "replace what was kept", as if the whole document had been replaced. It now says what happens: each
+    line pulled takes the place of the line kept of its number, the others stay (B-3391)."""
+    head = "Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number\n"
+    rows = ["5520,ZP,00001,02/09/2026,1,1110.6300,418.20,gravel,10023",
+            "5520,ZP,00001,02/09/2026,2,1110.6410,96.35,hauling,10023"]  # fmt: skip
+    store = _store(tmp_path)
+    for name, lines in (("whole.csv", rows), ("refresh.csv", [rows[1].replace("hauling", "hauling two loads")])):
+        outcome, said = journal_cmd.load(store, (head + "\n".join(lines) + "\n").encode(), name, actor="test",
+                                         once=True)  # fmt: skip
+        assert outcome == journal_cmd.DONE, said
+    assert (
+        "1 voucher kept before has lines changed since: each line pulled takes the place of the line kept of "
+        "its number, and its other lines stay (a voucher without line numbers is replaced whole)"
+    ) in said[-1]
+    assert "replaces what was kept" not in said[-1]
+    with store._conn() as conn:
+        lines = sorted(tuple(r) for r in conn.execute("SELECT remark, amount FROM journal_lines"))
+    assert lines == [("gravel", 418.2), ("hauling two loads", 96.35)]
+    assert "3 vouchers kept before have lines changed since" in journal_cmd.loaded_line(
+        {"name": "x", "vouchers": 3, "lines": 6, "learned_lines": 6, "already": 0, "replaced": 3}
+    )
+
+
+def test_a_g_l_file_holding_a_row_key_twice_keeps_one_row_as_jde_import_does(tmp_path):
+    """One G/L file holding a row twice under its own key (company, document type and number, G/L date, line number
+    and extension, ledger: F0911's, J-29) kept both on the past coding card, Load all's sheet and journal import,
+    the document's line counted twice, where `jde import` keeps one, the last read, and says how many came twice
+    (B-3325). Each now keeps one through the same key and says the count; a row with no line number is kept each time,
+    as before, and said (B-3398)."""
+    import openpyxl
+
+    from ap_coder.ops import jde_import, jde_loads
+
+    head = "Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number\n"
+    rows = ["3307,ZP,00001,08/21/2026,1,1110.6300,152.80,rebar ties,10023",
+            "3307,ZP,00001,08/21/2026,2,1110.6410,47.15,delivery,10023",
+            "3307,ZP,00001,08/21/2026,1,1110.6300,152.80,rebar ties,10023",
+            "3308,ZP,00001,08/24/2026,,1110.6300,31.10,gloves,10023",
+            "3308,ZP,00001,08/24/2026,,1110.6300,31.10,gloves,10023"]  # fmt: skip
+    data = (head + "\n".join(rows) + "\n").encode()
+
+    def kept(store):
+        with store._conn() as conn:
+            return sorted(tuple(r) for r in conn.execute(
+                "SELECT v.document, l.line_number, l.amount, l.remark FROM journal_lines l "
+                "JOIN journal_vouchers v ON v.id = l.voucher_id"))  # fmt: skip
+
+    pulled = Store(tmp_path / "pull.db")
+    (tmp_path / "pull").mkdir()
+    (tmp_path / "pull" / "F0911_00001_P01.csv").write_bytes(data)
+    parts, unknown = jde_import.discover([str(tmp_path / "pull")])
+    assert jde_import.run(pulled, parts, unknown=unknown, actor="test")["ok"]
+    expected = [("3307", "1", 152.8, "rebar ties"), ("3307", "2", 47.15, "delivery"),
+                ("3308", "", 31.1, "gloves"), ("3308", "", 31.1, "gloves")]  # fmt: skip
+    assert kept(pulled) == expected
+    twice = jde_loads.journal.repeats_said(1)
+    unnumbered = jde_loads.journal.unnumbered_said(2)
+    assert twice.startswith("1 row repeats a row of the same key") and unnumbered.startswith("2 rows with no line")
+    store = Store(tmp_path / "card.db")
+    outcome, said = journal_cmd.load(store, data, "card.csv", actor="test", once=True)
+    assert outcome == journal_cmd.DONE and twice in said and unnumbered in said, said
+    assert kept(store) == expected
+    book = openpyxl.Workbook()
+    book.active.title = "GL lines"
+    for line in [head, *rows]:
+        book.active.append(line.strip().split(","))
+    content = io.BytesIO()
+    book.save(content)
+    sheet = Store(tmp_path / "sheet.db")
+    said = jde_loads._load_sheet(sheet, "gl_lines", content.getvalue(), "pull.xlsx", {"title": "GL lines"})
+    assert twice in said and unnumbered in said, said
+    assert kept(sheet) == expected
+
+
+def _posted_pull(folder, raw, keys=("chart", "units", "aai", "gl_lines")):
+    """``jde import`` of the made-up company's tables ``keys`` of ``raw`` (its ``pull_rows``)."""
+    from ap_coder.ops import jde_import
+
+    for key in keys:
+        jde_exports.write_pull(folder, key, raw[key], "00210")
+    parts, unknown = jde_import.discover([str(folder)])
+    return jde_import.run(Store(folder.parent / f"{folder.name}.db"), parts, unknown=unknown, actor="test")
+
+
+def _learned(store):
+    """The past coding learned from (each coding line of a voucher counted), the kinds of the lines on the tax object
+    2420 that are not the post's, the tax objects saved and the tally of the accounts held back."""
+    with store._conn() as conn:
+        coding = sorted(
+            tuple(r)
+            for r in conn.execute(
+                "SELECT v.document, v.supplier_number, l.account, ROUND(l.amount, 2), l.remark FROM journal_lines l "
+                "JOIN journal_vouchers v ON v.id = l.voucher_id WHERE v.counted = 1 AND l.kind = 'coding'"
+            )
+        )
+        on_tax = {r[0] for r in conn.execute("SELECT l.kind FROM journal_lines l WHERE l.object = '2420'")}  # fmt: skip
+    return coding, on_tax, store.journal_objects()["tax"], chart_cmd.tally_lines(store)
+
+
+def test_a_g_l_pull_as_jd_edwards_posts_it_learns_what_the_made_up_shape_learns(tmp_path):
+    """JD Edwards' G/L pull is the vouchers' distribution lines alone (the post writes the payable and tax lines as
+    automatic entries, AE, J-90), a tax-account line keyed by hand on a voucher now and then; the made-up company's
+    pull carried each voucher's tax lines under its own type, so the tax object was told by its lines. On the real
+    shape, the AAIs in the same pull (or loaded before) name the tax object for the load, with no click, and it is
+    saved: the coding learned, each supplier's GL suggestions, the tax object and the accounts held back are those of
+    the made-up shape, and the tax line keyed by hand is a tax line, never offered as an expense account. Without the
+    AAIs and no tax object saved, the load says what to do first (B-3400)."""
+    from ap_coder.ai import supplier_prior
+
+    truth = jde_company.build(1, "small", 2024)
+    names = sorted({truth.supplier(v.supplier).name for v in truth.vouchers})
+    seen = {}
+    for shape in jde_exports.GL_SHAPES:
+        raw = jde_exports.pull_rows(truth, gl_shape=shape)
+        result = _posted_pull(tmp_path / shape, raw)
+        assert result["ok"], result
+        store = Store(tmp_path / f"{shape}.db")
+        seen[shape] = (_learned(store), {name: supplier_prior.prior_for(store, name) for name in names})
+    made_up = seen[jde_exports.GL_MADE_UP]
+    assert made_up[0][1:3] == ({"tax"}, ("2420",)) and any(p.accounts for p in made_up[1].values())
+    # (the one difference: a voucher whose coding lines carry no supplier number, the made-up company's "no address"
+    # one, had it from its tax line; posted, that line is the post's, so it is kept without its supplier)
+    lone = {v.document for v in truth.vouchers if v.oddity == "no_address"}
+    their = {truth.supplier(v.supplier).name for v in truth.vouchers if v.document in lone}
+    assert lone and their
+
+    def without(learned):
+        (coding, *rest), priors = learned
+        coding = [(d, "" if d in {str(n) for n in lone} else s, *more) for d, s, *more in coding]
+        return coding, *rest, {name: p for name, p in priors.items() if name not in their}
+
+    for shape in (jde_exports.GL_POSTED, jde_exports.GL_POSTED_AE):
+        assert without(seen[shape]) == without(made_up), shape
+        for name in their:
+            assert seen[shape][1][name].vouchers == made_up[1][name].vouchers - 1, name
+    raw = jde_exports.pull_rows(truth, gl_shape=jde_exports.GL_POSTED)
+    result = _posted_pull(tmp_path / "no aais", raw, keys=("chart", "units", "gl_lines"))
+    said = result["tables"]["journal"]["said"]
+    assert result["ok"] and journal_cmd.NO_TAX_OBJECT in said, said
+    store = Store(tmp_path / "no aais.db")
+    assert store.journal_objects()["tax"] == ()
+    outcome, said = journal_cmd.load(store, (tmp_path / "no aais" / "F0911_00210_P01.csv").read_bytes(), "again.csv",
+                                     actor="test")  # fmt: skip
+    assert any(line.strip() == journal_cmd.NO_TAX_OBJECT for line in said), said
+
+
+def test_refreshes_of_a_few_vouchers_as_jd_edwards_posts_them_keep_their_tax_line_and_the_tax_object(tmp_path):
+    """The made-up company's G/L lines as JD Edwards posts them, the automatic entries in the pull, loaded whole with
+    the AAIs; then refreshes of 1, 3 and 12 new vouchers, their automatic entries with them and the first a tax-account
+    line keyed by hand: as on the made-up shape (B-3339), the tax line stays a tax line, the tax object stays, and so
+    does the tally of the accounts held back; the automatic entries are left out (B-3400)."""
+    raw = jde_exports.pull_rows(jde_company.build(1, "small", 2024), gl_shape=jde_exports.GL_POSTED_AE)
+    assert _posted_pull(tmp_path / "whole", raw)["ok"]
+    store = Store(tmp_path / "whole.db")
+    tax, tally = store.journal_objects()["tax"], chart_cmd.tally_lines(store)
+    assert tax == ("2420",) and "never offered" in " ".join(tally), tally
+    fields = [name for name, _title in jde_exports.BUILD_SHEET["gl_lines"]]
+    doc, account = fields.index("GLDOC"), fields.index("GLANI")
+    documents: dict[str, list[list]] = {}
+    for row in raw["gl_lines"]:
+        documents.setdefault(str(row[doc]), []).append(list(row))
+    taxed = [lines for lines in documents.values() if any(".2420" in str(r[account]) for r in lines)]
+    for count in (1, 3, 12):
+        first = 700000 + count * 100
+        new = [[first + n if i == doc else cell for i, cell in enumerate(row)]
+               for n, lines in enumerate(taxed[:count]) for row in lines]  # fmt: skip
+        folder = tmp_path / f"refresh {count}"
+        jde_exports.write_pull(folder, "gl_lines", new, "00210")
+        from ap_coder.ops import jde_import
+
+        parts, unknown = jde_import.discover([str(folder)])
+        result = jde_import.run(store, parts, unknown=unknown, actor="test")
+        assert result["ok"], result
+        assert any("automatic entries" in line for line in result["tables"]["journal"]["said"]), result
+        assert _kinds_on_2420(store, first, first + 99) == {"tax"}, count
+        assert store.journal_objects()["tax"] == tax and chart_cmd.tally_lines(store) == tally, count
+
+
+def test_once_the_past_coding_is_kept_with_no_tax_object_the_words_name_its_reload_and_the_reload_works(tmp_path):
+    """The made-up company's G/L lines as JD Edwards posts them, loaded with no AAIs: no tax object is known, and the
+    lines on 2420 are kept as coding. Loading the AAIs afterwards, or the same lines again, changes no line's kind, so
+    every place that says so names what does: the pull's words, a journal load's, and the AAIs' load when they name a
+    tax object. The G/L lines loaded again with --mode replace after the AAIs do read 2420 as tax (B-3422)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_import, jde_loads
+
+    raw = jde_exports.pull_rows(jde_company.build(1, "small", 2024), gl_shape=jde_exports.GL_POSTED)
+    result = _posted_pull(tmp_path / "no aais", raw, keys=("chart", "units", "gl_lines"))
+    said = result["tables"]["journal"]["said"]
+    assert result["ok"] and journal_cmd.NO_TAX_OBJECT in said and journal_cmd.KEPT_KIND in said, said
+    store = Store(tmp_path / "no aais.db")
+    assert _learned(store)[1] == {"coding"} and store.journal_objects()["tax"] == ()
+    outcome, said = journal_cmd.load(store, (tmp_path / "no aais" / "F0911_00210_P01.csv").read_bytes(), "again.csv",
+                                     actor="test")  # fmt: skip
+    assert outcome == journal_cmd.SAME_FILE and journal_cmd.KEPT_KIND in said, said
+    told = jde_loads.load_table(store, "aai", pd.DataFrame(raw["aai"], columns=_aai_columns()), actor="test")
+    assert any(line.startswith(journal_cmd.AAI_KEPT.format(objects="object 2420")[:40]) for line in told), told
+    assert "--mode replace" in " ".join(told) and _learned(store)[1] == {"coding"}
+    jde_exports.write_pull(tmp_path / "again", "gl_lines", raw["gl_lines"], "00210")
+    parts, unknown = jde_import.discover([str(tmp_path / "again")])
+    result = jde_import.run(store, parts, unknown=unknown, mode="replace", yes=True, actor="test")
+    assert result["ok"] and journal_cmd.KEPT_KIND not in json.dumps(result), result
+    assert _learned(store)[1] == {"tax"} and store.journal_objects()["tax"] == ("2420",)
+    # (a tax object known and the past coding read with it: the AAIs loaded again say nothing of a reload)
+    told = jde_loads.load_table(store, "aai", pd.DataFrame(raw["aai"], columns=_aai_columns()), actor="test")
+    assert "--mode replace" not in " ".join(told), told
+
+
+def _aai_columns():
+    return [title for _name, title in jde_exports.BUILD_SHEET["aai"]]
+
+
+def test_a_load_whose_reader_is_gone_ends_quietly_with_its_own_exit_code(tmp_path, truth):
+    """B-3475: the journal is loaded before a word is said; with its reader gone (``| head -1``, a console window
+    closed) what it said ended in a BrokenPipeError traceback and exit code 1. It now ends quietly, with the load's own
+    code."""
+    from tests.ops.test_backup_cmd import _piped
+
+    db = tmp_path / "ap_coder.db"
+    code, _, errors = _piped(db, "journal", "import", str(_file(tmp_path, truth)), read=False)
+    assert code == 0 and errors == "", (code, errors)
+    assert Store(db).journal_voucher_count() == 120

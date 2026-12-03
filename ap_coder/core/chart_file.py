@@ -38,6 +38,7 @@ from typing import Any
 
 from . import chart
 from .chart import ChartError
+from .csvio import sniff_delimiter
 
 SHEET_MOST = 250_000_000  # a sheet of one of these exports, unzipped (the chart's: 104 MB): read a row at a time
 PART_MOST = 20_000_000  # any other file inside the workbook, unzipped (the workbook's texts are read whole)
@@ -45,6 +46,7 @@ PARTS_MOST = 1000  # the files inside the workbook (an export has nine)
 CELL_MOST = 32_768  # a cell's text (Excel's own limit): a longer run of the sheet's XML with no tag is no cell of ours
 COLUMNS_MOST = 1000  # the columns of the first row (the chart's export has 110)
 HEADER_ROWS = 10  # the rows the column names are looked for in: a grid's title rows stand above them (B-2273)
+SNIFFED = 64 * 1024  # the start of a CSV chart its separator is told from (as ``jde import`` tells it)
 MB = 1_000_000
 OLD_EXCEL = bytes.fromhex("D0CF11E0A1B11AE1")  # how an .xls, and an .xlsx protected with a password, begins
 # What openpyxl and the zip and XML readers under it raise for a file that is no readable workbook.
@@ -516,25 +518,37 @@ def _tab_header(line: str, name: str) -> bool:
 
 
 def stream_chart_text(path: str | Path, anyway: bool = False) -> tuple[chart.Rows, Iterator[chart.ChartRow]]:
-    """A chart of accounts saved as text, read from disk a row at a time: CSV (its column names in one of its first
-    rows: the account master's export, or the build sheet's query, D-267) or tab-delimited (.txt, .tsv: ReportsNow's
-    text, D-272), UTF-8 or UTF-16 with or without its byte-order mark (``text_encoding``). Returns (what was read
-    and left out, with a few rows of each reason, and the columns it came without, as they are read; its clean rows,
-    given one at a time and never held, so a chart of millions of accounts is read in the memory of one). A code's
-    leading zeros and padding come as the file has them (the store keeps them without the padding, as JD Edwards
-    compares them). A tab-delimited row whose cells do not line up with the column names (more or fewer of them: a
-    tab or a line break inside a value, the file cut short) is left out, never read shifted. Up to
-    ``chart.STREAMED_MOST`` rows; ``chart.ColumnsMissing`` as ``read_chart``'s, unless ``anyway``; ``ChartError``
-    naming the file when it is no chart, or not text."""
+    """A chart of accounts saved as text, read from disk a row at a time: CSV (commas, or semicolons or pipes as
+    ``csvio.sniff_delimiter`` tells; its column names in one of its first rows: the account master's export, or the
+    build sheet's query, D-267) or tab-delimited (.txt, .tsv: ReportsNow's text, D-272), UTF-8 or UTF-16 with or without
+    its byte-order mark (``text_encoding``). Returns (what was read and left out, with a few rows of each reason, and
+    the columns it came without, as they are read; its clean rows, given one at a time and never held, so a chart of
+    millions of accounts is read in the memory of one). A code's leading zeros and padding come as the file has them
+    (the store keeps them without the padding, as JD Edwards compares them). A tab-delimited row whose cells do not line
+    up with the column names (more or fewer of them: a tab or a line break inside a value, the file cut short) is left
+    out, never read shifted. Up to ``chart.STREAMED_MOST`` rows; ``chart.ColumnsMissing`` as ``read_chart``'s, unless
+    ``anyway``; ``ChartError`` naming the file when it is no chart, or not text."""
     name = Path(path).name
     handle = open(path, encoding=text_encoding(path), newline="\n")  # noqa: SIM115  (closed by the rows once read)
     try:
         head = [handle.readline() for _ in range(HEADER_ROWS)]  # (its column names may be under title lines)
         handle.seek(0)
         tabbed = "\t" in head[0] or any(_tab_header(line, name) for line in head[1:] if "\t" in line)
-        rows = _tab_rows(handle) if tabbed else (tuple(row) for row in csv.reader(handle))
-        about: dict[str, Any] = {}
-        kept = _columns(rows, chart.chart_columns, name, "text", about)
+        # (a CSV's separator as ``jde import`` tells it: a semicolon from French (Canada) Excel, B-3199; then commas,
+        # as before: a title line above the column names may hold a semicolon, B-3205)
+        tried = ("\t",) if tabbed else tuple(dict.fromkeys((sniff_delimiter(handle.read(SNIFFED)), ",")))
+        refused: ChartError | None = None
+        for delimiter in tried:
+            handle.seek(0)
+            rows = _tab_rows(handle) if tabbed else (tuple(row) for row in csv.reader(handle, delimiter=delimiter))
+            about: dict[str, Any] = {}
+            try:
+                kept = _columns(rows, chart.chart_columns, name, "text", about)
+                break
+            except ChartError as exc:
+                refused = refused or exc
+        else:
+            raise refused  # type: ignore[misc]  (the separator told first: its message names its columns)
         without = tuple(field for field in chart.CHART_WANTS if field not in about["found"])
         if without and not anyway:
             raise chart.ColumnsMissing(name, without)

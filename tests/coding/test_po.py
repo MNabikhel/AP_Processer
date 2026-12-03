@@ -2062,3 +2062,60 @@ def test_the_po_page_and_the_review_screen_say_what_the_receipts_received(tmp_pa
     assert [(line["received"], line["flag"]) for line in po_detail(store, listed)["lines"]] == [
         ("6", ("Not received", "warn", ""))
     ]
+
+
+def test_line_numbers_without_their_decimal_point_are_read_as_jd_edwards_shows_them(tmp_path):
+    """A pull straight from F4311 writes each line number as the table keeps it (1000 for line 1.000, J-69): the lines
+    were kept as 1000.000 and 2000.000, the keying sheet told the person to key line 1000.000 in Voucher Match (its
+    line is 1.000), and an order loaded formatted once and raw another time changed its lines' numbers. A file whose
+    every line number is a whole thousand is read as JD Edwards shows them now, and said; one with a line 1000 beside
+    a line 1 is read as written (B-3227)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_loads
+
+    titles = ["Order Number", "Or Ty", "Order Co", "Line Number", "Line Description", "Quantity Ordered", "Unit Cost",
+              "Original Ordered Amount", "Amount To Receive"]  # fmt: skip
+
+    def sheet(*lines):
+        return pd.DataFrame([[7342, "OP", "00001", n, words, qty, cost, round(qty * cost, 2), round(qty * cost, 2)]
+                             for n, words, qty, cost in lines], columns=titles)  # fmt: skip
+
+    raw = sheet((1000, "CULVERT PIPE 600MM", 4, 812.25), (2000, "GRANULAR A", 30, 41.10))
+    formatted = sheet(("1.000", "CULVERT PIPE 600MM", 4, 812.25), ("2.000", "GRANULAR A", 30, 41.10))
+    store = Store(tmp_path / "ap.db")
+    said = jde_loads.load_orders(store, [formatted])
+    assert po_mod.RAW_LINES not in said
+    said = jde_loads.load_orders(store, [raw])
+    assert said[-1] == po_mod.RAW_LINES, said
+    lines = store.purchase_order("00001-OP-7342")["lines"]
+    assert sorted((li["line_number"], li["erp_line"], li["amount"]) for li in lines) == [
+        (1, "1.000", 3249.0), (2, "2.000", 1233.0)]  # fmt: skip
+    # (the voucher match keys each PO line's own line number: ``MatchRow.line`` is the line's ``erp_line``)
+    beside = sheet((1, "CULVERT PIPE 600MM", 4, 812.25), (1000, "GRANULAR A", 30, 41.10))
+    read, _ = rows_from_records(beside.to_dict("records"), map_columns(titles), pull=True)
+    assert [(r["line_number"], r["erp_line"]) for r in read] == [(1, "1.000"), (1000, "1000.000")]
+    assert po_mod.lines_said(read) == []
+    # another ERP's lines numbered in thousands are not JD Edwards' table: read as written
+    read, _ = rows_from_records(raw.to_dict("records"), map_columns(titles))
+    assert [r["erp_line"] for r in read] == ["1000.000", "2000.000"]
+
+
+def test_a_retainage_percent_above_100_is_never_kept_and_is_said_with_its_order(tmp_path):
+    """A retainage percent pulled straight from the table, without its decimal point (J-67), is above 100: it was left
+    unread without a word, so an order flagged for retainage was held with nothing said of why. It is still not read,
+    and the load names its order now; a percent as JD Edwards shows it says nothing (B-3235)."""
+    import pandas as pd
+
+    from ap_coder.ops import jde_loads
+
+    titles = ["Order Number", "Or Ty", "Order Co", "Line Number", "Line Description", "Original Ordered Amount",
+              "Amount To Receive", "Retainage %"]  # fmt: skip
+    sheet = pd.DataFrame([[8817, "OS", "00001", 1, "EARTHWORKS", 48250.0, 48250.0, "1000"],
+                          [8818, "OS", "00001", 1, "STORM SEWER", 21400.0, 21400.0, "10"]], columns=titles)  # fmt: skip
+    store = Store(tmp_path / "ap.db")
+    said = " ".join(jde_loads.load_orders(store, [sheet]))
+    assert "1 line with a retainage percent above 100, which no percent is (order 8817): not read" in said, said
+    lines = {o: store.purchase_order(f"00001-OS-{o}")["lines"][0]["retainage"] for o in (8817, 8818)}
+    assert lines == {8817: None, 8818: 10.0}
+    assert "retainage percent above 100" not in " ".join(jde_loads.load_orders(store, [sheet.iloc[1:]]))

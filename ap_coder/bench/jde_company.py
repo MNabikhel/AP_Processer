@@ -104,6 +104,30 @@ SIZES = {
 
 
 @dataclass(frozen=True)
+class Volume:
+    """A group's year of JD Edwards tables at a large group's size, for the volume run (``jde_exports.volume_pull``):
+    too many rows to hold as a ``Truth``, so they are drawn and written a voucher at a time. About 256,000 pay-item
+    rows (``several`` of the vouchers on two to four pay items), 2,000,000 G/L lines, a chart of 1,000,000 rows."""
+
+    companies: tuple[str, ...] = ("00210", "00220", "00230", "00310")  # (the last one's books in US dollars)
+    chart_rows: int = 1_000_000
+    suppliers: int = 50_000
+    vouchers: int = 221_000
+    several: float = 0.08  # the vouchers on several pay items
+    gl_lines: int = 2_000_000
+    po_lines: int = 200_000  # five lines an order, each received once (a receipt a line)
+
+    def scaled(self, share: float) -> Volume:
+        """The same tables at ``share`` of their size (the companies as they are)."""
+        counts = ("chart_rows", "suppliers", "vouchers", "gl_lines", "po_lines")
+        return replace(self, **{name: max(len(self.companies) * 10, int(getattr(self, name) * share))
+                                for name in counts})  # fmt: skip
+
+
+VOLUME = Volume()
+
+
+@dataclass(frozen=True)
 class Company:
     number: str
     name: str

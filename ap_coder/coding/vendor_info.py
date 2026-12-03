@@ -69,6 +69,8 @@ IN_MASTER = {
     "email": ("jdeemailaddress", "electronicaddress", "emailaddress", *jde_names("F01151", "EA", "EMAL")),
     # the supplier's default tax area (D-267: a US company's voucher takes it)
     "tax_area": ("taxratearea", "taxratearea2", *jde_names("F0401", "A6", "TXA2")),
+    # the supplier's tax explanation code, which voucher entry always offers (J-74)
+    "tax_code": ("taxexpl", "taxexplanationcode", "taxexplanationcode2", *jde_names("F0401", "A6", "EXR2")),
     "search_type": SEARCH_TYPE,  # (an employee's row is left out: D-349)
     # the supplier master's G/L offset class (the AAI item PC<class> its vouchers' payable goes to) and payment
     # instrument (UDC 00/PY): kept; a class or search type the company lists marks a company of the group (D-353)
@@ -76,7 +78,8 @@ IN_MASTER = {
     "pay_instrument": ("paymentinstrument", *jde_names("F0401", "A6", "PYIN")),
     "subledger_inactive": SUBLEDGER_INACTIVE,  # kept and shown; a hold only for a company that uses it so
 }  # fmt: skip
-CODES = ("search_type", "gl_class", "pay_instrument", "subledger_inactive")  # JD Edwards' codes, kept upper case
+# JD Edwards' codes, kept upper case
+CODES = ("search_type", "gl_class", "pay_instrument", "subledger_inactive", "tax_code")
 # what only this list gives, the supplier master's grid never: one of them makes a report carry the vendor information
 # (a lean suppliers report gives the country, state and tax area alone: B-3083)
 _OWN = ("tax_id", "tax_id2", "currency", "address1", "postal_code", "email", "country", "state", "tax_area", "gl_class",

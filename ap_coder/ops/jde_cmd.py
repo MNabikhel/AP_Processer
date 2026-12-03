@@ -7,8 +7,9 @@ pull of its tables loaded from files.
   scheduled task, as the dashboard's nightly sync does while it runs.
 * ``status``: the connection, the last test and sync, and the vouchers waiting for JD Edwards; ``--retry`` sends them.
 * ``import PATH...``: a pull's files and folders (CSV parts, workbooks) loaded as the JD Edwards files page loads each
-  report (``ops/jde_import``): ``--only`` some tables, ``--mode upsert|replace``, ``--by-company``, ``--dry-run``,
-  ``--json``, ``--chunk-rows``. Nothing of the API is used.
+  report (``ops/jde_import``): ``--only`` some tables, ``--mode upsert|replace``, ``--by-company``, ``--yes``,
+  ``--dry-run``, ``--json`` (each table's ``said`` too: B-3362), ``--chunk-rows``, ``--dates month-first|day-first``
+  (``ops/jde_dates``); each flag's help says what ``jde_import`` does with it (B-3362). Nothing of the API is used.
 """
 
 from __future__ import annotations
@@ -18,6 +19,7 @@ from typing import Any
 
 from ..core.store import Store
 from ..erp import jde_ais, jde_post, jde_sync
+from .console import write_line
 
 
 class _Help(argparse.HelpFormatter):
@@ -63,19 +65,43 @@ def add_parser(sub: Any) -> None:
     )
     p.add_argument("--mode", choices=("upsert", "replace"), default="upsert",
                    help="import: upsert adds and updates, never closing or deleting (the default); replace makes the "
-                   "pull the whole of each table it has (the POs it no longer lists closed, the voucher list and the "
-                   "past coding loaded again; suppliers refused: never deleted)")  # fmt: skip
+                   "pull the whole of each table it has: the voucher list and the receipts emptied first, the past "
+                   "coding loaded again, the chart and the business units replaced company by company, the open "
+                   "POs of its companies and order types it no longer lists closed; suppliers refused: never "
+                   "deleted")  # fmt: skip
     p.add_argument("--by-company", action="store_true",
-                   help="import, with --mode replace: replace only the pull's companies' vouchers")  # fmt: skip
+                   help="import, with --mode replace: empty only the pull's companies' vouchers and receipts, not "
+                   "every company's, and replace only their rows of the companies and the AAIs (the chart and the "
+                   "business units are replaced by company anyway; the past coding can't be: refused)")  # fmt: skip
     p.add_argument("--yes", action="store_true",
-                   help="import, with --mode replace: replace a table even when the pull has fewer than half the "
-                   "vouchers, documents or receipts kept now for its companies")  # fmt: skip
+                   help="import: load all the same what is refused to keep from a mistake: with --mode replace, a "
+                   "pull with fewer than half the vouchers, documents or receipts kept now for its companies, "
+                   "payment terms, tax areas, companies, AAIs or fiscal date patterns listing under half of those "
+                   "loaded, under half the accounts of a company in the chart, one that would leave a company under "
+                   "half its business units or close more open purchase orders than it lists, or a table whose "
+                   "numbered parts skip one (P01 and P03 without P02); in any mode, a table whose dates show the "
+                   "other order (day or month first) than its earlier loads showed")  # fmt: skip
+    p.add_argument("--dates", choices=("month-first", "day-first"),
+                   help="import: how dates that read two ways (03/04/2026) are read when the pull does not show it "
+                   "and no earlier pull of the table did (kept for the next pulls, as the JD Edwards files page's "
+                   "Dates setting)")  # fmt: skip
     p.add_argument("--dry-run", action="store_true", help="import: tell and count every file, writing nothing")
-    p.add_argument("--json", action="store_true", help="import: say what was done as JSON")
+    p.add_argument("--json", action="store_true",
+                   help="import: say what was done as JSON, the only output on standard output: ok (every table "
+                   "found loaded), tables (each table's files, read, imported, skipped, warnings and said: what its "
+                   "load says beside them, as printed; and changed, only when its load changed what was kept), "
+                   "unknown (the files that are none of the reports), busy (who is loading when refused because "
+                   "another load runs, else empty) and, only when the order of dates given with --dates could not be "
+                   "kept, stopped (why; nothing loaded) (a large table's start is said on standard error; without "
+                   "--json each table's lines are printed as it is done)")  # fmt: skip
+    p.add_argument("--wait", type=float, default=0, metavar="MINUTES",
+                   help="import: when another load of JD Edwards' files is running (a command, or the JD Edwards "
+                   "files page), wait up to this many minutes for it to finish (a scheduled task's choice); without "
+                   "it the import is refused at once with exit code 3, nothing loaded")  # fmt: skip
     p.add_argument("--chunk-rows", type=int, default=5_000,
-                   help="import: the rows of a voucher list, G/L lines or supplier file loaded at once at most "
-                   "(cut where a voucher or supplier ends; the purchase order lines are one load: memory as their "
-                   "lines)")  # fmt: skip
+                   help="import: the rows loaded at once at most of the voucher list, the G/L lines, the suppliers, "
+                   "the open PO lines and the receipts of CSV files, cut where a voucher, document, supplier or "
+                   "order ends (a workbook's PO lines and receipts load as its sheets do)")  # fmt: skip
 
 
 def main(args: argparse.Namespace) -> int:
@@ -87,7 +113,8 @@ def main(args: argparse.Namespace) -> int:
             return 2
         return jde_import.main(args.db, list(args.paths), only=args.only or (), mode=args.mode,
                                by_company=args.by_company, dry_run=args.dry_run, as_json=args.json,
-                               chunk_rows=args.chunk_rows, yes=args.yes)  # fmt: skip
+                               chunk_rows=args.chunk_rows, yes=args.yes, dates=args.dates or "",
+                               wait=args.wait)  # fmt: skip
     if wrong := sorted(set(args.only or ()) - set(jde_sync.PARTS)):
         print(f"Not a part sync reads: {', '.join(wrong)} (the parts: {', '.join(jde_sync.PARTS)}).")
         return 2
@@ -111,7 +138,7 @@ def main(args: argparse.Namespace) -> int:
             print(exc)
             return 1
         for line in jde_sync.report_lines(report, shown=50):
-            print(line)
+            write_line(line)
         return 0 if report["ok"] else 1
     _, note = jde_ais.status(cfg)
     print(f"JD Edwards API: {note}")

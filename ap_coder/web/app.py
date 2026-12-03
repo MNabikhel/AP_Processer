@@ -43,7 +43,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ap_coder import __version__
-from ap_coder.core import envfile, paths
+from ap_coder.core import envfile, import_lock, paths
 from ap_coder.core.config import Settings, process_var
 from ap_coder.core.store import Store, default_db_path, reports
 from ap_coder.core.store.sign_in import LAPTOP, LAPTOP_IDLE_SECONDS, SIGN_IN
@@ -645,7 +645,7 @@ def _add_error_pages(app: FastAPI) -> None:
         wants_page = request.method == "GET" and "text/html" in request.headers.get("accept", "")
         if not wants_page:
             return JSONResponse({"ok": False, "error": str(exc.detail)}, status_code=exc.status_code)
-        title = "Busy" if exc.status_code == 503 else "Not found"  # (503: the long routes' lane, core.run_heavy)
+        title = "Busy" if exc.status_code in (409, 503) else "Not found"  # (503: the long routes' lane, core.run_heavy)
         # busy: asked again by itself, as the "being worked out" page it may have been drawn again from (B-2061)
         again = WORKING_AGAIN if exc.detail == core.BUSY else 0
         # the page frame reads the database: on a threadpool thread, never holding up the other requests
@@ -678,6 +678,12 @@ def _add_error_pages(app: FastAPI) -> None:
                                          **({} if page else {"title": "Being worked out"}))  # fmt: skip
         answer.headers[WORKING_HEADER] = "1"
         return answer
+
+    @app.exception_handler(import_lock.Busy)
+    async def loading_elsewhere(request: Request, exc: import_lock.Busy) -> Any:
+        # Another load of JD Edwards' files holds the lock (the command line, another card, Load all): who and since
+        # when, in plain words; nothing was loaded and the upload is kept to load again (D-399)
+        return await http_error(request, StarletteHTTPException(409, str(exc)))
 
     @app.exception_handler(OverflowError)
     async def too_large(request: Request, exc: OverflowError) -> Any:

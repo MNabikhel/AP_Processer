@@ -258,6 +258,133 @@ def test_a_tax_rate_held_for_keying_by_hand_is_approved_anyway_with_a_reason_and
     assert "key this voucher by hand" in " ".join(held[invoice_id])  # never in a batch
 
 
+def test_a_voucher_keyed_by_hand_is_greyed_out_in_ready_to_export_as_its_help_says(client, store):
+    """B-3213: the help of TAX_RATE_BY_HAND and TAX_AREA_BY_HAND (and HOLDBACK_BY_HAND) said such a voucher is "on the
+    keying sheet's Not ready list", but once approved anyway a person sees it on the Exports page: greyed out in Ready
+    to export, its reason in the list under it, and left out of the batch. The help now says what the page shows."""
+    from ap_coder.erp import jde_keying
+    from ap_coder.ops.help import CHECKS
+
+    invoice_id = clean_invoice(client, store)
+    inv = store.get_invoice(invoice_id)
+    _jde_on(store, default_bu="CC400", amount_mode=jde_settings.AMOUNT_TAX,
+            an8_overrides={memory.vendor_key(inv["vendor_name"]): "10023"})  # fmt: skip
+    read = dict(inv["ai_output"])
+    sub = round(sum(li["amount"] for li in read["line_items"]), 2)
+    hst = round(sub * 0.15, 2)  # (Nova Scotia's HST: 15% until 2025-03-31, 14% after)
+    read.update(invoice_date="2025-04-09", due_date="", payment_terms="", supplier_province="NS",
+                ship_to_province="NS", subtotal=sub, tax_total=hst, grand_total=round(sub + hst, 2),
+                tax_lines=[{"tax_type": "HST", "province": "NS", "rate": 0.15, "taxable_amount": sub,
+                            "tax_amount": hst}],
+                line_items=[{**li, "taxes_applied": ["HST"], "tax_exempt": []}
+                            for li in read["line_items"]])  # fmt: skip
+    with store._conn() as conn:
+        conn.execute("UPDATE invoices SET ai_output = ? WHERE id = ?", (json.dumps(read), invoice_id))
+    data = form_of(store, invoice_id)
+    key = re.search(r'name="override" value="([0-9a-f]+)"', check(client, invoice_id, data)["sections"]["bar"])
+    approved = client.post(f"/review/{invoice_id}/approve", headers=PAGE,
+                           data={**data, "override": key.group(1), "override_reason": "Deposit paid in March",
+                                 "why_done": "1"})  # fmt: skip
+    assert approved.json()["ok"]
+    for fmt in (jde_keying.FORMAT, jde_settings.FORMAT):
+        page = re.sub(r"\s+", " ", client.get(f"/exports?fmt={fmt}").text)
+        row = re.search(rf'<tr class="dim">\s*<td><input[^>]*value="{invoice_id}"[^>]*disabled', page)
+        assert row and "cannot go to JD Edwards yet and is left out of the batch" in page, fmt
+        assert "key this voucher by hand" in page, fmt
+    for code in ("TAX_RATE_BY_HAND", "TAX_AREA_BY_HAND", "HOLDBACK_BY_HAND"):
+        said = CHECKS[code].meaning
+        assert "greyed out in Ready to export" in said and "left out of the batch" in said, code
+        assert "it is on the keying sheet's Not ready list" not in said, code
+
+
+def _ns_hst_invoice(store, invoice_id: int, on: str) -> dict:
+    """The invoice read again as a Nova Scotia supply at its 14% HST, dated ``on``: its review form."""
+    read = dict(store.get_invoice(invoice_id)["ai_output"])
+    sub = round(sum(li["amount"] for li in read["line_items"]), 2)
+    hst = round(sub * 0.14, 2)
+    read.update(invoice_date=on, due_date="", payment_terms="", supplier_province="NS", ship_to_province="NS",
+                subtotal=sub, tax_total=hst, grand_total=round(sub + hst, 2),
+                tax_lines=[{"tax_type": "HST", "province": "NS", "rate": 0.14, "taxable_amount": sub,
+                            "tax_amount": hst}],
+                line_items=[{**li, "taxes_applied": ["HST"], "tax_exempt": []}
+                            for li in read["line_items"]])  # fmt: skip
+    with store._conn() as conn:
+        conn.execute("UPDATE invoices SET ai_output = ? WHERE id = ?", (json.dumps(read), invoice_id))
+    return form_of(store, invoice_id)
+
+
+def test_an_invoice_approved_as_keyed_by_hand_stays_out_of_jd_edwards_when_the_settings_change(client, store):
+    """B-3330: a voucher held to key by hand (here: its tax area has no row in force on the invoice date in JD
+    Edwards' tax areas as loaded) was approved anyway with a reason and keyed in JD Edwards by hand; once the tax
+    areas were loaded again with that row, the hold was gone and Ready to export and a new keying sheet took it: the
+    voucher was entered twice. The approval over a *_BY_HAND finding is remembered: held whatever the settings
+    become, saying when and why; reopened and approved again with no such finding, it goes as any other."""
+    from ap_coder.erp import jde_keying
+    from ap_coder.web.pages import exports
+    from tests.erp.test_jde_tax_areas import SUITE_F4008, f4008
+
+    invoice_id = clean_invoice(client, store)
+    inv = store.get_invoice(invoice_id)
+    _jde_on(store)
+    js = jde_settings.JdeSettings(default_bu="CC400", amount_mode=jde_settings.AMOUNT_TAX,
+                                  an8_overrides={memory.vendor_key(inv["vendor_name"]): "10023"})  # fmt: skip
+    js.tax_map["NS"] = jde_settings.TaxArea("ZNSH", "V")
+    jde_settings.save(store, js)
+    later = [r for r in SUITE_F4008 if r[0] != "ZNSH"] + [("ZNSH", "2026-08-01", "", [14], 0)]
+    store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(f4008(*later)))
+    data = _ns_hst_invoice(store, invoice_id, "2026-07-16")
+    answer = check(client, invoice_id, data)
+    assert "has no row in force on 2026-07-16" in answer["sections"]["checks"], answer["sections"]["checks"]
+    key = re.search(r'name="override" value="([0-9a-f]+)"', answer["sections"]["bar"]).group(1)
+    why = "Keyed by hand in JD Edwards as voucher 7731"
+    approved = client.post(f"/review/{invoice_id}/approve", headers=PAGE,
+                           data={**data, "override": key, "override_reason": why, "why_done": "1"})  # fmt: skip
+    assert approved.json()["ok"] and store.get_invoice(invoice_id)["status"] == APPROVED
+    when = store.events(invoice_id, ["approved"], limit=1)[0]["created_at"][:10]
+    said = f"approved on {when} as keyed by hand in JD Edwards: “{why}”; reopen it to send it from here"
+    # the tax areas loaded again, the row in force now there: the voucher's own hold is gone, the approval's is not
+    store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(f4008(*SUITE_F4008)))
+    for files in (False, True):
+        ready, problems, _blocking = exports.jde_check(store, [invoice_id], files=files)
+        assert ready == [] and problems[invoice_id] == [said], problems
+    made = client.post("/exports/create", headers=PAGE, data={"fmt": jde_keying.FORMAT, "ids": [str(invoice_id)]})
+    assert store.get_invoice(invoice_id)["export_batch"] is None, made.text
+    page = re.sub(r"\s+", " ", client.get(f"/exports?fmt={jde_keying.FORMAT}").text)
+    assert "as keyed by hand in JD Edwards" in page and "reopen it to send it from here" in page
+    # reopened and approved again, nothing to key by hand now: it goes
+    store.reopen(invoice_id, "me", "send it from AP Coder", only_approved=True)
+    again = client.post(f"/review/{invoice_id}/approve", headers=PAGE, data={**form_of(store, invoice_id),
+                                                                              "why_done": "1"})  # fmt: skip
+    assert again.json()["ok"], again.text
+    assert exports.jde_check(store, [invoice_id], files=False)[0] == [invoice_id]
+
+
+def test_an_invoice_approved_as_keyed_by_hand_stays_held_once_a_gst_only_area_is_set(store):
+    """B-3330: the GST alone on a Quebec area that holds the QST too is keyed by hand (TAX_AREA_BY_HAND);
+    a GST-only tax area set after it was approved anyway would send it from here too. Held, as its approval says."""
+    from ap_coder.erp import jde_review
+    from ap_coder.web.pages import exports
+    from tests.erp.test_jde_gl_mode import coded, doc, line, tl
+    from tests.erp.test_jde_tax_areas import company, loaded
+
+    invoice_id = store.list_invoices(REVIEW)[0]["id"]
+    read = doc([line(1, 1880.0, taxes=["GST"], exempt=["QST"])], [tl("GST", "", 0.05, 1880.0, 94.0)], prov="QC",
+               invoice_date="2026-03-05", qst_registration_number="1234567890TQ0001")  # fmt: skip
+    final = {**coded(read)["final_output"], "vendor_name": store.get_invoice(invoice_id)["vendor_name"]}
+    js = loaded(company(an8_overrides={memory.vendor_key(final["vendor_name"]): "10023"}))
+    assert "TAX_AREA_BY_HAND" in {c for _s, c, _m, _l in jde_review.voucher_findings(final, js, "10023")}
+    _jde_on(store)
+    jde_settings.save(store, js)
+    store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(js.tax_areas))
+    issue = {"code": "TAX_AREA_BY_HAND", "severity": "error", "line": None, "override_reason": "Keyed by hand"}
+    store.approve_invoice(invoice_id, final, "me", open_issues=[issue])
+    assert exports.jde_check(store, [invoice_id], files=False)[0] == []
+    js.gst_only_area = "ZGST"
+    jde_settings.save(store, js)
+    ready, problems, _blocking = exports.jde_check(store, [invoice_id], files=False)
+    assert ready == [] and "as keyed by hand in JD Edwards: “Keyed by hand”" in problems[invoice_id][0], problems
+
+
 @pytest.fixture
 def held(store):
     """The server on the demo, Pacific Office Supply on hold, and a Clerk and an Approver logged in (D-142)."""

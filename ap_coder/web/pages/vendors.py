@@ -33,7 +33,7 @@ from ap_coder.coding.vendors import (
     same_bank_account,
     vendor_number_problems,
 )
-from ap_coder.core import ui
+from ap_coder.core import import_lock, ui
 from ap_coder.core.store import PARKED, REVIEW, Store, fold_text, reports
 from ap_coder.core.store.vendor_master import JDE_FILES, PAYMENTS_ONLY, stops_vouchers
 from ap_coder.core.store.vendors import HOLD_CODES_SETTING, SKIP_WORDS_SETTING, listed
@@ -395,6 +395,7 @@ def save_import_rules(store: Store, form: Any) -> None:
 
 
 @one_connection
+@import_lock.loading(store_of=lambda request, *_a, **_k: get_store(request), who_of=lambda *_a, **_k: reviewer())
 def _master_import(request: Request, form: Any) -> JSONResponse:
     store = get_store(request)
     token, sheet = str(form.get("file") or ""), str(form.get("sheet") or "")

@@ -263,13 +263,24 @@ def test_activity_names_the_settings_changed_in_plain_words(client, store):
 
 
 def test_the_jd_edwards_tax_areas_say_outside_canada_not_its_code(client, store):
-    """B-1000: the JD Edwards tax areas listed "OUTSIDE_CANADA" as a province."""
+    """B-1000: the JD Edwards tax areas listed "OUTSIDE_CANADA" as a province. What a person never sees may keep the
+    code: the form's values and its boxes' ids (D-387, B-3408, B-3360)."""
     from tests.web.test_web_review_signoff import _jde_on
 
     _jde_on(store)
-    text = client.get("/settings/jde").text
-    shown = re.sub(r'value="[^"]*"', "", text)  # the form's own value may keep the code
+    shown = _shown(client.get("/settings/jde").text)
     assert "OUTSIDE_CANADA" not in shown and "Outside Canada" in shown
+    assert "OUTSIDE_CANADA" in _shown("<td>OUTSIDE_CANADA</td>") and "OUTSIDE_CANADA" in _shown(
+        '<input aria-label="Tax area for OUTSIDE_CANADA" id="area-x">'
+    )  # (the code shown, or read out by a screen reader, is still caught)
+
+
+def _shown(html: str) -> str:
+    """What a person sees of a page or a screen reader reads: its text and its tags' labels and tips, not a form's
+    values nor the ids its boxes are found by (B-3360: the tax areas card's boxes are id="area-OUTSIDE_CANADA")."""
+    html = re.sub(r"<style\b.*?</style>", " ", html, flags=re.S)
+    labels = re.findall(r'\b(?:aria-label|title|alt|placeholder)="([^"]*)"', html)
+    return re.sub(r"<[^>]*>", " ", html) + " " + " ".join(labels)
 
 
 # --- 3. No phantom changes -------------------------------------------------------------------------------------------

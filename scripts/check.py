@@ -6,6 +6,7 @@
     --fast                               the default run's tests of the files picked only (no slow ones)
     --serial                             on one core (else a long run takes AP_CHECK_WORKERS, or up to 4)
     --rules                              the rules that check the whole tree too, whatever changed (combine.py)
+    --since REF                          the functions changed since REF, not the last commit (a branch's files named)
 
 The tests picked for a changed module are its own (``tests/<folder>/test_<module>*.py``, the folders mirror
 ap_coder/, or those named in ``OWN``), the test files that import it by name (a script: those that load it; a module
@@ -22,7 +23,10 @@ file's that take over ``SLOW_SECONDS`` together are CI's), on several cores when
 install -e ".[parallel]"``); the rest is CI's. A change to what the pilot tester's first day walks through (a page,
 its words, the guide, the launcher: ``WALK``) runs that walk too, ``scripts/ci/first_day.py`` (D-225, about two
 minutes), in a temporary folder and on a free port, never the data folder. Exit code 0 when everything passes, 2
-outside a git checkout without files named.
+outside a git checkout without files named. A changed template no test is named after runs its page module's
+(templates/x.html: pages/x.py). The functions changed are those since the last commit, or since ``--since REF``: a
+branch's files, committed and named, have none changed since the last commit, so only the tests of their names ran
+(B-3360).
 """
 
 from __future__ import annotations
@@ -84,7 +88,11 @@ OWN = {
     "ap_coder/web/pages/invoice_router.py": ["tests/web/test_web_invoice*.py"],
     "ap_coder/web/pages/month_end.py": ["tests/erp/test_accruals.py", "tests/web/test_web_finance.py"],
     "ap_coder/web/pages/settings_hub.py": ["tests/erp/test_finance_hub.py"],
-    "ap_coder/web/pages/settings_jde.py": ["tests/erp/test_jde_api_web.py", "tests/web/test_web_settings.py"],
+    "ap_coder/web/pages/settings_jde.py": [
+        "tests/erp/test_jde_api_web.py",
+        "tests/web/test_web_settings.py",
+        "tests/web/test_web_ui_details.py",
+    ],
     "ap_coder/web/pages/who.py": ["tests/web/test_laptop_sign_in.py"],
     "docs/QUICK_START.md": ["tests/web/test_web_help.py"],  # shown on the Help page
     "docs/WHATS_NEW.md": ["tests/web/test_web_help.py"],
@@ -97,6 +105,7 @@ WALK = ("ap_coder/web/templates/", "ap_coder/web/static/", "ap_coder/web/pages/"
         "docs/PROTOTYPE.md", "scripts/ci/first_day.py", "APProcessor.bat", "APProcessor.command", "scripts/launch.py",
         "scripts/running.py", "scripts/first_run.py", "scripts/check_deps.py", "scripts/terminal.bat")  # fmt: skip
 WALK_SECONDS = 2400  # the walk's own waits end it well before; this only stops one that hangs
+SINCE = "HEAD"  # what the functions changed are worked out against (--since REF)
 
 
 def changed_files() -> list[str] | None:
@@ -193,6 +202,9 @@ def own_tests(f: str, test_texts: dict[Path, str], times: dict[str, list[float]]
     else:
         stem = path.parent.name if path.name == "__init__.py" else path.stem.lstrip("_")
         own = test_files(f"test_{stem}*.py") | test_files(f"test_web_{stem}*.py")
+        page = f"ap_coder/web/pages/{stem}.py"
+        if not own and path.parent.as_posix() == "ap_coder/web/templates" and (ROOT / page).is_file():
+            return own_tests(page, test_texts, times, said)  # (a template: its page module's tests)
     if path.parts[:1] == ("ap_coder",) and path.suffix == ".py" and path.name != "__main__.py":
         parts = path.parent.parts if path.name == "__init__.py" else path.with_suffix("").parts
         users = importers(".".join(parts), test_texts)
@@ -334,12 +346,12 @@ def is_rule(test: str) -> bool:
 
 
 def changed_lines(f: str) -> tuple[set[int], set[int]] | None:
-    """The lines of ``f`` the diff since the last commit (``git diff -U0``) touches: of the file as it is, and those
-    taken out of it as it was; None for a file git doesn't have yet (all of it new)."""
+    """The lines of ``f`` the diff since the last commit (``git diff -U0``; since ``SINCE``) touches: of the file as it
+    is, and those taken out of it as it was; None for a file git doesn't have yet (all of it new)."""
     try:  # (git writes UTF-8, whatever the code page Windows reads with by default before Python 3.15)
         known = subprocess.run(["git", "ls-files", "--", f], cwd=ROOT, capture_output=True, encoding="utf-8",
                                errors="replace")  # fmt: skip
-        diff = subprocess.run(["git", "diff", "-U0", "HEAD", "--", f], cwd=ROOT, capture_output=True,
+        diff = subprocess.run(["git", "diff", "-U0", SINCE, "--", f], cwd=ROOT, capture_output=True,
                               encoding="utf-8", errors="replace")  # fmt: skip
     except OSError:
         return None
@@ -384,8 +396,8 @@ def changed_functions(f: str) -> set[str]:
 
 
 def committed(f: str) -> str:
-    """``f`` as the last commit has it ("" when it has none)."""
-    was = subprocess.run(["git", "show", f"HEAD:{f}"], cwd=ROOT, capture_output=True, encoding="utf-8",
+    """``f`` as the last commit (``SINCE``) has it ("" when it has none)."""
+    was = subprocess.run(["git", "show", f"{SINCE}:{f}"], cwd=ROOT, capture_output=True, encoding="utf-8",
                          errors="replace")  # fmt: skip
     return was.stdout if was.returncode == 0 else ""
 
@@ -578,6 +590,13 @@ def main(argv: list[str]) -> int:
     if any(a in ("-h", "--help") for a in argv):
         print(__doc__.strip())
         return 0
+    global SINCE
+    if "--since" in argv:
+        at = argv.index("--since")
+        if at + 1 == len(argv):
+            print("--since needs a commit or branch: python scripts/check.py --since main FILE...")
+            return 2
+        SINCE, argv = argv[at + 1], argv[:at] + argv[at + 2 :]
     flags = ("--walk", "--no-walk", "--fast", "--serial", "--rules")
     force, skip, fast, serial, all_rules = (flag in argv for flag in flags)
     argv = [a for a in argv if a not in flags]

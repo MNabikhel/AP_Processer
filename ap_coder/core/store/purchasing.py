@@ -174,6 +174,27 @@ def _keepable(facts: Any) -> bool:
         for description, price, quantity in facts[1])  # fmt: skip
 
 
+# a PO line's columns, as written (``_line_values``)
+LINE_COLUMNS = ("description", "quantity", "unit_price", "amount", "received_quantity", "gl_code", "cost_center",
+                "amount_only", "open_amount", "erp_line", "uom", "open_quantity", "tax_flag", "tax_code", "tax_area",
+                "subledger", "subledger_type", "retainage", "order_suffix")  # fmt: skip
+CHANGED_NAMED = 10  # the orders a refresh of PO lines changed, named of them all (``import_purchase_orders``)
+
+
+def _line_values(row: dict[str, Any]) -> tuple[Any, ...]:
+    """A PO line's values as ``po_lines`` keeps them (``LINE_COLUMNS``)."""
+    return (row["description"], row["quantity"], row["unit_price"], row["amount"], row.get("received_quantity"),
+            _clean_code(row.get("gl_code")), _clean_code(row.get("cost_center")), int(bool(row.get("amount_only"))),
+            row.get("open_amount"), row.get("erp_line") or "", row.get("uom") or "", row.get("open_quantity"),
+            row.get("tax_flag") or "", row.get("tax_code") or "", row.get("tax_area") or "", row.get("subledger") or "",
+            row.get("subledger_type") or "", row.get("retainage"), row.get("order_suffix") or "")  # fmt: skip
+
+
+def _line_key(number: Any, erp_line: Any, suffix: Any) -> tuple[str, str]:
+    """A PO line within its order: its order suffix and JD Edwards' line number (else AP Coder's), F4311's key."""
+    return str(suffix or ""), str(erp_line or number or "")
+
+
 class PurchasingMixin:
     # --- Purchase orders ---------------------------------------------------------------------------
 
@@ -184,12 +205,17 @@ class PurchasingMixin:
         actor: str | None = None,
         log: bool = True,
         close_missing: bool = False,
-    ) -> dict[str, int]:
+        merge: bool = False,
+    ) -> dict[str, Any]:
         """Import PO lines (``po.rows_from_records`` output). A PO in the file replaces that PO's lines,
         so re-importing an ERP export updates quantities received; other POs are kept unless ``replace_all``.
         ``log``: the import's event (the JD Edwards sync logs one for all its pages, D-181). ``close_missing``: an
         open order of a company and order type of the file that the file doesn't have is closed (JD Edwards' report 6
-        no longer has an order that closed long ago: gate PO-LIN-27), counted as ``closed``."""
+        no longer has an order that closed long ago: gate PO-LIN-27), counted as ``closed``. ``merge``: the rows are a
+        refresh of only the lines changed since (J-71), closed ones too: each takes the place of its own line of the
+        order kept (``_merged_lines``), the order's other lines kept; an order whose lines and header come out as kept
+        is not written again. Counted as ``lines_merged``: {"added", "changed", "closed"} lines of the orders kept,
+        ``changed``: the orders changed (``headers``: by their header alone), ``first``: the first ``CHANGED_NAMED``."""
         orders: dict[str, dict[str, Any]] = {}
         for row in rows:
             key = order_key_of(row)  # (the same number in two companies: two orders, D-267)
@@ -206,6 +232,7 @@ class PurchasingMixin:
             else {}  # fmt: skip
         now = _now()
         with self._conn() as conn:
+            begin_write(conn)  # (the orders kept read under the lock their merge is written under: B-3351)
             if replace_all:
                 conn.execute("DELETE FROM po_lines")
                 conn.execute("DELETE FROM purchase_orders")
@@ -215,6 +242,8 @@ class PurchasingMixin:
             # not one per order (a sync of thousands of POs, B-2724).
             numbers = {po_key(o["row"]["po_number"]) for k, o in orders.items() if k != po_key(o["row"]["po_number"])}
             numbers &= existing  # (a number-only order's key is its number: none loaded, nothing to ask)
+            kept = self._merged_lines(conn, orders) if merge else {}  # (each order kept: as it was, B-3279)
+            moved, lines_moved, headers = [], {"added": 0, "changed": 0, "closed": 0}, 0
             kept_by_number = {
                 r["po_key"]: r for r in conn.execute(
                     "SELECT po_key, vendor_key, supplier_number FROM purchase_orders WHERE order_type = '' AND "
@@ -231,9 +260,28 @@ class PurchasingMixin:
                     for f in ("currency", "order_type", "order_company", "supplier_number", "hold_code",
                               "retainage_flag", "approval_status"))  # fmt: skip
                 name = head.get("vendor_name") or named.get(supplier) or ""
-                numbered = po_key(head["po_number"])
-                kept = kept_by_number.pop(numbered, None)
-                if kept is not None and self._replaces_numbered(conn, kept, vendor_key(name), supplier):
+                used: set[int] = set()
+                values = []
+                for row in order["lines"]:
+                    number = row.get("line_number")
+                    if not number or number in used:
+                        number = max(used, default=0) + 1
+                    used.add(number)
+                    values.append((number, *_line_values(row)))
+                if key in kept:
+                    was_head, was_lines = kept[key]
+                    after = {_line_key(v[0], v[10], v[19]): v for v in values}
+                    change = {"added": sum(1 for k in after if k not in was_lines),
+                              "changed": sum(1 for k, v in after.items() if k in was_lines and was_lines[k] != v),
+                              "closed": sum(1 for k in was_lines if k not in after)}  # fmt: skip
+                    header = (name, status, currency, order_type, company_code(company), supplier, held, flag, waiting)
+                    if not any(change.values()) and was_head == header:
+                        continue  # (the same as kept: not written again, its time of update kept)
+                    moved.append(key)  # (its lines, or its header alone: a hold put on or taken off, B-3381)
+                    headers += not any(change.values())
+                    lines_moved = {k: lines_moved[k] + n for k, n in change.items()}
+                by_number = kept_by_number.pop(po_key(head["po_number"]), None)
+                if by_number is not None and self._replaces_numbered(conn, by_number, vendor_key(name), supplier):
                     replaced.add(key)  # (the order kept by its number alone, now with its company and type: B-2665)
                 conn.execute(
                     """INSERT INTO purchase_orders (po_key, po_number, vendor_name, vendor_key, status, updated_at,
@@ -251,37 +299,63 @@ class PurchasingMixin:
                      company_code(company), supplier, po_key(head["po_number"]), held, flag, waiting),
                 )  # fmt: skip
                 conn.execute("DELETE FROM po_lines WHERE po_key = ?", (key,))
-                used: set[int] = set()
-                for row in order["lines"]:
-                    number = row.get("line_number")
-                    if not number or number in used:
-                        number = max(used, default=0) + 1
-                    used.add(number)
-                    conn.execute(
-                        """INSERT INTO po_lines (po_key, line_number, description, quantity, unit_price, amount,
-                           received_quantity, gl_code, cost_center, amount_only, open_amount, erp_line, uom,
-                           open_quantity, tax_flag, tax_code, tax_area, subledger, subledger_type, retainage,
-                           order_suffix)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
-                        (key, number, row["description"], row["quantity"], row["unit_price"], row["amount"],
-                         row.get("received_quantity"), _clean_code(row.get("gl_code")),
-                         _clean_code(row.get("cost_center")), int(bool(row.get("amount_only"))),
-                         row.get("open_amount"), row.get("erp_line") or "", row.get("uom") or "",
-                         row.get("open_quantity"), row.get("tax_flag") or "", row.get("tax_code") or "",
-                         row.get("tax_area") or "", row.get("subledger") or "", row.get("subledger_type") or "",
-                         row.get("retainage"), row.get("order_suffix") or ""),
-                    )  # fmt: skip
+                conn.executemany(
+                    f"INSERT INTO po_lines (po_key, line_number, {', '.join(LINE_COLUMNS)}) VALUES (?, ?, "
+                    f"{', '.join('?' * len(LINE_COLUMNS))})",
+                    [(key, *value) for value in values],
+                )
             counts = {
                 "orders": len(orders),
                 "added": len(set(orders) - existing - replaced),
                 "updated": len((set(orders) & existing) | replaced),
                 "lines": sum(len(o["lines"]) for o in orders.values()),
             }
+            if merge:
+                counts |= {"lines_merged": lines_moved, "changed": len(moved), "first": moved[:CHANGED_NAMED],
+                           "headers": headers}  # fmt: skip
             if close_missing:
                 counts["closed"] = self._close_missing(conn, orders, now)
             if log:
                 self._log(conn, "pos_imported", actor=actor, detail={**counts, "replace_all": replace_all})
         return counts
+
+    @staticmethod
+    def _merged_lines(conn: Any, orders: dict[str, dict[str, Any]]) -> dict[str, tuple[tuple[Any, ...], dict]]:
+        """A refresh of PO lines merged into the orders kept (J-71): each order's ``lines`` made the rows given, then
+        the lines kept that none of them is (by order suffix and JD Edwards' line number, F4311's key, J-29), a line
+        kept carrying its order's currency, type, company, supplier and name, and its approval status: a line waiting
+        for an approval may be one kept, as no line keeps its next status (B-3287; the header's hold code and
+        retainage flag are the rows given's, an approval status they give is theirs); a line given closed
+        (``po.CLOSED``) takes its own out, and with no line left open, every line stays and the order is closed, as a
+        whole pull keeps it (``po.open_lines``). An order not kept: its rows given, closed lines out. Returns {order
+        kept: (its header as compared, {line: its values as written})}."""
+        keys = (json.dumps(sorted(orders)),)
+        heads = {r["po_key"]: dict(r) for r in conn.execute(
+            f"SELECT * FROM purchase_orders WHERE {_in_list('po_key')}", keys)}  # fmt: skip
+        lines: dict[str, list[dict[str, Any]]] = {}
+        for r in conn.execute(f"SELECT * FROM po_lines WHERE {_in_list('po_key')} ORDER BY po_key, line_number", keys):
+            lines.setdefault(r["po_key"], []).append(dict(r))
+        kept: dict[str, tuple[tuple[Any, ...], dict]] = {}
+        for key, order in orders.items():
+            given = order["lines"]
+            head = heads.get(key)
+            if head is not None:
+                status = CLOSED if head["status"] != OPEN else OPEN
+                carried = {f: head[f] for f in ("currency", "order_type", "order_company", "supplier_number",
+                                                "vendor_name", "approval_status")}  # fmt: skip
+                was = [{**line, **carried, "status": status} for line in lines.get(key, [])]
+                mine = {_line_key(r.get("line_number"), r.get("erp_line"), r.get("order_suffix")) for r in given}
+                given = given + [r for r in was if _line_key(r["line_number"], r["erp_line"], r["order_suffix"])
+                                 not in mine]  # fmt: skip
+                kept[key] = (
+                    tuple(head[f] for f in ("vendor_name", "status", "currency", "order_type", "order_company",
+                                            "supplier_number", "hold_code", "retainage_flag", "approval_status")),
+                    {_line_key(r["line_number"], r["erp_line"], r["order_suffix"]): (r["line_number"], *_line_values(r))
+                     for r in was},
+                )  # fmt: skip
+            opened = [r for r in given if r.get("status") != CLOSED]
+            order["lines"] = opened or given
+        return kept
 
     def open_orders_missing(self, rows: list[dict[str, Any]]) -> int:
         """How many open orders of the companies and order types of ``rows`` (``po.rows_from_records``' rows: a file
@@ -306,12 +380,23 @@ class PurchasingMixin:
         return [r["po_key"] for r in kept
                 if (r["order_company"], r["order_type"]) in pairs and r["po_key"] not in keys]  # fmt: skip
 
+    def close_orders_missing(self, rows: list[dict[str, Any]]) -> int:
+        """``import_purchase_orders``' ``close_missing`` of a whole pull loaded an order at a time (``jde import``):
+        each open order of a company and order type of ``rows`` (each order of the pull: its ``po_number``,
+        ``order_type`` and ``order_company``) that is none of them closed; how many."""
+        keys = {order_key_of(row) for row in rows} - {""}
+        with self._conn() as conn:
+            return self._closed(conn, self._missing(conn, keys, rows), _now())
+
     @classmethod
     def _close_missing(cls, conn: Any, orders: dict[str, dict[str, Any]], now: str) -> int:
         """Close each open order of a company and order type of ``orders`` (the file's, by key) that is not one of
         them; how many. Only JD Edwards' orders, named by both (``keys.order_key``): an order of a file that names
         neither is never closed so."""
-        gone = cls._missing(conn, orders, (r for o in orders.values() for r in o["lines"]))
+        return cls._closed(conn, cls._missing(conn, orders, (r for o in orders.values() for r in o["lines"])), now)
+
+    @staticmethod
+    def _closed(conn: Any, gone: list[str], now: str) -> int:
         if gone:
             conn.execute(
                 f"UPDATE purchase_orders SET status = ?, updated_at = ? WHERE {_in_list('po_key')}",

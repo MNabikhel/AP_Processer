@@ -225,6 +225,7 @@ RULES: dict[tuple[str, str], str] = {
         "POST /jde-files/{card}/upload-table", "POST /jde-files/{card}/load-table",  # PO lines, terms, tax areas
         "POST /jde-files/workbook/upload", "POST /jde-files/workbook/load",  # every report in one workbook (D-266)
         "POST /jde-files/meals", "POST /jde-files/company",
+        "POST /jde-files/dates",  # how dates that read two ways are read when a file does not show it
         "POST /jde-files/aai/use", "POST /jde-files/aai/intercompany",  # an object the AAIs offer, by a click
         "POST /jde-files/fiscal/use",  # a company's open period its fiscal date pattern offers, by a click
         "POST /jde-files/loaded/{what}/edit",  # a row of the chart, the business units or the suppliers, by hand

@@ -216,7 +216,7 @@ def test_the_worksheet_asks_the_jd_edwards_team_how_jd_edwards_behaves_where_ap_
     needles = {  # each question: one of its words
         "info:tax_codes_balance": "proof mode", "info:two_tax_area": "share the amount out",
         "info:nrta": "vat expense", "info:tax_tolerance": "p0022", "info:service_date": "service/tax date",
-        "info:revised_vouchers": "not voided", "info:void_re": "re = v", "info:pull_order": "sorted",
+        "info:revised_vouchers": "not voided", "info:void_re": "re = v", "info:csv_encoding": "encoding",
         "info:retainage_types": "retainage", "info:receipt_reversal": "match type 4", "info:glc_blank": "vlglc",
         "info:category_07": "t5018", "info:prox_terms": "proximate", "info:ais_supplier": "orchestration",
         "info:receipt_titles": "date - received", "progress_document_type": "progress billing",
@@ -232,3 +232,146 @@ def test_the_worksheet_asks_the_jd_edwards_team_how_jd_edwards_behaves_where_ap_
     s = result.settings
     assert (s.intercompany_terms_code, s.send_gl_offset, s.progress_document_type) == ("IM", True, "ZP")
     assert s.answers["info:glc_blank"] == "no, it takes the AAI default" and result.problems == []
+
+
+def test_the_read_me_names_the_card_and_buttons_the_settings_page_has():
+    """The worksheet's Read me told the JDE team's answers to go in at "Import the JDE team's worksheet", a control the
+    page never had: each name it quotes is a heading or a button of the card that loads it (B-3215)."""
+    said = " ".join(str(row[0].value or "") for row in _sheet()["Read me"].iter_rows())
+    quoted = re.findall(r'"([^"]+)"', said)
+    assert quoted, said
+    templates = ROOT / "ap_coder" / "web" / "templates"
+    card = (templates / "settings_jde.html").read_text(encoding="utf-8").split('id="worksheet"', 1)[1]
+    card = card.split("</section>", 1)[0] + (templates / "_import.html").read_text(encoding="utf-8")
+    shown = card.replace('{{ look.changes | length | plural("answer") }}', "N answers")
+    for name in quoted:
+        assert re.sub(r"\s+", " ", name) in re.sub(r"\s+", " ", shown), name
+
+
+def test_the_worksheet_asks_what_each_safe_default_waits_on_and_reads_po_line_statuses():
+    """The worksheet asks the JDE team what AP Coder's safe defaults wait on (the PST accrued under code B, the tax
+    areas' VAT Expense lines, voucher numbers by year, the export's date format, the A/P offset's G/L date,
+    the A/P period's fields, a holdback release's type, text line types, the person/corporation codes, search types,
+    posting edit codes, a terms code sent with no due date) and the PO line statuses, which go into the settings: a
+    status that is not three digits is said, never kept (B-3216)."""
+    asked = {q.id for q in jde_worksheet.QUESTIONS}
+    assert {"info:b_pst_rate", "info:tax_area_marks", "info:doc_numbers_by_year",
+            "info:date_format", "info:offset_gl_date", "info:fiscal_titles", "info:holdback_release_type",
+            "info:text_line_types", "info:taxc_codes", "info:search_types", "info:posting_edits",
+            "info:terms_no_due_date", "po_closed_statuses", "po_approval_statuses"} <= asked  # fmt: skip
+    nrta, aai, path = (jde_worksheet.BY_ID[k].question for k in ("info:nrta", "info:aai", "info:po_path"))
+    assert "half cent" in nrta and "00000" in aai and "SFXO" in path
+    out = jde_worksheet.read(_answer(_sheet(), po_closed_statuses="980, 985", po_approval_statuses="210, held"),
+                             jde_settings.JdeSettings())  # fmt: skip
+    assert out.settings.po_closed_statuses == ["980", "985"]
+    assert out.settings.po_approval_statuses == [] and any("HELD" in p for p in out.problems), out.problems
+
+
+def test_the_worksheet_asks_whether_the_pull_writes_numbers_without_their_decimal_point():
+    """A pull straight from the tables writes a 5% rate as 5000, line 1 as 1000 and $1,234.56 as 123456 (J-67): the
+    worksheet asks the JDE team which way theirs writes them, beside the date format it asks already, and the guides
+    say what AP Coder expects of a pull and does with the tables' own values (B-3237)."""
+    asked = jde_worksheet.BY_ID["info:pull_numbers"]
+    assert asked.kind == jde_worksheet.INFO and "without its decimal point" in asked.question
+    assert {"TXR1", "LNID"} <= set(re.findall(r"[A-Z]{3,}\d?", asked.jde_field))
+    texts = [str(c.value or "") for row in _sheet()["Questions"].iter_rows() for c in row]
+    assert any("as the table stores it" in t for t in texts)
+    # and the guides say what AP Coder expects of a pull, and what it says when it meets the tables' own values
+    guide = (ROOT / "docs" / "JDE_E1.md").read_text(encoding="utf-8").split("**Pulling the tables", 1)[1][:2500]
+    for word in ("report writer", "5000", "three decimals", "1000 as 1.000", "never changed", "retainage"):
+        assert word in guide, word
+    pilot = (ROOT / "docs" / "PROTOTYPE.md").read_text(encoding="utf-8")
+    assert "not straight from the tables" in pilot and "*Pulling the tables*" in pilot
+
+
+def test_the_closing_statuses_question_asks_for_every_status_and_shows_the_list_now():
+    """An answer to the question of the PO line statuses that close a line replaces the whole list (980): a JD
+    Edwards team writing only its own extra code dropped 980, and the question read as if it asked for the extras. It
+    now asks for every status, JD Edwards' own included, shows the list in use, and says the answer replaces it; an
+    answer of an extra code alone is still the whole list (B-3250)."""
+    ws = _sheet(jde_settings.JdeSettings(po_closed_statuses=["980", "975"]))["Questions"]
+    (asked,) = [ws.cell(r, 3).value for r in range(2, ws.max_row + 1) if ws.cell(r, 1).value == "po_closed_statuses"]
+    assert "980, 975" in asked and "every" in asked and "replaces" in asked, asked
+    out = jde_worksheet.read(_answer(_sheet(), po_closed_statuses="985"), jde_settings.JdeSettings())
+    assert out.settings.po_closed_statuses == ["985"], out.changes
+
+
+def test_the_worksheet_asks_how_a_credit_s_tax_is_worked_out_and_what_a_refresh_by_date_updated_holds():
+    """Two answers AP Coder waits on: whether Voucher Entry works a credit memo's tax out from its tax area's rate on
+    its Service/Tax date as it does an invoice's (until known, a credit is not checked against the rate: D-371), and
+    whether a refresh pulled by Date Updated holds every pay item of a changed voucher and every line of a changed
+    document, or only the rows that changed. Each answer is kept with the settings."""
+    credit, refresh = jde_worksheet.BY_ID["info:credit_tax_rate"], jde_worksheet.BY_ID["info:refresh_rows"]
+    assert credit.kind == refresh.kind == jde_worksheet.INFO
+    assert "credit" in credit.question and "Service/Tax date" in credit.question and "VLDSVJ" in credit.jde_field
+    assert "Date Updated" in refresh.question and "every pay item" in refresh.question and "UPMJ" in refresh.jde_field
+    out = jde_worksheet.read(_answer(_sheet(), info__credit_tax_rate="As an invoice's", info__refresh_rows="Every row"),
+                             jde_settings.JdeSettings())  # fmt: skip
+    assert out.settings.answers["info:credit_tax_rate"] == "As an invoice's"
+    assert out.settings.answers["info:refresh_rows"] == "Every row"
+
+
+def test_the_worksheet_asks_only_what_an_answer_still_changes_each_new_question_saying_why():
+    """B-3364: the worksheet was behind the code. It asked whether a pull's parts are sorted (read in any order since
+    B-3272) and how F4008 writes its dates (every shape read), said a file whose dates show no order is read month
+    first (B-3273: the order the table's earlier pulls showed, else the Dates choice, else as before), did not say
+    what a Void Flag's marks do (J-11), and spoke of receipts alone where a company on 2-way matching has none
+    (B-3297). It now asks only what an answer changes, each new question saying why it matters, what AP Coder does
+    until it is answered and what it decides; an older worksheet answering a question taken off still loads."""
+    asked, retired = jde_worksheet.BY_ID, jde_worksheet.RETIRED
+    assert not set(retired) & set(asked) and {"info:pull_order", "info:tax_area_dates"} <= set(retired)
+    dates = asked["info:date_format"].question
+    assert "read month first" not in dates and "earlier pulls showed" in dates and "--dates" in dates, dates
+    void = asked["info:revised_vouchers"].question
+    assert "any other mark as voided" in void and "add up to 0.00" in void, void
+    assert "2-way" in asked["info:receipt_reversal"].question and "PO lines alone" in asked["info:po_path"].question
+    for key in ("info:offered_tax_area", "info:tax_tolerance", "info:offset_gl_date", "info:b_pst_rate",
+                "info:date_updated", "info:csv_encoding", "info:match_reversal"):  # fmt: skip
+        words = asked[key].question
+        assert "Why: " in words and "Until answered" in words and "It decides" in words, key
+    assert "business unit's tax area" in asked["info:offered_tax_area"].question
+    assert "a new reversing row of type 3, or both" in asked["info:match_reversal"].question
+    wb = _sheet()
+    wb["Questions"].append(["info:pull_order", "Vouchers already entered", "Sorted?", "", "", "yes", ""])
+    out = jde_worksheet.read(_answer(wb, po_match_to="Receipts (3-way)", info__date_updated="every change"),
+                             jde_settings.JdeSettings())  # fmt: skip
+    assert out.problems == [] and out.settings.po_match_to == jde_settings.MATCH_RECEIPTS, out.problems
+    assert out.settings.answers == {"info:date_updated": "every change", "info:pull_order": "yes"}, out.settings.answers
+
+
+def test_an_answer_to_a_question_taken_off_is_kept_and_shown_by_its_question_not_its_id(client, store):
+    """B-3366: an older worksheet answering a question taken off (``RETIRED``, B-3364) lost that answer when it was
+    read, and an answer to one kept from before was listed under Settings' answers by its bare id ("info:pull_order"):
+    what the JDE team wrote is kept, and shown by the question it answered."""
+    wb = _sheet()
+    wb["Questions"].append(["info:pull_order", "Vouchers already entered", "Sorted?", "", "", "By document", ""])
+    out = jde_worksheet.read(_answer(wb, info__date_updated="every change"), jde_settings.JdeSettings())
+    assert out.problems == [], out.problems
+    assert out.settings.answers == {"info:date_updated": "every change", "info:pull_order": "By document"}
+    js = jde_settings.load(store)
+    js.answers = {"info:tax_area_dates": "Julian, blank as 0"}
+    jde_settings.save(store, js)
+    page = client.get("/settings/jde").text
+    assert "Julian, blank as 0" in page and "info:tax_area_dates" not in page
+    assert "effective and expiry dates as E1" in page
+
+
+def test_the_worksheet_asks_what_the_tax_areas_vat_expense_flags_may_hold_not_which_fields_lines_4_and_5_are():
+    """B-3425 (B-3366's rule for a question an answer no longer changes): the worksheet still asked whether F4008's
+    VAT Expense lines 4 and 5 are the fields TT4 and TT5, though the flags of all five lines are read under their
+    names (B-3373, J-80). It now asks what is still open: whether the export ever writes a value other than R or
+    blank (such as N) on a line, or a mark on line 1 or 2, since an area with a value AP Coder can't read is held. An
+    older worksheet's answer to the question taken off is kept and shown by its question."""
+    asked, retired = jde_worksheet.BY_ID, jde_worksheet.RETIRED
+    assert "info:tax_area_lines" in retired and "info:tax_area_lines" not in asked
+    marks = asked["info:tax_area_marks"]
+    assert marks.kind == jde_worksheet.INFO and "F4008" in marks.jde_field and "TT1" in marks.jde_field
+    words = marks.question
+    assert "other than R or blank (such as N)" in words and "line 1 or 2" in words and "TT4" not in words, words
+    assert "Why: " in words and "Until answered" in words and "It decides" in words, words
+    wb = _sheet()
+    wb["Questions"].append(["info:tax_area_lines", "Tax", "TT4 and TT5?", "", "", "Yes, both", ""])
+    out = jde_worksheet.read(_answer(wb, info__tax_area_marks="R or blank only"), jde_settings.JdeSettings())
+    assert out.problems == [], out.problems
+    assert out.settings.answers == {"info:tax_area_marks": "R or blank only", "info:tax_area_lines": "Yes, both"}
+    assert any("lines 4 and 5 the fields TT4 and TT5" in change for change in out.changes), out.changes

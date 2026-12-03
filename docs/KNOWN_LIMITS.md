@@ -44,3 +44,80 @@ pilot, Phase 1, with up to 10 people).
     its life), the slowest 1% is at the edge of 3 s (2.2 and 3.2 s in two runs). The 32-vCPU server's figures are
     estimates until Phase 2 measures them there. It is one server with one SQLite database, backed up every day: no
     standby server (a move to PostgreSQL, for that, is prepared but not done: [POSTGRES.md](POSTGRES.md)).
+12. **What a pull of JD Edwards' files (`jde import`) cannot tell**, and what to do about each:
+    - A first pull whose dates cannot show their order (no day after the 12th), with no Dates choice made, reads them
+      month first, and a voucher kept under its day and month swapped is not put right by a later pull (B-3187):
+      choose the order before the first pull (Dates on the JD Edwards files page, or `jde import --dates`; later
+      pulls follow what the earlier ones showed, B-3273), or export dates as year-month-day.
+    - A G/L document on two G/L dates that an older build kept whole is kept twice until its first date is pulled
+      again (B-3182): pull a window that holds that first date once.
+    - A chart CSV saved with semicolons that has a title line above its column names is refused (B-3205): take the
+      title line out, or save it with commas.
+    - An account's category is the title account (posting edit N) above it in its business unit, in the text order
+      of object and subsidiary (digits before letters); a business unit whose rows a file gives in another order is
+      read in that order (B-3433). A JD Edwards whose database sorts letters before digits (IBM i's EBCDIC, J-111),
+      with object accounts that mix them in one business unit, may show an account under another title: only the
+      category, a hint to the suggestions, can differ.
+    - A missing last part of a pull cannot be seen (B-3214), and files numbered without a part marker such as `_P01`
+      (by month or by company: `2026 03`, `co 3`) are not checked for a missing one at all: before a
+      `--mode replace`, check that the pull's files are all there.
+    - A pull of only the rows changed since the last one (by Date Updated) can't show a row deleted in JD Edwards: an
+      unposted voucher, a pay item or a G/L line deleted stays as it was kept, and so does a change JD Edwards made
+      without stamping the row's Date Updated (J-71). Only a `--mode replace` pull of the whole table shows them: run
+      one from time to time (a month end). A voucher list without the pay item extension, or G/L lines without the
+      line number, can't be merged by row: the load says what it changed or kept as it was (B-3257, B-3259). A
+      business unit deleted in JD Edwards stays until a `--mode replace` pull, or the page's load, of its company's
+      whole list (B-3270), and so does an account deleted from the chart, or one a refresh's row now leaves out (a
+      model account), until such a load of the chart (B-3278); a title account added or renamed by a refresh names the accounts
+      under it that the refresh does not hold only after such a load (B-3288). A PO line deleted in JD Edwards stays
+      on its order, and so does a line closed since when the refresh of the PO lines is filtered to open lines only:
+      only a whole pull loaded with `--mode replace` (or the page's card ticked as the whole pull, or Load all) takes
+      it out (B-3279). A voucher the JD Edwards sync kept whole that is in fact voided whole, first seen voided in a
+      refresh, stays on the list of invoices already in JD Edwards until the next sync or a whole voucher list loaded
+      with Replace (B-3458, B-3470).
+    - A G/L document kept on a date a later pull does not list it on stays: a pull is never taken as whole between
+      its first and last date (a pull of only the rows changed since is not, B-3260). So a voucher deleted and keyed
+      again under the same number on another G/L date is kept on both dates in the past coding until a
+      `--mode replace` pull of the G/L lines.
+    - A dry run (`jde import --dry-run`) reads each file's column titles and counts its rows; it does not read each
+      row, so it stays quick and writes nothing. A file whose titles are right but whose rows are bad (a date or an
+      amount that is not one) is told as "would be loaded": the load leaves out the rows it cannot read, and can
+      refuse the table when it reads none of a file or of a chunk. With `--mode replace` it then keeps nothing of that table; in the
+      default mode a table loaded a chunk at a time keeps the chunks loaded before, and says how many rows.
+    - A report told only by the rows under its titles (the AAIs pulled under bare titles such as Item, Company,
+      Object) that also carries a bank account column is left out as JD Edwards' bank accounts file (F0030): no byte
+      under titles that may be a bank file's is read, so its rows can't tell it apart (B-3482). Pull it without that
+      column.
+    - One load of JD Edwards' data at a time (D-399) covers every bulk load and clear, not a person's edit of one
+      record (a purchase order's status, a vendor's field, a GL account typed in): such an edit is never refused
+      while a load runs; the store's own transaction keeps it whole, and a load that writes the same row afterwards
+      replaces it, as a later load would. The put-back that recovers a server update cut short (a power cut) takes no
+      lock of a load of JD Edwards' files: it is not refused while one runs, as the update and going back are (B-3461).
+13. **Going back to an older build can drop newer JD Edwards settings.** After an update, a rollback to the older
+    build and any save of the JD Edwards settings there (Settings → JD Edwards E1, a supplier added with its JD
+    Edwards address number on the review screen, or the company number taken on Setup → JD Edwards files), the
+    settings that build does not know are not saved: the update again shows them at their defaults. After a
+    rollback, leave those unsaved if you can; if one was saved, set those settings again on Settings → JD Edwards E1
+    once the newer build is back.
+14. **A pay item a G/L line** (Settings → JD Edwards E1, line numbering Match header), in the batch files:
+    - On a meals tax area, each pay item keeps half of its own tax in the expense, as JD Edwards would for that pay
+      item, so the files' G/L lines can add up to a cent more or less than the one pay item the keying sheet keys.
+      The ITC report follows what was sent: for an invoice exported in the batch files with a pay item a line, the
+      files' pay items; on the keying sheet, or not exported yet, the one pay item (B-3335). It reads the line
+      numbering set now: changed after a batch was sent, that batch's claim follows the new setting.
+    - A voucher with a line so small that its share of the tax rounds to nothing is held from the batch files: key it
+      from the keying sheet, as one pay item.
+15. **Uploads, settings and restores that leave a person to check.**
+    - The Bank accounts tab of GL accounts and cost centers, and the Statements page, refuse in the words for
+      suppliers' accounts an export of JD Edwards' bank accounts table that holds only the company's own G/L bank
+      accounts but still carries the address number column beside the bank account number: load the tab's own
+      template, or the file without that column (B-3462).
+    - The look for supplier bank accounts in an upload knows column titles in English and JD Edwards' data items: a
+      bank account number titled in another language is not recognised, and a file in titles no reader knows, with a
+      title line above them as wide as they are, is read at that line, its bank columns under it not seen (B-3460,
+      B-3464).
+    - A province's tax area saved before this build, or typed, whose description names another province is warned of
+      on Settings → JD Edwards E1 only when its box is changed and saved, not when the page is opened (B-3459).
+    - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`
+      before it finds out whether the backup can be read: when both are damaged, an empty database is left in place
+      and the damaged one is in the backups folder, nothing deleted (B-2389, B-3475).

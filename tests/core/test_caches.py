@@ -123,7 +123,7 @@ def test_each_bounded_cache_filled_as_at_300000_invoices_stays_within_its_bytes(
 
 
 def test_the_pages_answers_kept_by_summary_memo_stay_within_their_bytes(tmp_path, monkeypatch):
-    """Through ``summary_memo`` itself: 30 answers of 10 MB (a big company's lists) keep 112 MB at most, the ones asked
+    """Through ``summary_memo`` itself: 30 answers of 10 MB (a big company's lists) keep 88 MB at most, the ones asked
     longest ago going first; an answer asked again is kept the longest."""
     monkeypatch.setattr(summary_module, "_MEMO", Bounded("summary_memo", summary_module._MEMO.most,
                                                          summary_module._MEMO.size))  # fmt: skip

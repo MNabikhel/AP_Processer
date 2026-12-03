@@ -1,6 +1,7 @@
 """The supplier prior (D-212): how a supplier's lines were coded last year and here, by account string."""
 
 import datetime as dt
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -213,6 +214,36 @@ def test_a_prior_is_small_and_kept_within_the_caches_bytes(store):
     sizes = [size_of(prior_for(store, f"Supplier {n:02d} Services")) for n in range(40)]
     assert max(sizes) < 8_000  # (the made-up year's 950 suppliers: 4.6 KB each at the median, 5 MB in all)
     assert sp._KEPT.held <= sp._KEPT.most and len(sp._KEPT) >= 40
+
+
+def test_the_journal_as_a_whole_is_read_once_however_many_priors_fill_the_cache(store, monkeypatch):
+    """B-3286: on a large group's journal (2,000,000 lines, 50,000 suppliers) its names (12.6 MB), the words of its
+    offices and the journal as a whole for a supplier it does not have are each bigger than the priors' cache, so each
+    let the others go as it was kept and every prior asked read the journal again (an invoice opened in 90 s). They
+    are kept apart from the priors now: here the priors' cache holds nothing for long, and the journal is read once
+    all the same; a word of more suppliers' names than ``NAMED_MOST`` is kept as a word, without their shares."""
+    load_chart(store)
+    load_journal(store, [v for n in range(14) for v in monthly(6000 + n, f"BRAMBLE SUPPLY {n:02d}", JANITOR,
+                                                               "{month} janitorial", 2)])  # fmt: skip
+    monkeypatch.setattr(sp._KEPT, "most", 1)
+    read = {"names": 0, "remarks": 0}
+    names, remarks = store.journal_supplier_names, store.journal_remark_counts
+
+    def counted(what, how):
+        def ask():
+            read[what] += 1
+            return how()
+
+        return ask
+
+    monkeypatch.setattr(store, "journal_supplier_names", counted("names", names))
+    monkeypatch.setattr(store, "journal_remark_counts", counted("remarks", remarks))
+    for n in range(14):
+        assert prior_for(store, f"Bramble Supply {n:02d}").accounts[0].account == JANITOR
+    book = prior_for(store, "Thistle Supply").book
+    assert prior_for(store, "Bramble Supply 03").accounts[0].account == JANITOR
+    assert read == {"names": 1, "remarks": 1}  # (the names; the offices' words and the journal as a whole: one pass)
+    assert "supply" in book.crowded and "supply" not in book.named and "supply" in book.by_letter["s"]
 
 
 # The company server's other process: the backup restored and the right journal loaded there.
@@ -792,3 +823,157 @@ def test_the_past_coding_of_a_company_outside_the_pilot_is_kept_but_never_learne
     remarks = {r["remark"] for r in store.journal_remarks()}
     assert remarks == {"cleaning", "parcels"} and len(store.journal_vouchers()) == 9
     assert store.supplier_companies("", "740075") == {"00310", "00999"}  # (the company decision reads every one)
+
+
+def _book_said(book):
+    """What a ``Book`` answers with, field by field (its index compared by what it holds)."""
+    index = book.index
+    return (index.entries, index.accounts, index.by_word, index.weight, book.lines, book.suppliers, book.examples,
+            book.named, book.by_letter, book.units_of, book.crowded)  # fmt: skip
+
+
+def _journal_reads(store, monkeypatch) -> dict[str, int]:
+    read = {"names": 0, "remarks": 0}
+    names, remarks = store.journal_supplier_names, store.journal_remark_counts
+
+    def counted(what, how):
+        def ask():
+            read[what] += 1
+            return how()
+
+        return ask
+
+    monkeypatch.setattr(store, "journal_supplier_names", counted("names", names))
+    monkeypatch.setattr(store, "journal_remark_counts", counted("remarks", remarks))
+    return read
+
+
+def _fresh_process():
+    sp._KEPT.clear()
+    sp._WHOLE.clear()
+    sp._MADE.clear()
+
+
+def test_what_is_learned_of_the_journal_as_a_whole_is_kept_and_a_new_process_reads_it_back(store, monkeypatch):
+    """What the supplier prior reads of the journal as a whole (its names, its offices' words, its latest date, the
+    journal as a whole for a supplier it does not have) is worked out once the past coding is loaded and kept in the
+    database under the journal's stamp: a new process reads it back, the journal never read again (a large group's
+    first invoice waited 16 to 116 s for it), and its answers are those worked out from the journal. Another journal
+    loaded since moves the stamp: what was kept is never used, it is worked out again and kept (B-3306)."""
+    load_chart(store)
+    vouchers = [v for n in range(6) for v in monthly(6100 + n, f"BRAMBLE SUPPLY {n:02d}", JANITOR,
+                                                     "{month} janitorial 410 Elm", 3)]  # fmt: skip
+    load_journal(store, vouchers + monthly(6200, "COPPERLINE COURIER", COURIER, "courier charges", 4))
+    _fresh_process()
+    live = prior_for(store, "Bramble Supply 02")
+    book = prior_for(store, "Thistle Paving").book
+    assert live.accounts[0].account == JANITOR and book.index.entries
+    assert sp.learn(store) is False  # (worked out and kept as it was asked)
+    stamp = sp._stamp_text(store.prior_stamp("")[:3])
+    assert store.learned_stamps() == dict.fromkeys((sp.NAMES, sp.OFFICES, sp.LATEST, sp.BOOK), stamp)
+    _fresh_process()
+    read = _journal_reads(store, monkeypatch)
+    again = prior_for(store, "Bramble Supply 02")
+    assert again == live and _book_said(prior_for(store, "Thistle Paving").book) == _book_said(book)
+    assert prior_for(store, "Copperline Courier").accounts[0].account == COURIER
+    assert read == {"names": 0, "remarks": 0}
+    monkeypatch.undo()
+    load_journal(store, monthly(6300, "THISTLE PAVING", CARPET, "{month} carpets", 5), name="more.csv")
+    _fresh_process()
+    read = _journal_reads(store, monkeypatch)
+    assert prior_for(store, "Thistle Paving").accounts[0].account == CARPET
+    assert read == {"names": 1, "remarks": 1}
+    assert set(store.learned_stamps().values()) == {sp._stamp_text(store.prior_stamp("")[:3])} != {stamp}
+
+
+def test_what_is_kept_of_the_journal_as_a_whole_is_worked_out_again_once_by_each_new_build(store, monkeypatch,
+                                                                                          tmp_path):  # fmt: skip
+    """What is kept of the journal as a whole was stamped by its form, the journal's stamp and nothing of the app: an
+    update that changed how it is worked out without raising ``LEARNED_FORM`` read the old one back until the journal
+    next changed. The app's build (ap_coder/BUILD, as a ZIP or the offline bundle fills it in) is now part of the
+    stamp, so each new build works it out again once; a checkout without a build stamp keeps the stamp as it was
+    (B-3326)."""
+    from ap_coder.core import paths
+
+    load_chart(store)
+    load_journal(store, monthly(6500, "HAWTHORN JANITORIAL", JANITOR, "{month} janitorial 77 Birch", 4))
+    journal_stamp = store.prior_stamp("")[:3]
+    assert sp._stamp_text(journal_stamp) == json.dumps([sp.LEARNED_FORM, *journal_stamp])  # (no build stamp here)
+    sp.learn(store)
+    assert sp.learn(store) is False
+
+    def built(commit: str) -> None:
+        (tmp_path / commit / "ap_coder").mkdir(parents=True)
+        (tmp_path / commit / "ap_coder" / "BUILD").write_text(f"{commit} 2026-11-30T09:15:00-05:00\n", encoding="utf-8")
+        monkeypatch.setattr(paths, "PROJECT_DIR", tmp_path / commit)
+        sp._build.cache_clear()  # (read once a process)
+
+    built("4c1d2e7")
+    _fresh_process()
+    assert sp.learn(store) is True and sp.learn(store) is False  # (the new build: once)
+    assert set(store.learned_stamps().values()) == {json.dumps([sp.LEARNED_FORM, *journal_stamp, "4c1d2e7"])}
+    built("9e8f701")
+    assert sp.learn(store) is True and sp.learn(store) is False
+    monkeypatch.undo()
+    sp._build.cache_clear()
+
+
+def test_a_first_look_while_a_load_holds_the_write_lock_works_the_journal_out_once(store, monkeypatch):
+    """While a load holds the database's write lock, what is worked out of the journal as a whole can't be kept: the
+    first look worked the whole journal out again for each part it asked (its names, its offices' words, its latest
+    date, the journal as a whole for a supplier it does not have), four times. It is worked out once and shared by the
+    parts that look asks; once the lock is let go it is kept as before (B-3327)."""
+    import sqlite3
+
+    load_chart(store)
+    load_journal(store, monthly(6600, "BIRCHWOOD SUPPLY", JANITOR, "{month} janitorial 12 Cedar", 4))
+    _fresh_process()
+    load = sqlite3.connect(store.path)  # (a load: the write lock held)
+    load.execute("BEGIN IMMEDIATE")
+    try:
+        read = _journal_reads(store, monkeypatch)
+        assert prior_for(store, "Birchwood Supply").accounts[0].account == JANITOR
+        assert prior_for(store, "Gorsefield Paving").book.index.entries
+        assert read == {"names": 1, "remarks": 1}, read
+        assert not store.learned_stamps()
+    finally:
+        load.rollback()
+        load.close()
+    monkeypatch.undo()
+    _fresh_process()
+    read = _journal_reads(store, monkeypatch)
+    assert prior_for(store, "Birchwood Supply").accounts[0].account == JANITOR
+    assert read == {"names": 1, "remarks": 1} and len(store.learned_stamps()) == 4
+
+
+def test_what_the_caches_let_go_of_the_journal_as_a_whole_is_read_back_not_worked_out_again(store, monkeypatch):
+    """A real journal's remarks vary far more than the made-up one's: its book and names pass the caches' bytes, so
+    each let the other go and every invoice of a supplier the journal does not have read the whole journal again (104
+    to 116 s). With nothing kept by the caches at all, the journal is read once: what they let go is read back from
+    the database. And a supplier asked by name no longer works out the key of each of the journal's names cut at 26
+    characters (50,000 of them: a second for each supplier asked): each is kept with the name (B-3308)."""
+    load_chart(store)
+    names = [f"LARKSPUR CONTRACTING SUPPLY {n:02d}" for n in range(10)]  # (cut at 26 characters in the journal)
+    load_journal(store, [v for n, name in enumerate(names)
+                         for v in monthly(6400 + n, name, JANITOR, f"{{month}} janitorial lot {n}", 2)])  # fmt: skip
+    _fresh_process()
+    monkeypatch.setattr(sp._KEPT, "most", 1)
+    monkeypatch.setattr(sp._WHOLE, "most", 1)
+    read = _journal_reads(store, monkeypatch)
+    keyed = []
+    key = sp.vendor_key
+
+    def counted(name):
+        keyed.append(name)
+        return key(name)
+
+    monkeypatch.setattr(sp, "vendor_key", counted)
+    for n in range(10):
+        assert prior_for(store, f"Larkspur Contracting Supply {n:02d}").accounts[0].account == JANITOR
+        assert prior_for(store, f"Fernhill Paving {n:02d}").book.index.entries
+    assert read == {"names": 1, "remarks": 1}
+    keyed.clear()
+    for n in range(10):
+        prior_for(store, f"Larkspur Contracting Supply {n:02d}")
+        prior_for(store, f"Fernhill Paving {n:02d}")
+    assert len(keyed) < 20 * 4, len(keyed)

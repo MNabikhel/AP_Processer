@@ -86,8 +86,12 @@ CROSS_VENDOR_SIMILARITY = 0.6
 
 
 def _fold(text: str) -> str:
-    """Lower-case and strip accents: "Hydro-Québec" and "Hydro Quebec" read the same."""
-    text = unicodedata.normalize("NFKD", (text or "").translate(_LIGATURES))
+    """Lower-case and strip accents: "Hydro-Québec" and "Hydro Quebec" read the same. Plain ASCII (most of a
+    journal's remarks and names) has no ligature, accent or compatibility form: lower-cased alone."""
+    text = text or ""
+    if text.isascii():
+        return text.lower()
+    text = unicodedata.normalize("NFKD", text.translate(_LIGATURES))
     return "".join(c for c in text if not unicodedata.combining(c)).lower()
 
 

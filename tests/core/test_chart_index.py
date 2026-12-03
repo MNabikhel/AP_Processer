@@ -248,3 +248,37 @@ def test_a_restore_closes_the_charts_connections_asked_on_two_threads(store, mon
         store.restore_from(backup)
         assert all(_closed(c) for c in asked)
     assert store.account_pairs().status(cf.UNLISTED, "5470") == before != chart.NOT_IN_CHART
+
+
+def test_the_codes_and_units_offered_are_kept_for_the_next_process_until_the_chart_or_its_settings_change(
+    tmp_path, monkeypatch
+):
+    """What every check asks of the whole chart, the GL codes and the business units offered (a scan of a large
+    group's 1,000,000 rows: 4 s at a process's first invoice), is kept in the database under the chart's mark and
+    its settings: the next process reads it back. A chart loaded since, or other settings, work it out again
+    (B-3306)."""
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units(_units().rows)
+    store.import_chart(_chart().rows)
+    settings = ChartSettings(skip_words=("annex",))
+    first = IndexedPairs(store, settings)
+    offered = (first.offered_codes(), first.business_units())
+    worked: list[int] = []
+    read = IndexedPairs._offered_read
+
+    def counted(self):
+        worked.append(1)
+        return read(self)
+
+    monkeypatch.setattr(IndexedPairs, "_offered_read", counted)
+    again = IndexedPairs(store, settings)
+    assert (again.offered_codes(), again.business_units()) == offered and not worked
+    other = IndexedPairs(store, ChartSettings())
+    assert other.offered_codes() == AccountPairs(_chart().rows, _units().rows, ChartSettings()).offered_codes()
+    assert len(worked) == 1
+    rows = [r for r in _chart().rows if r.object != "5410"]
+    store.import_chart(rows)
+    after = IndexedPairs(store, settings)
+    assert after.business_units() == AccountPairs(rows, _units().rows, settings).business_units()
+    assert after.offered_codes() == AccountPairs(rows, _units().rows, settings).offered_codes() != offered[0]
+    assert len(worked) == 2

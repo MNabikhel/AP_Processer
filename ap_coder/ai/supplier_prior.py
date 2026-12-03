@@ -41,15 +41,20 @@ journal loaded has no prior (``EMPTY``): nothing of this is used there.
 from __future__ import annotations
 
 import datetime as dt
+import functools
+import json
 import math
 import re
+import sqlite3
 import threading
 import weakref
+import zlib
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..core import paths
 from ..core.caches import MB, Bounded
 from ..core.chart import clean, code_of, join_account, split_code
 from ..core.memory import ACCEPTED, CODED, CORRECTED, _fold, _normalise, vendor_key
@@ -91,6 +96,9 @@ _PERIOD = re.compile(
 )
 
 
+_NOT_SHAPE = re.compile(r"[^0-9a-z&/#-]+")  # what a remark's shape does not keep
+
+
 def age_weight(gl_date: Any, latest: Any) -> float:
     """What a coding line of the journal counts for by its age (D-251): ``JOURNAL_WEIGHT`` within ``AGE_HALVES``
     months of ``latest`` (the latest G/L date of the journals loaded: not today, so a prior does not change from one
@@ -109,7 +117,7 @@ def remark_shape(remark: Any) -> str:
     quarter ("Q3"), the year and numbers of five digits or more taken out, the rest as written: "KT Jul.cellphone"
     and "KT Aug.cellphone" are both "kt cellphone"; the office a remark ends with stays ("janitorial 410 elm")."""
     text = _PERIOD.sub(" ", _fold(str(remark or "")))
-    return " ".join(re.sub(r"[^0-9a-z&/#-]+", " ", text).split()).strip(" -/&#")
+    return " ".join(_NOT_SHAPE.sub(" ", text).split()).strip(" -/&#")
 
 
 def _plain(name: Any) -> str:
@@ -288,20 +296,24 @@ class Candidate:
 
 # --- Finding the supplier, and counting --------------------------------------------------------------------------
 
-# What each process keeps (D-195): a supplier's prior by vendor, the journal's names by database, and the words of
-# each chart's account names; each while its stamp holds, the ones used longest ago let go first.
+# What each process keeps (D-195): a supplier's prior by vendor and the words of each chart's account names; and apart
+# from them, so no prior lets them go, what is read of the journal as a whole, by database (its names, the words of
+# its offices, its latest date, the journal as a whole for a supplier it does not have: a large group's 50,000
+# suppliers' names 16 MB, its varied remarks' book 127 MB, kept alone a while); each while its stamp holds, the ones
+# used longest ago let go first, and read back from the database (D-396).
 _KEPT = Bounded("supplier priors", 6 * MB)
+_WHOLE = Bounded("the journal as a whole", 20 * MB)
 _LOCK = threading.Lock()
 
 
-def _kept(key: tuple[Any, ...], stamp: Any, make: Any) -> Any:
+def _kept(key: tuple[Any, ...], stamp: Any, make: Any, kept: Bounded = _KEPT) -> Any:
     with _LOCK:
-        hit = _KEPT.get(key)
+        hit = kept.get(key)
     if hit is not None and (hit[0] is stamp or hit[0] == stamp):
         return hit[1]
     made = make()
     with _LOCK:
-        _KEPT[key] = (stamp, made)
+        kept[key] = (stamp, made)
     return made
 
 
@@ -331,27 +343,32 @@ class _Names:
     """The journal's suppliers by name: whole names by their key, and the names long enough to have been cut."""
 
     whole: Mapping[str, tuple[tuple[str, str], ...]]  # vendor key -> ((supplier number, name as printed), ...)
-    cut: tuple[tuple[str, str, str], ...]  # (the name read plainly, supplier number, name as printed)
+    # (the name read plainly, supplier number, name as printed, its vendor key: worked out once, not for every prior)
+    cut: tuple[tuple[str, str, str, str], ...]
 
     def __bool__(self) -> bool:
         return bool(self.whole or self.cut)
 
 
-def _journal_names(store: Any, journal_stamp: tuple[Any, ...]) -> _Names:
-    def read() -> _Names:
-        whole: dict[str, dict[str, tuple[str, str]]] = {}
-        cut = []
-        for row in store.journal_supplier_names():
-            number, name = str(row["supplier_number"]).strip(), str(row["supplier_name"] or "").strip()
-            if not name:
-                continue
-            if len(name) >= NAME_CUT - 1:  # (25: the 26th character was a space, lost with the padding)
-                cut.append((_plain(name), number, name))
-            else:
-                whole.setdefault(vendor_key(name), {})[row["supplier_key"]] = (number, name)
-        return _Names({k: tuple(v.values()) for k, v in whole.items()}, tuple(cut))
+def _names_read(store: Any) -> tuple[_Names, dict[str, Any]]:
+    """(the journal's suppliers by name, {supplier key: the last name it is listed under})."""
+    whole: dict[str, dict[str, tuple[str, str]]] = {}
+    cut = []
+    rows = store.journal_supplier_names()
+    for row in rows:
+        number, name = str(row["supplier_number"]).strip(), str(row["supplier_name"] or "").strip()
+        if not name:
+            continue
+        if len(name) >= NAME_CUT - 1:  # (25: the 26th character was a space, lost with the padding)
+            cut.append((_plain(name), number, name, vendor_key(name)))
+        else:
+            whole.setdefault(vendor_key(name), {})[row["supplier_key"]] = (number, name)
+    return _Names({k: tuple(v.values()) for k, v in whole.items()}, tuple(cut)), {r["supplier_key"]: r["supplier_name"]
+                                                                                  for r in rows}  # fmt: skip
 
-    return _kept(("names", str(store.path)), journal_stamp, read)
+
+def _journal_names(store: Any, journal_stamp: tuple[Any, ...]) -> _Names:
+    return _kept(("names", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, NAMES), _WHOLE)
 
 
 def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], bool, str]:
@@ -361,10 +378,10 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     key, plain = vendor_key(name), _plain(name)
     found = list(names.whole.get(key, ()))
     # A name as long as the cut is also whole when nothing was cut off it but a legal form ("... LTD").
-    found += [(number, printed) for text, number, printed in names.cut if vendor_key(printed) == key]
+    found += [(number, printed) for _text, number, printed, its in names.cut if its == key]
     if found:
         return list(dict.fromkeys(found)), True, ""
-    found = [(number, printed) for text, number, printed in names.cut if plain.startswith(text)]
+    found = [(number, printed) for text, number, printed, _key in names.cut if plain.startswith(text)]
     numbers = sorted({supplier_key(number) for number, _ in found})
     if len(numbers) > 1:
         return [], False, (f"{len(numbers)} suppliers of the past invoice coding print the start of this name "
@@ -621,7 +638,8 @@ def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
             return EMPTY
         lines, found_by, note = _journal_lines(store, names, name, number) if names else ([], "", "")
         offices = _offices(store, journal) if names else frozenset()
-        latest = _kept(("latest", str(store.path)), journal, store.journal_last_date) if names else ""
+        latest = _kept(("latest", str(store.path)), journal, lambda: _whole(store, journal, LATEST),
+                       _WHOLE) if names else ""  # fmt: skip
         return replace(_built(str(lines[-1]["supplier_number"]).strip() if lines else "",
                               str(lines[-1]["supplier_name"]) if lines else "", found_by, note, lines,
                               store.approved_coding(key), offices, latest), journal=bool(names))  # fmt: skip
@@ -788,6 +806,7 @@ NAMED_MOST = 12  # a word of the vendor's name more of the journal's suppliers' 
 W_VENDOR = 1.5  # ``from_book``: times the share of the code in the lines of the suppliers named alike
 BOOK_OFFERED = 8  # GL codes ``from_book`` offers at most...
 BOOK_LEAST = 0.3  # ...of this score at least (by the name alone: a fifth of the lines of the suppliers named alike)
+_APART = "\x1f"  # between the business units of a GL code in ``Book.units_of``
 
 
 @dataclass(frozen=True)
@@ -802,65 +821,268 @@ class Book:
     suppliers: tuple[int, ...]
     examples: tuple[str, ...]  # ...and a remark of it as written
     named: Mapping[str, tuple[Mapping[str, float], ...]]  # a word of suppliers' names -> each one's {code: share}
-    by_letter: Mapping[str, tuple[str, ...]]  # the words of ``named`` by their first letter
-    units_of: Mapping[str, tuple[str, ...]]  # a GL code -> the business units its lines went to, the most first
+    by_letter: Mapping[str, tuple[str, ...]]  # the words of ``named`` and ``crowded`` by their first letter
+    # a GL code -> the business units its lines went to, the most first, as one text (``units``): a large group's
+    # 80 codes each on 12,000 business units are 1,000,000 references as tuples, 9 MB as texts
+    units_of: Mapping[str, str]
+    # the words of more than NAMED_MOST suppliers' names, which say nothing (``from_book``): kept without their shares
+    crowded: frozenset[str] = frozenset()
+
+    def units(self, code: str) -> tuple[str, ...]:
+        """The business units ``code``'s lines went to, the most first."""
+        return tuple(self.units_of[code].split(_APART)) if self.units_of.get(code) else ()
 
 
 def _book(store: Any, journal_stamp: tuple[Any, ...]) -> Book:
     """The ``Book`` of ``store``'s journal, read when a supplier it does not have is coded and kept with the priors
     while ``journal_stamp`` holds (the made-up year's 7,500 lines: 0.1 s, 1.5 MB)."""
+    return _kept(("book", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, BOOK), _WHOLE)
 
-    def read() -> Book:
-        entries: dict[tuple[frozenset[str], str], list[Any]] = {}  # (words, code) -> [lines, suppliers, a remark]
-        coded: dict[str, Counter[str]] = {}  # a supplier -> {code: lines}
-        units_of: dict[str, Counter[str]] = {}
-        for row in store.journal_remarks():
-            code, lines = code_of(row["object"], row["subsidiary"]), int(row["lines"])
-            coded.setdefault(row["supplier_key"], Counter())[code] += lines
-            units_of.setdefault(code, Counter())[clean(row["business_unit"])] += lines
-            if words := keys(remark_shape(row["remark"])):
-                entry = entries.setdefault((words, code), [0, set(), str(row["remark"]).strip()])
-                entry[0] += lines
-                entry[1].add(row["supplier_key"])
-        named: dict[str, list[Mapping[str, float]]] = {}
-        for supplier, name in {r["supplier_key"]: r["supplier_name"] for r in store.journal_supplier_names()}.items():
-            if supplier in coded:
-                total = sum(coded[supplier].values())
-                shares = {code: n / total for code, n in coded[supplier].items()}
-                for word in keys(vendor_key(name)):
-                    named.setdefault(word, []).append(shares)
-        letters: dict[str, list[str]] = {}
-        for word in named:
-            letters.setdefault(word[0], []).append(word)
-        found = list(entries.items())
-        return Book(
-            index=Index([words for (words, _), _ in found], [code for (_, code), _ in found]),
-            lines=tuple(e[0] for _, e in found), suppliers=tuple(len(e[1]) for _, e in found),
-            examples=tuple(e[2] for _, e in found), named={w: tuple(v) for w, v in named.items()},
-            by_letter={k: tuple(v) for k, v in letters.items()},
-            units_of={code: tuple(u for u, _ in c.most_common()) for code, c in units_of.items()},
-        )  # fmt: skip
 
-    return _kept(("book", str(store.path)), journal_stamp, read)
+SHAPES_KEPT = 100_000  # remarks whose words ``_Shaped`` keeps at once (a remark that names an office is one of many)
+
+
+class _Shaped(dict):
+    """The words of each remark's shape (``keys(remark_shape(...))``), worked out once a remark while the journal is
+    read: a large group's 1,500,000 rows of counted remarks have far fewer different remarks. At most
+    ``SHAPES_KEPT``, then begun again: a journal whose remarks name an office or a job each has a million."""
+
+    def __call__(self, remark: Any) -> frozenset[str]:
+        text = str(remark or "")
+        words = self.get(text)
+        if words is None:
+            if len(self) >= SHAPES_KEPT:
+                self.clear()
+            words = self[text] = keys(remark_shape(text))
+        return words
 
 
 def _offices(store: Any, journal_stamp: tuple[Any, ...]) -> frozenset[str]:
     """The words of the journal's remarks that went to ``UNIT_WORD_SHARE`` of its GL codes and ``UNIT_WORD_CODES``
     at least: they say for whom a purchase was ("alder" of "4410 Alder"), not what it was ("filter" of "filter
     change" goes with one code), for ``Prior.unit_words``. Kept while ``journal_stamp`` holds."""
+    return _kept(("offices", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, OFFICES), _WHOLE)
 
-    def read() -> frozenset[str]:
-        codes: dict[str, set[str]] = {}
-        every = set()
-        for row in store.journal_remarks():
-            code = code_of(row["object"], row["subsidiary"])
-            every.add(code)
-            for word in keys(remark_shape(row["remark"])):
-                codes.setdefault(word, set()).add(code)
-        least = max(UNIT_WORD_CODES, UNIT_WORD_SHARE * len(every))
-        return frozenset(word for word, found in codes.items() if len(found) >= least)
 
-    return _kept(("offices", str(store.path)), journal_stamp, read)
+def _remarks_read(store: Any, names: Mapping[str, Any]) -> tuple[frozenset[str], Book]:
+    """(``_offices``, ``_book``) of one pass over the journal's counted remarks."""
+    entries: dict[tuple[frozenset[str], str], list[Any]] = {}  # (words, code) -> [lines, its suppliers, a remark]
+    coded: dict[str, Counter[str]] = {}  # a supplier -> {code: lines}
+    units_of: dict[str, Counter[str]] = {}
+    units: dict[Any, str] = {}  # (each business unit's text once, however many codes went to it, as written -> kept)
+    codes: dict[str, set[str]] = {}  # a word of the remarks -> the codes it went to
+    every = set()
+    shaped = _Shaped()
+    code_at: dict[tuple[Any, Any], str] = {}  # (each object and subsidiary's code worked out once)
+    for supplier, business_unit, obj, subsidiary, remark, counted in store.journal_remark_counts():
+        code, lines = code_at.get((obj, subsidiary)), int(counted)
+        if code is None:
+            code = code_at[(obj, subsidiary)] = code_of(obj, subsidiary)
+        every.add(code)
+        if (of_supplier := coded.get(supplier)) is None:  # (a new Counter only for a new supplier, code, unit)
+            of_supplier = coded[supplier] = Counter()
+        of_supplier[code] += lines
+        unit = units.get(business_unit)
+        if unit is None:
+            unit = units[business_unit] = clean(business_unit)
+        if (on_units := units_of.get(code)) is None:
+            on_units = units_of[code] = Counter()
+        on_units[unit] += lines
+        words = shaped(remark)
+        for word in words:
+            codes.setdefault(word, set()).add(code)
+        if words:  # (its suppliers: the one, else a set of them: most remarks are one supplier's)
+            entry = entries.get((words, code))
+            if entry is None:
+                entries[(words, code)] = [lines, supplier, str(remark).strip()]
+                continue
+            entry[0] += lines
+            if isinstance(entry[1], set):
+                entry[1].add(supplier)
+            elif entry[1] != supplier:
+                entry[1] = {entry[1], supplier}
+    least = max(UNIT_WORD_CODES, UNIT_WORD_SHARE * len(every))
+    offices = frozenset(word for word, found in codes.items() if len(found) >= least)
+    named: dict[str, list[Mapping[str, float]]] = {}
+    for supplier, name in names.items():
+        if supplier in coded:
+            total = sum(coded[supplier].values())
+            shares = {code: n / total for code, n in coded[supplier].items()}
+            for word in keys(vendor_key(name)):
+                named.setdefault(word, []).append(shares)
+    letters: dict[str, list[str]] = {}
+    for word in named:
+        letters.setdefault(word[0], []).append(word)
+    found = list(entries.items())
+    return offices, Book(
+        index=Index([words for (words, _), _ in found], [code for (_, code), _ in found]),
+        lines=tuple(e[0] for _, e in found), suppliers=tuple(len(e[1]) if isinstance(e[1], set) else 1
+                                                             for _, e in found),
+        examples=tuple(e[2] for _, e in found),
+        named={w: tuple(v) for w, v in named.items() if len(v) <= NAMED_MOST},
+        by_letter={k: tuple(v) for k, v in letters.items()},
+        units_of={code: _APART.join(u for u, _ in c.most_common()) for code, c in units_of.items()},
+        crowded=frozenset(w for w, v in named.items() if len(v) > NAMED_MOST),
+    )  # fmt: skip
+
+
+# --- What is worked out of the journal as a whole, kept in the database (D-396) ----------------------------------
+# Its names, the words of its offices, its latest date and the journal as a whole for a supplier it does not have:
+# worked out when the past coding is loaded or forgotten (``learn``), in one pass, and kept in the database under the
+# stamp they were worked out with (``Store.keep_learned``), so the first invoice after a load reads them (a large
+# group's journal: 13 to 30 s to work out, under a second to read back) and a process whose cache let one go reads it
+# back rather than working it out again. Never trusted under another stamp: worked out again then, as before, and
+# kept. Data, never code: JSON, compressed.
+
+NAMES, OFFICES, LATEST, BOOK = "journal names", "journal offices", "journal latest", "journal book"
+LEARNED_FORM = 2  # the form they are kept in; one kept in another is worked out again (1: names without their keys)
+
+
+def _stamp_text(journal_stamp: tuple[Any, ...]) -> str:
+    """The stamp what is kept is kept under: its form, the journal's stamp and the app's build (``_build``), so an
+    update works it out again once (a large group's: about 22 s), even one that changed how without raising
+    ``LEARNED_FORM``."""
+    build = _build()
+    return json.dumps([LEARNED_FORM, *journal_stamp, *([build] if build else [])])
+
+
+@functools.cache
+def _build() -> str:
+    """The app's build as its stamp names it (ap_coder/BUILD, filled in by a ZIP, git archive or the offline bundle),
+    read once a process; "" for a checkout or a folder without one (the stamp then as before)."""
+    stamp = paths.build_stamp(paths.PROJECT_DIR)
+    return stamp["commit"] if stamp["source"] == "stamp" else ""
+
+
+def _packed(value: Any) -> bytes:
+    """``value`` as compressed JSON, a dict's values one at a time (the book's whole text is never held at once)."""
+    packer, out = zlib.compressobj(6), []
+    items = value.items() if isinstance(value, dict) else None
+    if items is None:
+        out.append(packer.compress(json.dumps(value, separators=(",", ":"), allow_nan=False).encode("utf-8")))
+    else:
+        for n, (key, each) in enumerate(items):
+            text = json.dumps(each, separators=(",", ":"), allow_nan=False)
+            out.append(packer.compress(f"{',' if n else '{'}{json.dumps(key)}:{text}".encode()))
+        out.append(packer.compress(b"}" if value else b"{}"))
+    out.append(packer.flush())
+    return b"".join(out)
+
+
+def _unpacked(data: bytes) -> Any:
+    return json.loads(zlib.decompress(data).decode("utf-8"))
+
+
+def _names_out(names: _Names) -> Any:
+    return {"whole": {k: [list(p) for p in v] for k, v in names.whole.items()}, "cut": [list(c) for c in names.cut]}
+
+
+def _names_in(kept: Any) -> _Names:
+    return _Names({k: tuple((str(n), str(name)) for n, name in v) for k, v in kept["whole"].items()},
+                  tuple((str(a), str(b), str(c), str(d)) for a, b, c, d in kept["cut"]))  # fmt: skip
+
+
+def _book_out(book: Book) -> Any:
+    at: dict[int, int] = {}  # (a supplier's shares once, however many words of its name have them)
+    listed: list[Mapping[str, float]] = []
+    named = {}
+    for word, found in book.named.items():
+        for each in found:
+            if id(each) not in at:
+                at[id(each)] = len(listed)
+                listed.append(each)
+        named[word] = [at[id(each)] for each in found]
+    return {"entries": [sorted(e) for e in book.index.entries], "codes": list(book.index.accounts),
+            "lines": list(book.lines), "suppliers": list(book.suppliers), "examples": list(book.examples),
+            "shares": listed, "named": named, "letters": {k: list(v) for k, v in book.by_letter.items()},
+            "units": dict(book.units_of), "crowded": sorted(book.crowded)}  # fmt: skip
+
+
+def _book_in(kept: Any) -> Book:
+    shares = [dict(each) for each in kept["shares"]]
+    words: dict[tuple[str, ...], frozenset[str]] = {}  # (each set of words once, however many codes it went to)
+    return Book(
+        index=Index([words.setdefault(tuple(e), frozenset(e)) for e in kept["entries"]],
+                    [str(c) for c in kept["codes"]]),
+        lines=tuple(kept["lines"]), suppliers=tuple(kept["suppliers"]), examples=tuple(kept["examples"]),
+        named={w: tuple(shares[n] for n in found) for w, found in kept["named"].items()},
+        by_letter={k: tuple(v) for k, v in kept["letters"].items()}, units_of=dict(kept["units"]),
+        crowded=frozenset(kept["crowded"]),
+    )  # fmt: skip
+
+
+_FORMS: dict[str, tuple[Any, Any]] = {
+    NAMES: (_names_out, _names_in),
+    OFFICES: (sorted, frozenset),
+    LATEST: (str, str),
+    BOOK: (_book_out, _book_in),
+}
+
+
+def _read_back(store: Any, what: str, journal_stamp: tuple[Any, ...]) -> Any:
+    """What is kept of the journal as a whole under ``what`` for ``journal_stamp``; None when it is not."""
+    try:
+        kept = store.learned(what, _stamp_text(journal_stamp))
+        return None if kept is None else _FORMS[what][1](_unpacked(kept))
+    except (sqlite3.Error, zlib.error, ValueError, TypeError, KeyError, IndexError):
+        return None
+
+
+# The parts worked out by a look that could not keep them (a load holding the write lock), by database and stamp: the
+# others that look asks are taken from here, not worked out again each (B-3327); each let go once given, and all once
+# what is kept is read back.
+_MADE: dict[tuple[str, str], dict[str, Any]] = {}
+
+
+def _whole(store: Any, journal_stamp: tuple[Any, ...], what: str) -> Any:
+    """``what`` of the journal as a whole (``NAMES``, ``OFFICES``, ``LATEST``, ``BOOK``): kept in the database under
+    ``journal_stamp``, else worked out now with the rest, kept (a moment's wait at most for another writer) and
+    given; the rest, when they could not be kept, given to the next asks (``_MADE``)."""
+    place = (str(store.path), _stamp_text(journal_stamp))
+    found = _read_back(store, what, journal_stamp)
+    with _LOCK:
+        if found is not None:
+            _MADE.pop(place, None)
+            return found
+        found = _MADE.get(place, {}).pop(what, None)
+    if found is None:
+        made, kept = _work_out(store, journal_stamp, wait=False)
+        found = made.pop(what)
+        with _LOCK:
+            for other in [p for p in _MADE if p[0] == place[0]]:  # (another stamp's of this database: let go)
+                del _MADE[other]
+            if not kept:
+                _MADE[place] = made
+    return found
+
+
+def _work_out(store: Any, journal_stamp: tuple[Any, ...], wait: bool) -> tuple[dict[str, Any], bool]:
+    """Every part of the journal as a whole, worked out now and kept in the database under ``journal_stamp`` (read
+    before the journal is: a change meanwhile is never kept under the stamp it came after), and whether it was
+    kept."""
+    names, by_supplier = _names_read(store)
+    offices, book = _remarks_read(store, by_supplier)
+    made = {NAMES: names, OFFICES: offices, LATEST: store.journal_last_date(), BOOK: book}
+    stamp = _stamp_text(journal_stamp)
+    try:
+        kept = store.keep_learned({what: (stamp, _packed(_FORMS[what][0](value))) for what, value in made.items()},
+                                  wait)  # fmt: skip
+    except sqlite3.Error:
+        kept = False
+    return made, kept
+
+
+def learn(store: Any) -> bool:
+    """Work out what the supplier prior reads of the journal as a whole and keep it in the database, when what is
+    kept is not of the journal as it is now: after the past coding is loaded, refreshed or forgotten, so the first
+    invoice after it opens as the next ones do. True when it was worked out now."""
+    journal_stamp = store.prior_stamp("")[:3]
+    stamp = _stamp_text(journal_stamp)
+    kept = store.learned_stamps()
+    if not journal_stamp[0] or all(kept.get(what) == stamp for what in _FORMS):
+        return False
+    _work_out(store, journal_stamp, wait=True)
+    return True
 
 
 @dataclass(frozen=True)
@@ -890,8 +1112,10 @@ def from_book(book: Book, line_text: str, vendor_name: str, reference: Reference
             remarked[code] = (sim, book.lines[i], i)
     by_name: dict[str, tuple[float, str, int, int]] = {}  # code -> (share, the word, suppliers on it, of)
     for word in sorted(keys(vendor_key(vendor_name))):
-        suppliers = [shares for w in book.by_letter.get(word[0], ()) if word_match(word, w) >= PREFIX
-                     for shares in book.named[w]]  # fmt: skip
+        matched = [w for w in book.by_letter.get(word[0], ()) if word_match(word, w) >= PREFIX]
+        if any(w in book.crowded for w in matched):  # (more suppliers than NAMED_MOST)
+            continue
+        suppliers = [shares for w in matched for shares in book.named[w]]
         if not suppliers or len(suppliers) > NAMED_MOST:
             continue
         # As far as those suppliers sell one kind of thing: of n, k whose lines went most to one object, (k - 1) / n
@@ -920,7 +1144,7 @@ def from_book(book: Book, line_text: str, vendor_name: str, reference: Reference
         name = similarity(line, name_words(reference, "", code)) if line else 0.0
         score = W_REMARK * sim + W_NAME * name + W_VENDOR * share
         if score >= BOOK_LEAST:
-            scored.append(BookCandidate(code, book.units_of.get(code, ()), score, reasons))
+            scored.append(BookCandidate(code, book.units(code), score, reasons))
     scored.sort(key=lambda c: -c.score)
     return scored[:BOOK_OFFERED]
 

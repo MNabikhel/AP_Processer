@@ -67,6 +67,88 @@ Every number here was measured, with the machine, the command and the date. Esti
 - Phase 8 part 8 against main: tax, approve, read and pipeline the same; `migrate` different only by D-206's new index (`supplier_outcomes_audit`) in the 22 old databases, every row the same; the laptop walked: 62 pages and the demo's invoices, 0 errors, none over 1 s; the server's role walk-throughs, the downloads and Activity tests pass (297), `scripts/check.py` over the changed files (961).
 - **The final code, main at 4cb0ea5** (9 Nov 2026, after PR #111): the laptop walked: 62 pages and the demo's invoices, 0 errors (4 addresses answer 404 on a laptop, as they should: the server's people page, a developer's download, a bulk approval's status with none under way, a reconciliation with no statement loaded); one page over 1 s at a new database's first look (the setup report, 1.34 s, then 59 ms and 3 ms); the server's role walk-throughs in a browser pass (103); main's CI 32 of 32.
 
+## JD Edwards' tables at a large group's size (2 December 2026, D-394, D-396, D-402)
+
+What a pull of every JD Edwards table costs a group of this size, from the first load to the refreshes, and the app
+on that data. **The made-up group** (`python -m ap_coder.bench.jde_exports OUT --size volume`, `jde_company.VOLUME`;
+made-up values only): four companies, a chart of 999,864 rows (12,344 business units), 50,000 suppliers, 221,000
+vouchers on 256,419 pay-item rows (8% of them on two to four pay items, 2% debit memos, 1% voided: J-76), 2,022,564
+G/L lines whose remarks come from 3,000 phrases (and a lot number, and a business unit on two lines in three: as
+varied as AP's own, where the first measure had 20), 200,000 open PO lines and 200,000 receipts: 381 CSV parts of
+10,000 rows at most (477 MB), each document's rows together, written in 30 s within 45 MB. Each page asked once
+through the dashboard's test client, in a process of its own after the loads. **The machine:** this 4-core container
+(shared with other jobs, Intel Xeon 2.3 GHz), 15 GB, Python 3.13, one run at a time. Wall time, and the peak memory of
+the process. **Before:** the same data and the same machine on the code before B-3296 to B-3322 (`final4` with the
+measure's own changes), or the first measure's (20 remark phrases, no credits or voids) where so marked.
+
+| What | Now | Before | Target | |
+|---|---|---|---|---|
+| Telling a pull's 381 parts (`discover`, each run, `--only` too) | 3-4 s | 7.2 s | — | B-3301 |
+| `jde import --dry-run` | 27.7 s, 290 MB | 33.9 s, 832 MB (first measure) | under 1 GB | met |
+| First load, every table in one run (a scheduled task's) | 305 s (5.1 min): chart 18.2, business units 6.3, suppliers 4.3, voucher list 48.7, G/L lines 146.7, open PO lines 24.4, receipts 15.5, what the past coding and the chart give as wholes 36.4; 575 MB at the peak (the G/L lines'), the database 719 MB | 375 s, 926 MB (the open PO lines read whole) | 45 min, under 600 MB | met |
+| The same, ISO dates and plain numbers against a report writer's display format (dates month first, `-170.00`, `.00`, line numbers `1.000`; the same rows written again), 3 December on a busier machine | 0.3 of the size: ISO 82.0 s (voucher list 10.5, G/L lines 39.9), display 80.5 s (10.4, 39.1); full size: ISO 331.8 s (50.7, 177.6), display 322.4 s (51.3, 166.3), 576 MB at the peak and a 687 MB database each | 0.3: ISO 98.2 s (12.2, 44.9), display 108.0 s (14.3, 54.3): each date read again on every row | the same for both | met (B-3405) |
+| The G/L lines alone, at 0.1, 0.3 and 1.0 of the size (202,523, 606,896 and 2,022,564 lines; the masters loaded first) | 10.5, 32.7 and 138.4 s: 5.2, 5.4 and 6.8 s each 100,000 lines (and 3.2, 8.6, 32.1 s of learning) | 13.1, 51.1 and 282.6 s: 6.5, 8.4 and 14.0 s each 100,000 lines | a straight line | met, near enough: 3.1 and 4.2 times for 3 and 3.3 times the rows |
+| The same pull loaded again | 236 s (G/L lines 110.6, every chunk known: nothing added; nothing to learn again), 573 MB; the database 0.6 MB bigger | the first measure: 416 s, a table a run | nothing grows | met |
+| A refresh of 1% of each table, a document's rows in two files | suppliers 500 rows, voucher list 2,631, G/L lines 19,128 rows of 4,420 documents changed, receipts 2,000: 32.1 s, of which 27.6 s the learning; the database 9 MB bigger | refused in 1.5 s (B-3272, since fixed), 14.5 s with each document in one file | 5 min | met |
+| The same with the masters (the chart 9,998 rows, business units 123, open PO lines 2,000 closed) | 17.2 s (its G/L lines loaded before: nothing to learn again) | — | 5 min | met |
+| A refresh of 100 rows of each table | 30.8 s, of which 29.9 s working out what the past coding gives as a whole again (22 s alone on a quiet machine) | 6.1 s, the first invoice after it then waiting 28 to 117 s | 30 s | at the limit: see below |
+| The app's start | the database opened in 0.11-0.15 s, each every-open step 0.04 s at most, none writing; the app made in 1.0-1.2 s | the same | a few seconds | met |
+| The first invoice after the load (a supplier the journal does not have), the second such, a supplier it has, the tenth | 3.4 s, 1.2 s, 0.2-0.3 s, 0.1-0.2 s; after the refreshes the same (3.4, 1.3, 0.2, 0.2 s) | 116.6 s, 104.6 s, 28.3 s, 0.5 s (the first measure: 16-23 s, its remarks 20 phrases) | about 3 s | met, just: see below |
+| What is loaded → Past coding | 0.05 s; with a search 0.9-1.1 s | 1.6-2.4 s; 2.7 s | under a second | met (a search: near) |
+| Other pages | home 0.29 s, JD Edwards files 0.88, What is loaded: chart 0.44 (page 4,000: 0.55), suppliers 0.05, voucher list 0.01; purchase orders 0.43; Settings → JD Edwards 0.39; Ready to export 0.08 | about the same | about 3 s | met |
+| A web worker's memory, those pages and 10 invoices | 491-516 MB | 976 MB | — | |
+| Card 5's merge of a whole voucher list into the list kept (and a voucher sheet of Load all), writers waiting beside it | a tenth of the size (about 25,000 pay items): 2.9 s, five writers starting 0.9-1.9 s in waited at most 0.43 s (5,000 vouchers a part); before, one transaction: 2.5 s, they waited up to 1.83 s, about 30 s for a whole year by its size (B-3430) | | 30 s | met |
+| `--mode replace`, a writer waiting beside it | (not measured again) voucher list 59.6 s, the writer waited 47.8 s; G/L lines 283.8 s, it waited 268.7 s (B-3192) | | — | see below |
+
+**Fixed here:** B-3430 (card 5's merge of a voucher list held the write lock from its first read to its last write:
+5,000 vouchers a part now), B-3405 (a display-format pull's dates read again on every row: once a process now; its amounts cost
+what plain numbers do), B-3296 and B-3312 (each chunk of the G/L lines read the vendor master and the chart's codes and
+asked the chart of each of its accounts, twice, for a summary nobody reads: the load grew with the chart), B-3322 (each
+journal file finished counted every voucher kept), B-3301 (the order of dates told in a pass of its own; every column
+name folded again for each part), B-3306 (what the supplier prior reads of the journal as a whole and the chart's codes
+offered worked out at the first page that asked, in each process: worked out once a load is done and kept in the
+database under their stamp, D-396), B-3308 (the journal as a whole thrown out of its cache by the varied journal's
+book, 127 MB in memory, read again for every new supplier: read back from the database now), B-3309 (What is loaded →
+Past coding counted two million lines at each look), B-3310 (the open PO lines read whole: an order at a time now).
+Earlier: B-3281, B-3286, B-3289.
+
+**Not met, or only just, and what would fix it:**
+- **A refresh of 100 rows takes 30 s** (6 s before), all but a second of it working out again what the supplier prior
+  reads of the journal as a whole, which the first invoice after the refresh would otherwise wait for (28 to 117 s).
+  Worked out from what changed rather than the whole journal (each supplier's part of it kept apart), it would take a
+  second; not built: each part of it (the offices' words, the book) is a count over the whole journal.
+- **The first invoice after the load, 3.4 s:** what is left is a process's own first look, whatever was loaded: the
+  review screen's list of 50,000 suppliers (about 1.3 s, once a process and a change of the vendor list), the vendors'
+  numbers the company check reads (0.5 s), the journal as a whole read back for a new supplier (0.5 s). Kept in the
+  database like the rest, it would be under 2 s.
+- **`--mode replace` holds the write lock for the whole table** (B-3192, so a failed replace keeps what was kept):
+  48 s for the voucher list, 4.5 min for the G/L lines, longer than the 30 s an approval waits. Run a replace when
+  nobody is approving, or load it into a table of its own and swap it in, which holds the lock for a moment.
+- **Past coding's search** counts every line its words are on (0.9-1.1 s at 2,000,000 lines).
+
+**To repeat it** (about 45 minutes, 3 GB of disk; `ap_coder/bench/jde_timed.py`: `load` is `jde import` in one
+process with each table's time and the peak memory, `first` the dashboard's first ten invoices after it and, with
+`--pages`, the pages above; `--dry-run`, `--only` and `--mode` as `jde import`'s):
+
+    python -m ap_coder.bench.jde_exports PULL --size volume                 # the year, 30 s
+    python -m ap_coder.bench.jde_exports P010 --size volume --share 0.1     # and 0.3: the G/L lines' scaling
+    python -m ap_coder.bench.jde_exports PD --size volume --display         # as a report writer displays it
+    python -m ap_coder.bench.jde_timed load DB PULL --dry-run
+    python -m ap_coder.bench.jde_timed load DB PULL                         # the first load, every table
+    python -m ap_coder.bench.jde_timed first DB --pages                     # on a copy of DB: it adds invoices
+    python -m ap_coder.bench.jde_timed load DB PULL                         # the same pull again
+    python -m ap_coder.bench.jde_exports R1A --size volume --refresh 0.01   # a document's rows in two files
+    python -m ap_coder.bench.jde_exports R1M --size volume --refresh 0.01 --masters
+    python -m ap_coder.bench.jde_exports R100 --size volume --refresh 100 --together
+    python -m ap_coder.bench.jde_timed load DB R1A                          # and R1M, R100
+    python -m ap_coder.bench.jde_timed load DB2 P010 --only chart units suppliers
+    python -m ap_coder.bench.jde_timed load DB2 P010 --only journal         # and P030, PULL on new databases
+    python -m ap_coder.bench.jde_timed load DB3 PD                          # a new database: the display row (B-3405)
+
+The same loads as a scheduled task runs them: `python -m ap_coder --db DB jde import PULL` (add `--wait 60` to wait for
+a load someone started on the JD Edwards files page rather than be refused with exit code 3: one load at a time,
+D-399).
+
 ## Progress by phase
 - **Phase 0, measure first** (5 Nov 2026; PR #92):
   - **The tools:** `bench seed`, `volume`, `load`, `fake-model` and `day`, plus the research (D-148).

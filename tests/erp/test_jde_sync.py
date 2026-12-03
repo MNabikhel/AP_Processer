@@ -5,12 +5,13 @@ the nightly timing, and the live "already in JD Edwards?" check with its cache a
 from __future__ import annotations
 
 import datetime as dt
+import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
 from ap_coder.coding.vendors import vendor_findings
-from ap_coder.core import caches
+from ap_coder.core import caches, import_lock
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store
 from ap_coder.erp import jde_ais, jde_settings, jde_sync
@@ -449,3 +450,106 @@ def test_the_supplier_sync_keeps_no_persons_tax_number_and_takes_no_search_type_
     assert vendors["4001"]["expected_gst"] == "123456789RT0001"
     assert vendors["4003"]["expected_gst"] == "" and vendors["4004"]["expected_gst"] == ""
     assert vendors["4007"]["status"] == "on_hold" and vendors["4001"]["status"] == "active"
+
+
+def test_the_supplier_sync_decides_which_number_has_the_name_by_jd_edwards_hold_now(tmp_path, ais):
+    """The sync reads each supplier's hold payment code, so it says whether a supplier is stopped: of two numbers by
+    one name, the one JD Edwards holds now gives the name to the one in use, as a supplier master load of the same
+    would, and a hold lifted since the last sync is never taken for a stop. Before, the sync gave the import no hold
+    and set the holds after it, so the name was decided by the hold kept from the last sync (B-3264)."""
+
+    def kept(store):
+        return {v["vendor_key"]: (v["erp_id"], v["erp_hold"]) for v in store.master_vendors()}
+
+    acme = ais.data["suppliers"][0]
+    for was, now in (("Y", ""), ("", "Y"), ("Y", "Y")):
+        ais.data["suppliers"] = [{**acme, "hold_code": was}]
+        store = Store(tmp_path / f"sync-{was}-{now}.db")
+        connect(store, ais)
+        assert jde_sync.sync(store)["ok"]
+        listed = [{**acme, "hold_code": now}, {**acme, "an8": "4009", "hold_code": "", "bank_last4": ""}]
+        fresh = Store(tmp_path / f"master-{was}-{now}.db")
+        fresh.import_vendor_master([{"vendor_name": acme["name"], "erp_id": "4001", "hold": was}], by_erp_id=True)
+        fresh.import_vendor_master([{"vendor_name": acme["name"], "erp_id": r["an8"], "hold": r["hold_code"]}
+                                    for r in listed], by_erp_id=True)  # fmt: skip
+        ais.data["suppliers"] = listed
+        assert jde_sync.sync(store)["ok"]
+        holder = "4009" if now else "4001"
+        assert store.get_vendor("acme office supplies")["erp_id"] == holder, (was, now)
+        assert kept(store) == kept(fresh), (was, now)
+
+
+def test_a_sync_while_another_load_of_jde_files_runs_is_refused_and_the_nightly_one_waits_for_its_next_look(
+        store, ais):  # fmt: skip
+    """B-3427: the API's pull took no lock of one load at a time (D-399), so it could write the suppliers and orders
+    a page's load or a scheduled ``jde import`` was writing."""
+    connect(store, ais)
+    holding, done, ran = threading.Event(), threading.Event(), []
+
+    def other() -> None:
+        with import_lock.held(store.path, "Pat Lee"):
+            holding.set()
+            done.wait(60)
+
+    thread = threading.Thread(target=other)
+    thread.start()
+    try:
+        assert holding.wait(10)
+        with pytest.raises(import_lock.Busy, match="^Pat Lee has been loading JD Edwards' files since "):
+            jde_sync.sync(store, actor="jane")
+        at = dt.datetime.combine(dt.date.today(), dt.time(23, 30))
+        ran = jde_sync.tick(store, now=at)  # (the nightly sync: not run, tried again at the next look)
+        assert store.master_vendors() == [] and ais.calls == [] and jde_sync.due(store, at)
+    finally:
+        done.set()
+        thread.join()
+    assert ran == ["sync not run: another load of JD Edwards' files is under way"]
+    assert jde_sync.sync(store, actor="jane")["ok"] and store.master_vendors()
+
+
+def test_a_nightly_sync_whose_lock_file_cannot_be_opened_is_logged_with_why_never_said_to_be_another_load(
+        store, ais, monkeypatch, caplog):  # fmt: skip
+    """B-3435: the nightly sync took a lock file it could not open (``import_lock.Unlocked``) for another load under
+    way, said nothing in the log, and so never ran again, quietly, while the file stayed so."""
+    import logging
+
+    connect(store, ais)
+
+    def refused(path):
+        raise import_lock.Unlocked(path, PermissionError(13, "Permission denied"))
+
+    monkeypatch.setattr(import_lock, "_try", refused)
+    at = dt.datetime.combine(dt.date.today(), dt.time(23, 30))
+    with caplog.at_level(logging.WARNING, logger=jde_sync.log.name):
+        ran = jde_sync.tick(store, now=at)
+    why = str(import_lock.Unlocked(import_lock.lock_path(store.path), PermissionError(13, "Permission denied")))
+    assert ran == [f"sync not run: {why}"] and ais.calls == [] and jde_sync.due(store, at)
+    assert [r.getMessage() for r in caplog.records if r.name == jde_sync.log.name] == [
+        f"the nightly JD Edwards sync did not run: {why}"]  # fmt: skip
+
+
+def test_a_nightly_sync_not_run_because_a_backup_is_being_restored_is_logged_with_why(store, ais, monkeypatch, caplog):
+    """A backup being restored holds the lock of one load at a time (B-3432): the nightly sync's look meanwhile does
+    not run it, writes why in the log, naming the restore, and is tried again at the next look (B-3444)."""
+    import logging
+
+    from ap_coder.core.store import backup_files
+
+    connect(store, ais)
+    backup = store.backup_now("manual")
+    at = dt.datetime.combine(dt.date.today(), dt.time(23, 30))
+    files, ran = backup_files.restore_files, []
+
+    def copying(*args, **kwargs):
+        look = threading.Thread(target=lambda: ran.extend(jde_sync.tick(store, now=at)))
+        look.start()
+        look.join(20)
+        return files(*args, **kwargs)
+
+    monkeypatch.setattr(backup_files, "restore_files", copying)
+    with caplog.at_level(logging.WARNING, logger=jde_sync.log.name):
+        store.restore_state(backup, actor="Ann Roe")
+    said = [r.getMessage() for r in caplog.records if r.name == jde_sync.log.name]
+    assert len(ran) == 1 and ran[0].startswith("sync not run") and ais.calls == [], ran
+    assert len(said) == 1 and said[0].startswith("the nightly JD Edwards sync did not run: "), said
+    assert "Ann Roe has been restoring a backup since" in said[0], said  # (B-3452)

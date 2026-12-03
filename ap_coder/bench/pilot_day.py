@@ -15,7 +15,8 @@ with no country; five of them in the pilot), scored against the truth each invoi
    PO's coding on N lines") and the companies in the pilot (Accounts AP posts to).
 2. **The day's invoices** (``CATEGORIES``, 200 in a full run, about 35 with ``--quick``; ``--scanned`` of them, 10% by
    default, as scans): PDFs of the benchmark's renderer in each supplier's own style, and a few set out by hand (the
-   one-row totals table, the company's name printed where a supplier's goes); uploaded on Add invoices, read and coded
+   one-row totals table, the company's name printed where a supplier's goes; with ``--tax-setup own`` the cases of the
+   group's own tax areas, ``OWN_CASES``); uploaded on Add invoices, read and coded
    in the background, the chat model answered by the benches' stand-in LM Studio (``fake_model``; it proposes no
    account: what is proposed is AP Coder's own, from the past coding and the POs).
 3. **The score**, per category and per measure (``MEASURES``): the company decided, the supplier (its JD Edwards
@@ -44,7 +45,7 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -52,7 +53,7 @@ from typing import Any
 from . import content as C
 from . import jde_group as G
 from .fake_model import CHAT, READER, FakeModel
-from .jde_exports import PULL_PART_ROWS, PULL_TABLES
+from .jde_exports import GL_MADE_UP, GL_SHAPES, PULL_PART_ROWS, PULL_TABLES
 
 # The day's invoices: (category, how many in a full run, what it is).
 CATEGORIES = (
@@ -83,6 +84,9 @@ CATEGORIES = (
 )
 QUICK_SHARE = 0.15  # --quick: this share of each category, one at least
 PO_KEYING = ("match", "gl")  # how a PO invoice is keyed (``--po-keying``): matched to its PO lines, or G/L lines
+# The tax set-up (``--tax-setup``): the keying set-up a new laptop folder starts with, three provinces' areas typed
+# (simple), or the company's own tax areas and explanation codes, the QST recovered (own: ``own_tax_setup``)
+TAX_SETUPS = ("simple", "own")
 MEASURES = ("company", "supplier", "po_lines", "accounts", "tax", "findings", "held", "keying", "po_coding")
 # Findings no clean invoice of a Canadian company in the pilot should have.
 NEVER_CLEAN = ("COMPANY_UNKNOWN", "COMPANY_NOT_IN_PILOT", "US_TAX_NOT_CHECKED", "DUPLICATE_IN_ERP",
@@ -118,6 +122,25 @@ class DayLine:
         return (self.quantity * self.unit_price).quantize(CENT)
 
 
+@dataclass(frozen=True)
+class Keying:
+    """How a voucher of the own tax set-up's cases is keyed, worked out by hand from docs/JDE_E1_FACTS.md and
+    docs/TAX_LAW_FACTS.md (``Planner.own_cases``): its tax area and explanation code, the gross, taxable, non-taxable
+    and tax amounts, the share a meals area keeps (VLNRTA), the Service/Tax date and its G/L lines; or, held from the
+    batch, words of why (on the keying sheet's Not ready)."""
+
+    area: str = ""
+    code: str = ""
+    gross: Decimal = Decimal(0)
+    taxable: Decimal = Decimal(0)
+    non_taxable: Decimal = Decimal(0)
+    tax: Decimal = Decimal(0)
+    lines: tuple[tuple[str, Decimal], ...] = ()
+    nrta: Decimal = Decimal(0)
+    tax_date: dt.date | None = None
+    not_ready: str = ""
+
+
 @dataclass
 class DayInvoice:
     """One invoice of the day, with the truth it should end at."""
@@ -142,6 +165,11 @@ class DayInvoice:
     copy_of: str = ""  # sent again: the invoice of the day it is a scan of
     file: str = ""
     sales_tax: tuple[tuple[str, Decimal], ...] = ()  # a US supplier's sales tax: (code, rate), a row each
+    # The own tax set-up's cases (``Planner.own_cases``): where it is delivered when not to the company's site
+    # (province, the address printed under Ship to), the taxes printed (None: its place of supply's), the keying
+    ship_to: tuple[str, str] = ("", "")
+    charged: tuple[C.Tax, ...] | None = None
+    keying: Keying | None = None
 
     @property
     def credit(self) -> bool:
@@ -149,8 +177,9 @@ class DayInvoice:
 
     @property
     def province(self) -> str:
-        """Where it is supplied, for its taxes: the company's site; "" for a company outside Canada."""
-        return G.SITES[self.company][0] if self.company in CANADIAN else ""
+        """Where it is supplied, for its taxes: where it is delivered, else the company's site; "" for a company
+        outside Canada."""
+        return self.ship_to[0] or (G.SITES[self.company][0] if self.company in CANADIAN else "")
 
     @property
     def subtotal(self) -> Decimal:
@@ -158,6 +187,8 @@ class DayInvoice:
 
     @property
     def taxes(self) -> list[C.Tax]:
+        if self.charged is not None:
+            return list(self.charged)
         if self.sales_tax:  # (on every line, the freight too; rows of their own fill no one field, as printed)
             field = "tax_total" if len(self.sales_tax) == 1 else ""
             return [C.Tax(code, field, rate, C.money(self.subtotal * rate)) for code, rate in self.sales_tax]
@@ -186,6 +217,64 @@ class DayInvoice:
             share = (provincial * li.amount / self.subtotal).quantize(CENT) if self.subtotal else Decimal(0)
             out[li.account] = out.get(li.account, Decimal(0)) + li.amount + share
         return out
+
+
+def _keyed(area: str, code: str, gross: str, taxable: str, non_taxable: str, tax: str, account: str, line: str,
+           **more: Any) -> Keying:  # fmt: skip
+    more = {k: Decimal(v) if k == "nrta" else v for k, v in more.items()}
+    amounts = (Decimal(gross), Decimal(taxable), Decimal(non_taxable), Decimal(tax))
+    return Keying(area, code, *amounts, ((account, Decimal(line)),), **more)
+
+
+# The own tax set-up's cases (``Planner.own_cases``): (name, supplier, company, (province, address) delivered to when
+# not the company's site, the invoice date or its days before the day, its lines (words, quantity, price, account),
+# the taxes printed (code, rate, amount), the keying). Each keying worked out by hand on the group's own areas
+# (``jde_exports.OWN_TAX_AREA_ROWS``), as "Use JD Edwards' tax areas" and the codes offered set them, the QST
+# recovered, tax amounts on the pay item (J-07, J-08):
+# - Quebec, the QST recovered (T-07): V on the GST and QST area, the tax amount both taxes, the G/L line the goods.
+# - Meals (T-05) on the meals area keeping 50% on its VAT Expense line (J-04, J-37): V, the whole GST as the tax amount,
+#   half of it as VLNRTA, the G/L line the meal and that half.
+# - The GST charged into BC and no PST, owed (T-09): code B on the GST and PST area (J-33, J-34), the tax amount the
+#   GST and the PST accrued at 7%, the gross sent (goods and GST), the G/L line the goods and the PST.
+# - Nothing charged into BC, the PST owed (T-09): code U on BC's PST use tax area (J-35, J-36), the tax amount the
+#   PST accrued, the gross the goods, the G/L line the goods and the PST.
+# - New Brunswick's 15% HST (T-02) and Nova Scotia's on either side of its 1 April 2025 change, 15% then 14% (T-01):
+#   V on the province's HST area, its row in force on the invoice date (the Service/Tax date, J-63).
+# - Ontario's 8% RST on an insurance premium, no HST (T-26): kept in the expense, the pay item with no tax left goes
+#   with the exempt code E (B-2150), its area kept; the G/L line the premium and the RST, all non-taxable.
+# - A stay in BC (T-22): GST 5%, PST 8% on accommodation, MRDT 3% (kept in the expense). The GST and PST area holds 7%,
+#   not the 8% charged: JD Edwards would work the tax out at 12% of the room, not the 13% charged, so the voucher is
+#   held from the batch, to key by hand (JDE_TAX_RATE, J-38).
+OWN_CASES: tuple[tuple[Any, ...], ...] = (
+    ("quebec", 4410131, "00230", ("QC", "Job site, 220 rue Laurier, Gatineau, QC J8X 3W8"), 3,
+     [("Anchor bolts galvanized 5/8 in", 12, "46.25", "2302403.5110")],
+     [("GST", "0.05", "27.75"), ("QST", "0.09975", "55.36")],
+     _keyed("ZQCGQ", "V", "638.11", "555.00", "0", "83.11", "2302403.5110", "555.00")),
+    ("meals", 4410132, "00210", ("", ""), 2, [("Working lunch - site safety meeting", 1, "184.00", "2101000.7420")],
+     [("GST", "0.05", "9.20")], _keyed("ZGSTNR", "V", "193.20", "184.00", "0", "9.20", "2101000.7420", "188.60",
+                                       nrta="4.60")),
+    ("pst_self_assessed", 4410133, "00220", ("", ""), 4, [("Submersible pump 2 in 1 HP", 2, "413.00", "2202403.5110")],
+     [("GST", "0.05", "41.30")], _keyed("ZBCGP", "B", "867.30", "826.00", "0", "99.12", "2202403.5110", "883.82")),
+    ("pst_use_tax", 4410134, "00220", ("", ""), 5, [("Cut-off saw blades 14 in", 15, "22.40", "2202403.5410")], [],
+     _keyed("ZBCUSE", "U", "336.00", "336.00", "0", "23.52", "2202403.5410", "359.52")),
+    ("hst_15", 4410135, "00230", ("NB", "Job site, 88 Main Street, Moncton, NB E1C 1B6"), 6,
+     [("Steel angle 3x3x1/4 x 20 ft", 8, "106.25", "2302404.5110")], [("HST", "0.15", "127.50")],
+     _keyed("ZNBH", "V", "977.50", "850.00", "0", "127.50", "2302404.5110", "850.00")),
+    ("rate_before", 4410136, "00230", ("NS", "Job site, 14 Pier Road, Halifax, NS B3H 4R2"), dt.date(2025, 3, 27),
+     [("Mooring line 3/4 in x 600 ft", 1, "1240.00", "2302405.5410")], [("HST", "0.15", "186.00")],
+     _keyed("ZNSH", "V", "1426.00", "1240.00", "0", "186.00", "2302405.5410", "1240.00",
+            tax_date=dt.date(2025, 3, 27))),
+    ("rate_after", 4410136, "00230", ("NS", "Job site, 14 Pier Road, Halifax, NS B3H 4R2"), dt.date(2025, 4, 3),
+     [("Fender buoys 12 in", 4, "297.50", "2302405.5410")], [("HST", "0.14", "166.60")],
+     _keyed("ZNSH", "V", "1356.60", "1190.00", "0", "166.60", "2302405.5410", "1190.00",
+            tax_date=dt.date(2025, 4, 3))),
+    ("insurance", 4410137, "00230", ("", ""), 7,
+     [("Contractor's equipment floater premium, policy CEF-58213", 1, "2460.00", "2301000.7510")],
+     [("PST", "0.08", "196.80")], _keyed("ZONH", "E", "2656.80", "0", "2656.80", "0", "2301000.7510", "2656.80")),
+    ("stay", 4410138, "00220", ("", ""), 8, [("Room - 3 nights, site crew", 3, "149.00", "2201000.7430")],
+     [("GST", "0.05", "22.35"), ("PST", "0.08", "35.76"), ("OTHER", "0.03", "13.41")],
+     Keying(not_ready="ZBCGP")),
+)  # fmt: skip
 
 
 # --- the plan of the day -------------------------------------------------------------------------------------------
@@ -407,6 +496,23 @@ class Planner:
                  for n, li in enumerate(lines)]  # fmt: skip
         return self.invoice("multipage", s, company, lines, layout="multipage", must_not=NEVER_CLEAN)
 
+    def own_cases(self) -> list[DayInvoice]:
+        """The cases of tax a company keying with its own tax areas meets, one invoice each (``OWN_CASES``), of the
+        suppliers ``jde_group.OWN_SUPPLIERS``; the day appends them with ``--tax-setup own``. Their figures are fixed
+        and their keying worked out by hand (``Keying``); each line's account is the person's to pick (no history)."""
+        out = []
+        for name, number, company, ship_to, date, lines, taxes, keying in OWN_CASES:
+            s = self.supplier(number)
+            day = date if isinstance(date, dt.date) else self.books.on - dt.timedelta(days=date)
+            out.append(DayInvoice(
+                f"own_{name}", "own_tax", s.number, company, self.number(s), day,
+                [DayLine(words, Decimal(qty), Decimal(price), "EA", account, sure=False)
+                 for words, qty, price, account in lines],
+                layout="own_tax", held=None, ship_to=ship_to,
+                charged=tuple(C.Tax(code, "", Decimal(rate), Decimal(amount)) for code, rate, amount in taxes),
+                keying=keying))  # fmt: skip
+        return out
+
     def plan(self, counts: dict[str, int], scanned: float) -> list[DayInvoice]:
         """Every category's invoices, ``counts`` of each, in the order they arrive (the invoices sent again last);
         ``scanned`` of them as scans."""
@@ -616,6 +722,44 @@ def _buyer_trap(invoice: DayInvoice, books: G.GroupBooks) -> bytes:
     return _page_pdf(rows)
 
 
+def _own_tax(invoice: DayInvoice, books: G.GroupBooks) -> bytes:
+    """An invoice of the own tax set-up's cases (``Planner.own_cases``): the supplier's letterhead with its GST/HST
+    number (none from a small supplier, which charges no tax) and a Quebec supplier's QST number, billed to the
+    company at its site and shipped to the address it is delivered to when that is elsewhere, each tax on a row of its
+    own as such a supplier labels it (Ontario's RST on a premium, BC's MRDT on a stay)."""
+    s = books.supplier(invoice.supplier)
+    street, city, postal = s.address
+    rows: list[tuple[float, float, str, float]] = [
+        (50, 50, s.printed, 16), (50, 68, f"{street}, {city} {s.province} {postal}", 10),
+        (400, 50, "INVOICE", 14), (400, 70, f"Invoice No: {invoice.number}", 10),
+        (400, 84, f"Date: {invoice.date.isoformat()}", 10), (400, 98, "Terms: Net 30", 10),
+        (50, 130, "Bill To:", 10), (50, 144, books.company_name(invoice.company), 10),
+        *((50, 158 + 14 * n, part, 10) for n, part in enumerate(_party_lines(G.SITES[invoice.company][1]))),
+    ]  # fmt: skip
+    if invoice.taxes:
+        rows.append((50, 82, f"GST/HST No. {s.tax_id[:9]} {s.tax_id[9:]}", 9))
+    if s.province == "QC":
+        rows.append((250, 82, f"QST No. {s.tax_id[:9]}1 TQ0001", 9))
+    if invoice.ship_to[0]:
+        site, _, rest = invoice.ship_to[1].partition(", ")
+        rows += [(320, 130, "Ship To:", 10), (320, 144, books.company_name(invoice.company), 10), (320, 158, site, 10),
+                 *((320, 172 + 14 * n, part, 10) for n, part in enumerate(_party_lines(rest)))]  # fmt: skip
+    rows += [(50, 230, "Description", 10), (330, 230, "Qty", 10), (400, 230, "Price", 10), (500, 230, "Amount", 10)]
+    for n, li in enumerate(invoice.lines):
+        y = 248 + 16 * n
+        rows += [(50, y, li.description, 10), (330, y, str(li.quantity), 10), (400, y, f"{li.unit_price:,.2f}", 10),
+                 (500, y, _money_text(li.amount), 10)]  # fmt: skip
+    y = 248 + 16 * len(invoice.lines) + 30
+    rows += [(400, y, "Subtotal", 10), (500, y, _money_text(invoice.subtotal), 10)]
+    names = {"OTHER": "MRDT", "PST": "RST" if invoice.province == "ON" else "PST"}
+    for k, tax in enumerate(invoice.taxes, 1):
+        label = f"{names.get(tax.code, tax.code)} {C.rate_text(tax.rate, 'en')}"
+        rows += [(400, y + 16 * k, label, 10), (500, y + 16 * k, _money_text(tax.amount), 10)]
+    k = len(invoice.taxes) + 1
+    rows += [(400, y + 16 * k, "Total", 10), (500, y + 16 * k, _money_text(invoice.total), 10)]
+    return _page_pdf(rows)
+
+
 def _joined(pdfs: list[bytes]) -> bytes:
     import pymupdf
 
@@ -641,6 +785,8 @@ def write_files(folder: Path, invoices: list[DayInvoice], books: G.GroupBooks, s
             pdf = _one_row(invoice, books)
         elif invoice.layout == "buyer_trap":
             pdf = _buyer_trap(invoice, books)
+        elif invoice.layout == "own_tax":
+            pdf = _own_tax(invoice, books)
         elif invoice.layout == "several":
             pdf = _joined([_rendered(part, books, seed) for part in invoice.parts])
         else:
@@ -774,12 +920,14 @@ class App:
         return snap.get("result") or {}
 
 
-def load_files(app: App, books: G.GroupBooks, folder: Path, whole: bool = False) -> list[str]:
+def load_files(app: App, books: G.GroupBooks, folder: Path, whole: bool = False,
+               tax_setup: str = "simple") -> list[str]:  # fmt: skip
     """Setup → JD Edwards files as the guide has it: the master workbook uploaded and every sheet loaded with Load all,
     then the whole chart from its text file on the command line. What each said. ``whole``: the group's whole set
-    (``jde_group.group_workbook_xlsx``'s receipts, AAIs and fiscal date patterns too)."""
+    (``jde_group.group_workbook_xlsx``'s receipts, AAIs and fiscal date patterns too); ``tax_setup`` "own": the
+    company's own tax areas in it."""
     said = []
-    workbook = G.group_workbook_xlsx(books, whole)
+    workbook = G.group_workbook_xlsx(books, whole, tax_setup)
     (folder / "jde_reports.xlsx").write_bytes(workbook)
     up = app.post("/jde-files/workbook/upload", files={"file": ("jde_reports.xlsx", workbook)})
     token = re.search(r"workbook=([^&#]+)", up.get("redirect", ""))
@@ -832,10 +980,11 @@ def load_pull(app: App, books: G.GroupBooks, folder: Path, whole: bool, part_row
     return said, pull
 
 
-def make_settings(app: App, books: G.GroupBooks, po_keying: str = "match") -> list[str]:
+def make_settings(app: App, books: G.GroupBooks, po_keying: str = "match", tax_setup: str = "simple") -> list[str]:
     """The settings a pilot tester makes: the province and the companies' names (Settings → Review), PO-matched
     vouchers (Settings → JD Edwards E1; with ``po_keying`` "gl" left unticked, as it starts: each PO invoice keyed
-    with its G/L lines) and the companies in the pilot (its Accounts AP posts to)."""
+    with its G/L lines), the companies in the pilot (its Accounts AP posts to) and the tax areas: the three
+    provinces' typed, or with ``tax_setup`` "own" the company's own (``own_tax_setup``)."""
     said = []
     names = "\n".join(name for _code, name, _cur, _country in books.companies)
     answer = app.submit("/settings/review", "/settings/review", our_province="AB", our_names=names)
@@ -845,11 +994,34 @@ def make_settings(app: App, books: G.GroupBooks, po_keying: str = "match") -> li
         said.append(said_on(app.follow(answer)))
     answer = app.submit("/settings/jde", "/settings/jde/posting", pilot_companies=", ".join(G.PILOT))
     said.append(said_on(app.follow(answer)))
+    if tax_setup == "own":
+        return said + own_tax_setup(app)
     areas = {
         province: {"tax_area": area, "code": "C" if province == "BC" else "V"} for province, area in G.AREAS.items()
     }
     answer = app.submit("/settings/jde", "/settings/jde/tax-map", rows=("province", areas))
     said.append(said_on(app.follow(answer)))
+    return said
+
+
+def own_tax_setup(app: App) -> list[str]:
+    """The company's own tax set-up, as its pilot tester makes it on the pages (docs/PROTOTYPE.md): the QST
+    recoverable on GL accounts & tax (T-07), the accounts JD Edwards files offers as meals accounts ticked, then on
+    Settings → JD Edwards E1 "Use JD Edwards' tax areas" (D-387), the
+    code offered beside each province chosen, and the tax areas saved. What each said, and what the fill left."""
+    said = [said_on(app.follow(app.submit("/accounts?tab=tax", "/accounts/tax", treatment_QST="recoverable")))]
+    if 'action="/jde-files/meals"' in app.get("/jde-files"):  # (the chart's accounts that read like meals, offered)
+        said.append(said_on(app.follow(app.submit("/jde-files", "/jde-files/meals"))))
+    filled = app.get("/settings/jde?tax_areas=jde")
+    codes = dict(re.findall(r'data-fill-into="code-([A-Z]{2})" data-fill-area="([A-Z])"', filled))
+    left = re.search(r"What it leaves for you:</p><ul>(.*?)</ul>", filled, re.S)
+    answer = app.submit("/settings/jde?tax_areas=jde", "/settings/jde/tax-map",
+                        rows=("province", {p: {"code": code} for p, code in codes.items()}))  # fmt: skip
+    chosen = ", ".join(f"{p} {c}" for p, c in sorted(codes.items()))
+    said.append(f"{said_on(app.follow(answer))} Codes chosen as offered: {chosen}.")
+    if left:
+        said.append("Left by Use JD Edwards' tax areas: "
+                    + " ".join(plain(li) for li in re.findall(r"<li>(.*?)</li>", left.group(1))))  # fmt: skip
     return said
 
 
@@ -998,6 +1170,8 @@ def approve(app: App, invoices: list[DayInvoice], got: dict[str, dict[str, Any]]
         if company is not None and not (company.values and company.values[0].strip()):
             company.values = [invoice.company]
             clicks += 1
+        if invoice.keying is not None:  # (an own tax set-up's case: a tax printed and not read, typed in)
+            clicks += _type_taxes(screen, invoice)
         screen.apply(app.post(f"/review/{invoice_id}/check", screen.data("inv")))
         typed = {"line_subledger": [li.subledger[0] for li in invoice.lines],
                  "line_subledger_type": [li.subledger[1] for li in invoice.lines],
@@ -1015,9 +1189,41 @@ def approve(app: App, invoices: list[DayInvoice], got: dict[str, dict[str, Any]]
         answer = app.client.post(url, data=_form(fields), headers=PAGE).json()
         if answer.get("ask_why"):
             answer = app.client.post(url, data=_form([*fields, ("why_done", "1")]), headers=PAGE).json()
+        over = screen.field("override")
+        if invoice.keying is not None and invoice.keying.not_ready and answer.get("error") and over is not None:
+            # (a case worked out as keyed by hand: the person approves anyway, saying so, as the check asks, B-3144)
+            over.checked = True
+            fields = screen.data("inv", override_reason="Keyed by hand in JD Edwards, as the check says.")
+            answer = app.client.post(url, data=_form([*fields, ("why_done", "1")]), headers=PAGE).json()
+            clicks += 2
+            if work is not None:
+                work[invoice.name]["clicks"] = clicks
         out[invoice.name] = "approved" if answer.get("ok", True) and answer.get("redirect") else \
             f"not approved: {answer.get('error') or answer}"  # fmt: skip
     return out
+
+
+def _type_taxes(screen: Any, invoice: DayInvoice) -> int:
+    """Each tax printed on ``invoice`` that the screen's tax rows do not have (a BC stay's MRDT, which the reader
+    without a chat model does not read) added as a row, as a person adds it on the review screen: its type, province
+    (none for the GST), rate, taxable amount and amount; the tax total then the taxes printed. The boxes typed."""
+    from .load import Field
+
+    read = {f.values[0] for f in screen.fields if f.owner == "inv" and f.name == "tax_type" and f.values}
+    typed = 0
+    for tax in invoice.taxes:
+        if tax.code in read:
+            continue
+        row = (("tax_type", tax.code), ("tax_province", "" if tax.code == "GST" else invoice.province),
+               ("tax_rate_pct", C.rate_text(tax.rate, "en").rstrip("%")), ("tax_taxable", str(invoice.subtotal)),
+               ("tax_amount", str(tax.amount)))  # fmt: skip
+        screen.fields += [Field("inv", name, "text", [value]) for name, value in row]
+        typed += 1
+    total = screen.field("tax_total")
+    if typed and total is not None:
+        total.values = [str(sum((t.amount for t in invoice.taxes), Decimal(0)))]
+        typed += 1
+    return typed
 
 
 def keying_sheet(app: App, folder: Path) -> list[list[Any]]:
@@ -1043,6 +1249,15 @@ def keying_sheet(app: App, folder: Path) -> list[list[Any]]:
             rows.append(["Not ready"])
         rows += [list(r) for r in ws.iter_rows(values_only=True)]
     return rows
+
+
+def held_back(app: App) -> dict[int, str]:
+    """{AP Coder's invoice number: why} of the approved invoices the Exports page holds back from the keying sheet
+    (shown with why, not ticked: ``ready_problems``), so never on it, not even on its sheet "Not ready"."""
+    from ..web.pages.exports import ready_problems
+
+    ids = [r["id"] for r in app.store.unexported_approved()]
+    return {p["id"]: "; ".join(p["reasons"]) for p in ready_problems(app.store, ids, files=False)} if ids else {}
 
 
 def reject(app: App, invoices: list[DayInvoice], got: dict[str, dict[str, Any]]) -> dict[str, str]:
@@ -1108,6 +1323,59 @@ def vouchers_keyed(rows: list[list[Any]]) -> dict[int, dict[str, Any]]:
     return out
 
 
+def not_ready(rows: list[list[Any]]) -> dict[int, str]:
+    """{AP Coder's invoice number: why it is not ready} of the keying sheet's second sheet, "Not ready"."""
+    out: dict[int, str] = {}
+    after = False
+    for row in rows:
+        cells = [c for c in row if c is not None]
+        if cells and cells[0] == "Not ready":
+            after = True
+        elif after and cells and re.fullmatch(r"\d+", str(row[0]).strip()):
+            out[int(str(row[0]).strip())] = str(row[-1] or "")
+    return out
+
+
+def batch_files(app: App, ids: list[int]) -> dict[int, dict[str, Any]]:
+    """The JD Edwards batch files (F0411Z1, F0911Z1) of the approved invoices ``ids`` as a batch of them would be made
+    for later (``jde.validate``, then ``jde_zfiles.export_batch``), beside the keying sheet they were typed from:
+    {invoice: {"held": why} or its header's tax fields (an amount None when left blank) and "lines" [(account,
+    amount)]}."""
+    import csv
+
+    from ..erp import jde, jde_settings, jde_zfiles
+
+    store = app.store
+    settings = jde_settings.load(store)
+    invoices = store.get_invoices(ids)
+    prior = jde.prior_records(store, exclude_ids=ids, invoices=invoices)
+    held = jde.validate(invoices, settings, store.vendor_ids(), prior)
+    kept = [i for i in invoices if i["id"] not in held]
+    out: dict[int, dict[str, Any]] = {n: {"held": "; ".join(why)} for n, why in held.items()}
+    if not kept:
+        return out
+    files = jde_zfiles.export_batch(kept, settings, store.vendor_ids(), batch="1")
+
+    def amount(value: str) -> Decimal | None:
+        if not str(value or "").strip():
+            return None
+        return Decimal(value) / (100 if settings.decimals == jde_settings.IMPLIED else 1)
+
+    def invoice(key: str) -> int:
+        return int(re.match(r"APC(\d+)", key).group(1))  # (VLEDTN, VNEDTN: "APC<invoice>-<site>")
+
+    for r in csv.DictReader(io.StringIO(files[jde_zfiles.HEADER_FILE].decode("utf-8-sig"))):
+        out[invoice(r["VLEDTN"])] = {"code": r["VLEXR1"], "area": r["VLTXA1"], "gross": amount(r["VLAG"]),
+                                     "taxable": amount(r["VLATXA"]), "non_taxable": amount(r["VLATXN"]),
+                                     "tax": amount(r["VLSTAM"]), "nrta": amount(r.get("VLNRTA", "")),
+                                     "tax_date": r.get("VLDSVJ", ""), "lines": []}  # fmt: skip
+    for r in csv.DictReader(io.StringIO(files[jde_zfiles.DIST_FILE].decode("utf-8-sig"))):
+        account = r["VNANI"].strip() or ".".join(p for p in (r["VNMCU"].strip(), r["VNOBJ"].strip(),
+                                                              r["VNSUB"].strip()) if p)  # fmt: skip
+        out[invoice(r["VNEDTN"])]["lines"].append((account, amount(r["VNAA"])))
+    return out
+
+
 # --- the score -----------------------------------------------------------------------------------------------------
 
 
@@ -1139,7 +1407,8 @@ def _closed(account: str) -> bool:
 
 
 def score_one(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[str, Any] | None,
-              po_keying: str = "match", work: dict[str, Any] | None = None) -> dict[str, Any]:  # fmt: skip
+              po_keying: str = "match", work: dict[str, Any] | None = None,
+              tax_setup: str = "simple") -> dict[str, Any]:  # fmt: skip
     """{measure: (right, expected, got)} for one invoice; a measure that does not apply is left out. With
     ``po_keying`` "gl", a PO invoice approved is scored on what "Use the PO's coding" left blank too (``work``:
     ``approve``'s for it)."""
@@ -1182,8 +1451,8 @@ def score_one(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[
     if invoice.held is not None:
         out["held"] = (seen["allow"] != invoice.held, "held" if invoice.held else "Approve open",
                        "Approve open" if seen["allow"] else "held")  # fmt: skip
-    if invoice.approve:
-        out["keying"] = _keying(invoice, seen, done, keyed, po_keying)
+    if invoice.approve and invoice.keying is None:  # (an own tax set-up's case: ``_own_keying``)
+        out["keying"] = _keying(invoice, seen, done, keyed, po_keying, tax_setup)
     if po_keying == "gl" and work is not None and any(li.po_line for li in invoice.lines):
         blank = work["blank"]
         out["po_coding"] = (
@@ -1196,7 +1465,7 @@ def score_one(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[
 
 
 def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[str, Any] | None,
-            po_keying: str = "match") -> tuple:  # fmt: skip
+            po_keying: str = "match", tax_setup: str = "simple") -> tuple:  # fmt: skip
     if done != "approved":
         return False, "approved and on the keying sheet", done or "not approved"
     if keyed is None:
@@ -1208,7 +1477,7 @@ def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[st
         problems.append(f"company {header.get('Company')}")
     if _money(header.get("Gross amount")) != invoice.total:
         problems.append(f"gross {header.get('Gross amount')} (not {invoice.total})")
-    area = G.area_of(invoice.company)  # (a US company's voucher: the PO line's area, or the supplier's default)
+    area = G.own_area(G.area_of(invoice.company), tax_setup)  # (a US company's: the PO line's, or the supplier's)
     if str(header.get("Tax rate/area", "") or "") != area:
         problems.append(f"tax area {header.get('Tax rate/area')} (not {area})")
     if invoice.province and _money(header.get("Tax amount")) != invoice.tax_keyed:
@@ -1233,17 +1502,70 @@ def _keying(invoice: DayInvoice, seen: dict[str, Any], done: str, keyed: dict[st
     return not problems, "the voucher as the truth keys it", "; ".join(problems) or "as expected"
 
 
+def _sheet_of(voucher: dict[str, Any]) -> dict[str, Any]:
+    """A voucher of the keying sheet (``vouchers_keyed``) as the own tax set-up's cases are scored: its code, area,
+    gross, taxable and tax amounts, Service/Tax date and G/L lines."""
+    h = voucher["header"]
+    when = h.get("Service/Tax date")
+
+    def amount(label: str) -> Decimal:  # (a box left blank, nothing to key: 0.00)
+        return _money(h.get(label)) if isinstance(h.get(label), int | float) else _money(0)
+
+    return {"code": str(h.get("Tax explanation code") or ""), "area": str(h.get("Tax rate/area") or ""),
+            "gross": amount("Gross amount"), "taxable": amount("Taxable amount"), "tax": amount("Tax amount"),
+            "tax_date": when.date() if isinstance(when, dt.datetime) else when,
+            "lines": sorted(voucher["gl"])}  # fmt: skip
+
+
+def own_keyed(invoice: DayInvoice, seen: dict[str, Any], keyed: dict[int, dict[str, Any]], held: dict[int, str],
+              batch: dict[int, dict[str, Any]]) -> dict[str, Any]:  # fmt: skip
+    """What the keying sheet and the batch files made of an own tax set-up's case: {"sheet": ``_sheet_of`` or
+    {"not_ready": why} or {}, "batch": ``batch_files``' or {}}."""
+    n = seen.get("id") or -1
+    sheet = _sheet_of(keyed[n]) if n in keyed else {"not_ready": held[n]} if n in held else {}
+    return {"sheet": sheet, "batch": batch.get(n) or {}}
+
+
+def _own_keying(invoice: DayInvoice, done: str, found: dict[str, Any]) -> tuple:
+    """The keying of an own tax set-up's case (``own_keyed``) against the one worked out by hand (``Keying``)."""
+    k, sheet, files = invoice.keying, found["sheet"], found["batch"]
+    if done != "approved":
+        return False, "approved", done or "not approved"
+    if k.not_ready:
+        right = k.not_ready in sheet.get("not_ready", "") and k.not_ready in files.get("held", "")
+        return right, f"held from the keying sheet and the batch files ({k.not_ready})", json.dumps(found, default=str)
+    lines = sorted(k.lines)
+    want = {"code": k.code, "area": k.area, "gross": k.gross, "taxable": k.taxable, "tax": k.tax,
+            "tax_date": k.tax_date or invoice.date, "lines": lines}  # fmt: skip
+    problems = [f"sheet {key} {sheet.get(key)} (not {value})" for key, value in want.items() if sheet.get(key) != value]
+    if "held" in files or not files:
+        problems.append(f"batch files: {files.get('held') or 'not in them'}")
+    else:
+        parts = [files[key] or Decimal(0) for key in ("taxable", "non_taxable", "tax")]
+        gross = files["gross"] if files["gross"] is not None else sum(parts, Decimal(0))
+        got = {"code": files["code"], "area": files["area"], "gross": gross, "taxable": parts[0],
+               "non_taxable": parts[1], "tax": parts[2], "nrta": files["nrta"] or Decimal(0),
+               "lines": sorted(files["lines"])}  # fmt: skip
+        want = {**want, "non_taxable": k.non_taxable, "nrta": k.nrta}
+        problems += [f"batch {key} {value} (not {want[key]})" for key, value in got.items() if value != want[key]]
+    return not problems, "the voucher keyed as worked out by hand", "; ".join(problems) or "as expected"
+
+
 def score(invoices: list[DayInvoice], got: dict[str, dict[str, Any]], done: dict[str, str],
           keyed: dict[int, dict[str, Any]], po_keying: str = "match", work: dict[str, dict[str, Any]] | None = None,
+          tax_setup: str = "simple", own: dict[str, dict[str, Any]] | None = None,
           ) -> tuple[dict[str, dict[str, list[int]]], list[Miss]]:  # fmt: skip
-    """The scorecard ({category: {measure: [right, scored]}}, with "all") and every miss."""
+    """The scorecard ({category: {measure: [right, scored]}}, with "all") and every miss. ``own``: what the keying
+    sheet and the batch files made of the own tax set-up's cases (``own_keyed``), scored against their ``Keying``."""
     card: dict[str, dict[str, list[int]]] = {}
     misses: list[Miss] = []
     for invoice in invoices:
         seen = got.get(invoice.name) or {"missing": True}
         voucher = keyed.get(seen.get("id") or -1)
         scored = score_one(invoice, seen, done.get(invoice.name, ""), voucher, po_keying,
-                           (work or {}).get(invoice.name))  # fmt: skip
+                           (work or {}).get(invoice.name), tax_setup)  # fmt: skip
+        if invoice.keying is not None and invoice.approve and not seen.get("missing"):
+            scored["keying"] = _own_keying(invoice, done.get(invoice.name, ""), (own or {})[invoice.name])
         for measure, (right, expected, found) in scored.items():
             for row in (invoice.category, "all"):
                 cell = card.setdefault(row, {}).setdefault(measure, [0, 0])
@@ -1289,7 +1611,8 @@ def remove_folder(folder: Path, wait: float = 5.0) -> list[str]:
 def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, keep: bool = False,
         on: dt.date | None = None, counts: dict[str, int] | None = None, po_keying: str = "match",
         load: str = "workbook", whole: bool = False, history: int = G.HISTORY_SUPPLIERS,
-        part_rows: int = PULL_PART_ROWS) -> dict[str, Any]:  # fmt: skip
+        part_rows: int = PULL_PART_ROWS, tax_setup: str = "simple",
+        gl_shape: str = GL_MADE_UP) -> dict[str, Any]:  # fmt: skip
     """The pilot day in ``out`` (its data folder ``out/data`` removed after, unless ``keep``): the report. ``counts``:
     how many of each category (default ``CATEGORIES``', or ``QUICK_SHARE`` of them). ``po_keying``: "match" (PO-matched
     vouchers ticked, each PO invoice keyed by matching its PO lines) or "gl" (left unticked, as it starts: keyed with
@@ -1297,12 +1620,22 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
     as the guide has the pilot tester do) or "pull" (every table as a pull's CSV parts of ``part_rows`` rows at most,
     by ``jde import``: ``load_pull``). ``whole``: the group's whole set of tables, ``history`` suppliers of history
     beside the books' and their receipts, the AAIs and the fiscal date pattern (``jde_group.with_history``); the day's
-    invoices are the same either way."""
+    invoices are the same either way. ``tax_setup``: "simple" (the keying set-up a new folder starts with, three
+    provinces' areas typed) or "own" (the company's own tax areas loaded and set as the guide has it, the QST
+    recovered: ``own_tax_setup``; with the workbook only), the cases of its own areas appended (``Planner.own_cases``)
+    and scored on the keying sheet and in the batch files (``batch_files``) against their keying worked out by hand.
+    ``gl_shape``: how the past coding's G/L lines are pulled (``jde_exports.GL_SHAPES``: as JD Edwards posts them, its
+    automatic entries left out or in), the same day's invoices either way."""
+    if tax_setup == "own" and load == "pull":
+        raise ValueError("--tax-setup own loads the tax areas from the workbook: not with --load pull")
     started = time.perf_counter()
     out.mkdir(parents=True, exist_ok=True)
     shutil.rmtree(out / "data", ignore_errors=True)
     books = G.construction_books(seed, on)
     invoices = Planner(books, seed).plan(counts or counts_for(quick), scanned)
+    if tax_setup == "own":  # (the cases of its own areas: suppliers and accounts of their own, appended)
+        books = G.with_own_cases(books)
+        invoices += Planner(books, seed).own_cases()
     write_files(out / "invoices", invoices, books, seed)
     took: dict[str, float] = {"files": round(time.perf_counter() - started, 1)}
     before = os.environ.get("AP_PRIVATE_DIR")
@@ -1313,12 +1646,13 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
             app = App(out / "data", fake.base_url)
             step = time.perf_counter()
             tables = G.with_history(books, history) if whole else books
+            tables = replace(tables, gl_shape=gl_shape)
             pull: dict[str, Any] = {}
             if load == "pull":
                 loaded, pull = load_pull(app, tables, out, whole, part_rows)
             else:
-                loaded = load_files(app, tables, out, whole)
-            settings = make_settings(app, books, po_keying)
+                loaded = load_files(app, tables, out, whole, tax_setup)
+            settings = make_settings(app, books, po_keying, tax_setup)
             took["loading"] = round(time.perf_counter() - step, 1)
             step = time.perf_counter()
             read = process(app, out / "invoices", invoices)
@@ -1328,7 +1662,10 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
             rejected = reject(app, invoices, got)
             work: dict[str, dict[str, Any]] = {}
             done = approve(app, invoices, got, po_keying, work)
+            back = held_back(app)
             rows = keying_sheet(app, out)
+            cases = [got[i.name]["id"] for i in invoices if i.keying and done.get(i.name) == "approved"]
+            batch = batch_files(app, cases) if cases else {}
             took["review"] = round(time.perf_counter() - step, 1)
             asked = fake.stats()
     finally:
@@ -1340,17 +1677,20 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
             os.environ["AP_PRIVATE_DIR"] = before
     left = [] if keep else remove_folder(out / "data")
     keyed = vouchers_keyed(rows)
-    card, misses = score(invoices, got, done, keyed, po_keying, work)
+    held = {**back, **not_ready(rows)}
+    own = {i.name: own_keyed(i, got.get(i.name) or {}, keyed, held, batch) for i in invoices if i.keying}
+    card, misses = score(invoices, got, done, keyed, po_keying, work, tax_setup, own)
     took["all"] = round(time.perf_counter() - started, 1)
     report = {
         "config": {"seed": seed, "quick": quick, "scanned": scanned, "day": books.on.isoformat(),
                    "invoices": len(invoices), "scans": sum(i.scanned for i in invoices), "po_keying": po_keying,
                    **({"load": load} if load != "workbook" else {}),
+                   **({"tax_setup": tax_setup} if tax_setup != "simple" else {}),
                    **({"whole_set": history} if whole else {})},
         **({"pull": pull} if pull else {}), "seconds": took, "loaded": loaded, "settings": settings, "data_left": left,
         "read": [r.get("label") for r in read], "rejected": rejected, "approved": done, "work": work,
         "model": {k: asked.get(k) for k in ("requests", "by_kind") if k in asked},
-        "scorecard": card, "misses": [vars(m) for m in misses],
+        "scorecard": card, "misses": [vars(m) for m in misses], **({"own_keyed": own} if own else {}),
         "invoices": {i.name: {"category": i.category, "file": i.file, "scanned": i.scanned, **(got.get(i.name) or {})}
                      for i in invoices},
     }  # fmt: skip
@@ -1362,7 +1702,8 @@ def run(out: Path, seed: int = 1, quick: bool = False, scanned: float = 0.1, kee
 def scorecard_lines(card: dict[str, dict[str, list[int]]]) -> list[str]:
     measures = [m for m in (*MEASURES, "lines") if any(m in row for row in card.values())]
     lines = ["| category | n | " + " | ".join(measures) + " |", "|---|---:|" + "---:|" * len(measures)]
-    for category in [c for c, _n, _w in CATEGORIES if c in card] + ["all"]:
+    planned = [c for c, _n, _w in CATEGORIES if c in card]
+    for category in planned + [c for c in card if c not in (*planned, "all")] + ["all"]:  # (own_tax: D-393)
         row = card[category]
         n = max(cell[1] for cell in row.values())
         cells = [f"{row[m][0]}/{row[m][1]}" if m in row else "" for m in measures]
@@ -1370,6 +1711,8 @@ def scorecard_lines(card: dict[str, dict[str, list[int]]]) -> list[str]:
     return lines
 
 
+OWN_SAID = ("On the company's own tax areas (--tax-setup own): its F4008 loaded, the QST recoverable, Use JD Edwards' "
+            "tax areas and the code offered beside each province chosen.")  # fmt: skip
 KEYED = {
     "match": "by matching their PO lines (PO-matched vouchers ticked)",
     "gl": 'with G/L lines (PO-matched vouchers unticked), coded by "Use the PO\'s coding"',
@@ -1394,6 +1737,7 @@ def markdown(report: dict[str, Any]) -> str:
              f"{c['seed']}{', quick' if c['quick'] else ''}: {s['all']:g} s in all (files {s['files']:g}, loading "
              f"{s.get('loading', 0):g}, reading {s.get('reading', 0):g}, review and approvals {s.get('review', 0):g}).",
              "", f"PO invoices keyed {KEYED[c.get('po_keying', 'match')]}. {_work_line(report.get('work') or {})}",
+             *(["", OWN_SAID] if c.get("tax_setup") == "own" else []),
              *_loaded_lines(report),
              "", "Right of scored, per category and measure:", "", *scorecard_lines(report["scorecard"]), "",
              f"## Every miss ({len(report['misses'])})", ""]  # fmt: skip
@@ -1439,13 +1783,20 @@ def add_parser(sub: Any) -> argparse.ArgumentParser:
                    "pattern")  # fmt: skip
     p.add_argument("--part-rows", type=int, default=PULL_PART_ROWS, help="--load pull: the rows of a CSV part at most "
                    f"(default {PULL_PART_ROWS:,})")  # fmt: skip
+    p.add_argument("--tax-setup", choices=TAX_SETUPS, default="simple", help="simple (default): the keying set-up a "
+                   "new folder starts with, three provinces' tax areas typed; own: the company's own tax areas "
+                   "loaded from its F4008 and set with Use JD Edwards' tax areas, the QST recovered")  # fmt: skip
+    p.add_argument("--gl-shape", choices=GL_SHAPES, default=GL_MADE_UP, help="the past coding's G/L lines: made-up "
+                   "(default: each voucher's tax lines under its own type); posted (as JD Edwards posts them: the "
+                   "distribution lines alone); posted+ae (the post's automatic entries, document type AE, in them "
+                   "too)")  # fmt: skip
     p.set_defaults(run=main)
     return p
 
 
 def main(a: argparse.Namespace) -> int:
     report = run(Path(a.out), a.seed, a.quick, a.scanned, a.keep, po_keying=a.po_keying, load=a.load,
-                 whole=a.whole_set, part_rows=a.part_rows)  # fmt: skip
+                 whole=a.whole_set, part_rows=a.part_rows, tax_setup=a.tax_setup, gl_shape=a.gl_shape)  # fmt: skip
     print("\n".join(scorecard_lines(report["scorecard"])))
     print(f"{len(report['misses'])} misses; report: {Path(a.out) / 'pilot_day.md'}")
     return 0

@@ -178,6 +178,9 @@ def _payloads(store: Any, batch: int) -> tuple[dict[int, dict[str, Any]], dict[i
     prepared = jde_voucher._vouchers(invoices, settings, lookup, on)
     prior = jde.batch_prior(store, invoices)  # (the batch's own per-company rule: B-2925)
     problems = jde.validate(invoices, settings, lookup, prior, prepared=prepared)
+    # (a voucher match the keying sheet would hold: refused, as the batch files leave it out)
+    for inv_id, why in jde_keying.match_problems(store, invoices, settings, lookup, made=True).items():
+        problems.setdefault(inv_id, []).extend(why)
     installation, site = installation_id(store), jde_zfiles.batch_site(known, invoices)
     # (a PO-matched voucher's match as its keying sheet keys it, D-284)
     matches = jde_keying.po_matches(store, invoices, settings.charge_account) if settings.po_matched else {}

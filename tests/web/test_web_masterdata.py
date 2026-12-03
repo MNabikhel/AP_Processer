@@ -1196,7 +1196,8 @@ def test_gl_accounts_and_cost_centers_work_the_charts_lists_out_once_a_change_of
     client, store = chart_company_client, chart_company.store
     worked: list[int] = []
     real = chart_store._lists
-    monkeypatch.setattr(chart_store, "_lists", lambda conn, settings=None: worked.append(1) or real(conn, settings))
+    monkeypatch.setattr(chart_store, "_lists", lambda conn, settings=None, **options: worked.append(1) or real(
+        conn, settings, **options))  # fmt: skip
     cc = len(store.list_accounts("cost_centers"))
     for tab in ("gl", "cc", "gl", "cc"):
         assert client.get(f"/accounts?tab={tab}").status_code == 200

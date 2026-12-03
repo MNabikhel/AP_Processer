@@ -255,3 +255,23 @@ def test_the_why_question_is_answered_by_the_person_who_approved_and_nobody_else
     assert store.lesson(key)["explanation"] == "staff meals"
     assert client.post("/learning/memory/forget", data=forget, headers=who["dee"]).status_code in (200, 303)
     assert taught()[0] == []
+
+
+def test_use_jd_edwards_tax_areas_keeps_the_settings_pages_rule_and_its_save_the_tax_maps(setup):
+    """D-387: "Use JD Edwards' tax areas" is the JD Edwards settings page with a query, so it needs what the page
+    needs; what it fills is saved only by Save the tax areas, under that route's own rule (and its request check,
+    which the route keeps as it was)."""
+    from ap_coder.web.pages.settings_jde import FILL_QUERY
+
+    app, tokens, client = setup
+    query = "=".join(FILL_QUERY).encode()
+    scope = {"type": "http", "method": "GET", "path": "/settings/jde", "root_path": "", "query_string": query,
+             "headers": []}  # fmt: skip
+    assert roles.need_for(app, scope) == roles.RULES[("GET", "/settings/{tab}")]
+    need = roles.RULES[("POST", "/settings/jde/tax-map")]
+    for role in ROLES:
+        cookie = {"Cookie": f"{SESSION_COOKIE}={tokens[role]}"}
+        shown = client.get(f"/settings/jde?{query.decode()}", headers={**PAGE, "Accept": "text/html", **cookie})
+        assert shown.status_code == (200 if roles.allowed(role, roles.RULES[("GET", "/settings/{tab}")]) else 403)
+        saved = client.post("/settings/jde/tax-map", headers={**PAGE, **cookie})
+        assert saved.status_code == (200 if roles.allowed(role, need) else 403), role

@@ -9,7 +9,8 @@ remarks, a voucher at a time, keyed by the SUPPLIER NUMBER, with splits.
   each marked. ``supplier_number`` is the text the report printed (leading zeros kept); ``supplier_key`` the same
   without them, which is what a supplier is looked up by.
 * ``journal_lines``: every line of each voucher with its kind: ``coding`` (what AP chose), ``payable`` or ``tax``
-  (what JD Edwards added).
+  (what JD Edwards added), and of the G/L lines as a table its line number and extension (F0911's key within its
+  document, J-29: ``line_number``, ``line_ext``, '' for none), by which a later pull's lines are merged into it.
 * ``journal_voids``: the documents (company, type, number) a file of the G/L lines says were voided in JD Edwards,
   which it left out (D-348): a voucher of that key another file holds (``journal_vouchers.document``) is not counted
   while that file is loaded, whichever came first (B-3107).
@@ -34,7 +35,8 @@ import hashlib
 import json
 import sqlite3
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any
 
 from ..keys import company_code
@@ -66,11 +68,19 @@ JOURNAL_VOIDS = (
 )
 _LINE_COLUMNS = ("voucher_id", "n", "row", "account", "business_unit", "object", "subsidiary", "description",
                  "amount", "remark", "kind", "subledger", "subledger_type", "units")  # fmt: skip
+# A line's key within its document (J-29), kept for the next pull's lines to be merged by (B-3259); made at every start
+# (``migrations._journal_line_numbers``): no version of their own, an older AP Coder leaves them blank.
+LINE_KEY = ("line_number", "line_ext")
 _INSERT_VOUCHER = (f"INSERT INTO journal_vouchers ({', '.join(_VOUCHER_COLUMNS)}) "
                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
-_INSERT_LINE = (f"INSERT INTO journal_lines ({', '.join(_LINE_COLUMNS)}) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
+_INSERT_LINE = (f"INSERT INTO journal_lines ({', '.join((*_LINE_COLUMNS, *LINE_KEY))}) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")  # fmt: skip
+# A kept voucher's lines as ``erp/journal.Line`` takes them, for a later pull's to be merged into (``_kept_once``).
+_KEPT_LINES = ("SELECT row, account, business_unit, object, subsidiary, description, amount, remark, kind, "
+               "subledger, subledger_type, units, line_number, line_ext FROM journal_lines WHERE voucher_id = ? "
+               "ORDER BY n")  # fmt: skip
 _FLAGS = ("affiliate", "credit", "balanced", "both_columns")
+_MONTH_FIRST = "month first"  # (``journal_files.dates_read``; a file loaded before it was kept, '', read so: B-2543)
 # A void's company (``company_code``'s) is a voucher's (as its file wrote it: "1", "00001"), as company_code compares
 # them (B-3119). Of the void x and the voucher {v}.
 _SAME_COMPANY = "ltrim(x.company, '0') = upper(ltrim({v}.company, '0')) AND (x.company = '') = ({v}.company = '')"
@@ -108,6 +118,15 @@ def supplier_key(number: Any) -> str:
     "740075" are one supplier; "000" stays "0")."""
     text = str(number or "").strip()
     return text.lstrip("0") or text[:1]
+
+
+def _swapped(day: str) -> str:
+    """A G/L date (YYYY-MM-DD) with its day and month the other way round, "" when that is no other date."""
+    year, _, rest = day.partition("-")
+    month, _, of = rest.partition("-")
+    if not (month.isdigit() and of.isdigit()) or month == of or int(of) > 12:
+        return ""
+    return f"{year}-{of}-{month}"
 
 
 def voucher_identity(voucher: Any) -> str:
@@ -227,16 +246,20 @@ class JournalMixin:
         )
 
     def import_journal(self, journal: Any, *, source_name: str, source_hash: str, actor: str | None = None,
-                       objects: Mapping[str, Sequence[str]] | None = None,
-                       dates_read: str = "", once: bool = False) -> dict[str, Any]:  # fmt: skip
+                       objects: Mapping[str, Sequence[str]] | None = None, dates_read: str = "", once: bool = False,
+                       merge: Callable[[Any, list[dict[str, Any]]], Any] | None = None) -> dict[str, Any]:  # fmt: skip
         """Keep a journal as read (``erp/journal.read_journal``'s ``Journal``): every voucher and every line, marked
         as the reader marked them. ``source_name``: the file's name; ``source_hash``: the SHA-256 of its bytes, by
         which the same file again is known; ``objects``: the payable and tax objects it was read with ({"trade",
         "intercompany", "tax"}), kept with the file for the record; ``dates_read``: how its G/L dates that read two
         ways were read ("day first", "month first"); '' not said, as for a file loaded before it was kept (B-2543).
-        ``once`` (a pull's chunk, ``jde import``: B-3175): a voucher of a document already kept with the same lines
-        is not stored again, and one whose lines changed since replaces what was kept (every copy of that document),
-        so a rolling pull loaded every day keeps each voucher once.
+        ``once`` (a pull's chunk, ``jde import``: B-3175): a voucher of a document already kept with the same lines is
+        not stored again, and one whose lines changed since takes the place of every copy kept of that document, as
+        ``merge`` gives it (each line pulled in the place of the line kept of its number, the other lines kept staying),
+        so a rolling pull loaded every day keeps each voucher once. ``merge`` (with ``once``: ``erp/journal``'s
+        ``merged_voucher``, given the voucher and the lines kept of it, its rows as ``Line`` takes them): what is kept
+        of a voucher whose lines differ from those kept, a pull of only the lines changed since merged into them by
+        their line numbers, or None for the voucher kept as it was (B-3259).
 
         Returns {"file_id", "name", "loaded" (False: this very file is loaded already and nothing was written),
         "first_date", "last_date" (the G/L dates covered, YYYY-MM-DD), "vouchers", "lines", "coding_lines",
@@ -246,13 +269,16 @@ class JournalMixin:
         file: kept with this file, not counted twice), "unlearned" (vouchers of other files counted before that this
         file voids, B-3107), "voided_before" (the file's vouchers a file loaded before voids: not counted),
         "skipped" ({why: how many vouchers}), "kept_before" and "replaced" (with ``once``: the vouchers not stored
-        again, and those that replaced what was kept)}. One event in the
+        again, and those that replaced what was kept), and with ``merge`` "kept_as_was" (those kept as they were) and
+        "documents" ({"replaced", "kept_as_was"}: their document numbers)}. One event in the
         activity log (``journal_imported``) when the file was loaded. ``ValueError``, nothing written, for a journal
         with no voucher. Written a few hundred vouchers a transaction, unless the caller holds one open."""
         vouchers = journal.vouchers
         result = {"file_id": None, "name": source_name, "loaded": False, **_counts(journal), "added": 0,
                   "already": len(vouchers), "unlearned": 0, "voided_before": 0, "skipped": {},
                   **({"kept_before": 0, "replaced": 0} if once else {})}  # fmt: skip
+        if once and merge is not None:
+            result |= {"kept_as_was": 0, "documents": {"replaced": [], "kept_as_was": []}}
         with self.session():
             with self._conn() as conn:
                 dialect.begin_write(conn)
@@ -267,8 +293,15 @@ class JournalMixin:
                 stopped = conn.execute("SELECT id FROM journal_files WHERE done = 0 AND (hash = ? OR loaded_at < ?)",
                                        (source_hash, long_ago))  # fmt: skip
                 self._forget_files(conn, [r["id"] for r in stopped])
+                gone: list[int] = []  # (the copies kept that this load replaces: taken out as it finishes)
                 if once:
-                    vouchers, result["kept_before"], result["replaced"] = self._kept_once(conn, vouchers)
+                    vouchers, result["kept_before"], replaced, as_was, gone = self._kept_once(
+                        conn, vouchers, merge, dates_read if journal.order_guessed else ""
+                    )
+                    result["replaced"] = len(replaced)
+                    if merge is not None:
+                        result["kept_as_was"] = len(as_was)
+                        result["documents"] = {"replaced": replaced, "kept_as_was": as_was}
                 detail = {key: result[key] for key in ("payable_lines", "tax_lines", "affiliates", "unbalanced",
                                                        "credits", "learned_vouchers", "learned_lines")}  # fmt: skip
                 detail["objects"] = {name: list((objects or {}).get(name, ())) for name in SETTING_KEYS}
@@ -287,7 +320,7 @@ class JournalMixin:
                     self._write_journal_vouchers(conn, file_id, vouchers[start : start + VOUCHERS_A_WRITE])
             with self._conn() as conn:
                 dialect.begin_write(conn)
-                finished = self._finish_file(conn, file_id)
+                finished = self._finish_file(conn, file_id, gone)
                 if finished is not None:
                     added, unlearned, before = finished
                     result.update(file_id=file_id, loaded=True, added=added, unlearned=unlearned,
@@ -303,26 +336,132 @@ class JournalMixin:
         return result
 
     @staticmethod
-    def _kept_once(conn: sqlite3.Connection, vouchers: Sequence[Any]) -> tuple[list[Any], int, int]:
-        """(the vouchers to store, how many are kept already with the same lines, how many replace what was kept) of
-        a file's ``vouchers``, by their documents (company, type and number: ``journal_vouchers.document``); every
-        kept copy of a document whose lines changed is removed here. A voucher with no document (the Transaction
-        Journal's) is stored as before."""
-        keyed = {(company_code(v.company), v.doc_type, v.document): v for v in vouchers if v.document}
+    def _kept_once(conn: sqlite3.Connection, vouchers: Sequence[Any],
+                   merge: Callable[[Any, list[dict[str, Any]]], Any] | None = None, guessed: str = "",
+                   ) -> tuple[list[Any], int, list[str], list[str], list[int]]:  # fmt: skip
+        """(the vouchers to store, how many are kept already with the same lines, the document numbers of those that
+        replace what was kept, of those kept as they were, the ids of the copies kept they replace) of a file's
+        ``vouchers``, by their G/L documents (company, type, number: ``journal_vouchers.document``, and G/L date:
+        F0911's key, J-29); every kept copy of one whose lines changed is replaced (taken out by ``_finish_file``, in
+        the transaction that counts what replaces it: a load stopped before then loses nothing kept, B-3340), and a
+        kept one of the same document on another G/L date stays: a pull holding
+        the later date of a pay item added later replaces only its own (B-3182). With ``merge``
+        (``import_journal``'s), one whose lines differ is what it gives of it and the lines kept of its latest copy
+        (None: none stored, the kept one as it was) (B-3259). ``guessed`` (the file's order of dates unknown,
+        ``Journal.order_guessed``: how it read them, ``journal_files.dates_read``; "" when known): one with the same
+        lines as a copy kept on its date read the other way round is that copy, not stored twice (B-3187); with other
+        lines, a copy whose file read its dates the other way (an older build's, which kept no order) is that voucher
+        too, merged into with ``merge`` (B-3259, B-3344), and one read the same way is another voucher, never merged
+        into nor replaced (B-3341). One with the same lines as a copy kept without line numbers takes its place, so
+        its numbers are kept (B-3266). A voucher with no document (the Transaction Journal's) is stored as before."""
+        keyed = {(company_code(v.company), v.doc_type, v.document, v.gl_date): v for v in vouchers if v.document}
         if not keyed:
-            return list(vouchers), 0, 0
-        held: dict[tuple[str, str, str], list[sqlite3.Row]] = {}
-        for row in conn.execute("SELECT id, company, doc_type, document, identity FROM journal_vouchers WHERE "
-                                f"{_in_list('document')}", (json.dumps(sorted({k[2] for k in keyed})),)):  # fmt: skip
-            key = (company_code(row["company"]), row["doc_type"], row["document"])
-            if key in keyed:
-                held.setdefault(key, []).append(row)
-        same = {key for key, rows in held.items() if any(r["identity"] == voucher_identity(keyed[key]) for r in rows)}
-        gone = json.dumps([r["id"] for key, rows in held.items() if key not in same for r in rows])
-        conn.execute(f"DELETE FROM journal_lines WHERE {_in_list('voucher_id')}", (gone,))
-        conn.execute(f"DELETE FROM journal_vouchers WHERE {_in_list('id')}", (gone,))
-        kept = [v for v in vouchers if not v.document or (company_code(v.company), v.doc_type, v.document) not in same]
-        return kept, len(same), len(held) - len(same)
+            return list(vouchers), 0, [], [], []
+        held: dict[tuple[str, str, str, str], list[sqlite3.Row]] = {}
+        numbers = json.dumps(sorted({k[2] for k in keyed}))
+        for row in conn.execute("SELECT v.id, v.company, v.doc_type, v.document, v.gl_date, v.identity, "
+                                "v.supplier_number, v.supplier_name, f.dates_read FROM journal_vouchers v LEFT JOIN "
+                                f"journal_files f ON f.id = v.file_id WHERE {_in_list('v.document')}",
+                                (numbers,)):  # fmt: skip
+            key = (company_code(row["company"]), row["doc_type"], row["document"], row["gl_date"])
+            held.setdefault(key, []).append(row)
+        same, as_was, gone, replaced = set(), set(), [], []
+        numbered: dict[tuple[str, str, str, str], list[sqlite3.Row]] = {}
+        for key, voucher in keyed.items():
+            rows, day = held.get(key, []), key[3]
+            if not rows and guessed and (other := _swapped(key[3])) and (there := held.get((*key[:3], other))):
+                # a G/L date read the other way round by a pull that could not tell its order (04/05/2026: B-3187),
+                # its document kept under the date read before: with the same lines the same voucher, not stored
+                # twice; with others, kept by a file that read its dates the other way, the same voucher (B-3344), and
+                # read the same way, another on that date (a void's reversal a month on), stored beside it (B-3341)
+                if any(r["identity"] == voucher_identity(replace(voucher, gl_date=other)) for r in there):
+                    same.add(key)
+                    continue
+                rows = [r for r in there if (r["dates_read"] or _MONTH_FIRST) != guessed] if merge is not None else []
+                if not rows:
+                    continue
+                day = other
+            if not rows:
+                continue
+            if any(r["identity"] == voucher_identity(replace(voucher, gl_date=day)) for r in rows):
+                same.add(key)
+                if merge is not None and all(line.line_number for line in voucher.lines):
+                    numbered[key] = rows  # (unless what is kept has no line numbers: below)
+                continue
+            if merge is not None:
+                latest = max(rows, key=lambda r: r["id"])
+                merged = merge(voucher, [dict(r) for r in conn.execute(_KEPT_LINES, (latest["id"],))])
+                if merged is None:
+                    as_was.add(key)
+                    continue
+                if not merged.supplier_number.strip():  # (its supplier on a line of the document the pull lacks)
+                    merged = replace(merged, supplier_number=latest["supplier_number"],
+                                     supplier_name=merged.supplier_name or latest["supplier_name"])  # fmt: skip
+                if any(r["identity"] == voucher_identity(replace(merged, gl_date=day)) for r in rows):
+                    same.add(key)
+                    continue
+                keyed[key] = merged
+            gone += [r["id"] for r in rows]
+            replaced.append(voucher.document)
+        # the same lines as a copy kept without its line numbers (an older AP Coder's, or a pull without them): this
+        # copy takes its place, the lines unchanged, so a later pull of some of them is merged by number (B-3266)
+        ids = json.dumps(sorted({r["id"] for rows in numbered.values() for r in rows}))
+        blank = {r[0] for r in conn.execute("SELECT DISTINCT voucher_id FROM journal_lines WHERE "
+                                            f"{_in_list('voucher_id')} AND line_number = ''", (ids,))}  # fmt: skip
+        for key, rows in numbered.items():
+            if any(r["id"] in blank for r in rows):
+                same.discard(key)
+                gone += [r["id"] for r in rows]
+        kept = []
+        for v in vouchers:
+            key = (company_code(v.company), v.doc_type, v.document, v.gl_date)
+            if not v.document:
+                kept.append(v)
+            elif key not in same and key not in as_was:
+                kept.append(keyed[key])
+        return kept, len(same), replaced, sorted(keyed[key].document for key in as_was), gone
+
+    def forget_moved(self, dated: Mapping[tuple[str, str, str], set[str]],
+                     swapped: Mapping[tuple[str, str, str], set[str]], dates_read: str = "") -> int:  # fmt: skip
+        """Take out of the past coding the kept vouchers of the G/L documents a pull lists (``dated``: by company
+        (``company_code``), type and number, the G/L dates it lists each on) on the date the pull read the other way
+        round when it could not tell which (``swapped``: by document, those dates): the same rows read two ways, kept
+        twice (B-3187, B-3229). A voucher's G/L date can't be changed in JD Edwards (J-66), and a pull of only the rows
+        changed since (J-71) says nothing of a document's rows on another date: a date the pull does not list a
+        document on is never taken out (B-3260). ``dates_read``: how the pull read its dates (as
+        ``journal_files.dates_read``): a copy whose file read its dates the same way is another entry on that date (a
+        void's reversal), never taken out, as ``_kept_once`` keeps it apart (B-3344, B-3412). Returns how many
+        vouchers were taken out."""
+        if not dated:
+            return 0
+        gone = []
+        with self._conn() as conn:
+            dialect.begin_write(conn)
+            numbers = json.dumps(sorted({key[2] for key in dated}))
+            rows = conn.execute("SELECT v.id, v.company, v.doc_type, v.document, v.gl_date, f.dates_read FROM "
+                                "journal_vouchers v LEFT JOIN journal_files f ON f.id = v.file_id WHERE "
+                                f"{_in_list('v.document')}", (numbers,)).fetchall()  # fmt: skip
+            kept: dict[tuple[str, str, str], set[str]] = {}
+            for row in rows:
+                kept.setdefault((company_code(row["company"]), row["doc_type"], row["document"]), set()).add(
+                    row["gl_date"] or ""
+                )
+            for row in rows:
+                key = (company_code(row["company"]), row["doc_type"], row["document"])
+                day = row["gl_date"] or ""
+                if not day or key not in dated or day in dated[key]:
+                    continue
+                # (the pull's own copy, kept on the date read the other way round with the same lines: B-3187)
+                if any(_swapped(listed) == day and listed not in kept[key] for listed in dated[key]):
+                    continue
+                if day in swapped.get(key, ()) and (row["dates_read"] or _MONTH_FIRST) != dates_read:
+                    gone.append(row["id"])
+            if gone:
+                ids = json.dumps(gone)
+                conn.execute(f"DELETE FROM journal_lines WHERE {_in_list('voucher_id')}", (ids,))
+                conn.execute(f"DELETE FROM journal_vouchers WHERE {_in_list('id')}", (ids,))
+                self._journal_changed(conn)
+        return len(gone)
 
     @staticmethod
     def _write_journal_vouchers(conn: sqlite3.Connection, file_id: int, vouchers: Sequence[Any]) -> None:
@@ -338,19 +477,30 @@ class JournalMixin:
                          v.document))  # fmt: skip
             lines += [(voucher_id, n, line.row, line.account, line.business_unit, line.object, line.subsidiary,
                        line.description, line.amount, line.remark, line.kind, line.subledger,
-                       line.subledger_type, line.units)
+                       line.subledger_type, line.units, line.line_number, line.line_ext)
                       for n, line in enumerate(v.lines, start=1)]  # fmt: skip
         conn.executemany(_INSERT_VOUCHER, rows)
         conn.executemany(_INSERT_LINE, lines)
 
-    def _finish_file(self, conn: sqlite3.Connection, file_id: int) -> tuple[int, int, int] | None:
-        """A file whole: marked so, its vouchers counted (those not there from another file nor voided by one), the
-        vouchers of other files it voids no longer counted (B-3107), and the journal's stamp moved when any changed.
+    def _finish_file(self, conn: sqlite3.Connection, file_id: int,
+                     gone: Sequence[int] = ()) -> tuple[int, int, int] | None:  # fmt: skip
+        """A file whole: the copies kept it replaces taken out (``gone``: ``_kept_once``'s, B-3340), marked so, its
+        vouchers counted (those not there from another file nor voided by one), the vouchers of other files it voids
+        no longer counted (B-3107), and the journal's stamp moved when any changed.
         Returns (how many of its vouchers are counted that were not before, how many of other files it voids that
         were, how many of its own a file loaded before voids); None when the file's row is gone (the same file was
         loaded again meanwhile, which removed this load): what it wrote since is removed."""
-        count = "SELECT COUNT(*) FROM journal_vouchers WHERE counted = 1"
-        before = conn.execute(count).fetchone()[0]
+        if gone and conn.execute("SELECT 1 FROM journal_files WHERE id = ? AND done = 0", (file_id,)).fetchone():
+            ids = json.dumps(list(gone))
+            conn.execute(f"DELETE FROM journal_lines WHERE {_in_list('voucher_id')}", (ids,))
+            conn.execute(f"DELETE FROM journal_vouchers WHERE {_in_list('id')}", (ids,))
+        # (counted among the vouchers ``_RECOUNT`` may change alone: the whole table's count grew with every chunk)
+        count = (
+            "SELECT COUNT(*) FROM journal_vouchers WHERE counted = 1 AND id IN (SELECT id FROM journal_vouchers "
+            "WHERE identity IN (SELECT identity FROM journal_vouchers WHERE file_id = ?1) UNION SELECT id FROM "
+            "journal_vouchers WHERE document IN (SELECT document FROM journal_voids WHERE file_id = ?1))"
+        )
+        before = conn.execute(count, (file_id,)).fetchone()[0]
         unlearned = conn.execute(
             "SELECT COUNT(*) FROM journal_vouchers v WHERE v.counted = 1 AND v.document != '' AND EXISTS (SELECT 1 "
             f"FROM journal_voids x WHERE x.file_id = ? AND x.document = v.document AND {_SAME_COMPANY.format(v='v')} "
@@ -359,7 +509,7 @@ class JournalMixin:
             self._forget_files(conn, [file_id])
             return None
         conn.execute(_RECOUNT, (file_id,))
-        added = conn.execute(count).fetchone()[0] - before + unlearned
+        added = conn.execute(count, (file_id,)).fetchone()[0] - before + unlearned
         voided_before = conn.execute(f"SELECT COUNT(*) FROM journal_vouchers WHERE file_id = ? AND {_VOIDED}",
                                      (file_id,)).fetchone()[0]  # fmt: skip
         if added or unlearned:

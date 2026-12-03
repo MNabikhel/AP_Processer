@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import zlib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -39,6 +40,7 @@ SUPPLIER_INFO = (
     ("state", "Province or state"), ("country", "Country"), ("postal_code", "Postal code"), ("email", "E-mail"),
     ("business_unit", "Business unit"), ("search_type", "Search type"), ("gl_class", "G/L offset class"),
     ("pay_instrument", "Payment instrument"), ("subledger_inactive", "Subledger inactive code"),
+    ("tax_area", "Tax rate/area"), ("tax_code", "Tax explanation code"),
 )  # fmt: skip
 
 
@@ -114,7 +116,7 @@ def _view(conn: sqlite3.Connection, what: str) -> View:
             UNITS, "business unit", "business_units u", "1 = 1",
             (Column("code", "Business unit", "u.code", CODE), Column("name", "Name", "u.name"),
              Column("company", "Company", "u.company", CODE), Column("type", "Type", "u.type", CODE),
-             Column("status", "Status", "u.status", CODE)),
+             Column("status", "Status", "u.status", CODE), Column("tax_area", "Tax rate/area", "u.tax_area", CODE)),
             ("u.code", "u.name", "u.company"), ("u.code",),
             (Filter("status", "Status", "u.status"), Filter("company", "Company", "u.company"),
              Filter("type", "Type", "u.type")),
@@ -212,7 +214,53 @@ def _rows(view: View, found: list[sqlite3.Row], kept: Mapping[str, Any], postabl
     return rows
 
 
+# What the past coding's list counts of its 2,000,000 lines at each look (a large group's: 2 s), kept in the database
+# under the journal's stamp (``learned_whole``, ``loaded_counts``): its lines, and each filter's values with how many
+# lines have each. Worked out with each load (``journal_cmd.learn``), or at the first look after one.
+COUNTED = "journal list"
+COUNTED_FORM = 1  # the form it is kept in; one kept in another is worked out again
+
+
+def _counted_stamp(conn: sqlite3.Connection) -> str:
+    found = dict(conn.execute("SELECT key, value FROM settings WHERE key IN ('journal_version', 'summary_id')"))
+    return json.dumps([COUNTED_FORM, found.get("journal_version", ""), found.get("summary_id", "")])
+
+
+def _count_of(kept: Mapping[str, Any], filters: Mapping[str, Any], view: View) -> int | None:
+    """The lines one filter keeps (and no search), as kept; None for any other search."""
+    given = [(f.key, str(filters.get(f.key) or "")) for f in view.filters if filters.get(f.key)]
+    if len(given) != 1:
+        return None
+    key, value = given[0]
+    return sum(n for v, n in kept["counts"][key] if v == ("" if value == BLANK else value))
+
+
 class LoadedMixin:
+    def loaded_counts(self, what: str) -> dict[str, Any] | None:
+        """What the list ``what`` counts of all its rows, kept under the stamp of what it lists, worked out now when
+        it is not (and kept: a moment's wait at most for another writer): {"total", "counts": {a filter: [[a value,
+        its rows], ...] in its order}}; None for a list that keeps none (the past coding's alone does)."""
+        if what != JOURNAL:
+            return None
+        with self._conn() as conn:
+            stamp = _counted_stamp(conn)
+            row = conn.execute("SELECT stamp, value FROM learned_whole WHERE what = ? LIMIT 1", (COUNTED,)).fetchone()
+            if row is not None and row["stamp"] == stamp:
+                try:
+                    return json.loads(zlib.decompress(row["value"]).decode("utf-8"))
+                except (zlib.error, ValueError):
+                    pass
+            view = _view(conn, what)
+            counts = {f.key: [[value, n] for value, n in conn.execute(
+                          f"SELECT {f.sql}, COUNT(*) FROM {view.source} WHERE {view.where} GROUP BY 1 ORDER BY 1")]
+                      for f in view.filters}  # fmt: skip
+            # (every row is in one value's count of each filter)
+            total = sum(n for _value, n in counts[view.filters[0].key])
+        kept = {"total": total, "counts": counts}
+        packed = zlib.compress(json.dumps(kept, separators=(",", ":")).encode("utf-8"))
+        self.keep_learned({COUNTED: (stamp, packed)})  # type: ignore[attr-defined]
+        return kept
+
     def loaded_page(self, what: str, q: str = "", filters: Mapping[str, Any] | None = None, page: int = 1,
                     size: int = PAGE) -> dict[str, Any]:  # fmt: skip
         """One page of the list ``what`` (one of ``WHATS``): {"columns" (``Column``), "rows" (``size`` at most, each
@@ -222,30 +270,39 @@ class LoadedMixin:
         change made by hand, None for a list nobody changes), "noun"}. ``filters``: {a filter's key: the value its
         column has (``BLANK``: empty)}, and ``BY_HAND``: only the rows changed by hand."""
         filters = filters or {}
+        counted = self.loaded_counts(what)  # (the past coding's: kept with each load)
         with self._conn() as conn:
             view = _view(conn, what)
             kept = by_hand.held(conn)[view.table] if view.table else {}
             where, args = _where(view, q, filters, kept)
-            total = conn.execute(f"SELECT COUNT(*) FROM {view.source} WHERE {view.where}").fetchone()[0]
-            count = total if where == view.where else conn.execute(
-                f"SELECT COUNT(*) FROM {view.source} WHERE {where}", args).fetchone()[0]  # fmt: skip
+            total = counted["total"] if counted else conn.execute(
+                f"SELECT COUNT(*) FROM {view.source} WHERE {view.where}").fetchone()[0]  # fmt: skip
+            count = total if where == view.where else (
+                _count_of(counted, filters, view) if counted and not str(q or "").split() else None)  # fmt: skip
+            if count is None:
+                count = conn.execute(f"SELECT COUNT(*) FROM {view.source} WHERE {where}", args).fetchone()[0]
             pages = max(1, -(-count // size))
             page = min(max(1, int(page)), pages)
             found = conn.execute(f"{_select(view)} WHERE {where} ORDER BY {', '.join(view.key)} LIMIT ? OFFSET ?",
                                  (*args, size, (page - 1) * size)).fetchall()  # fmt: skip
             postable = _settings(conn).postable_codes if what == CHART else ()
             offered = [{"key": f.key, "label": f.label, "value": str(filters.get(f.key) or ""),
-                        "choices": self._loaded_choices(conn, view, f)} for f in view.filters]  # fmt: skip
+                        "choices": self._loaded_choices(conn, view, f, counted)} for f in view.filters]  # fmt: skip
         return {"columns": view.columns, "rows": _rows(view, found, kept, postable), "count": count, "total": total,
                 "page": page, "pages": pages, "filters": offered, "by_hand": len(kept) if view.table else None,
                 "noun": view.noun}  # fmt: skip
 
     @staticmethod
-    def _loaded_choices(conn: sqlite3.Connection, view: View, column: Filter) -> list[tuple[str, str]] | None:
+    def _loaded_choices(conn: sqlite3.Connection, view: View, column: Filter,
+                        counted: Mapping[str, Any] | None = None) -> list[tuple[str, str]] | None:  # fmt: skip
         """The values a filter's column has in the list, each with what it is called; None when there are more than
-        ``CHOICES_MOST`` (the business units of a whole chart: typed)."""
-        values = conn.execute(f"SELECT DISTINCT {column.sql} FROM {view.source} WHERE {view.where} ORDER BY 1 LIMIT ?",
-                              (CHOICES_MOST + 1,))  # fmt: skip
+        ``CHOICES_MOST`` (the business units of a whole chart: typed). ``counted``: the list's kept counts
+        (``loaded_counts``), its values read from them."""
+        if counted is not None:
+            values = [(value,) for value, _n in counted["counts"][column.key][: CHOICES_MOST + 1]]
+        else:
+            values = conn.execute(f"SELECT DISTINCT {column.sql} FROM {view.source} WHERE {view.where} ORDER BY 1 "
+                                  "LIMIT ?", (CHOICES_MOST + 1,)).fetchall()  # fmt: skip
         found = [str(r[0] or "") for r in values]
         if len(found) > CHOICES_MOST:
             return None

@@ -355,11 +355,12 @@ def taxes_jde_posts(store: Any) -> frozenset[str]:
 
 def store_checks(store: Any, server: bool) -> list[Check]:
     """What the database holds that the rest of the doctor can't see (B-1213): the accounts on the company server (none:
-    nobody can log in), and its data folder's disk, newest backup and second backup folder (D-187); the JD Edwards API
-    (on, its password, the last test, the vouchers waiting) and the finance hub feed (on, its folder, the last run)."""
+    nobody can log in), and its data folder's disk, newest backup and second backup folder (D-187); matching to JD
+    Edwards' receipts with none loaded; the JD Edwards API (on, its password, the last test, the vouchers waiting) and
+    the finance hub feed (on, its folder, the last run)."""
     from pathlib import Path
 
-    from ..erp import jde_ais, jde_post
+    from ..erp import jde_ais, jde_post, jde_settings
     from ..erp.hub.run import FOLDER, HubConfig, last_run
 
     checks: list[Check] = []
@@ -370,6 +371,8 @@ def store_checks(store: Any, server: bool) -> list[Check]:
         from .health import store_rows
 
         checks += [Check(*row) for row in store_rows(store)]
+    if jde_settings.receipts_none(store):
+        checks.append(Check("JD Edwards receipts", WARN, jde_settings.receipts_none_said()))
     cfg = jde_ais.load(store)
     if not cfg.on:
         checks.append(Check("JD Edwards API", SKIP, "off: JD Edwards gets the batch files (Exports)"))

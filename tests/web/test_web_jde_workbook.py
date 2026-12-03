@@ -5,9 +5,11 @@ reports the build sheet added (the G/L lines, the open PO lines, the payment ter
 
 from __future__ import annotations
 
+import html
 import io
 import json
 import re
+from pathlib import Path
 
 import openpyxl
 import pytest
@@ -20,6 +22,7 @@ from ap_coder.coding import po as po_mod
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store
 from ap_coder.erp import import_specs, jde_settings
+from ap_coder.web import files
 from tests.webclient import PAGE, client_for, follow
 
 
@@ -66,6 +69,26 @@ def test_each_sheet_is_shown_with_its_report_before_anything_is_loaded(client, s
     assert "Load all: 10 sheets" in page and not store.chart_accounts() and not store.master_vendor_count()
 
 
+def test_load_all_of_the_workbook_as_a_report_writer_displays_it_keeps_what_the_plain_workbook_keeps(tmp_path, truth):
+    """The master workbook with every cell text as a report writer displays it ('.00', a PO line '.999', '1.0',
+    01/15/2024, pay item '001') and the same workbook as it is today, each uploaded and loaded with Load all into a
+    database of its own: every table the same row by row (B-3271)."""
+    from tests.erp.test_e1_readiness import COMPANY_ROW, every_row, odd_lines
+
+    lines = odd_lines(truth)
+    kept = []
+    for display in (False, True):
+        store = Store(tmp_path / f"{display}.db")
+        client = client_for(store)
+        token, _page = _upload(client, made.master_workbook_xlsx(truth, lines, [COMPANY_ROW], display=display))
+        page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        assert f"Loaded 11 sheets of {made.MASTER_FILE}." in page
+        kept.append(every_row(store))
+    assert kept[0]["po_receipts"] == [] and kept[0]["erp_vouchers"]
+    differ = [t for t in kept[0] if kept[1].get(t) != kept[0][t]]
+    assert not differ, {t: [r for r in kept[1][t] if r not in kept[0][t]][:2] for t in differ}
+
+
 def test_load_all_loads_every_report_in_order_and_po_matching_and_suggestions_work(client, store, truth, workbook):
     token, _page = _upload(client, workbook)
     page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
@@ -77,7 +100,8 @@ def test_load_all_loads_every_report_in_order_and_po_matching_and_suggestions_wo
     assert [v["erp_hold"] for v in store.master_vendors() if v["erp_id"] == str(held.number)] == [held.hold_payment]
     assert store.erp_register_count() == len({(v.supplier, v.invoice_number) for v in truth.vouchers if v.gross})
     files = store.journal_files()
-    assert len(files) == 2 and len(store.journal_vouchers()) == len(truth.vouchers)
+    # (the G/L lines' two sheets one table, a document's lines in both kept whole: one chunk)
+    assert len(files) == 1 and len(store.journal_vouchers()) == len(truth.vouchers)
     assert set(store.jde_terms_table()) == {code for code, *_rest in made.TERMS_TABLE}
     lines = made.open_po_lines(truth)
     assert store.open_po_count() == len({li.order for li in lines})
@@ -149,12 +173,13 @@ def test_a_chart_split_across_two_sheets_is_one_load_its_company_whole(client, s
 
 def _titled_as_reportsnow(workbook: bytes) -> bytes:
     """The workbook with each report's columns titled as ReportsNow titles them, by JD Edwards' data dictionary
-    (``made.DD_TITLES``: "Address Book Number", "Name - Alpha", "Document (Voucher, Invoice, etc.)"...)."""
+    (``made.DD_TITLES``: "Address Book Number", "Name - Alpha", "Document (Voucher, Invoice, etc.)"...); a field with
+    none known keeps the build sheet's title."""
     book = openpyxl.load_workbook(io.BytesIO(workbook))
     for title, key in (("Companies", "companies"), *made.MASTER_SHEETS):
         header = book[title][2 if key == "chart" else 1]  # (the chart's under its title row)
-        for cell, (field, _title) in zip(header, made.BUILD_SHEET[key], strict=True):
-            cell.value = made.DD_TITLES[field]
+        for cell, (field, title) in zip(header, made.BUILD_SHEET[key], strict=True):
+            cell.value = made.DD_TITLES.get(field, title)  # (``made.NO_DD_TITLE``: the build sheet's own title)
     out = io.BytesIO()
     book.save(out)
     return out.getvalue()
@@ -366,7 +391,7 @@ def test_in_a_browser_the_workbook_is_dropped_shown_and_loaded_on_a_laptop(chrom
 def test_card_6_closes_the_orders_a_file_no_longer_lists_only_when_told_it_is_the_whole_pull(client, store):
     """A pull of the open PO lines too big for one file (an export's row limit) arrives in parts, so a file on card 6
     may be one part: its load never closes the open orders of its companies and order types that it doesn't list
-    unless the person ticks "This file is the whole pull" (not ticked); the preview says how many it doesn't list. A
+    unless the person chooses "The whole pull" (not chosen); the preview says how many it doesn't list. A
     line the file itself marks closed (next status 999) is closed either way (gate PO-LIN-27, D-361)."""
     titles = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
               "Quantity Ordered", "Unit Cost", "Last Status", "Next Status"]  # fmt: skip
@@ -388,13 +413,13 @@ def test_card_6_closes_the_orders_a_file_no_longer_lists_only_when_told_it_is_th
     assert store.open_po_count() == 3
     token, shown = part(12345678, closed=(12345678,))
     assert "2 open orders of its companies and order types are not in this file" in shown
-    assert 'name="close_missing" value="1">' in shown  # (not ticked)
+    assert 'name="pull" value="whole">' in shown and 'name="pull" value="" checked>' in shown  # (not chosen)
     follow(client, client.post("/jde-files/orders/load-table", data={"token": token}, headers=PAGE))
     assert {n: store.purchase_order(f"00123-OP-{n}")["status"] for n in (12345678, 12345679, 12345680)} == {
         12345678: "closed", 12345679: "open", 12345680: "open"}  # fmt: skip
     token, shown = part(12345679)
     assert "1 open order of its companies and order types is not in this file" in shown
-    page = follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "close_missing": "1"},
+    page = follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "pull": "whole"},
                                       headers=PAGE))  # fmt: skip
     assert store.purchase_order("00123-OP-12345680")["status"] == "closed" and store.open_po_count() == 1
     assert "1 order no longer in the file closed" in page
@@ -435,6 +460,30 @@ def test_the_receivers_are_surveyed_and_loaded_with_load_all_and_on_their_own_ca
 def _aai_csv(rows: list[list[str]]) -> bytes:
     lines = [",".join(made._titles("aai")), *(",".join(row) for row in rows)]
     return ("\r\n".join(lines) + "\r\n").encode("utf-8-sig")
+
+
+def test_the_guide_and_the_cards_say_to_load_the_aais_before_the_past_coding_and_link_to_them(client, store):
+    """A G/L pull as JD Edwards posts it holds the distribution lines alone (J-90): the AAIs are then the only way to
+    tell the tax object without a person naming it. The guide and the past coding card say to load them (card 11)
+    first; a past coding load that knows no tax object links to the AAIs' card; and card 11 says a load of the past
+    coding takes its PT objects by itself while none is saved (B-3400), not only on a click (B-3419)."""
+    from pathlib import Path
+
+    guide = Path(__file__).parents[2].joinpath("docs", "PROTOTYPE.md").read_text(encoding="utf-8")
+    assert "load the AAIs (card 11) first" in guide and "the AAIs before the past coding" in guide
+    assert "Load the AAIs (card 11) first" in import_specs.SPECS["gl_lines"].more
+    lines = ("Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number,"
+             "Supplier Name\r\n7811,ZP,00001,2026-09-17,1,1110.6300,184.35,fence posts,20001,RIDGEWAY SUPPLY\r\n"
+             "7811,ZP,00001,2026-09-17,2,1000.4110,-184.35,,20001,RIDGEWAY SUPPLY\r\n")  # fmt: skip
+    answer = client.post("/jde-files/journal/upload", files={"file": ("gl.csv", lines.encode())}, headers=PAGE)
+    page = follow(client, client.post("/jde-files/journal/load", data={"token": _token(answer, "journal")},
+                                      headers=PAGE))  # fmt: skip
+    link = page.split('id="journal-aai"', 1)[1].split("</p>", 1)[0]
+    assert "No tax object is known" in link and 'href="#aai"' in link, link
+    rows = [["PTZGST", "00000", "", "2310", "", "GST", "1"]]
+    _shown, page = _card(client, "aai", "aai/upload-table", "aai/load-table", _aai_csv(rows), "F0012.csv")
+    offers = page.split('id="aai-offers"', 1)[1].split("</section>", 1)[0]
+    assert "Nothing is set until you click" not in offers and "a load of the past coding (card 4)" in offers, offers
 
 
 def test_the_aais_card_offers_each_payable_and_tax_object_and_saves_none_until_clicked(client, store):
@@ -529,6 +578,56 @@ def test_several_csv_files_in_one_upload_are_surveyed_a_row_a_file_and_loaded_wi
     assert len(json.loads(store.get_setting("jde_aais"))) == len(rows["aai"])
 
 
+def test_a_supplier_bank_accounts_file_among_the_csv_files_is_said_on_its_row_and_by_load_all_and_never_kept(
+    client, store, truth
+):
+    """A file of JD Edwards' bank accounts (F0030) among a pull's CSV files is told by its column titles alone and
+    said so on its row and by Load all, the other reports loaded; it is left out of the upload the page keeps until
+    Load all, so nothing of it is kept (AP Coder keeps no supplier bank accounts: D-353). B-3407."""
+    import zipfile
+
+    from ap_coder.web import files
+    from ap_coder.web.pages import jde_workbook
+
+    rows = made.pull_rows(truth)
+    bank = b"AYAN8,AYBKTP,AYTNST,AYCBNK\r\n20001,V,00012-003,9876543210\r\n"
+    named = [("F0014_00210_P01.csv", _pull_csv("payment_terms", rows["payment_terms"])), ("F0030_00210.csv", bank)]
+    token, page = _upload_csvs(client, named)
+    words = ("Nothing of F0030_00210.csv was kept: its name says it is JD Edwards' bank accounts table (F0030), and "
+             "AP Coder keeps no supplier bank accounts, not even until a load. Upload the reports without it: python "
+             "-m ap_coder jde import FOLDER leaves such a file where it lies, nothing of it read.")  # fmt: skip
+    assert words in html.unescape(_summary(page)["F0030_00210.csv"]), _summary(page)
+    surveyed = json.loads(store.ephemeral(jde_workbook.KIND, token))
+    kept = store.ephemeral(files.UPLOAD_KIND, surveyed["upload"], any_of=True).partition(b"\0")[2]
+    assert zipfile.ZipFile(io.BytesIO(kept)).namelist() == ["F0014_00210_P01.csv"]
+    page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    said = html.unescape(page.split('id="workbook-said"', 1)[1].split("</div></div>", 1)[0])
+    assert "Loaded 1 report of 2 CSV files" in said and f"Not loaded: {words}" in said, said
+    assert set(store.jde_terms_table()) == {code for code, *_rest in made.TERMS_TABLE}
+
+
+def test_csv_files_load_when_windows_will_not_let_their_temporary_folder_be_deleted(client, store, truth, monkeypatch):
+    """Windows refuses to delete a folder while a file in it is held (an antivirus reading the files just unzipped:
+    PermissionError, WinError 32): the upload and Load all of CSV files still answer, the reports loaded, the upload
+    no longer offered (B-3197)."""
+    import tempfile
+
+    real = tempfile.TemporaryDirectory._rmtree
+
+    def held(name, ignore_errors=False, *args, **kwargs):
+        if ignore_errors:
+            return real(name, ignore_errors, *args, **kwargs)
+        raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", staticmethod(held))
+    rows = made.pull_rows(truth)
+    token, page = _upload_csvs(client, [("F0014_00210_P01.csv", _pull_csv("payment_terms", rows["payment_terms"]))])
+    assert "Load all: 1 file" in page, page
+    answer = client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)
+    assert answer.status_code < 400 and set(store.jde_terms_table()) == {code for code, *_rest in made.TERMS_TABLE}
+    assert "workbook-summary" not in client.get(f"/jde-files?workbook={token}").text
+
+
 def test_two_parts_of_the_open_po_lines_in_one_upload_close_nothing_of_each_others(client, store, truth):
     """The open PO lines in two CSV files of one upload are one load (as ``jde import`` takes a table's parts): an
     order of either part is open after it, none closed by the other part."""
@@ -541,3 +640,484 @@ def test_two_parts_of_the_open_po_lines_in_one_upload_close_nothing_of_each_othe
     assert "Load all: 2 files" in page
     follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
     assert store.open_po_count() == len(orders) > 1
+
+
+def test_load_all_and_card_6_say_how_many_orders_they_close_and_ask_before_closing_more_than_they_list(client, store):
+    """The workbook's Load all closes the open orders its PO sheets no longer list (D-361), and card 6 does with its
+    tick box: a sheet cut short, or filtered to one buyer, closed the company's other open orders with no count before
+    and no guard, where `jde import` refuses a pull closing more than it lists (B-3194). The summary says how many
+    Load all closes; above that share each asks to be told to close them all the same, the same rule deciding, and
+    closes nothing until it is (B-3236)."""
+    import html
+
+    titles = made._titles("purchase_orders")
+
+    def book(*orders):
+        sheet = openpyxl.Workbook()
+        sheet.active.title = "Open PO lines"
+        sheet.active.append(titles)
+        for order in orders:
+            line = {"Order Number": order, "Or Ty": "ZB", "Order Co": "00001", "Supplier Name": "BRAMBLE OFFICE SUPPLY",
+                    "Line Number": 1, "Line Description": "TONER CARTRIDGES", "Quantity Ordered": 6,
+                    "Unit Cost": 41.35, "Last Status": "220", "Next Status": "400"}  # fmt: skip
+            sheet.active.append([line.get(title) for title in titles])
+        data = io.BytesIO()
+        sheet.save(data)
+        return data.getvalue()
+
+    def status():
+        return {n: store.purchase_order(f"00001-ZB-{n}")["status"] for n in (71001, 71002, 71003, 71004)}
+
+    token, _page = _upload(client, book(71001, 71002, 71003, 71004))
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert set(status().values()) == {"open"}
+    token, page = _upload(client, book(71001))
+    page = html.unescape(re.sub(r"\s+", " ", page))
+    assert "Load all closes 3 open orders" in page and 'name="close_anyway"' in page, page
+    refused = client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)
+    assert refused.status_code != 200 or "redirect" not in refused.json(), refused.text
+    assert "more than the 1 order" in refused.text and set(status().values()) == {"open"}, refused.text
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token, "close_anyway": "1"}, headers=PAGE))
+    assert status() == {71001: "open", 71002: "closed", 71003: "closed", 71004: "closed"}
+    # within the share (closing no more than it lists): no question asked
+    token, _page = _upload(client, book(71001, 71002, 71003, 71004))
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    token, page = _upload(client, book(71001, 71002))
+    assert 'name="close_anyway"' not in page
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert status() == {71001: "open", 71002: "open", 71003: "closed", 71004: "closed"}
+    # card 6, its tick box ticked: the same rule
+    token, _page = _upload(client, book(71001, 71002, 71003, 71004))
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    answer = client.post("/jde-files/orders/upload-table", files={"file": ("open_pos.xlsx", book(71004))},
+                         headers=PAGE)  # fmt: skip
+    token = _token(answer, "orders")
+    shown = html.unescape(client.get(f"/jde-files?orders={token}").text)
+    assert "3 open orders of its companies and order types are not in this file" in shown
+    assert 'name="close_anyway"' in shown
+    refused = client.post("/jde-files/orders/load-table", data={"token": token, "pull": "whole"}, headers=PAGE)
+    assert "more than the 1 order" in refused.text and set(status().values()) == {"open"}, refused.text
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "pull": "whole",
+                                                                      "close_anyway": "1"}, headers=PAGE))  # fmt: skip
+    assert status() == {71001: "closed", 71002: "closed", 71003: "closed", 71004: "open"}
+
+
+def test_a_temporary_folder_windows_would_not_delete_is_removed_when_the_next_upload_starts(
+    client, store, truth, monkeypatch, tmp_path
+):
+    """B-3197 let an upload of CSV files finish when Windows would not delete the temporary folder they were unzipped
+    into: the folder stayed, with a company's files in it. AP Coder's own temporary folders, told by their name, left
+    from an earlier upload or Load all are deleted when the next one starts; a folder of another program, or one an
+    upload may still be using, stays (B-3238)."""
+    import os
+    import tempfile
+    import time
+
+    from ap_coder.web.pages import jde_workbook
+
+    temp = tmp_path / "temp"
+    temp.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    real = tempfile.TemporaryDirectory._rmtree
+
+    def held(name, ignore_errors=False, *args, **kwargs):  # (a file still held: the folder stays, said or not)
+        if not ignore_errors:
+            raise PermissionError(32, "The process cannot access the file because it is being used by another process")
+
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", staticmethod(held))
+    rows = made.pull_rows(truth)
+    upload = [("F0014_00210_P01.csv", _pull_csv("payment_terms", rows["payment_terms"]))]
+    token, _page = _upload_csvs(client, upload)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    left = list(temp.iterdir())
+    assert len(left) == 2 and all(p.name.startswith(jde_workbook.TEMP_PREFIX) for p in left), left
+    assert any(f.name == "F0014_00210_P01.csv" for p in left for f in p.iterdir())
+    other = temp / "someone_elses"
+    other.mkdir()
+    long_ago = time.time() - 2 * jde_workbook.LEFT_FOR
+    for path in [*left, other]:
+        os.utime(path, (long_ago, long_ago))
+    monkeypatch.setattr(tempfile.TemporaryDirectory, "_rmtree", staticmethod(real))
+    _upload_csvs(client, upload)
+    assert sorted(p.name for p in temp.iterdir()) == ["someone_elses"]
+    # one an upload may still be using (newer than the longest load) stays
+    held_now = temp / f"{jde_workbook.TEMP_PREFIX}busy"
+    held_now.mkdir()
+    _upload_csvs(client, upload)
+    assert held_now.exists()
+
+
+def _rows_kept(store: Store) -> list[list[tuple]]:
+    """Each voucher (key, gross, pay items) and each G/L document (G/L date, gross, lines in their order)."""
+    with store._conn() as conn:
+        return [sorted(tuple(r) for r in conn.execute("SELECT erp_key, ROUND(total, 2), items FROM erp_vouchers")),
+                sorted(tuple(r) for r in conn.execute(
+                    "SELECT v.document, v.gl_date, ROUND(v.gross, 2), v.counted, (SELECT group_concat(l.account || '|' "
+                    "|| ROUND(l.amount, 2) || '|' || l.kind, ';') FROM (SELECT * FROM journal_lines WHERE voucher_id "
+                    "= v.id ORDER BY n) l) FROM journal_vouchers v"))]  # fmt: skip
+
+
+def test_load_all_of_a_documents_rows_in_two_sheets_or_files_keeps_them_as_jde_import_does(truth, tmp_path):
+    """The voucher list and the G/L lines dealt alternately into two sheets of a workbook, and into two CSV files of
+    one upload (a voucher's pay items and a document's lines in both), loaded with Load all: kept as ``jde import``
+    keeps the same rows sorted in one file (B-3272)."""
+    import random
+
+    from ap_coder.ops import jde_import
+
+    rows = made.pull_rows(truth)
+    whole = Store(tmp_path / "whole.db")
+    for key in ("vouchers", "gl_lines"):
+        made.write_pull(tmp_path / "sorted", key, rows[key], "00210")
+    parts, _unknown = jde_import.discover([str(tmp_path / "sorted")])
+    assert jde_import.run(whole, parts, actor="test")["ok"]
+    expected = _rows_kept(whole)
+    dealt = {}
+    for key in ("vouchers", "gl_lines"):
+        shuffled = list(rows[key])
+        random.Random(4).shuffle(shuffled)
+        dealt[key] = (shuffled[0::2], shuffled[1::2])
+    book = openpyxl.Workbook()
+    book.remove(book.active)
+    for key, title in (("vouchers", "Ledger"), ("gl_lines", "GL")):
+        for n, part in enumerate(dealt[key], 1):
+            sheet = book.create_sheet(f"{title} {n}")
+            sheet.append(made._titles(key))
+            for row in part:
+                sheet.append([made._csv_cell(cell) for cell in row])
+    out = io.BytesIO()
+    book.save(out)
+    named = [(f"{made.PULL_TABLES[key]}_period{n}.csv", _pull_csv(key, part))
+             for key in ("vouchers", "gl_lines") for n, part in enumerate(dealt[key], 1)]  # fmt: skip
+    for how in ("workbook", "csv"):
+        store = Store(tmp_path / f"{how}.db")
+        with client_for(store) as client:
+            token, _page = _upload(client, out.getvalue()) if how == "workbook" else _upload_csvs(client, named)
+            follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        assert _rows_kept(store) == expected, how
+
+
+def test_load_all_of_one_g_l_sheet_merges_a_refresh_of_some_lines_by_their_line_number(tmp_path):
+    """Load all of a workbook whose one G/L lines sheet is a refresh of one line of a document kept: merged by its
+    line number into the document (B-3259), as several sheets and jde import merge it, not kept as a second copy
+    (B-3293)."""
+    head = ["Document Number", "Doc Type", "Doc Co", "G/L Date", "Line Number", "Account Number", "Amount", "Remark",
+            "Supplier Number", "Supplier Name"]  # fmt: skip
+
+    def book(*lines):
+        out, wb = io.BytesIO(), openpyxl.Workbook()
+        wb.active.title = "GL"
+        wb.active.append(head)
+        for n, account, amount, remark in lines:
+            wb.active.append(["7302", "ZP", "00001", "2026-08-24", str(n), account, amount, remark, "20001",
+                              "HARBOUR TARP CO"])  # fmt: skip
+        wb.save(out)
+        return out.getvalue()
+
+    store = Store(tmp_path / "ap.db")
+    with client_for(store) as client:
+        for data in (book((1, "1110.6300", "96.40", "grommets"), (2, "1110.6420", "14.10", "cord"),
+                          (3, "1000.4110", "-110.50", "")),
+                     book((1, "1110.6310", "96.40", "brass grommets"))):  # fmt: skip
+            token, _page = _upload(client, data, "gl.xlsx")
+            follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    (kept,) = store.journal_vouchers()
+    assert kept["balanced"] and [(li["account"], li["remark"]) for li in kept["lines"]] == [
+        ("1110.6310", "brass grommets"), ("1110.6420", "cord"), ("1000.4110", "")]  # fmt: skip
+
+
+def test_card_6_loads_a_file_of_the_lines_changed_since_the_last_pull_merged_by_line_when_chosen(client, store):
+    """A refresh of the open PO lines pulled by Date Updated (J-71) holds only the lines changed since: on card 6 it
+    took the place of every line of its orders, an order of three left with the one line listed. The card offers the
+    choice jde import has: the lines changed since the last pull, merged by line (B-3279), beside the whole pull and
+    the default; the form says what each does. A line it marks closed (next status 999) closes alone (B-3295)."""
+    titles = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Last Status", "Next Status"]  # fmt: skip
+
+    def upload(*lines):
+        book = openpyxl.Workbook()
+        book.active.append(titles)
+        for n, what, cost, status in lines:
+            book.active.append([4417, "OP", "00123", "MADE-UP GRAVEL CO", n, what, 4, cost, "220", status])
+        data = io.BytesIO()
+        book.save(data)
+        token = _token(client.post("/jde-files/orders/upload-table", files={"file": ("pos.xlsx", data.getvalue())},
+                                   headers=PAGE), "orders")  # fmt: skip
+        return token, client.get(f"/jde-files?orders={token}").text
+
+    def lines():
+        return {(li["line_number"], li["description"], li["unit_price"])
+                for li in store.purchase_order("00123-OP-4417")["lines"]}  # fmt: skip
+
+    token, _shown = upload((1, "CRUSHED STONE", 61.25, "400"), (2, "PEA GRAVEL", 48.10, "400"),
+                           (3, "SAND", 22.75, "400"))  # fmt: skip
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token}, headers=PAGE))
+    token, shown = upload((2, "PEA GRAVEL", 52.30, "400"))
+    form = shown.split('action="/jde-files/orders/load-table"', 1)[1].split("</form>", 1)[0]
+    for value in ("", "changed", "whole"):
+        assert f'name="pull" value="{value}"' in form, form
+    assert "The lines changed since my last pull" in form and "The whole pull" in form
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "pull": "changed"},
+                               headers=PAGE))  # fmt: skip
+    assert lines() == {(1, "CRUSHED STONE", 61.25), (2, "PEA GRAVEL", 52.30), (3, "SAND", 22.75)}
+    token, _shown = upload((3, "SAND", 22.75, "999"))
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "pull": "changed"},
+                               headers=PAGE))  # fmt: skip
+    assert lines() == {(1, "CRUSHED STONE", 61.25), (2, "PEA GRAVEL", 52.30)}
+    assert store.purchase_order("00123-OP-4417")["status"] == "open"
+
+
+def test_card_6_counts_the_lines_marked_closed_that_the_lines_changed_since_the_last_pull_close(client, store):
+    """A refresh of the open PO lines holding one line changed and two lines marked closed (next status 999) of an
+    order with a line still open: the card's preview counted one line to load and its Load button said 1 line, though
+    with The lines changed since my last pull chosen the load applies all three, closing two. The preview and the
+    button now count the lines marked closed that such a load closes, and the load does what they say (B-3319)."""
+    titles = ["Order Number", "Or Ty", "Order Co", "Supplier Name", "Line Number", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Last Status", "Next Status"]  # fmt: skip
+
+    def upload(*lines):
+        book = openpyxl.Workbook()
+        book.active.append(titles)
+        for n, what, cost, status in lines:
+            book.active.append([5520, "ZB", "00001", "MADE-UP LUMBER CO", n, what, 3, cost, "220", status])
+        data = io.BytesIO()
+        book.save(data)
+        token = _token(client.post("/jde-files/orders/upload-table", files={"file": ("pos.xlsx", data.getvalue())},
+                                   headers=PAGE), "orders")  # fmt: skip
+        return token, client.get(f"/jde-files?orders={token}").text
+
+    token, _shown = upload((1, "CEDAR BOARDS", 84.40, "400"), (2, "DECK SCREWS", 19.65, "400"),
+                           (3, "JOIST HANGERS", 7.15, "400"))  # fmt: skip
+    follow(client, client.post("/jde-files/orders/load-table", data={"token": token}, headers=PAGE))
+    token, shown = upload((1, "CEDAR BOARDS", 88.90, "400"), (2, "DECK SCREWS", 19.65, "999"),
+                          (3, "JOIST HANGERS", 7.15, "999"))  # fmt: skip
+    summary = shown.split('id="orders-summary"', 1)[1].split("</section>", 1)[0]
+    assert "1 open line of 1 order to load" in summary, summary
+    assert "2 lines marked closed or cancelled" in summary, summary
+    button = summary.split('data-load="orders"', 1)[1].split("</button>", 1)[0]
+    assert "Load 1 line of 1 order" in button and "close 2 lines marked closed" in button, button
+    page = follow(client, client.post("/jde-files/orders/load-table", data={"token": token, "pull": "changed"},
+                                      headers=PAGE))  # fmt: skip
+    assert "1 changed, 2 closed" in page, page
+    assert {(li["line_number"], li["unit_price"]) for li in store.purchase_order("00001-ZB-5520")["lines"]} == {
+        (1, 88.90)
+    }
+
+
+def test_the_chart_and_units_cards_say_csv_files_by_load_all_are_merged_as_jde_import_merges_them(client, store, truth):
+    """The chart and business units cards said a file loaded "on this card or by Load all" replaces the accounts (or
+    units) of the companies it has, though CSV files loaded by Load all are loaded as ``jde import`` loads a folder
+    (D-376): merged by account and by code, none removed. A part of the chart loaded that way keeps every account
+    the whole one loaded. B-3411."""
+    rows = made.pull_rows(truth)
+    named = [
+        ("F0901_00210_P01.csv", _pull_csv("chart", rows["chart"])),
+        ("F0006_00210_P01.csv", _pull_csv("units", rows["units"])),
+    ]
+    token, _page = _upload_csvs(client, named)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    whole = store.chart_accounts()
+    assert whole
+    token, _page = _upload_csvs(client, [("F0901_00210_P01.csv", _pull_csv("chart", rows["chart"][:10]))])
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert len(store.chart_accounts()) == len(whole)  # (merged by account: none removed)
+    page = html.unescape(client.get("/jde-files").text)
+    holds = page.split("What the chart holds", 1)[1].split('id="chart-tally"', 1)[0]
+    units = page.split('id="units"', 1)[1].split("</section>", 1)[0]
+    for said in (holds, units, import_specs.CHART.more, import_specs.UNITS.more):
+        assert "on this card or by Load all replaces" not in said, said
+        assert "CSV files loaded by Load all" in said, said
+
+
+def _terms_csv(codes: range) -> bytes:
+    return _csv(made._titles("payment_terms")[:5], [[f"T{n:02d}", f"Net {n}", "0", "0", str(n)] for n in codes])
+
+
+def _terms_sheet(codes: range) -> bytes:
+    book = openpyxl.Workbook()
+    sheet = book.active
+    sheet.title = "Terms"
+    sheet.append(made._titles("payment_terms")[:5])
+    for n in codes:
+        sheet.append([f"T{n:02d}", f"Net {n}", 0, 0, n])
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_a_set_up_card_or_load_all_never_replaces_most_of_its_table_by_a_short_file_unasked(client, store):
+    """A card of the payment terms, tax areas, companies, AAIs or fiscal date patterns replaces the table loaded: a
+    file of the few rows changed since the last pull took the place of all of them, silently. Its preview now says
+    that a file of under half the rows loaded would take their place, with both counts, and its load is refused unless
+    Replace them all the same is ticked; Load all refuses such a sheet and says how to go on (J-95, B-3414)."""
+    _card(client, "terms", "terms/upload-table", "terms/load-table", _terms_csv(range(1, 21)), "F0014.csv")
+    assert len(store.jde_terms_table()) == 20
+    token = _token(client.post("/jde-files/terms/upload-table", files={"file": ("F0014.csv", _terms_csv(range(1, 4)))},
+                               headers=PAGE), "terms")  # fmt: skip
+    shown = client.get(f"/jde-files?terms={token}").text
+    short = "This file lists 3 terms codes, fewer than half of the 20 loaded now"
+    assert short in html.unescape(shown) and 'name="replace_anyway"' in shown
+    refused = client.post("/jde-files/terms/load-table", data={"token": token}, headers=PAGE)
+    assert refused.status_code == 400 and short in refused.json()["error"], refused.text
+    assert "tick Replace them all the same" in refused.json()["error"] and len(store.jde_terms_table()) == 20
+    token, _page = _upload(client, _terms_sheet(range(1, 4)), "terms.xlsx")
+    page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert short in html.unescape(page) and "load this sheet on its own card" in page
+    assert len(store.jde_terms_table()) == 20
+    token = _token(client.post("/jde-files/terms/upload-table", files={"file": ("F0014.csv", _terms_csv(range(1, 4)))},
+                               headers=PAGE), "terms")  # fmt: skip
+    page = follow(client, client.post("/jde-files/terms/load-table", data={"token": token, "replace_anyway": "1"},
+                                      headers=PAGE))  # fmt: skip
+    assert "Payment terms: 3 terms codes loaded" in page and sorted(store.jde_terms_table()) == ["T01", "T02", "T03"]
+
+
+def test_a_card_or_load_all_meeting_a_database_busy_past_the_wait_says_so_plainly_and_changes_nothing(
+        client, store, monkeypatch):  # fmt: skip
+    """Another program holding the database's write lock past the wait: a card's load answers in plain words that
+    nothing was saved (never a 500), and Load all says that sheet was not loaded and goes on; the table loaded is as
+    it was (B-3417)."""
+    import sqlite3
+
+    from ap_coder.web import errors
+    from ap_coder.web.pages import jde_workbook
+
+    _card(client, "terms", "terms/upload-table", "terms/load-table", _terms_csv(range(1, 5)), "F0014.csv")
+    before = store.jde_terms_table()
+    token = _token(client.post("/jde-files/terms/upload-table", files={"file": ("F0014.csv", _terms_csv(range(3, 7)))},
+                               headers=PAGE), "terms")  # fmt: skip
+    book, _page = _upload(client, _terms_sheet(range(3, 7)), "terms.xlsx")
+    holder = sqlite3.connect(store.path, check_same_thread=False)
+    connect, load_sheet = sqlite3.connect, jde_workbook._load_sheet
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.2}))
+
+    def another_program_writes(*args, **kwargs):  # (while Load all loads a sheet: the lock held past the wait)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            return load_sheet(*args, **kwargs)
+        finally:
+            holder.rollback()
+
+    monkeypatch.setattr(jde_workbook, "_load_sheet", another_program_writes)
+    try:
+        holder.execute("BEGIN IMMEDIATE")
+        answer = client.post("/jde-files/terms/load-table", data={"token": token}, headers=PAGE)
+        holder.rollback()
+        loaded = client.post("/jde-files/workbook/load", data={"token": book}, headers=PAGE)
+    finally:
+        holder.close()
+    assert answer.status_code == 503 and answer.json()["error"] == errors.LOCKED, answer.text
+    assert loaded.status_code == 200, loaded.text
+    page = follow(client, loaded)
+    assert jde_workbook.BUSY_SHEET in html.unescape(page) and "database is locked" not in page
+    assert store.jde_terms_table() == before
+
+
+def test_a_workbook_with_a_sheet_of_bank_accounts_is_refused_whole_and_nothing_of_it_kept(client, store, workbook):
+    """B-3428: a workbook's sheet of JD Edwards' bank accounts was kept with the workbook until Load all (D-353)."""
+
+    book = openpyxl.load_workbook(io.BytesIO(workbook))
+    banks = book.create_sheet("Bank accounts")
+    for row in (["Address Number", "Alpha Name", "Bank Transit Number", "Bank Account Number"],
+                ["10023", "Made-up Supply", "00417-221", "40817226"]):  # fmt: skip
+        banks.append(row)
+    data = io.BytesIO()
+    book.save(data)
+    answer = client.post("/jde-files/workbook/upload", files={"file": ("pull.xlsx", data.getvalue())}, headers=PAGE)
+    assert answer.status_code == 400 and answer.json()["error"] == (
+        "Nothing of pull.xlsx was kept: its columns Bank Transit Number and Bank Account Number on its sheet Bank "
+        "accounts hold supplier bank accounts, and AP Coder keeps no supplier bank accounts, not even until a load. "
+        + files.BANK_COLUMNS_TODO)  # fmt: skip
+    kept = b"".join(path.read_bytes() for path in Path(store.path).parent.glob(Path(store.path).name + "*"))
+    assert b"40817226" not in kept and store.master_vendor_count() == 0  # (the database, its log beside it)
+
+
+def test_only_the_reports_files_among_the_csv_files_are_kept_never_one_of_no_report_nor_a_bank_file(
+    client, store, truth
+):
+    """B-3431: the upload kept zipped every CSV file but the bank files told by their titles, a file of no report
+    with an account number in it too, until Load all; now only the files that are a part of a report are kept, and
+    Load all still says why each other one was not loaded."""
+    import tempfile
+
+    from ap_coder.ops import jde_import
+
+    rows = made.pull_rows(truth)
+    named = [("F0014_00210_P01.csv", _pull_csv("payment_terms", rows["payment_terms"])),
+             ("notes.csv", b"Ref,Memo\r\n1,pay to account 40817226\r\n"),
+             ("F0030_00210.csv", b"Address Number,Bank Account Number,Control Digit,Bank Type\r\n"
+                                 b"20001,52190334,4,V\r\n")]  # fmt: skip
+    token, page = _upload_csvs(client, named)
+    shown = _summary(page)
+    assert "Not loaded" in shown["notes.csv"] and "AP Coder keeps no supplier bank accounts" in html.unescape(
+        shown["F0030_00210.csv"])  # fmt: skip
+    kept = b"".join(path.read_bytes() for path in Path(store.path).parent.glob(Path(store.path).name + "*"))
+    assert b"40817226" not in kept and b"52190334" not in kept  # (the database, its log beside it)
+    temp = [p for p in Path(tempfile.gettempdir()).glob(jde_import.PAGE_TEMP + "*/*") if p.is_file()]
+    assert not [p for p in temp if b"40817226" in p.read_bytes() or b"52190334" in p.read_bytes()]
+    page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    said = html.unescape(page.split('id="workbook-said"', 1)[1].split("</div></div>", 1)[0])
+    assert "Loaded 1 report of 3 CSV files" in said and "Not loaded: notes.csv: " in said, said
+    assert f"Not loaded: {files.bank_refusal('F0030_00210.csv', b'')}" in said, said  # (B-3442)
+
+
+def test_a_workbook_named_for_the_bank_table_is_refused_by_its_name_and_not_kept(client, store, workbook):
+    """B-3431: a workbook whose name says it is JD Edwards' bank accounts (F0030) is never kept, whatever its sheets."""
+
+    answer = client.post("/jde-files/workbook/upload", files={"file": ("f0030_00210.xlsx", workbook)}, headers=PAGE)
+    assert answer.status_code == 400 and answer.json()["error"] == files.bank_refusal("f0030_00210.xlsx", b"")
+
+
+def test_load_all_meeting_a_database_busy_after_a_sheets_rows_were_saved_never_says_it_was_not_loaded(
+        client, store, monkeypatch):  # fmt: skip
+    """Another program taking the database's write lock once a sheet's rows were saved, before its event (a set-up
+    table's) or the order its dates showed (the supplier ledger's) was kept, made Load all say that sheet was not
+    loaded and nothing of it kept, though its rows were saved. A set-up table's rows, event and dates are now one
+    write, and a sheet whose rows were saved is said as loaded, with what was not kept (B-3440)."""
+    import sqlite3
+
+    from ap_coder.ops import jde_dates, jde_loads
+
+    ledger = [
+        ["00001", "ZP", "7801", "001", "0", "20001", "RIDGEWAY SUPPLY", "RW-7801", "318.75", "17/11/2026", ""],
+        ["00001", "ZP", "7802", "001", "0", "20001", "RIDGEWAY SUPPLY", "RW-7802", "64.20", "25/11/2026", ""],
+    ]
+    head = "RPKCO,RPDCT,RPDOC,RPSFX,RPSFXE,RPAN8,RPALPH,RPVINV,RPAG,RPDGJ,RPVOD".split(",")
+    book = made._book([("Terms", made._titles("payment_terms")[:5], [["T07", "Net 23", 0, 0, 23]], None),
+                       ("Ledger", head, ledger, None)])  # fmt: skip
+    token, _page = _upload(client, book, "refresh.xlsx")
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.2}))
+    holder = connect(store.path, timeout=0, check_same_thread=False)
+    taken = []
+
+    def taking_the_lock(owner, name, when=lambda *a, **k: True):
+        original = getattr(owner, name)
+
+        def another_program_writes(*args, **kwargs):
+            took = False
+            if when(*args, **kwargs):
+                try:
+                    holder.execute("BEGIN IMMEDIATE")
+                    took = True
+                    taken.append(name)
+                except sqlite3.OperationalError:  # (the load's own write holds it)
+                    pass
+            try:
+                return original(*args, **kwargs)
+            finally:
+                if took:
+                    holder.rollback()
+
+        monkeypatch.setattr(owner, name, another_program_writes)
+
+    taking_the_lock(Store, "log_event", lambda self, action, **k: action == jde_loads.TABLE_EVENT)
+    taking_the_lock(jde_dates, "keep")
+    try:
+        loaded = client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)
+    finally:
+        holder.close()
+    page = html.unescape(follow(client, loaded))
+    assert taken == ["keep"], taken  # (the terms: its rows and event one write; the ledger's dates after its rows)
+    assert "Loaded 2 sheets of refresh.xlsx." in page and "): not loaded" not in page, page
+    assert jde_loads.DATES_NOT_KEPT in page and "database is locked" not in page
+    assert store.jde_terms_table()["T07"]["net_days"] == 23 and store.erp_register_count() == 2

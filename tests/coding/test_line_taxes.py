@@ -636,3 +636,22 @@ def test_130_lines_are_worked_out_in_well_under_50_ms_without_reading_anything(m
                 found = invoice_taxes(coding, setup)
                 took.append(time.perf_counter() - start)
         assert len(found.lines) == 130 and min(took) < 0.025, f"{min(took) * 1000:.1f} ms"
+
+
+def test_a_tax_on_a_stay_is_named_as_the_checks_name_it_not_a_foreign_tax():
+    """B-3307 (T-22, T-28): a BC stay's municipal and regional district tax (3% of 372.00, 11.16) and a Toronto
+    stay's municipal accommodation tax (6% of 255.00, 15.30), read as OTHER tax lines, were "Foreign tax" on each line
+    and in the Tax check's rows; they are named as the checks name them (``tax.stay_tax_name``). A tax no table names
+    is still a foreign tax."""
+    bc = doc([line(1, 372.0, "6431", ["GST", "PST"], desc="Room, 2 nights")],
+             [tl("GST", "", 0.05, 372.0, 18.60), tl("PST", "BC", 0.08, 372.0, 29.76),
+              tl("OTHER", "BC", 0.03, 372.0, 11.16)], prov="BC", vendor_name="Cedar Ridge Inn",
+             invoice_date="2026-03-12")  # fmt: skip
+    toronto = doc([line(1, 255.0, "6431", ["HST"], desc="Room, 1 night")],
+                  [tl("OTHER", "ON", 0.06, 255.0, 15.30), tl("HST", "ON", 0.13, 270.30, 35.14)], prov="ON",
+                  vendor_name="Bay Street Hotel", invoice_date="2026-09-22")  # fmt: skip
+    software = doc([line(1, 400.0, desc="Licence")], [tl("OTHER", "", 0.065, 400.0, 26.0)], prov="AB")
+    for d, name in ((bc, "BC MRDT"), (toronto, "Municipal accommodation tax"), (software, "Foreign tax")):
+        found = _taxes(d)
+        assert [t.name for t in found.lines[0].taxes if t.tax_type == "OTHER"] == [name]
+        assert [c.name for c in found.check if c.tax_type == "OTHER"] in ([], [name])

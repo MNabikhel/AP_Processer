@@ -26,6 +26,7 @@ from ..core.store import Store, backup_files
 from ..core.store.sign_in import LAPTOPS, SIGN_IN
 from ..core.store.users import sign_in_accounts
 from . import service
+from .console import write_line
 from .offline import listening
 
 SERVER_FILE = service.SERVER_FILE  # written by the running dashboard
@@ -76,11 +77,11 @@ def main(args: argparse.Namespace) -> int:
         except OSError as exc:
             print(f"The backup could not be made: {exc}", file=sys.stderr)
             return 1
-        print(f"Backed up to {made}: {backup_files.holds_words(made, backup_files.check(made))}.")
+        write_line(f"Backed up to {made}: {backup_files.holds_words(made, backup_files.check(made))}.")
         copied = backup_files.check(made).copy
         if copied:
-            print(f"Also copied to {copied['what']}." if copied["ok"] else f"Not copied to the second backup folder: "
-                  f"{copied['what']}.")  # fmt: skip
+            write_line(f"Also copied to {copied['what']}." if copied["ok"] else f"Not copied to the second backup "
+                       f"folder: {copied['what']}.")  # fmt: skip
         return 0
     found = sorted(folder.glob("ap_coder-*.db"), reverse=True) if folder.is_dir() else []
     if args.action == "list":
@@ -131,22 +132,23 @@ def _restore(backup: Path, db: Path, yes: bool) -> int:
               file=sys.stderr)  # fmt: skip
         return 1
     server = service.is_server_here(data)
-    print(f"Restoring {backup.name} puts AP Coder in {data} back as it was then: the database and the invoice files, "
-          "saved emails and attachments of that moment. What was done since is replaced; files added since are moved "
-          "to backups/set-aside-<date>. The current state is backed up first, so this can be undone.")  # fmt: skip
+    write_line(f"Restoring {backup.name} puts AP Coder in {data} back as it was then: the database and the invoice "
+               "files, saved emails and attachments of that moment. What was done since is replaced; files added since "
+               "are moved to backups/set-aside-<date>. The current state is backed up first, so this can be "
+               "undone.")  # fmt: skip
     if server and sign_in_accounts(db):
-        print("The user accounts, their passwords and roles, and paused logins stay as they are now; everyone is "
-              "logged out.")  # fmt: skip
+        write_line("The user accounts, their passwords and roles, and paused logins stay as they are now; everyone "
+                   "is logged out.")  # fmt: skip
     elif server:  # a new server, restored before its first Admin (B-2113)
-        print("This data folder has no user account yet: the backup's accounts, with their passwords and roles, "
-              "come back with it.")  # fmt: skip
+        write_line("This data folder has no user account yet: the backup's accounts, with their passwords and "
+                   "roles, come back with it.")  # fmt: skip
     if not yes:
         try:
             answer = input("Type yes to restore: ").strip().lower()
         except EOFError:
             answer = ""
         if answer != "yes":
-            print("Nothing was changed.")
+            write_line("Nothing was changed.")
             return 1
     try:
         try:
@@ -158,17 +160,20 @@ def _restore(backup: Path, db: Path, yes: bool) -> int:
         if store is None:  # (outside the except block: its connection is closed, so Windows lets the file move)
             gc.collect()
             aside = _set_aside(db)
-            print(f"The database here could not be opened ({damaged}): it was moved to {aside}, and the restore goes "
-                  "on as onto a data folder with no database.")  # fmt: skip
+            # (said through write_line: a reader gone here must not stop the restore part way, B-3475)
+            write_line(f"The database here could not be opened ({damaged}): it was moved to {aside}, and the restore "
+                       "goes on as onto a data folder with no database.")  # fmt: skip
             store = Store(db)
         keep = server or store.get_setting(SIGN_IN) in LAPTOPS or bool(store.user_count())  # (D-243; a team's, B-2566)
-        done = store.restore_state(backup, keep_accounts=keep)
+        done = store.restore_state(backup, keep_accounts=keep, actor="the console (backup restore)")  # (B-3432)
     except (ValueError, OSError) as exc:
         print(f"Not restored: {exc}.", file=sys.stderr)
         return 1
-    print(f"Restored {backup.name}. The files: {done.files.words()}.")
-    print(f"The state before was backed up as {done.safety.name}. A restore clears the second backup folder: set it "
-          "again in Settings → Data & backups.")  # fmt: skip
+    write_line(f"Restored {backup.name}. The files: {done.files.words()}.")
+    if done.loading:
+        write_line(done.loading)
+    write_line(f"The state before was backed up as {done.safety.name}. A restore clears the second backup folder: set "
+               "it again in Settings → Data & backups.")  # fmt: skip
     return 1 if done.files.missing or done.files.damaged else 0
 
 

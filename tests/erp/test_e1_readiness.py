@@ -19,6 +19,8 @@ from __future__ import annotations
 
 import dataclasses
 import datetime as dt
+import json
+import random
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -26,9 +28,10 @@ from typing import Any
 import pytest
 
 from ap_coder.coding.tax import OUTSIDE_CANADA, check_taxes
-from ap_coder.core.schema import PROGRESS_BILLING, InvoiceCoding
+from ap_coder.core.schema import COMPANY_TAX, PROGRESS_BILLING, InvoiceCoding
 from ap_coder.core.store import Store
 from ap_coder.erp import jde, jde_keying, jde_prototype, jde_review, jde_settings, jde_voucher, jde_zfiles
+from ap_coder.ops import jde_loads
 from tests.erp.test_jde_gl_mode import _setup, coded, doc, line, tl
 from tests.erp.test_jde_tax_areas import SUITE_F4008, f4008, qst_kept
 
@@ -54,12 +57,15 @@ def company(**kw: Any) -> jde_settings.JdeSettings:
 
 def prototype(**kw: Any) -> jde_settings.JdeSettings:
     """The pilot's own set-up (``jde_prototype.prototype_settings``): code V everywhere, one GST-only area (ZGST)
-    shared by AB, BC, SK, MB, QC and the territories, the PST and QST kept in the expense."""
+    shared by AB, BC, SK, MB, QC and the territories, the PST and QST kept in the expense; ON, NB and NS on the
+    made-up HST areas JD Edwards' tax areas hold (a voucher on an area they don't hold is held, B-3305)."""
     js = jde_prototype.prototype_settings(jde_settings.JdeSettings(company="00001", default_bu="HQ",
                                                                    terms_codes={"Net 30": "N30"}, **kw))  # fmt: skip
     for province, row in js.tax_map.items():
         if row.tax_area == jde_prototype.PROTOTYPE_GST_AREA:
             js.tax_map[province] = jde_settings.TaxArea("ZGST", "V")
+    js.tax_map.update(ON=jde_settings.TaxArea("ZONH", "V"), NB=jde_settings.TaxArea("ZNBH", "V"),
+                      NS=jde_settings.TaxArea("ZNSH", "V"))  # fmt: skip
     js.tax_areas = f4008(*SUITE_F4008)
     return js
 
@@ -81,6 +87,10 @@ def meals_setup() -> Any:
 def ab_two_lines() -> dict:
     return invoice([line(1, 812.40, taxes=["GST"]), line(2, 365.20, taxes=["GST"])],
                    [tl("GST", "", 0.05, 1177.60, 58.88)])  # fmt: skip
+
+
+def ab_gst_no_taxable() -> dict:
+    return invoice([line(1, 640.0, taxes=["GST"])], [tl("GST", "", 0.05, 0.0, 32.0)])
 
 
 def ns_hst(day: str, tax: float) -> dict:
@@ -185,6 +195,21 @@ def on_hst_shipped_to_alberta(currency: str = "CAD") -> dict:
     """An Ontario supplier ships goods to Alberta and charges Ontario's HST (T-14)."""
     return invoice([line(1, 1860.0, taxes=["HST"])], [tl("HST", "ON", 0.13, 1860.0, 241.80)], supplier_province="ON",
                    currency=currency)  # fmt: skip
+
+
+def on_hst_shipped_to_british_columbia() -> dict:
+    """An Ontario supplier ships goods to British Columbia and charges Ontario's HST, no PST (T-14): code B."""
+    return invoice([line(1, 2310.0, taxes=["HST"])], [tl("HST", "ON", 0.13, 2310.0, 300.30)], prov="BC",
+                   supplier_province="ON", ship_to_province="BC")  # fmt: skip
+
+
+def qc_gst_qst_shipped_to_british_columbia() -> dict:
+    """A Quebec supplier ships goods to British Columbia and charges the GST and Quebec's QST, which is not payable
+    there (T-14); the QST kept in the expense, no PST charged, so it is owed: code B."""
+    return invoice([line(1, 3160.0, taxes=["GST", "QST"])],
+                   [tl("GST", "", 0.05, 3160.0, 158.0), tl("QST", "QC", 0.09975, 3160.0, 315.21)], prov="BC",
+                   setup=qst_kept(), supplier_province="QC", ship_to_province="BC",
+                   qst_registration_number="1234567890TQ0001")  # fmt: skip
 
 
 def ab_gst_shipped_to_ontario() -> dict:
@@ -417,12 +442,32 @@ CASES = [
          held=(("JDE_TAX_RATE", "JDE_TAX_RATE"),)),
     Case("ontario_hst_on_goods_shipped_to_alberta_in_us_dollars_is_held", lambda: on_hst_shipped_to_alberta("USD"),
          company, "held", held=(("JDE_TAX_RATE", "JDE_TAX_RATE"),)),
+    # B-3189: under code B too, the tax charged is checked against the area's rate
+    Case("ontario_hst_on_goods_shipped_to_british_columbia_under_code_b_is_held", on_hst_shipped_to_british_columbia,
+         prototype, "held", held=(("JDE_TAX_RATE", "JDE_TAX_RATE"),)),
+    Case("ontario_hst_on_goods_shipped_to_british_columbia_on_an_area_that_holds_the_pst_is_held",
+         on_hst_shipped_to_british_columbia, company, "held", held=(("JDE_TAX_RATE", "JDE_TAX_RATE"),)),
+    # a QST charged on a supply in BC under code B: kept in the expense on an area that holds no PST, as under V;
+    # held on one that holds the PST, where JD Edwards would accrue the PST beside a tax amount of 14.975% (B-3234)
+    Case("a_qst_charged_in_british_columbia_under_code_b_on_the_pilots_gst_only_area_stays_in_the_expense",
+         qc_gst_qst_shipped_to_british_columbia, prototype, "V",
+         {**v("B", "ZGST", None, 316000, 31521, 15800), **PV}, 347521,
+         ("B", "ZGST", 158.0, 3160.0, [3475.21], "3,475.21 + 158.00 = 3,633.21: balanced"),
+         notes=("315.21", "book it from AP Coder's Self-assessment report")),
+    Case("a_qst_charged_in_british_columbia_under_code_b_on_an_area_that_holds_the_pst_is_held",
+         qc_gst_qst_shipped_to_british_columbia, company, "held", held=(("JDE_TAX_RATE", "JDE_TAX_RATE"),)),
     Case("the_gst_alone_on_a_supply_in_ontario_goes_to_the_gst_only_area", ab_gst_shipped_to_ontario,
          lambda: company(gst_only_area="ZGST"), "V", {**v("V", "ZGST", None, 186000, 0, 9300), **PV}, 186000,
          ("V", "ZGST", 93.0, 1860.0, [1860.0], "1,860.00 + 93.00 = 1,953.00: balanced"),
          notes=("a supply in ON, where HST is charged",)),
-    Case("the_gst_alone_on_a_supply_in_ontario_without_a_gst_only_area_is_held", ab_gst_shipped_to_ontario, company,
-         "held", held=(("JDE_TAX_RATE", "JDE_TAX_RATE"),)),
+    Case("the_gst_alone_on_a_supply_in_ontario_without_a_gst_only_area_is_held_to_key_by_hand",
+         ab_gst_shipped_to_ontario, company, "held", held=(("JDE_TAX_RATE", "TAX_RATE_BY_HAND"),)),
+    # A tax line whose taxable amount was not read: JD Edwards works a tax out from the taxable amount (J-08), so a
+    # tax on 0.00 taxable is held to key by hand (B-3228), on the pilot's own set-up too
+    Case("a_tax_with_no_taxable_amount_is_held_to_key_by_hand", ab_gst_no_taxable, company, "held",
+         held=(("JDE_TAX_BASE", "TAX_BASE_BY_HAND"),), findings=("TAX_BASE_MISMATCH",)),
+    Case("a_tax_with_no_taxable_amount_on_the_pilots_set_up_is_held_to_key_by_hand", ab_gst_no_taxable, prototype,
+         "held", held=(("JDE_TAX_BASE", "TAX_BASE_BY_HAND"),)),
 ]
 # fmt: on
 
@@ -541,6 +586,485 @@ def test_the_hold_codes_are_compared_whole_so_a_code_more_on_either_side_fails()
                        (["JDE_TAX_RATE", "JDE_TAX_AREA"], ["TAX_RATE_BY_HAND"])):  # fmt: skip
         with pytest.raises(AssertionError):
             held_as_said(dataclasses.replace(got, held=held, said=said), pairs)
+
+
+FITTINGS = "4500031"
+
+
+def fittings_order(store: Store) -> None:
+    """Order 4500031 (OP, company 00001): 24 pipe fittings at 52.50 and 15 tubes of sealant at 14.00, on BC's own
+    tax area ZBCG."""
+    store.import_purchase_orders([
+        {"po_number": FITTINGS, "vendor_name": "Acme Ltd", "supplier_number": SUPPLIER, "order_type": "OP",
+         "order_company": "00001", "line_number": n, "erp_line": f"{n}.000", "description": what, "quantity": qty,
+         "unit_price": price, "amount": round(qty * price, 2), "open_quantity": qty, "uom": "EA", "gl_code": gl,
+         "cost_center": "HQ", "status": "open", "tax_flag": "Y", "tax_code": "V", "tax_area": "ZBCG",
+         "currency": "CAD"}
+        for n, (what, qty, price, gl) in enumerate((("Pipe fittings", 24, 52.5, "6010"),
+                                                    ("Sealant", 15, 14.0, "6020")), 1)])  # fmt: skip
+
+
+def fittings(*taxes: str, po: bool) -> dict:
+    """The order's two lines billed in BC (1,470.00): their GST 73.50, and BC's PST 102.90 when ``taxes`` has it."""
+    lines = [
+        {**line(1, 1260.0, "6010", list(taxes), desc="Pipe fittings"), "quantity": 24, "unit_price": 52.5},
+        {**line(2, 210.0, "6020", list(taxes), desc="Sealant"), "quantity": 15, "unit_price": 14.0},
+    ]
+    charged = [tl("GST", "", 0.05, 1470.0, 73.50)] + [tl("PST", "BC", 0.07, 1470.0, 102.90)] * ("PST" in taxes)
+    return invoice(lines, charged, prov="BC", **({"po_number": FITTINGS} if po else {}))
+
+
+def bc_own_gst_area(code: str) -> jde_settings.JdeSettings:
+    """PO-matched vouchers, BC on its own tax area ZBCG under ``code``, which JD Edwards' tax areas as loaded say
+    holds the GST alone."""
+    js = company_with(BC=("ZBCG", code))
+    js.po_matched = True
+    js.tax_areas = f4008(*SUITE_F4008, ("ZBCG", "2013-04-01", "", [5], 0))
+    return js
+
+
+@pytest.mark.parametrize("code", ["V", "C", "B"])
+def test_a_po_matched_voucher_and_its_twin_agree_on_a_provinces_own_area_that_holds_the_gst_alone(code, tmp_path):
+    """B-3241: on BC's own tax area, which JD Edwards' tax areas as loaded say holds the GST alone, a PO-matched voucher
+    was decided by the tax map's shape (BC alone on it: taken to hold the PST): under V held for an untrue reason,
+    under C ready with the PST in the tax amount JD Edwards would work out at 5%. It now agrees with the same invoice
+    not matched to its order: under V ready, the PST kept in the expense (on G/L lines of their own, Tax N, on a
+    voucher match); under C held to key by hand; under B (the GST alone, the PST owed) ready, the PST left to the
+    Self-assessment report."""
+    taxes = ("GST",) if code == "B" else ("GST", "PST")
+    setup = (lambda: bc_own_gst_area("C")) if code == "B" else (lambda: bc_own_gst_area(code))
+    got = {po: outcome(Case(f"{code}-{po}", lambda po=po: fittings(*taxes, po=po), setup, "",
+                            store=fittings_order if po else None), tmp_path)
+           for po in (True, False)}  # fmt: skip
+    if code == "C":
+        for po, one in got.items():
+            assert one.voucher is None and one.why, po
+            assert "ZBCG holds the GST" in " ".join(one.why), one.why
+        return
+    for po, one in got.items():
+        assert one.why == [] and one.said == [], (po, one.why, one.said)
+        (header,) = one.headers
+        sent = ({"VLEXR1": "V", "VLTXA1": "ZBCG", "VLATXA": 147000, "VLATXN": 10290, "VLSTAM": 7350} if code == "V"
+                else {"VLEXR1": "B", "VLTXA1": "ZBCG", "VLATXA": 147000, "VLATXN": 0, "VLSTAM": 7350})  # fmt: skip
+        assert {k: header.get(k) for k in sent} == sent, (po, header)
+        assert one.voucher.tax == 73.5 and one.voucher.balanced
+    matched = got[True].voucher
+    if code == "V":  # (the PST on the PO lines' accounts, Tax N: 1,260.00 and 210.00 at 7%)
+        assert [(m.on_po, m.amount, m.taxed) for m in matched.matches] == [
+            (True, 1260.0, "Y"),
+            (True, 210.0, "Y"),
+            (False, 88.2, "N"),
+            (False, 14.7, "N"),
+        ]
+        assert jde_keying._check(matched) == "1,572.90 + 73.50 = 1,646.40: balanced"
+    else:
+        assert "PST to self-assess: BC PST on 1,470.00. Tax area ZBCG holds no PST" in " ".join(matched.notes)
+
+
+VALVES = "4500077"
+
+
+def valves_order(store: Store) -> None:
+    """Order 4500077 (OP, company 00001): 18 ball valves at 41.25 and 9 gaskets at 12.40, on tax area ZBCGP (the GST
+    and BC's PST) with code B."""
+    store.import_purchase_orders([
+        {"po_number": VALVES, "vendor_name": "Acme Ltd", "supplier_number": SUPPLIER, "order_type": "OP",
+         "order_company": "00001", "line_number": n, "erp_line": f"{n}.000", "description": what, "quantity": qty,
+         "unit_price": price, "amount": round(qty * price, 2), "open_quantity": qty, "uom": "EA", "gl_code": gl,
+         "cost_center": "HQ", "status": "open", "tax_flag": "Y", "tax_code": "B", "tax_area": "ZBCGP",
+         "currency": "CAD"}
+        for n, (what, qty, price, gl) in enumerate((("Ball valves", 18, 41.25, "6010"),
+                                                    ("Gaskets", 9, 12.4, "6020")), 1)])  # fmt: skip
+
+
+def valves(gst: bool, po: bool) -> dict:
+    """The order's two lines billed in BC (854.10), BC's PST charged on both (59.79), the GST (42.71) when ``gst``."""
+    taxes = ["GST", "PST"] if gst else ["PST"]
+    lines = [
+        {**line(1, 742.5, "6010", taxes, desc="Ball valves"), "quantity": 18, "unit_price": 41.25},
+        {**line(2, 111.6, "6020", taxes, desc="Gaskets"), "quantity": 9, "unit_price": 12.4},
+    ]
+    charged = [tl("GST", "", 0.05, 854.1, 42.71)] * gst + [tl("PST", "BC", 0.07, 854.1, 59.79)]
+    return invoice(lines, charged, prov="BC", **({"po_number": VALVES} if po else {}))
+
+
+@pytest.mark.parametrize("gst", [True, False], ids=["gst-and-pst", "pst-alone"])
+def test_a_po_matched_voucher_and_its_twin_are_both_held_under_code_b_with_the_pst_charged(gst, tmp_path):
+    """B-3261: under code B on an area that holds the PST, JD Edwards accrues the PST on the taxable amount (J-33):
+    with the PST charged, it would be paid twice. The voucher not matched to its order was held to key by hand, but
+    its PO-matched twin went ready, the PST charged on a G/L line of its own beside the pay item JD Edwards accrues it
+    on. The twins now agree: both held, from the keying sheet and the batch files alike."""
+
+    def settings() -> jde_settings.JdeSettings:
+        js = company_with(BC=("ZBCGP", "B"))
+        js.po_matched = True
+        return js
+
+    for po in (True, False):
+        got = outcome(Case(f"B-{po}", lambda po=po: valves(gst, po), settings, "",
+                           store=valves_order if po else None), tmp_path)  # fmt: skip
+        assert got.voucher is None and got.why, (po, got.voucher.notes if got.voucher else None)
+        if not po:
+            assert got.files_held and got.said == ["TAX_AREA_BY_HAND"], got
+            continue
+        assert "accrue the PST itself (self-assessed, J-33), so it would be paid twice" in " ".join(got.why), got.why
+        store = Store(tmp_path / "ap.db")  # (the outcome's, with the order: the batch files hold it too)
+        assert jde_keying.match_problems(store, [valves(gst, po)], settings(), lambda final: SUPPLIER) == {1: got.why}
+
+
+@pytest.mark.parametrize("gst", [True, False], ids=["gst-and-pst", "pst-alone"])
+def test_no_pst_to_self_assess_is_said_on_an_area_with_no_pst_when_every_line_is_charged_it(gst):
+    """B-3262: under code B on BC's own tax area that holds the GST alone, with BC's PST charged on every line, the
+    keying sheet said "PST to self-assess: BC PST on 0.00 ... book it from AP Coder's Self-assessment report" (code E
+    with the PST alone): nothing is owed, so nothing is said of it. The PST charged is said as kept in the expense;
+    a line that owes the PST still has it said."""
+    js = company_with(BC=("ZBCG", "B"))
+    js.tax_areas = f4008(*SUITE_F4008, ("ZBCG", "2013-04-01", "", [5], 0))
+    (voucher,), held = jde_keying.vouchers([valves(gst, po=False)], js, lambda final: SUPPLIER)
+    assert held == [] and voucher.tax_code == ("B" if gst else "E"), voucher
+    assert not [n for n in voucher.notes if "self-assess" in n], voucher.notes
+    assert "The PST (59.79) is not recovered: it is inside the G/L lines" in " ".join(voucher.notes), voucher.notes
+    # (the gaskets not charged the PST: 7% of 111.60 owed, 7.81)
+    lines = [
+        line(1, 742.5, "6010", ["GST", "PST"], desc="Ball valves"),
+        line(2, 111.6, "6020", ["GST"], desc="Gaskets"),
+    ]
+    part = invoice(lines, [tl("GST", "", 0.05, 854.1, 42.71), tl("PST", "BC", 0.07, 742.5, 51.98)], prov="BC")
+    (voucher,), _ = jde_keying.vouchers([part], js, lambda final: SUPPLIER)
+    assert "PST to self-assess: BC PST on 111.60. Tax area ZBCG holds no PST" in " ".join(voucher.notes), voucher.notes
+
+
+def _two_lines_and_a_tax_kept(case: str) -> tuple[dict, jde_settings.JdeSettings, list[tuple[int, int, int]]]:
+    """An invoice of two lines charged a tax kept in the expense (no Canadian tax: a city's lodging tax, a US sales
+    tax), its settings and each pay item's (taxable, non-taxable, tax) in cents, each its own line's."""
+    if case == "toronto-stay":  # two nights at 189.00: MAT 6% 22.68 (11.34 a night), the HST 13% on both, 52.09
+        nights = [line(n, 189.0, "6400", ["HST"], desc=f"Room night {n}") for n in (1, 2)]
+        taxes = [tl("OTHER", "", 0.06, 378.0, 22.68), tl("HST", "ON", 0.13, 400.68, 52.09)]
+        made = invoice(nights, taxes, prov="ON", vendor_name="Harbourfront Hotel", invoice_date="2026-09-14")
+        return made, prototype(), [(20034, 0, 2604), (20034, 0, 2605)]  # (the odd cent on the last)
+    if case == "bc-pst-and-us-tax":  # code C: 500.00 and 300.00, 4% 32.00 (20.00, 12.00), GST 40.00, PST 56.00
+        lines = [line(1, 500.0, taxes=["GST", "PST"], desc="Pump"), line(2, 300.0, taxes=["GST", "PST"], desc="Hose")]
+        taxes = [
+            tl("OTHER", "", 0.04, 800.0, 32.0),
+            tl("GST", "", 0.05, 800.0, 40.0),
+            tl("PST", "BC", 0.07, 800.0, 56.0),
+        ]
+        made = invoice(lines, taxes, prov="BC", vendor_name="Ridge Tools Inc")
+        return made, company(), [(50000, 2000, 6000), (30000, 1200, 3600)]  # (the PST the area's: in the tax)
+    sign = -1 if case == "us-sales-tax-credit" else 1  # 420.00 and 180.00: 6.5% 39.00 (27.30, 11.70), GST 30.00
+    lines = [line(1, sign * 420.0, desc="Licence A"), line(2, sign * 180.0, desc="Licence B")]
+    lines = [{**li, "taxes_applied": ["GST"]} for li in lines]
+    taxes = [tl("OTHER", "", 0.065, sign * 600.0, sign * 39.0), tl("GST", "", 0.05, sign * 600.0, sign * 30.0)]
+    made = invoice(lines, taxes, prov="AB", vendor_name="Ridge Tools Inc")
+    return made, prototype(), [(sign * 42000, sign * 2730, sign * 2100), (sign * 18000, sign * 1170, sign * 900)]
+
+
+@pytest.mark.parametrize("case", ["toronto-stay", "us-sales-tax", "us-sales-tax-credit", "bc-pst-and-us-tax"])
+def test_a_pay_item_a_line_has_its_own_lines_amounts_with_a_tax_kept_in_the_expense_on_every_line(case):
+    """B-3263: with a pay item a G/L line, under code V, a tax kept in the expense that is no Canadian tax (Toronto's
+    MAT, a US sales tax) on two lines went into the lines' tax amounts and the gap onto the largest line: uneven tax
+    amounts and a negative non-taxable amount. Each pay item now has its own line's taxable, non-taxable and tax
+    amounts, together what one pay item sends to the cent; the keying sheet (one pay item) is as it was."""
+    made, js, expected = _two_lines_and_a_tax_kept(case)
+    columns = ("VLATXA", "VLATXN", "VLSTAM")
+    (one,), _, _ = jde_zfiles.voucher_rows(made, SUPPLIER, js)
+    js.line_numbering = jde_settings.MATCH_HEADER
+    headers, _, _ = jde_zfiles.voucher_rows(made, SUPPLIER, js)
+    got = [tuple(h[c] for c in columns) for h in headers]
+    assert got == expected, got
+    assert tuple(sum(row[i] for row in got) for i in range(3)) == tuple(one[c] for c in columns), one
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    (voucher,), _ = jde_keying.vouchers([made], js, lambda final: SUPPLIER)
+    assert (round(voucher.tax * 100), round(voucher.taxable * 100)) == (one["VLSTAM"], one["VLATXA"])
+
+
+def test_a_pay_item_a_line_whose_kept_tax_cant_be_shared_is_held_from_the_batch_files():
+    """B-3263: when a line's non-recoverable tax can't be told apart into its pay item's (code C's PST) and the tax
+    kept in the expense beside it (here a distribution edited so the first line holds less than its share of the 4%
+    tax), the voucher is held from the batch files with why, never sent with a negative amount; the keying sheet keys
+    it as one pay item."""
+    made, js, _ = _two_lines_and_a_tax_kept("bc-pst-and-us-tax")
+    pump, hose = made["final_output"]["gl_distribution"][:2]
+    for e, moved in ((pump, -40.0), (hose, 40.0)):
+        e["non_recoverable_tax"], e["amount"] = (
+            round(e["non_recoverable_tax"] + moved, 2),
+            round(e["amount"] + moved, 2),
+        )
+    js.line_numbering = jde_settings.MATCH_HEADER
+    (why,) = jde.validate([made], js, lambda final: SUPPLIER)[1]
+    assert why.startswith("a pay item a G/L line (Settings → JD Edwards E1): the tax kept in the expense"), why
+    (voucher,), held = jde_keying.vouchers([made], js, lambda final: SUPPLIER)
+    assert held == [] and (voucher.tax, voucher.taxable) == (96.0, 800.0)
+
+
+@pytest.mark.parametrize("other", [False, True], ids=["pst", "pst-and-a-4%-tax"])
+def test_a_pay_item_a_line_with_a_discount_line_under_code_c_is_sent_with_its_own_lines_amounts(other):
+    """B-3269 (B-3263): under code C with a pay item a G/L line, a discount line (a negative line on an invoice) was
+    held from the batch files as a voucher whose kept tax can't be shared, its PST part (negative) taken as outside
+    0 and the line's room by the invoice's sign. Its pay item carries its own line's negative amounts, as before."""
+    lines = [line(1, 820.0, taxes=["GST", "PST"], desc="Pump"),
+             line(2, -82.0, taxes=["GST", "PST"], desc="Volume discount 10%")]  # fmt: skip
+    taxes = [tl("GST", "", 0.05, 738.0, 36.90), tl("PST", "BC", 0.07, 738.0, 51.66)]  # (41.00 - 4.10, 57.40 - 5.74)
+    if other:  # 4% of 738.00: 29.52 (32.80 - 3.28), left in each line's non-taxable amount
+        taxes.insert(0, tl("OTHER", "", 0.04, 738.0, 29.52))
+    made, js = invoice(lines, taxes, prov="BC", vendor_name="Ridge Tools Inc"), company()
+    js.line_numbering = jde_settings.MATCH_HEADER
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    headers, _, _ = jde_zfiles.voucher_rows(made, SUPPLIER, js)
+    kept = 3280 if other else 0
+    assert [tuple(h[c] for c in ("VLATXA", "VLATXN", "VLSTAM")) for h in headers] == [
+        (82000, kept, 9840),
+        (-8200, -kept // 10, -984),
+    ]
+
+
+def pay_items_against_one(made: dict, js: jde_settings.JdeSettings, an8: str = SUPPLIER,
+                          matched: Any = None) -> list[tuple[int, int, int]]:  # fmt: skip
+    """Each pay item's (taxable, non-taxable, tax) with a pay item a G/L line, after asserting that the three amounts of
+    each share one sign (a discount line's all at or below zero) and that together they are what one pay item sends."""
+    columns = (("VLCTXA", "VLCTXN", "VLCTAM"), ("VLATXA", "VLATXN", "VLSTAM"))
+
+    def rows(numbering: str) -> list[tuple[int, int, int]]:
+        headers, _, _ = jde_zfiles.voucher_rows(made, an8, dataclasses.replace(js, line_numbering=numbering),
+                                                matched=matched)  # fmt: skip
+        return [tuple(int(h.get(c) or 0) for c in columns[h.get("VLCRRM") != "F"]) for h in headers]
+
+    def grosses(numbering: str) -> int:
+        headers, _, _ = jde_zfiles.voucher_rows(made, an8, dataclasses.replace(js, line_numbering=numbering),
+                                                matched=matched)  # fmt: skip
+        return sum(int(jde._gross_of(h, h.get("VLCRRM") == "F") or 0) for h in headers)
+
+    (one,) = rows(jde_settings.SEQUENTIAL)
+    each = rows(jde_settings.MATCH_HEADER)
+    assert all(min(row) >= 0 or max(row) <= 0 for row in each), each
+    assert tuple(sum(row[i] for row in each) for i in range(3)) == one, (each, one)
+    assert grosses(jde_settings.MATCH_HEADER) == grosses(jde_settings.SEQUENTIAL)
+    return each
+
+
+def test_a_pay_item_a_line_of_a_lodging_tax_billed_as_a_line_inside_the_gsts_base_keeps_its_own_taxable_amount():
+    """B-3274: a stay in Vancouver while the Major Events MRDT is in force, the MRDT (3%) and the Major Events MRDT
+    (2.5%) billed as lines of their own and the PST (8%) as a tax, the GST charged on the room and all three taxes
+    (T-22): 410.00, PST 32.80, MRDTs 12.30 and 10.25, GST 5% of 465.35 = 23.27. The taxable amount was shared by the
+    lines' amounts, so each MRDT's pay item took a part of the PST's base and went out with a non-taxable amount below
+    zero (12.30 taxable 13.23). Each pay item's taxable amount is now its own line's: the room's with the PST it keeps
+    in the expense (442.80), each MRDT's its amount."""
+    lines = [line(1, 410.0, "6431", ["GST", "PST"], desc="Room, 2 nights"),
+             line(2, 12.30, "6431", ["GST"], desc="Municipal and regional district tax 3%"),
+             line(3, 10.25, "6431", ["GST"], desc="Major events MRDT 2.5%")]  # fmt: skip
+    taxes = [tl("PST", "BC", 0.08, 410.0, 32.80), tl("GST", "", 0.05, 465.35, 23.27)]
+    made = invoice(lines, taxes, prov="BC", vendor_name="False Creek Suites", invoice_date="2026-04-08")
+    js = prototype(line_numbering=jde_settings.MATCH_HEADER)
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    # (the GST shared by the taxable amounts: 22.14, 0.62, 0.51, B-3284)
+    assert pay_items_against_one(made, js) == [(44280, 0, 2214), (1230, 0, 62), (1025, 0, 51)]
+
+
+def test_a_pay_item_a_lines_tax_amount_is_the_gst_on_its_own_taxable_amount():
+    """B-3284: a pay item's tax amount is what JD Edwards works out from its taxable amount, so no pay item is off by
+    the company's tax tolerance (J-38). A stay in Vancouver while the Major Events MRDT is in force (T-22): a room of
+    380.00, PST 8% 30.40, the MRDT 3% 11.40 and the Major Events MRDT 2.5% 9.50 billed as lines of their own, GST 5% of
+    431.30 = 21.57. The taxable amounts are 410.40, 11.40 and 9.50; the GST shared by the lines' amounts (20.45, 0.61,
+    0.51) left the MRDT's pay item 0.04 over 5% of its 11.40. Shared by the taxable amounts: 20.52, 0.57 and 0.48."""
+    lines = [line(1, 380.0, "6431", ["GST", "PST"], desc="Room, 2 nights"),
+             line(2, 11.40, "6431", ["GST"], desc="Municipal and regional district tax 3%"),
+             line(3, 9.50, "6431", ["GST"], desc="Major events MRDT 2.5%")]  # fmt: skip
+    taxes = [tl("PST", "BC", 0.08, 380.0, 30.40), tl("GST", "", 0.05, 431.30, 21.57)]
+    made = invoice(lines, taxes, prov="BC", vendor_name="Seawall Inn", invoice_date="2026-05-19")
+    js = prototype(line_numbering=jde_settings.MATCH_HEADER)
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    assert pay_items_against_one(made, js) == [(41040, 0, 2052), (1140, 0, 57), (950, 0, 48)]
+
+
+def test_a_pay_item_a_line_of_a_meal_beside_a_stay_with_a_tax_inside_the_gsts_base_keeps_its_own_taxable_amount():
+    """B-3274: in BC a room of 600.00 (PST 8% 48.00) with a 3% tax on it of 18.00 that the lodging taxes don't name,
+    charged the GST with the room, and a dinner of 60.00 on a meals account: GST 5% of 678.00 = 33.90. The 18.00 inside
+    the GST's base was shared over both lines, so the dinner's pay item had 61.64 taxable and -0.10 non-taxable. The
+    room's taxable amount is now 618.00 and the dinner's 60.00, its non-taxable amount the half of its GST not claimed
+    (D-90)."""
+    lines = [line(1, 600.0, "6431", ["GST", "PST"], desc="Room, 3 nights"),
+             line(2, 60.0, "6510", ["GST"], exempt=["PST"], desc="Dinner")]  # fmt: skip
+    taxes = [tl("PST", "BC", 0.08, 600.0, 48.0), tl("OTHER", "BC", 0.03, 600.0, 18.0),
+             tl("GST", "", 0.05, 678.0, 33.90)]  # fmt: skip
+    made = invoice(lines, taxes, prov="BC", setup=meals_setup(), vendor_name="Kelp Bay Lodge", invoice_date=DAY)
+    js = prototype(line_numbering=jde_settings.MATCH_HEADER)
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    # (the GST 30.90 and 3.00, 5% of the dinner's own 60.00, half of it claimed: 1.50, B-3299)
+    assert pay_items_against_one(made, js) == [(61800, 4800, 3090), (6000, 150, 150)]
+
+
+def _yen_washers(small: float, gst: float, pst: float, big: float = 1400.0) -> dict:
+    """Three small lines in yen with the GST and BC's PST, a pump with the GST alone, its distribution spread in cents
+    (as one coded before a currency was read): each small line's PST rounded to the yen adds up to more than the PST,
+    so the pump's G/L line is a yen short."""
+    lines = [line(n, small, "6010", ["GST", "PST"], desc=f"Washer pack {n}") for n in (1, 2, 3)]
+    lines.append(line(4, big, "6020", ["GST"], exempt=["PST"], desc="Pump"))
+    taxes = [tl("GST", "", 0.05, 3 * small + big, gst), tl("PST", "BC", 0.07, 3 * small, pst)]
+    made = invoice(lines, taxes, prov="BC", vendor_name="Kiso Seiki")
+    made["final_output"]["currency"] = "JPY"
+    return made
+
+
+def test_a_pay_item_a_line_in_yen_puts_the_yen_left_over_where_no_amount_goes_below_zero():
+    """B-3274: 11 yen three times with PST 2 yen (0.67 a line, a yen each), and 1,400 yen: GST 5% of 1,433 = 72. The
+    pump's G/L line is 1,399 yen, and with the taxable amount shared by the lines' amounts its pay item went out 1,400
+    taxable, -1 non-taxable. The yen goes onto a line with room for it."""
+    made = _yen_washers(11.0, 72.0, 2.0)
+    js = jde_settings.JdeSettings(currencies=["CAD", "JPY"], amount_mode=jde_settings.AMOUNT_TAX,
+                                  line_numbering=jde_settings.MATCH_HEADER)  # fmt: skip
+    js.tax_map["BC"] = jde_settings.TaxArea("ZGST", "V")
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    assert pay_items_against_one(made, js) == [(12, 0, 1), (11, 1, 1), (11, 1, 1), (1399, 0, 69)]
+
+
+def test_a_pay_item_a_line_whose_taxable_amount_cant_be_shared_soundly_is_held_from_the_batch_files():
+    """B-3274: 8 yen three times, a GST of 0.4 yen each that rounds to none: such a pay item sends no taxable amount,
+    and the pump's line has no room for the 24 yen, so no pay item a line can carry the GST's base without an amount
+    below zero. Held from the batch files with why; the keying sheet keys it as one pay item."""
+    made = _yen_washers(8.0, 71.0, 2.0)
+    js = jde_settings.JdeSettings(currencies=["CAD", "JPY"], amount_mode=jde_settings.AMOUNT_TAX,
+                                  line_numbering=jde_settings.MATCH_HEADER)  # fmt: skip
+    js.tax_map["BC"] = jde_settings.TaxArea("ZGST", "V")
+    (why,) = jde.validate([made], js, lambda final: SUPPLIER)[1]
+    assert why.startswith("a pay item a G/L line (Settings → JD Edwards E1): the taxable amount"), why
+    assert jde.validate([made], js, lambda final: SUPPLIER, files=False) == {}
+
+
+def _us_use_tax(*lines: dict) -> tuple[dict, jde_settings.JdeSettings]:
+    """A US company's invoice charging no tax, its use tax keyed on the voucher (D-312), a pay item a G/L line."""
+    made = invoice(list(lines), [], prov="BC", company="00777", vendor_name="Larch Pumps",
+                   **{COMPANY_TAX: {"tax_area": "ZUSA", "from": "the supplier's default"}})  # fmt: skip
+    js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, us_tax=jde_settings.US_TAX_KEYED,
+                                  line_numbering=jde_settings.MATCH_HEADER,
+                                  company_currencies={"00777": "USD"})  # fmt: skip
+    made["final_output"]["currency"] = "USD"
+    return made, js
+
+
+def test_a_use_tax_voucher_with_a_line_marked_exempt_is_held_from_the_batch_files():
+    """B-3294: a US company's use tax voucher, a valve kit of 1,240.00 and manuals of 515.00 marked exempt: as one pay
+    item the whole 1,755.00 is taxable (D-312), but with a pay item a line the manuals' pay item went with the exempt
+    code and no taxable amount, the pay items 1,240.00 taxable in all. Both now take each line's own code, and as the
+    lines can't carry the voucher's taxable amount it is held from the batch files with why; the keying sheet keys
+    it."""
+    made, js = _us_use_tax(line(1, 1240.0, "6010", desc="Valve kit"),
+                           line(2, 515.0, "6010", status="exempt", desc="Manuals"))  # fmt: skip
+    (why,) = jde.validate([made], js, lambda final: SUPPLIER)[1]
+    assert why.startswith("a pay item a G/L line (Settings → JD Edwards E1): the taxable amount"), why
+    assert jde.validate([made], js, lambda final: SUPPLIER, files=False) == {}
+    every = _us_use_tax(line(1, 1240.0, "6010", desc="Valve kit"), line(2, 515.0, "6010", desc="Manuals"))
+    assert jde.validate([every[0]], every[1], lambda final: SUPPLIER) == {}
+    assert pay_items_against_one(*every) == [(124000, 0, 0), (51500, 0, 0)]
+
+
+def test_a_voucher_whose_pay_items_dont_add_up_to_one_pay_item_is_held_from_the_batch_files(monkeypatch):
+    """B-3294: whatever puts them out, pay items a line that add up to other amounts than the voucher as one pay item
+    are held from the batch files and the API with why, never sent: here a cent taken off the first pay item's tax."""
+    made = invoice([line(1, 418.60, taxes=["GST"]), line(2, 77.40, taxes=["GST"])],
+                   [tl("GST", "", 0.05, 496.0, 24.80)])  # fmt: skip
+    js = company(line_numbering=jde_settings.MATCH_HEADER)
+    assert jde.validate([made], js, lambda final: SUPPLIER) == {}
+    split = jde_zfiles._line_pay_items
+
+    def a_cent_off(v, settings):
+        grosses, stams, *rest = split(v, settings)
+        return (grosses, [stams[0] - 1, *stams[1:]], *rest)
+
+    monkeypatch.setattr(jde_zfiles, "_line_pay_items", a_cent_off)
+    (why,) = jde.validate([made], js, lambda final: SUPPLIER)[1]
+    assert why == (
+        "a pay item a G/L line (Settings → JD Edwards E1): its pay items add up to other amounts than the "
+        "voucher as one pay item (non-taxable 0.01 against 0.00, tax 24.79 against 24.80), so JD Edwards "
+        "would not take the voucher the keying sheet keys: key it from the keying sheet, as one pay item"
+    )
+    assert jde.validate([made], js, lambda final: SUPPLIER, files=False) == {}
+
+
+SWEEP_TAXES = {
+    "AB": [("GST", "", 0.05)],
+    "ON": [("HST", "ON", 0.13)],
+    "BC": [("GST", "", 0.05), ("PST", "BC", 0.07)],
+    "QC": [("GST", "", 0.05), ("QST", "QC", 0.09975)],
+    "MB": [("GST", "", 0.05), ("PST", "MB", 0.07)],
+}
+
+
+def _swept(seed: int) -> dict:
+    """A made-up invoice of 2 to 5 lines drawn from ``seed``: some lines exempt, some free of the second tax, some on a
+    meals account, now and then a discount line or a credit."""
+    draw = random.Random(seed)
+    prov = draw.choice(sorted(SWEEP_TAXES))
+    sign = -1 if draw.random() < 0.15 else 1
+    lines, bases = [], {}
+    for n in range(1, draw.randint(2, 5) + 1):
+        amount = sign * round(draw.uniform(0.4, 700), 2)
+        if n > 1 and sign > 0 and draw.random() < 0.1:
+            amount = -round(amount / 8, 2)
+        gl = "6510" if draw.random() < 0.2 else "6010"
+        if draw.random() < 0.1:
+            lines.append(line(n, amount, gl, status="exempt"))
+            continue
+        types = [t for t, _, _ in SWEEP_TAXES[prov]]
+        free = types[1:] if len(types) > 1 and (gl == "6510" or draw.random() < 0.3) else []
+        lines.append(line(n, amount, gl, [t for t in types if t not in free], exempt=free))
+        for t in types:
+            if t not in free:
+                bases[t] = round(bases.get(t, 0) + amount, 2)
+    taxes = [tl(t, p, r, bases[t], round(bases[t] * r, 2)) for t, p, r in SWEEP_TAXES[prov] if bases.get(t)]
+    return invoice(lines, taxes, prov=prov, setup=meals_setup())
+
+
+@pytest.mark.parametrize("code", ["V", "C", "B", "E", "prototype"])
+def test_a_seeded_sweep_of_each_code_sent_with_a_pay_item_a_line_adds_up_to_one_pay_item(code):
+    """B-3274, B-3294: made-up invoices drawn from fixed seeds under each code (and the pilot's own set-up): each one
+    the batch files take with a pay item a G/L line has pay items of one sign each, together what one pay item
+    sends."""
+    if code == "prototype":
+        js = prototype()
+    else:
+        js = company()
+        for province in ("BC", "QC"):
+            js.tax_map[province] = jde_settings.TaxArea(js.tax_map[province].tax_area, code)
+    sent = 0
+    for seed in range(30):
+        made = _swept(seed)
+        if not jde.validate([made], dataclasses.replace(js, line_numbering=jde_settings.MATCH_HEADER),
+                            lambda final: SUPPLIER):  # fmt: skip
+            pay_items_against_one(made, js)
+            sent += 1
+    assert sent
+
+
+@pytest.mark.parametrize("case", CASES, ids=[c.id for c in CASES])
+def test_each_tax_case_sent_with_a_pay_item_a_line_has_no_amount_of_the_wrong_sign(case, tmp_path):
+    """B-3274: every case of the table with a pay item a G/L line, unless held from the batch files: each pay item's
+    taxable, non-taxable and tax amounts share one sign, and together they are what one pay item sends."""
+    js, made = case.settings(), case.make()
+    matched = None
+    if case.store is not None:
+        store = Store(tmp_path / "ap.db")
+        case.store(store)
+        matched = jde_keying.po_matches(store, [made], js.charge_account).get(1)
+    if jde.validate([made], dataclasses.replace(js, line_numbering=jde_settings.MATCH_HEADER), lambda f: case.an8):
+        return
+    pay_items_against_one(made, js, case.an8, matched)
+
+
+def test_each_invoice_of_the_made_up_day_sent_with_a_pay_item_a_line_has_no_amount_of_the_wrong_sign(chart_company):
+    """B-3274: the made-up company's day of invoices (``bench.jde_invoices.NAMED``), each as read and coded, sent with
+    a pay item a G/L line and tax amounts on the pay item: no amount of the wrong sign, together what one pay item
+    sends (an invoice with an account left for a person is held, as it would be)."""
+    store = chart_company.store
+    js = dataclasses.replace(jde_settings.load(store), amount_mode=jde_settings.AMOUNT_TAX)
+    sent = 0
+    for _name, (_truth, invoice_id) in chart_company.invoices.items():
+        stored = store.get_invoice(invoice_id)
+        made = {**stored, "final_output": stored["ai_output"]}
+        lookup = lambda final: SUPPLIER  # noqa: E731
+        if not jde.validate([made], dataclasses.replace(js, line_numbering=jde_settings.MATCH_HEADER), lookup):
+            pay_items_against_one(made, js)
+            sent += 1
+    assert sent
 
 
 def match_rows(got: Outcome, rows: list[tuple], files: list[tuple]) -> None:
@@ -813,13 +1337,14 @@ def field_at(key: str, name: str) -> int:
     return [f for f, _title in BUILD_SHEET[key]].index(name)
 
 
-def test_the_parts_of_a_table_load_as_one_table_each_row_once(tmp_path, truth):
+@pytest.mark.parametrize("display", [False, True], ids=["plain", "as-displayed"])
+def test_the_parts_of_a_table_load_as_one_table_each_row_once(tmp_path, truth, display):
     """A pull of every table, the voucher list, the G/L lines and the chart cut into parts of 50 rows (a voucher's
     rows split across two parts where the count falls): each table is one load, every voucher once, as many as the
-    made-up company has."""
+    made-up company has; written plainly or as a report writer displays each cell (``display``)."""
     from ap_coder.bench import jde_exports as made
 
-    written = made.pull_csvs(tmp_path / "pull", truth, part_rows=50)
+    written = made.pull_csvs(tmp_path / "pull", truth, part_rows=50, display=display)
     assert all(len(written[key]) > 2 for key in ("vouchers", "gl_lines", "chart")), written
     store = Store(tmp_path / "ap.db")
     result = run_pull(store, tmp_path / "pull")
@@ -877,6 +1402,216 @@ def test_a_second_pull_adds_its_new_rows_takes_a_changed_order_and_a_void_and_no
     line = next(li for li in store.purchase_order(po_key(str(order[0])))["lines"] if li["line_number"] == 2)
     assert (line["quantity"], line["amount"]) == (2 * order[at["PDUORG"]], 2 * order[at["PDAEXP"]])
     assert run_pull(store, second)["ok"] and kept(store) == after
+
+
+def kept_rows(store: Store) -> dict[str, list[tuple]]:
+    """The register and the past coding row by row, as the checks and the learning read them: each voucher of JD
+    Edwards (its key, bill, dates, document, batch, currency) and each bill (with its copies); each voucher of the past
+    coding counted (its document, date, supplier, amounts, flags and identity) with its lines."""
+    with store._conn() as conn:
+        vouchers = sorted(tuple(r) for r in conn.execute(
+            "SELECT erp_key, vendor_key, number_key, total, invoice_date, document, batch, currency, gl_date "
+            "FROM erp_vouchers"))  # fmt: skip
+        bills = sorted(tuple(r) for r in conn.execute(
+            "SELECT vendor_key, number_key, total, vendor_name, invoice_number, invoice_date, copies, an8 "
+            "FROM erp_invoices"))  # fmt: skip
+        coding = sorted(tuple(r) for r in conn.execute(
+            "SELECT v.company, v.doc_type, v.document, v.gl_date, v.supplier_key, v.gross, v.tax, v.affiliate, "
+            "v.credit, v.balanced, v.coding_lines, v.identity, (SELECT json_group_array(json_array(l.account, "
+            "l.amount, l.remark, l.kind, l.subledger, l.subledger_type, l.units, l.line_number)) FROM (SELECT * FROM "
+            "journal_lines WHERE voucher_id = v.id ORDER BY account, amount, remark) l) FROM journal_vouchers v "
+            "WHERE v.counted = 1"))  # fmt: skip
+    return {"vouchers": vouchers, "bills": bills, "coding": coding}
+
+
+@pytest.mark.parametrize("display", [False, True], ids=["plain", "as-displayed"])
+def test_a_delta_pull_of_the_rows_changed_since_keeps_what_a_whole_pull_of_the_same_state_keeps(
+        tmp_path, truth, display):  # fmt: skip
+    """A company refreshing by the rows changed since its last pull (Date Updated, J-71), loaded in the default mode:
+    a whole pull in parts, then a delta holding one pay item of a voucher of three (paid: its open amount 0.00 and pay
+    status P, J-72), one changed line of a document of four, a new voucher and a void (its pay items at 0.00 with the
+    void flag, J-11; its G/L lines marked V, J-27). The register and the past coding are, row by row, what a whole
+    pull of the same final state keeps; the same delta again, and cut into other parts, grows nothing (B-3257,
+    B-3259, B-3260). The set-up tables' rows changed since come with it (a new dated row of a tax area, at another
+    rate, and another area's description changed; a payment term changed; a new AAI): each is merged by its table's
+    key, as a whole pull of the final state keeps it (J-95, B-3414). Each pull written plainly, or as a report writer
+    displays each cell (``display``)."""
+    from collections import Counter
+
+    from ap_coder.bench import jde_exports as made
+
+    rows = made.pull_rows(truth)
+    items, lines = Counter(str(r[0]) for r in rows["vouchers"]), Counter(str(r[0]) for r in rows["gl_lines"])
+    paid = next(doc for doc, n in items.items() if n == 3)
+    changed = next(doc for doc, n in lines.items() if n >= 4 and doc != paid)
+    new, void = [doc for doc in items if doc not in (paid, changed) and items[doc] == 1][:2]
+    keys = ("vouchers", "gl_lines")
+    setup = ("tax_areas", "payment_terms", "aai")
+    at = {key: {name: field_at(key, name) for name, _title in made.BUILD_SHEET[key]} for key in (*keys, *setup)}
+
+    def set_(row: list, key: str, **cells: Any) -> list:
+        row = list(row)
+        for name, value in cells.items():
+            row[at[key][name]] = value
+        return row
+
+    first_item = next(r for r in rows["vouchers"] if str(r[0]) == paid)
+    first_line = next(r for r in rows["gl_lines"] if str(r[0]) == changed)
+    delta = {
+        "vouchers": [set_(first_item, "vouchers", RPAAP=0.0, RPPST="P"),
+                     *[r for r in rows["vouchers"] if str(r[0]) == new],
+                     *[set_(r, "vouchers", RPAG=0.0, RPAAP=0.0, RPVOD="V") for r in rows["vouchers"]
+                       if str(r[0]) == void]],
+        "gl_lines": [set_(first_line, "gl_lines", GLEXR="Changed since the last pull"),
+                     *[r for r in rows["gl_lines"] if str(r[0]) == new],
+                     *[set_(r, "gl_lines", GLRE="V") for r in rows["gl_lines"] if str(r[0]) == void]],
+    }  # fmt: skip
+    final = {key: [next((d for d in delta[key] if d[0] == r[0] and d[3:5] == r[3:5] and (
+        key == "vouchers" or d[at[key]["GLJELN"]] == r[at[key]["GLJELN"]])), r) for r in rows[key]]
+        for key in keys}  # fmt: skip
+    areas = {str(r[0]): r for r in rows["tax_areas"]}
+    setup_delta = {
+        "tax_areas": [set_(areas["ON-HST"], "tax_areas", TATXR1=14, TAEFTJ=made._date(dt.date(2041, 1, 1)),
+                           TAEFDJ=made._date(dt.date(2045, 12, 31))),
+                      set_(areas["CDNGST"], "tax_areas", TATAXA="GST only, renamed")],
+        "payment_terms": [set_(rows["payment_terms"][1], "payment_terms", PNNDTP=60)],
+        "aai": [set_(rows["aai"][0], "aai", KGITEM="PCRETN", KGOBJ="2115", KGDL01="Retainage payable")],
+    }  # fmt: skip
+    setup_final = {
+        "tax_areas": [setup_delta["tax_areas"][1] if r is areas["CDNGST"] else r for r in rows["tax_areas"]]
+        + setup_delta["tax_areas"][:1],
+        "payment_terms": [setup_delta["payment_terms"][0] if n == 1 else r
+                          for n, r in enumerate(rows["payment_terms"])],
+        "aai": [*rows["aai"], *setup_delta["aai"]],
+    }  # fmt: skip
+    for key in setup:
+        made.write_pull(tmp_path / "whole", key, rows[key], "00210", display=display)
+        made.write_pull(tmp_path / "delta", key, setup_delta[key], "00210", display=display)
+        made.write_pull(tmp_path / "again", key, setup_delta[key], "00210", display=display)
+        made.write_pull(tmp_path / "final", key, setup_final[key], "00210", display=display)
+    for key in keys:
+        whole = [r for r in rows[key] if str(r[0]) != new]
+        made.write_pull(tmp_path / "whole", key, whole, "00210", part_rows=40, display=display)
+        made.write_pull(tmp_path / "delta", key, delta[key], "00210", display=display)
+        made.write_pull(tmp_path / "again", key, delta[key], "00210", part_rows=2, display=display)
+        made.write_pull(tmp_path / "final", key, final[key], "00210", part_rows=40, display=display)
+    store = Store(tmp_path / "ap.db")
+    assert run_pull(store, tmp_path / "whole")["ok"]
+    result = run_pull(store, tmp_path / "delta")
+    assert result["ok"], result
+    fresh = Store(tmp_path / "fresh.db")
+    assert run_pull(fresh, tmp_path / "final")["ok"]
+    expected = kept_rows(fresh)
+    assert kept_rows(store) == expected
+
+    def tables(kept: Store) -> dict[str, Any]:
+        return {card: kept.get_setting(jde_loads.TABLE_SETTING[card]) for card in ("areas", "terms", "aai")}
+
+    assert tables(store) == tables(fresh)
+    assert len(json.loads(tables(store)["areas"])["ON-HST"]["eras"]) == 2
+    assert void not in {r[5] for r in expected["vouchers"]} and new in {r[5] for r in expected["vouchers"]}
+    assert result["tables"]["journal"]["changed"]["first"] == [changed], result["tables"]["journal"]
+
+    def sizes(kept: Store) -> tuple[int, ...]:
+        tables = ("erp_vouchers", "erp_invoices", "journal_vouchers", "journal_lines")
+        with kept._conn() as conn:
+            return tuple(conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in tables)
+
+    before = sizes(store)
+    for again in ("delta", "again"):
+        assert run_pull(store, tmp_path / again)["ok"]
+        assert kept_rows(store) == expected and sizes(store) == before, again
+        assert tables(store) == tables(fresh), again
+
+
+# What differs between two loads of the same rows and is no reading of them: when, by which file, a random mark (and
+# what was worked out of them kept under the database's own marks: ``learned_whole``'s stamp, D-396).
+LOAD_MARKS = {"id", "seen", "items_seen", "hash", "detail", "file_id", "voucher_id", "stamp"}
+# (and the order a file's dates showed: a plain one's YYYY-MM-DD show none)
+SETTINGS_MARKS = {"chart_active", "chart_hash", "rule_use_since", "summary_id", "seen_files", "jde_date_orders"}
+PAGE_MARKS = {"ephemeral"}  # (what a page shows of a load once, under a random token)
+
+
+def every_row(store: Store) -> dict[str, list[str]]:
+    """Every table of the database row by row, sorted, but what marks a load rather than what it read
+    (``LOAD_MARKS``, ``SETTINGS_MARKS``, ``PAGE_MARKS``, a time a row was written)."""
+    import sqlite3
+
+    out = {}
+    with sqlite3.connect(store.path) as conn:
+        for (table,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'"):
+            names = [r[1] for r in conn.execute(f"PRAGMA table_info({table})")]
+            kept = [n for n in names if n not in LOAD_MARKS and not n.endswith(("_at", "_id"))]
+            where = f" WHERE key NOT IN ({', '.join(repr(k) for k in SETTINGS_MARKS)})" if table == "settings" else ""
+            if kept and table not in PAGE_MARKS:
+                cells = ", ".join(f'"{n}"' for n in kept)
+                out[table] = sorted(repr(r) for r in conn.execute(f"SELECT {cells} FROM {table}{where}"))
+    return out
+
+
+def resaved_in_excel(folder, to) -> None:
+    """A pull's CSV files as Excel saves them again: an amount of 1,000 or more with thousands separators, a date
+    YYYY-MM-DD."""
+    import csv
+    import io
+    import re
+
+    to.mkdir()
+    for path in sorted(folder.iterdir()):
+        rows = list(csv.reader(io.StringIO(path.read_bytes().decode("utf-8-sig"))))
+        for row in rows[1:]:
+            for n, cell in enumerate(row):
+                if re.fullmatch(r"-?\d*\.\d\d", cell) and abs(float(cell)) >= 1000:
+                    row[n] = f"{float(cell):,.2f}"
+                elif day := re.fullmatch(r"(\d\d)/(\d\d)/(\d{4})", cell):
+                    row[n] = f"{day[3]}-{day[1]}-{day[2]}"
+        text = io.StringIO()
+        csv.writer(text, lineterminator="\r\n").writerows(rows)
+        (to / path.name).write_bytes(text.getvalue().encode("utf-8-sig"))
+
+
+def odd_lines(truth) -> list:
+    """The made-up company's open PO lines with one of them line .999, half a unit at 1.48 (0.74, under 1: '.74'), its
+    order dated so its receipt shows the month first (09/23)."""
+    from decimal import Decimal
+
+    from ap_coder.bench import jde_exports as made
+
+    lines = made.open_po_lines(truth)
+    lines[0] = dataclasses.replace(lines[0], line=Decimal("0.999"), ordered=Decimal("0.5"), unit_cost=Decimal("1.48"),
+                                   received=Decimal("0.5"), order_date=dt.date(2026, 9, 16))  # fmt: skip
+    return lines
+
+
+COMPANY_ROW = {"CCCO": "00210", "CCNAME": "Maple Ridge Holdings Ltd.", "CCCRCD": "CAD", "ALCTR": "CA", "CCDTPN": "R",
+               "CCDFYJ": dt.datetime(2024, 1, 1)}  # fmt: skip
+
+
+def test_a_pull_as_a_report_writer_displays_it_or_resaved_in_excel_keeps_what_the_plain_pull_keeps(
+        tmp_path, truth):  # fmt: skip
+    """The made-up company's whole pull written three ways and loaded by ``jde import``: plainly (2024-01-15, 0, 1),
+    as a report writer displays each cell (amounts '.00' and '-86.40', a PO line '.999' and '2.000', a G/L line
+    '1.0', quantities '.5000', dates 01/15/2024 and empty when unset, pay item '001'), and that saved again by Excel
+    (1,234.56, 2024-01-15). Every table of the three databases is the same row by row: a voucher's rows kept with
+    their dates as dates and their amounts as numbers, whichever way the file wrote them (B-3271)."""
+    from ap_coder.bench import jde_exports as made
+
+    rows = made.pull_rows(truth, odd_lines(truth), [COMPANY_ROW])
+    kept = {}
+    for name, display in (("plain", False), ("displayed", True)):
+        for key, table in rows.items():
+            made.write_pull(tmp_path / name, key, table, "00210", part_rows=40, display=display)
+    resaved_in_excel(tmp_path / "displayed", tmp_path / "excel")
+    assert ".999," in (tmp_path / "displayed" / "F4311_00210_P01.csv").read_text("utf-8-sig")
+    for name in ("plain", "displayed", "excel"):
+        store = Store(tmp_path / f"{name}.db")
+        result = run_pull(store, tmp_path / name)
+        assert result["ok"] and result["unknown"] == [], result
+        kept[name] = every_row(store)
+    assert kept["plain"]["po_receipts"] and kept["plain"]["erp_vouchers"]
+    for name in ("displayed", "excel"):
+        differ = [t for t in kept["plain"] if kept[name].get(t) != kept["plain"][t]]
+        assert not differ, (name, {t: [r for r in kept[name][t] if r not in kept["plain"][t]][:2] for t in differ})
 
 
 def test_replace_by_company_keeps_another_companys_vouchers_and_a_dry_run_writes_nothing(tmp_path, truth):

@@ -6,9 +6,11 @@ read a row at a time within the workbook reader's bounds (``core/chart_file``). 
 kept, each sheet with the report it was recognised as, its rows (and how many of each company), the columns found
 and the ones missing (``look``); a sheet that is none of the reports is listed and never guessed at, and two sheets of
 a report that is replaced whole (the payment terms, the tax areas, the companies, the AAIs, the fiscal date patterns)
-are both left out, said. Several sheets of a report that adds up (the supplier ledger, the G/L lines, the PO lines,
-split by company or year) are loaded one after the other, an overlap counted once; so are the business units split by
-company (each replaces its companies' rows, D-267: a company in two of them leaves both out). The chart's sheets are
+are both left out, said. Several sheets of the supplier ledger or of the G/L lines (split by company, period or part)
+are one table, loaded as ``jde import`` loads its parts (``TOGETHER``): a voucher's rows in two sheets are kept as the
+same rows in one sheet are. Several sheets of the supplier master are loaded one after the other, an overlap counted
+once; so are the business units split by company (each replaces its companies' rows, D-267: a company in two of them
+leaves both out). The chart's sheets are
 one load (D-272): read and checked in full, then swapped in once, a company split across them loaded whole.
 
 "Load all" loads every sheet that can be, in the order the cards depend on each other (``ORDER``), through each card's
@@ -26,7 +28,7 @@ from __future__ import annotations
 import io
 import json
 import secrets
-import tempfile
+import sqlite3
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -35,15 +37,25 @@ from fastapi import File, Form, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
-from ap_coder.core import chart, ui
-from ap_coder.core.store import Store
+from ap_coder.core import chart, import_lock, ui
+from ap_coder.core.store import Store, dialect
 from ap_coder.erp import import_specs
 from ap_coder.erp.import_specs import SPECS
-from ap_coder.ops import jde_import
-from ap_coder.ops.jde_loads import ORDER, _frame, _load_sheet, load_orders, survey
-from ap_coder.web import files
+from ap_coder.ops import jde_dates, jde_import
+from ap_coder.ops.jde_loads import (
+    ORDER,
+    MergedInPart,
+    TableShort,
+    _frame,
+    _load_sheet,
+    closes_too_many,
+    load_orders,
+    orders_closing,
+    survey,
+)
+from ap_coder.web import errors, files
 from ap_coder.web.core import current_store, done, get_store, one_connection, page_router, refuse, reviewer
-from ap_coder.web.files import EMPTY, NO_ROWS, TOO_BIG, drop_upload, get_upload, keep_upload, read_capped
+from ap_coder.web.files import EMPTY, NO_ROWS, TOO_BIG, bank_refusal, drop_upload, get_upload, keep_upload, read_capped
 from ap_coder.web.pages import jde_files
 
 router = page_router()
@@ -61,6 +73,17 @@ CSV_BYTES = 4 * files._MAX_BYTES  # all of them together at most
 TOO_MANY = (f"Upload at most {CSV_MOST} CSV files, of {CSV_BYTES // (1024 * 1024)} MB together, at once. A larger pull "
             "is loaded from its folder on the command line: python -m ap_coder jde import FOLDER.")  # fmt: skip
 NOT_ONE = "None of the reports: not loaded."
+# AP Coder's own temporary folders of an upload's CSV files, told by their name: one Windows would not delete (a file
+# held by an antivirus, B-3197) is tried again when the next upload, Load all or import starts, once older than the
+# longest load (``LEFT_FOR`` seconds), so one still in use is never touched, with ``jde import``'s own (B-3238)
+TEMP_PREFIX = jde_import.PAGE_TEMP
+LEFT_FOR = jde_import.LEFT_FOR
+# (Load all closing more open orders than its PO sheets list: a part of the pull missing, as ``jde import``'s, B-3236)
+CLOSES = (
+    "Load all would close {closed} of the purchase order sheets' companies and order types, more than the {listed} "
+    "they list, so a part of the pull may be missing. Nothing was loaded or closed. Check that the sheets hold the "
+    "whole pull, or tick Close them all the same and click Load all again."
+)
 
 
 def _verdicts(sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -116,9 +139,28 @@ def look(store: Store, token: str) -> dict[str, Any] | None:
     surveyed = json.loads(kept)
     sheets = _verdicts(surveyed["sheets"])
     loads = [s for s in sheets if not s["problem"]]
+    closes, listed = _closes(store, surveyed, loads)
     return {"token": token, "name": surveyed["name"], "sheets": sheets, "loads": len(loads),
             "reports": len({s["key"] for s in loads}), "loading": _being_loaded(token),
-            "csv": bool(surveyed.get("csv"))}  # fmt: skip
+            "csv": bool(surveyed.get("csv")), "closes": closes, "listed": listed,
+            "ask": closes_too_many(closes, listed)}  # fmt: skip
+
+
+def _closes(store: Store, surveyed: dict[str, Any], loads: list[dict[str, Any]]) -> tuple[int, int]:
+    """(how many open orders Load all closes, as its PO sheets are the whole pull (D-361), how many orders they list):
+    said before it loads, and asked about above ``closes_too_many``'s share (B-3236). A pull's CSV files close none
+    (``jde import``'s default)."""
+    orders = [s for s in loads if s["key"] == "purchase_orders"]
+    upload = get_upload(surveyed.get("upload")) if orders and not surveyed.get("csv") else None
+    if upload is None:
+        return 0, 0
+    return orders_closing(store, [_frame(upload.content, upload.name, s) for s in orders])
+
+
+def _tidy() -> None:
+    """Delete the temporary folders an earlier upload, Load all or import left (``jde_import.tidy``): they hold a
+    company's files."""
+    jde_import.tidy()
 
 
 def _being_loaded(token: str) -> bool:
@@ -144,6 +186,9 @@ async def workbook_upload(request: Request, file: list[UploadFile] = File(...)) 
 
 @one_connection
 def _keep(request: Request, name: str, content: bytes) -> JSONResponse:
+    _tidy()
+    if refusal := bank_refusal(name, content):  # (a sheet of bank accounts, or bank columns on any: never kept, D-353)
+        return refuse(refusal)
     try:
         surveyed = survey(content, name)
     except chart.ChartError as exc:
@@ -170,6 +215,8 @@ async def _csv_upload(request: Request, given: list[UploadFile], names: list[str
         read.append((name, content))
         if sum(len(content) for _name, content in read) > CSV_BYTES:
             return refuse(TOO_MANY)
+    if len(read) == 1 and (refusal := await run_in_threadpool(bank_refusal, *read[0])):  # (never kept: D-353)
+        return refuse(refusal)
     return await run_in_threadpool(_keep_csvs, request, read)
 
 
@@ -188,40 +235,53 @@ def _unpacked(folder: str, read: list[tuple[str, bytes]]) -> list[Path]:
 @one_connection
 def _keep_csvs(request: Request, read: list[tuple[str, bytes]]) -> JSONResponse:
     """Survey the CSV files as ``jde import`` tells a pull's files (``discover``): a row a file, the report it is, its
-    column names and rows; a file that is none of them, or a copy of another, with why. Kept zipped as one upload."""
-    with tempfile.TemporaryDirectory() as folder:
-        paths = _unpacked(folder, read)
+    column names and rows; a file that is none of them, or a copy of another, with why. The reports' files alone are
+    kept, zipped as one upload: a file of no report (anything else) never is (B-3431), what ``discover`` said of it
+    kept for Load all to say again (``left``); a file holding supplier bank accounts (``bank_refusal``: a bank file, a
+    supplier list widened with bank columns) is not even written to the temporary folder, said on its row and by Load
+    all (D-353)."""
+    _tidy()
+    refused = {name: why for name, content in read if (why := bank_refusal(name, content))}
+    with jde_import.in_use(TEMP_PREFIX) as folder:  # (held: B-3197)
+        paths = _unpacked(folder, [(name, content) for name, content in read if name not in refused])
         parts, said = jde_import.discover([folder])
+        said += list(refused.values())
         told = {part.path.name: part for part in parts}
-        sheets = []
-        for path in sorted(paths, key=jde_import._name_order):
+        sheets = [{"title": name, "key": None, "at": 0, "headers": [], "rows": 0, "companies": {}, "csv": True,
+                   "problem": why} for name, why in refused.items()]  # fmt: skip
+        for path in paths:
             part = told.get(path.name)
             why = next((line.split(": ", 1)[1] for line in said if line.startswith(f"{path.name}: ")), "")
             sheets.append({"title": path.name, "key": part.key if part else None, "at": part.at if part else 0,
                            "headers": part.headers if part else [], "rows": jde_import._rows_in(part) if part else 0,
                            "companies": {}, "csv": True,
                            "problem": part.problem if part else why or jde_import.NOT_ONE})  # fmt: skip
+        sheets.sort(key=lambda sheet: jde_import._name_order(Path(sheet["title"])))
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
-            for path in paths:
+            for path in [path for path in paths if path.name in told]:
                 book.write(path, path.name)
     surveyed = {"name": f"{len(read)} CSV files" if len(read) > 1 else read[0][0], "csv": True, "sheets": sheets,
-                "upload": keep_upload("pull.zip", packed.getvalue())}  # fmt: skip
+                "left": said, "upload": keep_upload("pull.zip", packed.getvalue())}  # fmt: skip
     kept = json.dumps(surveyed, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
     token = current_store().keep_ephemeral(KIND, kept, jde_files.SAID_TTL, keep=2)
     return done(request, f"{jde_files.HERE}?{CARD}={token}#{CARD}-summary")
 
 
 @router.post(jde_files.HERE + "/workbook/load")
-async def workbook_load(request: Request, token: str = Form("")) -> JSONResponse:
-    return await run_in_threadpool(_load_all, request, token)  # (a year of every report: a minute or two)
+async def workbook_load(request: Request, token: str = Form(""), close_anyway: str = Form("")) -> JSONResponse:
+    # (a year of every report: a minute or two)
+    return await run_in_threadpool(_load_all, request, token, close_anyway == "1")
 
 
 @one_connection
-def _load_all(request: Request, token: str) -> JSONResponse:
+@import_lock.loading(store_of=lambda request, *_a, **_k: get_store(request), who_of=lambda *_a, **_k: reviewer())
+def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONResponse:
     """Load every sheet the workbook's summary showed as loadable, in ``ORDER``: what each said, a sheet that could
     not be loaded with why. The open PO lines of several sheets are one load (an order's lines replace its own), and
-    so are the chart's (one swap, D-272)."""
+    so are the chart's (one swap, D-272). PO sheets that would close more open orders than they list load nothing
+    unless the person ticked ``close_anyway`` (B-3236)."""
+    _tidy()
     store, seen = get_store(request), look(get_store(request), token)
     surveyed = json.loads(current_store().ephemeral(KIND, token) or b"{}")
     upload = get_upload(surveyed.get("upload"))
@@ -230,12 +290,16 @@ def _load_all(request: Request, token: str) -> JSONResponse:
     sheets = [s for s in seen["sheets"] if not s["problem"]]
     if not sheets:
         return refuse("No sheet of this workbook can be loaded: each says why.")
+    if seen["ask"] and not close_anyway:
+        return refuse(CLOSES.format(closed=ui.plural(seen["closes"], "open order"),
+                                    listed=ui.plural(seen["listed"], "order")))  # fmt: skip
     owner = secrets.token_urlsafe(8)
     if not current_store().take_lease(jde_files.LOADING + token, owner, jde_files.LOADING_MOST):
         return refuse(jde_files.BEING_LOADED)
     if surveyed.get("csv"):
         try:
             said = _load_csvs(store, upload.content, len(seen["sheets"]))
+            said += [f"Not loaded: {line}" for line in surveyed.get("left", [])]  # (left out of the upload kept)
         finally:
             current_store().drop_lease(jde_files.LOADING + token, owner)
         current_store().drop_ephemeral(KIND, token)
@@ -249,15 +313,33 @@ def _load_all(request: Request, token: str) -> JSONResponse:
             if key == "chart" and len(mine) > 1:
                 mine = [{**mine[0], "title": ", ".join(s["title"] for s in mine), "parts": [s["title"] for s in mine],
                          "sheets": len(mine)}]  # fmt: skip
+            if key in TOGETHER and len(mine) > 1:  # (a voucher's rows in two sheets: one table, as jde import's)
+                mine = [{**mine[0], "title": ", ".join(s["title"] for s in mine), "together": mine,
+                         "sheets": len(mine)}]  # fmt: skip
             if key == "purchase_orders" and mine:
                 frames = [_frame(upload.content, upload.name, s) for s in mine]
                 mine = [{**mine[0], "title": ", ".join(s["title"] for s in mine), "frames": frames,
                          "sheets": len(mine)}]  # fmt: skip
             for sheet in mine:
                 try:
-                    lines = (load_orders(store, sheet["frames"], close_missing=True, actor=reviewer())  # (D-361)
-                             if key == "purchase_orders"
-                             else _load_sheet(store, key, upload.content, upload.name, sheet, reviewer()))  # fmt: skip
+                    if key == "purchase_orders":  # (D-361)
+                        lines = load_orders(store, sheet["frames"], close_missing=True, actor=reviewer())
+                    elif "together" in sheet:
+                        lines = _load_together(store, key, upload.name, upload.content, sheet["together"])
+                    else:
+                        lines = _load_sheet(store, key, upload.content, upload.name, sheet, reviewer())
+                except MergedInPart as exc:  # (a voucher list's parts before it kept: loaded again, it finishes)
+                    errors.record(request, exc.__cause__)
+                    more.append(f"{sheet['title']} ({sheet['report']}): {exc}")
+                    continue
+                except sqlite3.OperationalError as exc:  # (the database busy past the wait: B-3417)
+                    if not dialect.busy(exc):
+                        raise
+                    more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {BUSY_SHEET}")
+                    continue
+                except TableShort as exc:  # (a part of the report, or a refresh: J-95)
+                    more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {exc} {SHORT_SHEET}")
+                    continue
                 except (ValueError, files.SheetError) as exc:  # (a ChartError too)
                     more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {exc}")
                     continue
@@ -276,14 +358,45 @@ def _load_all(request: Request, token: str) -> JSONResponse:
     return jde_files._said(request, CARD, said + more)
 
 
+# (a sheet whose write waited for another program's past the database's busy timeout: its transaction kept nothing)
+BUSY_SHEET = (
+    "The database was busy with another change (another program writing to it, or AP Coder itself) for "
+    "longer than AP Coder waits: what this sheet was writing then was not kept. Load the workbook again in "
+    "a minute."
+)
+# (a sheet of the payment terms, tax areas, companies, AAIs or fiscal date patterns of under half the rows loaded)
+SHORT_SHEET = (
+    "Load the whole report, or load this sheet on its own card and tick Replace them all the same if this "
+    "is what JD Edwards has now."
+)
+# The reports whose sheets are one table, loaded as ``jde import`` loads its parts: a voucher's (or a G/L document's)
+# rows in two sheets, as a pull split by company or period puts them, kept as the same rows in one sheet are.
+TOGETHER = ("vouchers", "gl_lines")
+
+
+def _load_together(store: Store, key: str, name: str, content: bytes, sheets: list[dict[str, Any]]) -> list[str]:
+    """Several sheets of the voucher list or of the G/L lines loaded as one table by ``jde import`` (``run``, its
+    default upsert), the workbook read a row at a time from a temporary copy: what it said; ``ValueError`` when it
+    could not be loaded."""
+    with jde_import.in_use(TEMP_PREFIX) as folder:  # (held: B-3197)
+        path = Path(folder) / Path(name).name  # (its name, as each sheet's load names it)
+        path.write_bytes(content)
+        parts = [jde_import.Part(path, key, s["headers"], s["at"], sheet=s) for s in sheets]
+        result = jde_import.run(store, parts, actor=reviewer(), anyway=jde_dates.PAGE_ANYWAY)
+    (table,) = result["tables"].values()
+    if not table["loaded"]:
+        raise ValueError(" ".join(table["warnings"]))
+    return [*table["said"], *table["warnings"]]
+
+
 def _load_csvs(store: Store, content: bytes, files_given: int) -> list[str]:
     """Load the CSV files of an upload (kept zipped) as ``jde import`` loads a folder of them (``discover``, ``run``):
     what it said, a table a line, then each table's own lines and the files that are none of the reports."""
-    with tempfile.TemporaryDirectory() as folder:
+    with jde_import.in_use(TEMP_PREFIX) as folder:  # (held: B-3197)
         with zipfile.ZipFile(io.BytesIO(content)) as book:
             book.extractall(folder)
         parts, unknown = jde_import.discover([folder])
-        result = jde_import.run(store, parts, unknown=unknown, actor=reviewer())
+        result = jde_import.run(store, parts, unknown=unknown, actor=reviewer(), anyway=jde_dates.PAGE_ANYWAY)
     tables = result["tables"].values()
     loaded, failed = sum(1 for t in tables if t["loaded"]), sum(1 for t in tables if not t["loaded"])
     head = f"Loaded {ui.plural(loaded, 'report')} of {ui.plural(files_given, 'CSV file')}"

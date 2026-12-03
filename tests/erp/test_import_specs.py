@@ -503,3 +503,20 @@ def test_the_void_flag_column_says_which_marks_are_no_void():
     register. It names the marks that are no void (B-3123)."""
     about = SPECS["vouchers"].column("void_flag").about
     assert "any mark" not in about and all(mark in about for mark in ("N", "0", "NO", "FALSE", "blank"))
+
+
+def test_a_report_widened_with_a_bank_account_column_is_that_report_and_only_titles_no_report_has_a_bank_files():
+    """B-3482: a row of titles a report's reader recognises (the voucher list, the G/L lines, the open PO lines...)
+    with a supplier bank account column beside them was taken for JD Edwards' bank accounts (F0030) by the command
+    line: it is that report, its bank column still said (``bank_columns``) and taken by no reader; titles no report
+    has are a bank file's, as before."""
+    for key, title in (("vouchers", "Vendor Bank Account"), ("gl_lines", "Bank Account Number"),
+                       ("purchase_orders", "Supplier Bank Account Number"), ("payment_terms", "EFT Account Number"),
+                       ("chart", "Bank Account Number (CBNK)")):  # fmt: skip
+        row = [*made._titles(key), title]
+        assert specs.workbook_report(row) == specs.workbook_report(made._titles(key)) is not None, key
+        assert not specs.bank_header(row) and specs.bank_columns(row) == [title], key
+    for row in (["AYAN8", "AYBKTP", "AYTNST", "AYCBNK"],
+                ["Address Number", "Bank Transit Number", "Bank Account Number", "Control Digit"],
+                ["Vendor", "Bank Transit Number", "Bank Account Number"]):  # fmt: skip
+        assert specs.workbook_report(row) is None and specs.bank_header(row), row

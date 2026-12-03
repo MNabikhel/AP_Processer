@@ -160,8 +160,8 @@ blank, `FromInvoiceDate` 31 days back): a voucher of those days it had that is n
 leaves its register; an older one, or one without an invoice date, at the week's whole read of the window; the
 vouchers dated on a read's `FromInvoiceDate` itself are left be, whether it includes that day or not. Most or all
 of the vouchers of a read's days gone at once is refused as a wrong answer (a filter, row security). The `Key` is
-the voucher's for good: AP Coder
-keeps each voucher by it. While an invoice is reviewed AP Coder asks with the supplier's number and the same `FromInvoiceDate`, page after
+the voucher's for good and pages the read; AP Coder keeps each voucher by its company, type and document, as a pull's
+voucher list does, so a voucher both give is kept once (the `Key` only for a row without them). While an invoice is reviewed AP Coder asks with the supplier's number and the same `FromInvoiceDate`, page after
 page (`AfterKey`), and compares invoice numbers itself (it ignores dashes, spaces and leading zeros), so the
 orchestration need not match numbers loosely. A supplier with more than 40 pages of vouchers even then is asked by its
 number and the `InvoiceNumber` as printed, which the orchestration matches exactly; a supplier with no AN8 by that
@@ -220,7 +220,8 @@ edits, AAIs and processing options.
    custom business function), with VLEDSP / VNEDSP 0 and VLEDTC / VNEDTC A.
 3. Run R04110ZA (a version for AP Coder) for that voucher (data selection VLEDUS + VLEDBT + VLEDTN: a long batch
    prefix leaves no room for the batch's code in VLEDBT): in **proof** mode for `PROOF`, in **final** mode for
-   `FINAL`; its processing option version decides the defaults and the duplicate-invoice edit.
+   `FINAL`; its processing option version decides the defaults, and the Accounts Payable constants' Invoice Number
+   Editing the check for an invoice number entered twice (J-135).
 4. Read back the result: VLEDSP = 1 and the voucher's F0411 document number (VLDOC / VLDCT / VLKCO), or the errors
    from the Z-table (P0411Z1 / the work center). For `PROOF`, delete the rows the run left in the Z-tables.
 5. Keep the key with the voucher (step 1 of the next call).
@@ -252,8 +253,9 @@ have its key, asked at least 10 minutes after the answer was lost, and never soo
 (Settings → JD Edwards E1): a request whose answer AIS lost may still be running R04110ZA, its key not kept yet (D-182). CONFIRM how long an orchestration can go on after AIS gave
 up on it (AIS's own orchestration timeout). JDE keeps one voucher per key all the same: the orchestration looks for the key first (route (a): the
 F0411Z1 rows of that VLEDUS / VLEDBT / VLEDTN, which also stops a batch file loaded after the API posted it; route
-(b): the key stored with the voucher) and answers EXISTS. JDE's own duplicate-invoice edit (supplier + invoice
-number, hard error) is the last word.
+(b): the key stored with the voucher) and answers EXISTS. JDE's own check of supplier + invoice number (Invoice Number
+Editing, an Accounts Payable constant: an error with H or I, a warning with Y or Z, none with N; J-135) is the last
+word.
 
 ## Proposed: one R04110ZA per batch (for the JDE team to build)
 
@@ -319,8 +321,9 @@ dry runs agree with what AP expects.
 8. Which posting edit codes take postings (blank), and which account levels to send.
 9. The PO order types to read, and whether order numbers repeat across types or companies.
 10. The vouchers left out of `APC_Vouchers_Read` (voided, reversed) and how far back to read.
-11. The voucher route, (a) Z-tables and R04110ZA or (b) P0411, its version and processing options (the
-    duplicate-invoice edit H), and how the proof mode is done without committing.
+11. The voucher route, (a) Z-tables and R04110ZA or (b) P0411, its version and processing options; the Accounts
+    Payable constants' Invoice Number Editing (H, I, Y, Z or N: J-135); and how the proof mode is done without
+    committing.
 12. Where the idempotency key is kept and how `APC_Voucher_Status` finds it.
 13. Everything already listed in docs/JDE_E1.md for the batch files (company, document type, amounts, the tax coded
     to G/L accounts with code E, the account mapping, line numbering), which the API sends the same way.

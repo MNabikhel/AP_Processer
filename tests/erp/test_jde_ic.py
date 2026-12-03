@@ -288,3 +288,40 @@ def test_ready_to_export_checks_each_invoice_with_the_supplier_masters_marks_as_
     store.set_setting(INTERCOMPANY_CLASSES_SETTING, "")
     exports.ready_problems(store, [], files=True)
     assert len(seen) == 3 and seen[-1].group_suppliers == {}
+
+
+def test_a_company_of_the_group_keyed_with_the_intercompany_terms_code_sends_no_due_date_of_its_printed_terms():
+    """B-3186: a voucher of a company of the group went with the intercompany terms code IM but with the due date of its
+    printed terms (Net 30) on the batch files (VLDDJ) and the keying sheet, so JD Edwards used that date, not the one
+    of IM (J-65: it works the due date out from the terms code only when none is given). With the intercompany code
+    no due date is sent or keyed, whether worked out from the printed terms or printed; the review screen says JD
+    Edwards works it out from that code. A trade supplier, the setting blank and a credit memo (no terms code, its
+    own date: B-896) are as before."""
+    from ap_coder.erp import jde_review
+
+    js = settings(intercompany_terms_code="IM")
+    for inv in (invoice(), invoice(due_date="2026-06-19")):  # (dated 2026-05-01: Net 30's due date 2026-05-31)
+        assert (header(inv, js)["VLPTC"], header(inv, js)["VLDDJ"]) == ("IM", "")
+        (group,) = sheet([inv], js)
+        assert field(group, "Due date").value is None
+        rows = {r["column"]: r["value"] for r in jde_review.voucher_view(inv["final_output"], js, GROUP)["rows"]}
+        assert rows["VLDDJ"] == "Not sent: JD Edwards works it out from the intercompany terms code IM"
+    trade = invoice("Prairie Office Supply Ltd.", inv_id=2)
+    assert header(trade, js, TRADE)["VLDDJ"] == header(invoice(), settings())["VLDDJ"] == 126151  # (2026-05-31)
+    (kept,) = sheet([trade], js)
+    assert field(kept, "Due date").value == dt.datetime(2026, 5, 31)
+    credit = invoice(grand_total=-1302.0)
+    assert (header(credit, js)["VLPTC"], header(credit, js)["VLDDJ"]) == ("", 126121)  # (its own date, 2026-05-01)
+
+
+def test_a_due_date_not_sent_with_the_intercompany_terms_code_is_not_held_for_its_year():
+    """B-3209: a company of the group's voucher sends no due date with the intercompany terms code (B-3186), so a
+    printed due date out of JD Edwards' years (1900 to 2899) is not checked: nothing of it is sent. A trade supplier's
+    is held."""
+    js = settings(intercompany_terms_code="IM")
+    far = invoice(due_date="3026-06-19")  # (a misread year)
+    assert jde.validate([far], js, lambda _final: GROUP) == {}
+    assert header(far, js)["VLDDJ"] == ""
+    trade = invoice("Prairie Office Supply Ltd.", inv_id=2, due_date="3026-06-19")
+    (problems,) = jde.validate([trade], js, lambda _final: TRADE).values()
+    assert any("outside what JD Edwards dates hold" in p for p in problems)

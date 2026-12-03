@@ -11,6 +11,7 @@
 <div class="flash ok imp-done" role="status" id="{{ card }}-said"><span class="ms" aria-hidden="true">task_alt</span>
   <div class="stack">
     <p class="imp-done-head"><b>{{ said.head }}</b></p>
+    {% if said.aai %}<p class="imp-next" id="{{ card }}-aai">{{ said.aai }} <a href="#aai">11. AAIs</a></p>{% endif %}
     <p class="imp-next">{% if said.next %}Next: <a href="#{{ said.next.card }}">{{ said.next.name }}</a>{% else %}Every file is loaded.{% if can("/process", "GET") %} Next: <a href="/process">import your first invoices</a>.{% endif %}{% endif %}</p>
     {% if said.more %}<details class="imp-more"><summary>All it said ({{ said.more | length | plural("more line") }})</summary>
       <ul class="imp-said">{% for line in said.more %}<li>{{ line }}</li>{% endfor %}</ul></details>{% endif %}
@@ -59,7 +60,12 @@
       {% if not look.problem %}
       <form method="post" action="/jde-files/{{ card }}/load-table" data-busy="Loading…" data-long data-refusal>
         <input type="hidden" name="token" value="{{ look.token }}">
-        {% if card == "orders" %}<label class="check"><input type="checkbox" name="close_missing" value="1"> This file is the whole pull: close the orders it no longer lists</label>{% endif %}
+        {% if card == "orders" %}<div class="stack" role="radiogroup" aria-labelledby="orders-pull-q"><p id="orders-pull-q"><b>This file is</b></p>
+          <label class="check"><input type="radio" name="pull" value="" checked> Some orders, whole: each order in it takes this file's lines in the place of its own; the orders it does not list stay as they are</label>
+          <label class="check"><input type="radio" name="pull" value="changed"> The lines changed since my last pull: each line takes the place of its own on its order, the order's other lines stay, and a line marked closed or cancelled closes</label>
+          <label class="check"><input type="radio" name="pull" value="whole"> The whole pull: as the first, and the open orders of its companies and order types that it no longer lists are closed</label></div>{% endif %}
+        {% if card == "orders" and look.ask %}<label class="check"><input type="checkbox" name="close_anyway" value="1"> Close them all the same: {{ look.closes | plural("open order") }}, more than the file lists</label>{% endif %}
+        {% if look.short %}<label class="check"><input type="checkbox" name="replace_anyway" value="1"> Replace them all the same: this file's {{ look.kept }} in the place of all those loaded now</label>{% endif %}
         <button class="btn primary" type="submit" data-load="{{ card }}"><span class="ms" aria-hidden="true">{{ icon }}</span>{{ load[card].button }}</button>
       </form>
       {% endif %}
@@ -102,9 +108,11 @@
             {% if sheet.problem %}<br>{{ ui.pill("Not loaded", "warn", "warning") }} {{ sheet.problem }}{% else %}<br>{{ ui.pill("Loads", "ok", "check") }}{% endif %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
+    {% if book.closes and book.loads %}<ul class="imp-said"><li>Load all closes {{ book.closes | plural("open order") }} of the purchase order sheets' companies and order types that they no longer list, as they are the whole pull.{% if book.ask %} That is more than the {{ book.listed | plural("order") }} they list, so a part of the pull may be missing: they are closed only if you tick Close them all the same.{% endif %}</li></ul>{% endif %}
     {% if can("/jde-files/workbook/load") %}
     <form method="post" action="/jde-files/workbook/load" class="row" data-busy="Loading every sheet (a minute or two for a year)…" data-long data-refusal>
       <input type="hidden" name="token" value="{{ book.token }}">
+      {% if book.ask and book.loads and not book.loading %}<label class="check"><input type="checkbox" name="close_anyway" value="1"> Close them all the same</label>{% endif %}
       {% if book.loading %}{{ being_loaded("workbook") }}{% elif book.loads %}<button class="btn primary" type="submit" data-load="workbook"><span class="ms" aria-hidden="true">playlist_add_check</span>Load all: {{ book.loads | plural(unit) }}</button>{% endif %}
       {{ cancel("workbook") }}
     </form>
@@ -112,6 +120,22 @@
   </div>
   {% elif can("/jde-files/workbook/upload") %}
   {{ imp.file_box("/jde-files/workbook/upload", ".xlsx,.csv", "All your JD Edwards reports in one workbook, a sheet each (.xlsx), or a pull's CSV files chosen together", "Reading every sheet…", then="Load all", wait="A year of every report takes up to a minute to read.", multiple=true) }}
+  {% endif %}
+  {% if can("/jde-files/dates") %}
+  <details class="imp-secondary" id="dates">
+    <summary><span class="ms" aria-hidden="true">event</span>Dates <span class="muted">(how a date like 03/04/2026 reads when a file does not show it)</span></summary>
+    <form method="post" action="/jde-files/dates" class="stack" id="dates-form" data-busy="Saving…">
+      <p class="muted">A file shows the order of its dates by a day after the 12th (25/03/2026 or 03/25/2026). One that does not (a daily refresh of days 1 to 12) is read the way that table's earlier loads showed. {% if dates.kept %}Earlier loads showed: {{ dates.kept | join("; ") }}.{% else %}No load has shown it yet.{% endif %} A file that shows the other order is not loaded.</p>
+      <label class="field">When neither the file nor an earlier load shows it, read 03/04/2026 as
+        <select name="order">
+          <option value=""{% if not dates.choice %} selected{% endif %}>Not set: as before (the G/L lines month first, the voucher list's dates kept as written)</option>
+          <option value="month first"{% if dates.choice == "month first" %} selected{% endif %}>Month first: 4 March 2026 (MM/DD/YYYY)</option>
+          <option value="day first"{% if dates.choice == "day first" %} selected{% endif %}>Day first: 3 April 2026 (DD/MM/YYYY)</option>
+        </select></label>
+      <p class="muted">Saving forgets the order earlier loads showed: the next load of each table keeps what it shows.</p>
+      <button class="btn" type="submit"><span class="ms" aria-hidden="true">save</span>Save</button>
+    </form>
+  </details>
   {% endif %}
 </section>
 
@@ -177,7 +201,7 @@
   </dl>
   {% endif %}
   <details class="imp-more"><summary>What the chart holds</summary>
-    <p class="muted">On {{ chart_units | plural("business unit") }}. A newer export replaces the chart whole.</p>
+    <p class="muted">On {{ chart_units | plural("business unit") }}. A file loaded on this card, or a workbook by Load all, replaces the accounts of the companies it has, the other companies' kept (every company's with Start over, or when the file has no Company column); CSV files loaded by Load all are merged as the command line's jde import merges a pull into the chart by account, adding and updating and removing none, and its --mode replace replaces the accounts of the companies the pull holds.</p>
     <ul id="chart-tally">{% for line in tally %}<li>{{ line }}</li>{% endfor %}</ul>
     {% if last.chart and last.chart.summary %}<p class="muted">What its last load read ({{ last.chart.when }}):</p>
     <ul id="chart-read">{% for line in last.chart.summary %}<li>{{ line }}</li>{% endfor %}</ul>{% endif %}
@@ -249,7 +273,7 @@
   {{ card_head(2, "units", "Business units", specs.units[0].purpose) }}
   {{ what_was_said("units") }}
   {{ loaded_now("units", loaded.units, "business unit", last.units) }}
-  {% if loaded.units %}<p class="muted">A newer export replaces the business units of the companies it has; the others are kept.</p>{% endif %}
+  {% if loaded.units %}<p class="muted">A file loaded on this card, or a workbook by Load all, replaces the business units of the companies it has, the others kept; CSV files loaded by Load all are merged as the command line's jde import merges a pull into them by their code, adding and updating and removing none, and its --mode replace replaces its companies' units.</p>{% endif %}
   {% if company and can("/jde-files/company") %}
   <form method="post" action="/jde-files/company" class="row imp-offer" id="company-offer" data-busy="Saving…">
     <span>JD Edwards' company number is still the one a new installation starts with, and the keying sheet prints it.</span>
@@ -259,7 +283,28 @@
   {{ report(specs.units[0]) }}
   {% if looks.units %}
   {% call imp.preview(looks.units, "units") %}
-    {% if can("/jde-files/units/load") %}
+    {# A load that would leave a company under half its business units, refused as cut short as a chart is (B-2832). #}
+    {% set refused = looks.units.refused %}
+    {% if refused and can("/jde-files/units/load") %}
+    <div class="stack" id="units-refused">
+    <div class="flash err imp-verdict" tabindex="-1" role="alert"><span class="ms" aria-hidden="true">block</span><div>Not loaded: {{ refused.why }}. The business units were left as they were.</div></div>
+    {% if may_anyway %}
+    <form method="post" action="/jde-files/units/load" class="stack" data-busy="Loading…" data-long data-refusal>
+      <input type="hidden" name="token" value="{{ looks.units.token }}">
+      {% if refused.whole %}<input type="hidden" name="whole" value="1">{% endif %}
+      <input type="hidden" name="anyway" value="1">
+      <label class="check"><input type="checkbox" name="checked" value="1" required> This is every business unit of its companies in JD Edwards now: remove the others (the activity log keeps that you did)</label>
+      <div class="row">
+      {% if looks.units.loading %}{{ being_loaded("units") }}{% else %}<button class="btn primary" type="submit" data-load="units"><span class="ms" aria-hidden="true">domain</span>Load anyway</button>{% endif %}
+      {{ cancel("units") }}
+      </div>
+    </form>
+    {% else %}
+    <p>Someone who may change the settings can load it anyway, if this is what JD Edwards has now.</p>
+    <div class="row">{{ cancel("units") }}</div>
+    {% endif %}
+    </div>
+    {% elif can("/jde-files/units/load") %}
     <form method="post" action="/jde-files/units/load" class="stack" data-busy="Loading…" data-long data-refusal>
       <input type="hidden" name="token" value="{{ looks.units.token }}">
       {{ load_then("units") }}
@@ -419,7 +464,10 @@
     <ul class="imp-said">{% for code, row, said in terms_table %}<li><b>{{ code }}</b> {{ row.description }} <span class="muted">· {{ said }}</span></li>{% endfor %}</ul></details>{% endif %}
 {% endcall %}
 {% call table_card(8, "areas", "map", "JD Edwards' tax areas (F4008), an Excel workbook (.xlsx) or CSV") %}
-  {% if areas_table %}<ul class="imp-said" id="areas-said">{% for line in areas_said %}<li>{{ line }}</li>{% else %}<li>Every tax area Settings gives a province is one of JD Edwards', at the rate of its taxes.</li>{% endfor %}</ul>{% endif %}
+  {% if areas_table %}<ul class="imp-said" id="areas-said">{% for line in areas_raw %}<li>{{ line }}</li>{% endfor %}{% for line in areas_said %}<li>{{ line }}</li>{% else %}<li>Every tax area Settings gives a province is one of JD Edwards', at the rate of its taxes.</li>{% endfor %}</ul>
+  {% set al = areas_list %}<details class="imp-more" id="areas-table"{% if al.page > 1 %} open{% endif %}><summary>The {{ al.count | plural("tax area") }} loaded</summary>
+    <p class="muted">{{ al.first }} to {{ al.last }} of {{ al.count }}{% if al.pages > 1 %} · {% if al.page > 1 %}<a href="/jde-files?areas_page={{ al.page - 1 }}#areas-table">Previous</a>{% endif %}{% if al.page > 1 and al.page < al.pages %} · {% endif %}{% if al.page < al.pages %}<a href="/jde-files?areas_page={{ al.page + 1 }}#areas-table">Next</a>{% endif %}{% endif %}</p>
+    <ul class="imp-said">{% for area, words, said in al.rows %}<li class="area-row"><b>{{ area }}</b> {{ words }} · {{ said }}</li>{% endfor %}</ul></details>{% endif %}
 {% endcall %}
 {% call table_card(9, "companies", "domain", "JD Edwards' companies (F0010), an Excel workbook (.xlsx) or CSV") %}
   {% if companies_said %}<details class="imp-more" id="companies-table"><summary>The {{ loaded.companies | plural("company", "companies") }} loaded</summary>
@@ -430,7 +478,7 @@
 {% endcall %}
 {% call table_card(11, "aai", "account_tree", "JD Edwards' AAIs (F0012), an Excel workbook (.xlsx) or CSV", "/imports/template/") %}
   {% if aai_offers or aai_others %}<div class="stack" id="aai-offers">
-    <p class="muted">The objects of the lines JD Edwards adds to a voucher itself, as the AAIs give them. Nothing is set until you click: each is then never suggested for a coding line. The bank (PB) is not offered: the G/L bank account is in Settings.</p>
+    <p class="muted">The objects of the lines JD Edwards adds to a voucher itself, as the AAIs give them. Each is set when you click, then never suggested for a coding line; but while no tax object is saved, a load of the past coding (card 4) takes the tax objects (PT) named here by itself. The bank (PB) is not offered: the G/L bank account is in Settings.</p>
     {% if can("/jde-files/aai/use") %}{% for offer in aai_offers %}
     <form method="post" action="/jde-files/aai/use" class="row" data-refusal>
       <input type="hidden" name="kind" value="{{ offer.kind }}"><input type="hidden" name="object" value="{{ offer.object }}">

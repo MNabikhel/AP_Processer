@@ -587,6 +587,40 @@ def test_a_folder_whose_tax_setup_a_person_saved_is_never_told_its_qst_goes_to_t
     assert Store(db).tax_treatments()["QST"].gl_code == "1180"
 
 
+def test_a_laptop_set_to_its_own_tax_areas_and_a_recovered_qst_keeps_them_through_an_updates_first_start(
+    tmp_path, demo_db
+):
+    """D-373: a laptop whose pilot tester set the company's own tax areas (each province its area and code, the
+    GST-only, meals and PST use tax areas) and the QST recoverable keeps all of it at the first start of an update,
+    whether its screens were chosen already or never (an older build's folder, asked and answered yes): the keying
+    set-up (``use_prototype``) runs only on a folder with no JD Edwards setup, and its own areas are one."""
+    from ap_coder.core.tax_setup import RECOVERABLE, TAX_SETUP_CHOSEN
+
+    def own(db: Path) -> jde_settings.JdeSettings:
+        store = Store(db)
+        add_clean(store, invoice_number="OWN-0451")
+        js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, gst_only_area="ZGST",
+                                      meals_areas={"AB": "ZGSTNR"}, pst_use_tax_areas={"BC": "ZBCUSE"})  # fmt: skip
+        js.tax_map.update(AB=jde_settings.TaxArea("ZGST", "V"), BC=jde_settings.TaxArea("ZBCGP", "C"),
+                          ON=jde_settings.TaxArea("ZONH", "V"), QC=jde_settings.TaxArea("ZQCGQ", "V"))  # fmt: skip
+        jde_settings.save(store, js)
+        store.set_tax_treatment("QST", RECOVERABLE, "1180")
+        store.set_setting(TAX_SETUP_CHOSEN, "1")
+        return jde_settings.load(store)
+
+    for chosen in (core.SIMPLE, ""):
+        db = _copy_of(demo_db, tmp_path / (chosen or "never"))
+        saved = own(db)
+        if chosen:
+            Store(db).set_setting(core.SCREENS, chosen)
+        asked: list[str] = []
+        core.older_folder_start(db, lambda q, asked=asked: asked.append(q) or True)
+        store = core.first_run(db, server=False)
+        assert asked == ([] if chosen else [core.ASK_SCREENS]) and core.simple_screens(store)
+        assert jde_settings.load(store) == saved, chosen
+        assert store.tax_treatments()["QST"].treatment == RECOVERABLE
+
+
 def test_a_new_data_folder_and_the_company_server_are_never_asked(tmp_path):
     new = core.first_run(tmp_path / "new" / "ap_coder.db", server=False)
     assert CARD not in client_for(new).get("/review").text
@@ -642,3 +676,24 @@ def test_in_a_browser_the_simple_menu_and_the_jd_edwards_files_page_fit_a_laptop
                 assert page.evaluate(_MENU_FITS), (width, height, path)
             page.close()
         assert errors == []
+
+
+def test_in_a_browser_the_tax_areas_card_filled_from_jd_edwards_fits_a_laptop_at_150_and_200_percent(chromium, store):
+    """B-3290, D-387: with JD Edwards' tax areas loaded, the tax areas card's table (its column of the areas offered,
+    and a code offered under its box) fits its card at 911 and 683 px, a 1366 px laptop at 150% and 200% zoom, as it
+    did before the column: nothing to scroll sideways inside it, the shown fill and the page as saved alike."""
+    import json
+
+    from tests.erp.test_jde_tax_areas import own_areas
+
+    store.set_setting(core.SHOW_JDE, "1")
+    store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(own_areas()))
+    with browser_on(chromium, create_app(web_settings(), store, start_reader=False)) as (browser, base):
+        for width in (911, 683):
+            page = browser.new_page(viewport={"width": width, "height": 800})
+            for path in ("/settings/jde", "/settings/jde?tax_areas=jde"):
+                page.goto(base + path)
+                wide = page.evaluate("[...document.querySelectorAll('#tax-map .table-wrap')].map("
+                                     "(e) => e.scrollWidth - e.clientWidth)")  # fmt: skip
+                assert wide and max(wide) <= 0, (width, path, wide)
+            page.close()

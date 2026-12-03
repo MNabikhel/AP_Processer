@@ -724,9 +724,536 @@ def test_an_other_tax_named_bc_is_the_mrdt_only_at_a_rate_it_can_have(reference)
     assert said(0.06, "2026-05-01") and said(0.0825, "2026-05-01")
 
 
+def test_gst_on_a_vancouver_stay_is_charged_on_the_room_and_its_provincial_taxes(reference):
+    """B-3190 (T-22): in the City of Vancouver, while the Major Events MRDT is in force, the PST (8%), the MRDT (3%)
+    and the Major Events MRDT (2.5%) add up to more than 12%, so the GST is charged on the room and on those taxes. A
+    room of 560.00: 44.80 + 16.80 + 14.00 = 75.60, GST 5% of 635.60 = 31.78. Read with the GST's taxable amount as the
+    room or as printed, it is no wrong GST; the voucher's taxable amount is 635.60, which JD Edwards' 5% gives 31.78
+    on. Without the Major Events MRDT (8% + 3% = 11%) a GST on the PST and MRDT is still said to be wrong."""
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_e1_readiness import invoice, prototype
+
+    room = 560.0
+    provincial = [tl("PST", "BC", 0.08, room, 44.8), tl("OTHER", "BC", 0.03, room, 16.8),
+                  tl("OTHER", "BC", 0.025, room, 14.0)]  # fmt: skip
+
+    def stay(gst_base: float, gst: float, taxes: list) -> dict:
+        return doc([line(1, room, "6431", ["GST", "PST", "OTHER"], desc="Room, 4 nights")],
+                   [*taxes, tl("GST", "", 0.05, gst_base, gst)], prov="BC", vendor_name="False Creek Suites",
+                   invoice_date="2026-05-01")  # fmt: skip
+
+    wrong_gst = {"TAX_CALC_MISMATCH", "TAX_BASE_MISMATCH"}
+    for gst_base in (room, 635.6):
+        assert not _codes(stay(gst_base, 31.78, provincial), reference) & wrong_gst, gst_base
+    assert "TAX_CALC_MISMATCH" in _codes(stay(room, 33.5, provincial), reference)  # (a GST no base gives)
+    victoria = provincial[:2]  # 8% + 3%: within 12%, the GST is on the room alone
+    assert _codes(stay(room, 31.08, victoria), reference) & wrong_gst
+    final = invoice(
+        [line(1, room, "6431", ["GST", "PST", "OTHER"], desc="Room, 4 nights")],
+        [*provincial, tl("GST", "", 0.05, room, 31.78)],
+        prov="BC",
+        vendor_name="False Creek Suites",
+    )
+    v = jde_voucher._prepare(final, prototype(), "10023")
+    assert (v.atxa, v.stam, v.rate_said, v.codes) == (63560, 3178, "", [])
+
+
+def test_bc_pst_at_the_accommodation_rate_is_quiet_only_on_a_stay(reference):
+    """B-3193 (T-22): BC's 8% PST is short-term accommodation's rate: on a bill that is a stay (its supplier or a line
+    says so, or an MRDT line is beside it) it is no odd rate; on goods it is a point over the 7% and is said
+    (TAX_RATE_NONSTANDARD), as it was before 8% was taken for accommodation."""
+    goods = doc([line(1, 2360.0, "6010", ["GST", "PST"], desc="Shelving units")],
+                [tl("GST", "", 0.05, 2360.0, 118.0), tl("PST", "BC", 0.08, 2360.0, 188.8)], prov="BC",
+                vendor_name="Coastal Fixtures Ltd")  # fmt: skip
+    assert "TAX_RATE_NONSTANDARD" in _codes(goods, reference)
+    room = 315.0
+    taxes = [tl("GST", "", 0.05, room, 15.75), tl("PST", "BC", 0.08, room, 25.2)]
+    worded = doc([line(1, room, "6431", ["GST", "PST"], desc="Room, 2 nights")], taxes, prov="BC",
+                 vendor_name="Kootenay Lodge")  # fmt: skip
+    beside = doc([line(1, room, "6431", ["GST", "PST", "OTHER"], desc="Conference package")],
+                 [*taxes, tl("OTHER", "BC", 0.03, room, 9.45)], prov="BC", vendor_name="Seaside Centre")  # fmt: skip
+    assert "TAX_RATE_NONSTANDARD" not in _codes(worded, reference) | _codes(beside, reference)
+
+
+def test_a_provinces_retail_sales_tax_on_an_insurance_premium_is_no_tax_not_levied(reference):
+    """B-3200 (T-26): Ontario charges its 8% retail sales tax on insurance premiums, and Newfoundland and Labrador 15%
+    from 1 July 2016, though neither has a PST: a premium with that tax is lawful, kept in the expense, and is neither
+    a tax not levied (an error) nor a tax beside the HST's regime; the rates are those of the data table. The same tax
+    on goods, at another rate, or before it was in force, is said as before."""
+
+    def premium(prov: str, rate: float, amount: float, tax: float, desc: str = "Commercial property insurance",
+                day: str = "2026-05-01") -> set:  # fmt: skip
+        bill = doc([line(1, amount, "6620", ["PST"], desc=desc)], [tl("PST", prov, rate, amount, tax)], prov=prov,
+                   vendor_name="Harbour Mutual Insurance", invoice_date=day)  # fmt: skip
+        return _codes(bill, reference)
+
+    said = {"TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH"}
+    assert not premium("ON", 0.08, 4250.0, 340.0) & said
+    assert not premium("NL", 0.15, 3180.0, 477.0) & said
+    assert "TAX_TYPE_NOT_LEVIED" in premium("NL", 0.15, 3180.0, 477.0, day="2015-05-01")  # (before 1 July 2016)
+    assert "TAX_TYPE_NOT_LEVIED" in premium("ON", 0.07, 4250.0, 297.5)
+    goods = doc([line(1, 1150.0, "6010", ["PST"], desc="Office chairs")], [tl("PST", "ON", 0.08, 1150.0, 92.0)],
+                prov="ON", vendor_name="Lakeshore Office Supply")  # fmt: skip
+    assert "TAX_PREMIUM_TO_CONFIRM" in _codes(goods, reference)  # (the premium tax's shape: a person confirms, B-3239)
+    from ap_coder.web.invoice_totals import tax_check
+
+    bill = doc([line(1, 4250.0, "6620", ["PST"], desc="Commercial property insurance")],
+               [tl("PST", "ON", 0.08, 4250.0, 340.0)], prov="ON", vendor_name="Harbour Mutual Insurance")  # fmt: skip
+    (row,) = tax_check(InvoiceCoding.model_validate(bill), reference)  # the review screen's Tax check
+    assert (row["official"], row["rate_ok"]) == ("8.000%", True)
+
+
+def test_the_review_screens_tax_check_takes_a_stays_lawful_taxes_as_the_checks_do(reference):
+    """B-3242 (T-22, T-28): the review screen's Tax check marked a lawful BC stay's PST at 8% wrong against 7%,
+    and its MRDT lines and a Toronto stay's municipal accommodation tax wrong as "not levied", though the tax checks
+    said nothing: each row now answers from the checks' own rules, the stay's rate and the tax's name. The same 8% on
+    goods, and a foreign tax, are still marked wrong."""
+    from ap_coder.web.invoice_totals import tax_check
+
+    def rows(lines: list, taxes: list, prov: str, vendor: str) -> list:
+        coding = InvoiceCoding.model_validate(doc(lines, taxes, prov=prov, vendor_name=vendor,
+                                                  invoice_date="2026-06-02"))  # fmt: skip
+        return [(r["tax"], r["rate_ok"], r["official"], r["math_ok"]) for r in tax_check(coding, reference)]
+
+    # Vancouver: room 512.00, PST 40.96, MRDT 15.36 and 12.80; GST 5% of 581.12 = 29.06
+    stay = rows([line(1, 512.0, "6431", ["GST", "PST"], desc="Room, 2 nights")],
+                [tl("PST", "BC", 0.08, 512.0, 40.96), tl("OTHER", "BC", 0.03, 512.0, 15.36),
+                 tl("OTHER", "BC", 0.025, 512.0, 12.8), tl("GST", "", 0.05, 512.0, 29.06)], "BC",
+                "Seawall Suites")  # fmt: skip
+    assert [ok for _, ok, _, _ in stay] == [True] * 4 and all(math for *_, math in stay), stay
+    assert stay[0][2] == "8.000%" and "MRDT" in stay[1][2] and "MRDT" in stay[2][2]
+    # Toronto: room 438.00, MAT 8.5% 37.23, HST 13% of 475.23 = 61.78
+    toronto = rows([line(1, 438.0, "6431", ["HST"], desc="Room, 2 nights")],
+                   [tl("OTHER", "ON", 0.085, 438.0, 37.23), tl("HST", "ON", 0.13, 438.0, 61.78)], "ON",
+                   "Spadina Grand Hotel")  # fmt: skip
+    assert toronto[0][1:3] == (True, "municipal accommodation tax") and toronto[1][1] and toronto[1][3]
+    goods = rows([line(1, 900.0, "6010", ["GST", "PST"], desc="Shelving")],
+                 [tl("PST", "BC", 0.08, 900.0, 72.0), tl("GST", "", 0.05, 900.0, 45.0)], "BC",
+                 "Coast Fixtures")  # fmt: skip
+    assert goods[0][1:3] == (False, "7.000%")
+    foreign = rows([line(1, 300.0, "6010", [], desc="Software")], [tl("OTHER", "", 0.0725, 300.0, 21.75)], "BC",
+                   "Valley Apps Inc")  # fmt: skip
+    assert foreign[0][1:3] == (False, "not levied")
+
+
+def test_a_premium_tax_is_told_by_its_shape_and_confirmed_by_its_words(reference):
+    """B-3239 (T-26): Ontario's 8% retail sales tax on insurance premiums and benefit plans is told by its shape (the
+    premium rate in force, on lines carrying no HST), not by three words: a broker's or a benefits administrator's
+    bill whose lines say what it covers is quiet; one whose words don't say insurance gets a warning that names the
+    tax and asks to confirm it, never the error "not levied". A supplier named "assurance" or "insured" alone (a
+    quality assurance lab, a mover) is not taken as an insurer: its 8% is that warning, no longer passed."""
+
+    def said(vendor: str, desc: str) -> dict:
+        bill = doc([line(1, 6420.0, "6620", ["PST"], desc=desc)], [tl("PST", "ON", 0.08, 6420.0, 513.6)], prov="ON",
+                   vendor_name=vendor, invoice_date="2026-04-14")  # fmt: skip
+        found = check_taxes(InvoiceCoding.model_validate(bill), reference.tax, None)
+        return {f.code: (f.severity, f.message) for f in found}
+
+    loud = {"TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH", "TAX_PREMIUM_TO_CONFIRM"}
+    for desc in ("Commercial general liability 2026-27", "Group benefits plan - May (dental, LTD)",
+                 "Surety bond no. 5512", "Errors & omissions, annual"):  # fmt: skip
+        assert not set(said("Birchmount Risk Partners Ltd", desc)) & loud, desc
+    for vendor, desc in (("Birchmount Risk Partners Ltd", "Annual account services"),
+                         ("Tamarack Quality Assurance Labs", "Soil testing, 9 samples"),
+                         ("Insured Haulage Ltd", "Warehouse move, 3 trucks")):  # fmt: skip
+        codes = said(vendor, desc)
+        assert not {"TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH"} & set(codes), (vendor, codes)
+        severity, message = codes["TAX_PREMIUM_TO_CONFIRM"]
+        assert severity == "warning" and "retail sales tax on insurance premiums and benefit plans" in message
+    # The same 8% on lines that carry the HST is no premium: a tax not levied, as before.
+    hst =doc([line(1, 900.0, "6010", ["HST", "PST"], desc="Soil testing")],
+              [tl("HST", "ON", 0.13, 900.0, 117.0), tl("PST", "ON", 0.08, 900.0, 72.0)], prov="ON",
+              vendor_name="Tamarack Quality Assurance Labs")  # fmt: skip
+    assert "TAX_TYPE_NOT_LEVIED" in _codes(hst, reference)
+    assert "TAX_PREMIUM_TO_CONFIRM" not in _codes(hst, reference)
+
+
+@pytest.mark.parametrize("prov, rate", [("ON", 0.08), ("NL", 0.15)])
+def test_the_word_policy_alone_is_no_insurance_beside_a_premium_tax(prov, rate, reference):
+    """B-3265 (B-3239): a line saying "policy" was taken as insurance, so a training firm's "Policy review workshop"
+    charged Ontario's 8% (or Newfoundland and Labrador's 15%) was quiet. Only the words of an insurance policy (its
+    number, fee, term or renewal, a kind of policy, a policyholder) are; the rest gets the warning to confirm."""
+
+    def codes(desc: str) -> set[str]:
+        bill = doc([line(1, 2750.0, "6620", ["PST"], desc=desc)], [tl("PST", prov, rate, 2750.0, 2750.0 * rate)],
+                   prov=prov, vendor_name="Lakeshore Training Group", invoice_date="2026-06-09")  # fmt: skip
+        return _codes(bill, reference)
+
+    loud = {"TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH", "TAX_PREMIUM_TO_CONFIRM"}
+    for desc in ("Policy review workshop", "Privacy policy drafting, 6 hours", "Travel policy update"):
+        found = codes(desc)
+        assert "TAX_PREMIUM_TO_CONFIRM" in found and not {"TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH"} & found, desc
+    for desc in (
+        "Policy no. 88-4410, 2026-27 term",
+        "Policy #CX20931 renewal",
+        "Policy 3307-B",
+        "Policy fee",
+        "Fleet auto policy",
+        "Renewal of policy 4410",
+        "Policyholder: Lakeshore Training Group",
+        "Policy period 2026-06-09",
+    ):
+        assert not codes(desc) & loud, desc
+
+
+def test_a_quebec_insurer_named_in_french_is_an_insurer_to_the_check_as_to_the_rewrite(reference):
+    """B-3251 (B-3239 in Quebec): "Assurances ..." is an insurer in French, and Quebec's tax on premiums read as the QST
+    was made a PST line of Quebec on such a bill (``quebec_premium_tax``), but the check then took the name with
+    English words only and warned it as a tax on premiums to confirm, the Tax check marking it wrong. Both now take
+    the same words: an insurer or a group plan in French is quiet, while "assurance qualite" (quality assurance) or
+    "insured" in a name is no insurer, its 9% left a QST at an odd rate, still said."""
+    from ap_coder.ai.pipeline import finalise_coding
+    from ap_coder.core.config import Settings
+    from ap_coder.web.invoice_totals import tax_check
+
+    def run(vendor: str, desc: str) -> tuple[dict, set]:
+        bill = doc([line(1, 3860.0, "6620", ["QST"], desc=desc)], [tl("QST", "QC", 0.09, 3860.0, 347.4)], prov="QC",
+                   vendor_name=vendor, invoice_date="2026-05-19")  # fmt: skip
+        output, report = finalise_coding(InvoiceCoding.model_validate(bill), reference, Settings())
+        return output, {i.code for i in report.issues}
+
+    for vendor, desc in (("Assurances Boreal inc.", "Responsabilite civile, renouvellement annuel"),
+                         ("Gestion Avantages Nordik", "Regime d'assurance collective - mai")):  # fmt: skip
+        output, codes = run(vendor, desc)
+        assert [t["tax_type"] for t in output["tax_lines"]] == ["PST"], vendor
+        assert "QC_PREMIUM_TAX" in codes and "TAX_PREMIUM_TO_CONFIRM" not in codes, (vendor, codes)
+        (row,) = tax_check(InvoiceCoding.model_validate({k: v for k, v in output.items() if k != "gl_distribution"}),
+                           reference)  # fmt: skip
+        assert (row["rate_ok"], row["official"]) == (True, "9.000%"), (vendor, row)
+    for vendor, desc in (("Groupe Assurance Qualite Tremblay", "Essais de sol, 9 echantillons"),
+                         ("Tamarack Quality Assurance Labs", "Soil testing, 9 samples"),
+                         ("Insured Haulage Ltd", "Warehouse move, 3 trucks")):  # fmt: skip
+        output, codes = run(vendor, desc)
+        assert [t["tax_type"] for t in output["tax_lines"]] == ["QST"], vendor
+        assert "QC_PREMIUM_TAX" not in codes and "TAX_RATE_NONSTANDARD" in codes, (vendor, codes)
+
+
+def test_quebecs_tax_on_insurance_premiums_read_as_the_qst_is_kept_in_the_expense_never_claimed(reference):
+    """B-3217: Quebec's tax on insurance premiums (T-26: 9%, 9.975% on premiums paid after 31 December 2026) is no QST
+    (insurance is exempt from it) and gives no input tax refund, but read as the QST it was claimed as one, and from
+    2027 at the QST's very rate no rate warning said it. On a bill for insurance whose lines carry no GST, a QST line
+    at that tax's rate is now Quebec's tax on premiums: a PST line of Quebec's, as Ontario's is read, kept in the
+    expense, never claimed, its lines exempt from the QST, and said on the review screen. A bill that is not
+    insurance, or whose lines carry the GST, is untouched."""
+    from ap_coder.ai.pipeline import finalise_coding
+    from ap_coder.core.config import Settings
+    from ap_coder.web.invoice_totals import tax_check
+
+    def bill(rate: float, amount: float, day: str, vendor: str = "Laurentian Mutual Assurance",
+             desc: str = "Commercial liability policy renewal", taxes: tuple = ("QST",)) -> InvoiceCoding:  # fmt: skip
+        taxed = [tl("QST", "QC", rate, amount, round(amount * rate, 2))]
+        if "GST" in taxes:
+            taxed.append(tl("GST", "", 0.05, amount, round(amount * 0.05, 2)))
+        return InvoiceCoding.model_validate(doc([line(1, amount, "6620", list(taxes), desc=desc)], taxed, prov="QC",
+                                                vendor_name=vendor, invoice_date=day))  # fmt: skip
+
+    said = {"TAX_TYPE_NOT_LEVIED", "TAX_RATE_NONSTANDARD", "TAX_REGIME_MISMATCH", "PROVINCIAL_TAX_NOT_CHARGED"}
+    for rate, amount, tax, day in ((0.09, 2740.0, 246.6, "2026-06-15"), (0.09975, 1880.0, 187.53, "2027-02-03"),
+                                   (0.09975, 3120.0, 311.22, "2026-12-08")):  # (paid after the change)  # fmt: skip
+        coding = bill(rate, amount, day)
+        output, report = finalise_coding(coding, reference, Settings())
+        assert [(t["tax_type"], t["province"], t["tax_amount"]) for t in output["tax_lines"]] == [("PST", "QC", tax)]
+        assert output["line_items"][0]["taxes_applied"] == ["PST"] and "QST" in output["line_items"][0]["tax_exempt"]
+        (expense,) = output["gl_distribution"]  # (no tax recovered: all of it in the expense)
+        assert (expense["non_recoverable_tax"], expense["amount"]) == (tax, round(amount + tax, 2))
+        codes = {i.code: i.message for i in report.issues}
+        assert not set(codes) & said, codes
+        assert "Quebec's tax on insurance premiums" in codes["QC_PREMIUM_TAX"]
+        (row,) = tax_check(
+            InvoiceCoding.model_validate({k: v for k, v in output.items() if k != "gl_distribution"}), reference
+        )
+        assert row["rate_ok"], row
+    for coding in (bill(0.09975, 1880.0, "2027-02-03", vendor="Rive-Sud Bureau Inc.", desc="Office chairs"),
+                   bill(0.09975, 1880.0, "2027-02-03", taxes=("GST", "QST")),
+                   bill(0.09, 2740.0, "2014-06-15")):  # (not insurance; the GST on it; before 2015)  # fmt: skip
+        output, report = finalise_coding(coding, reference, Settings())
+        assert "QST" in {t["tax_type"] for t in output["tax_lines"]}
+        assert "QC_PREMIUM_TAX" not in {i.code for i in report.issues}
+
+
+def test_gst_on_a_bc_stay_takes_in_only_the_accommodation_taxes_while_the_major_events_mrdt_is_in_force(reference):
+    """B-3206 (T-22): only the PST and MRDTs on the accommodation, while the Major Events MRDT is in force, are in the
+    GST's base. A PST at another rate on the same bill (liquor's 10%) is no tax on the stay: summed with the room's
+    8% and a 3% MRDT it made 21%, so a Victoria bill's GST charged on its taxes too was taken as lawful; nor are two
+    MRDT lines after the Major Events MRDT ends. A Vancouver bill with wine: the GST on the room, the wine, the
+    room's PST and both MRDTs, not on the wine's PST."""
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_e1_readiness import invoice, prototype
+
+    wrong_gst = {"TAX_CALC_MISMATCH", "TAX_BASE_MISMATCH"}
+    lines = [line(1, 520.0, "6431", ["GST", "PST", "OTHER"], desc="Room, 2 nights"),
+             line(2, 64.0, "6431", ["GST", "PST"], desc="Wine")]  # fmt: skip
+    room_pst, wine_pst = tl("PST", "BC", 0.08, 520.0, 41.6), tl("PST", "BC", 0.1, 64.0, 6.4)
+    mrdt = tl("OTHER", "BC", 0.03, 520.0, 15.6)
+
+    def bill(taxes: list, gst: float, day: str = "2026-07-14", vendor: str = "Inner Harbour Inn") -> set:
+        return _codes(doc(lines, [*taxes, tl("GST", "", 0.05, 584.0, gst)], prov="BC", vendor_name=vendor,
+                          invoice_date=day), reference)  # fmt: skip
+
+    # Victoria: 8% + 3% on the room, within 12%: the GST is 5% of 584.00 = 29.20, not of 647.60 = 32.38
+    assert not bill([room_pst, wine_pst, mrdt], 29.2) & wrong_gst
+    assert "TAX_CALC_MISMATCH" in bill([room_pst, wine_pst, mrdt], 32.38)
+    # Vancouver: + Major Events MRDT 13.00; the GST on 584.00 + 41.60 + 15.60 + 13.00 = 654.20 is 32.71
+    major = tl("OTHER", "BC", 0.025, 520.0, 13.0)
+    vancouver = [room_pst, wine_pst, mrdt, major]
+    assert not bill(vancouver, 32.71, vendor="Burrard Suites") & wrong_gst
+    assert "TAX_CALC_MISMATCH" in bill(vancouver, 33.03, vendor="Burrard Suites")  # (on the wine's PST too: 660.60)
+    # After 31 January 2030 there is no Major Events MRDT: the GST on the room's taxes too (654.20) is said
+    assert "TAX_CALC_MISMATCH" in bill([room_pst, mrdt, major], 32.71, day="2030-03-04", vendor="Burrard Suites")
+    final = invoice(lines, [*vancouver, tl("GST", "", 0.05, 584.0, 32.71)], prov="BC", vendor_name="Burrard Suites")
+    v = jde_voucher._prepare(final, prototype(), "10023")
+    assert (v.atxa, v.stam, v.codes) == (65420, 3271, [])
+
+
+def test_a_stays_own_taxes_and_the_gst_on_them_go_to_the_stays_lines_not_a_meal_billed_beside_it():
+    """B-3245 (T-22, T-05): a Vancouver folio with a room-service dinner on a meals account: the room's MRDTs and the
+    GST on the room's PST and MRDTs were shared over both lines by amount, so the dinner's half of the GST was a few
+    cents over and part of the room's MRDT went to the meals account. Room 492.00: PST 39.36, MRDT 14.76, Major
+    Events MRDT 12.30; dinner 74.00; GST 5% of 632.42 = 31.62. The dinner's GST is 3.70, its half 1.85, the claim
+    29.77; the room's expense 558.42, the dinner's 75.85. The keying sheet and the batch files, one pay item or one a
+    line, say the same, no pay item's taxable amount more than its line."""
+    from ap_coder.erp import jde_keying, jde_settings, jde_zfiles
+    from tests.erp.test_e1_readiness import invoice, meals_setup, prototype
+
+    final = invoice([line(1, 492.0, "6431", ["GST", "PST"], desc="Room, 2 nights"),
+                     line(2, 74.0, "6510", ["GST"], exempt=["PST"], desc="Room service dinner")],
+                    [tl("PST", "BC", 0.08, 492.0, 39.36), tl("OTHER", "BC", 0.03, 492.0, 14.76),
+                     tl("OTHER", "BC", 0.025, 492.0, 12.3), tl("GST", "", 0.05, 632.42, 31.62)], prov="BC",
+                    vendor_name="Seawall Suites", invoice_date="2026-04-08", setup=meals_setup())  # fmt: skip
+    dist = final["final_output"]["gl_distribution"]
+    assert [(e["kind"], e["amount"], e.get("meals_tax", 0.0)) for e in dist] == [
+        ("expense", 558.42, 0.0), ("expense", 75.85, 1.85), ("tax", 29.77, 1.85)]  # fmt: skip
+    for js in (prototype(), prototype(line_numbering=jde_settings.MATCH_HEADER)):
+        (sheet,), held = jde_keying.vouchers([final], js, lambda f: "10023")
+        assert not held and (sheet.tax, [x.amount for x in sheet.lines]) == (29.77, [558.42, 75.85])
+        headers, _dist, _match = jde_zfiles.voucher_rows(final, "10023", js)
+        assert sum(int(h["VLSTAM"]) for h in headers) == 2977
+        if len(headers) == 2:
+            assert [(int(h["VLATXA"]), int(h["VLATXN"]), int(h["VLSTAM"])) for h in headers] == [
+                (55842, 0, 2792), (7400, 185, 185)]  # fmt: skip
+
+
+def test_a_meal_beside_a_stay_with_a_tax_inside_the_gsts_base_takes_the_gst_on_its_own_amount():
+    """B-3299 (T-05): a BC folio, a room of 720.00 with PST 8% 57.60 and a 3% tax of 21.60 that the lodging taxes
+    don't name, inside the GST's base as the invoice prints it, and a dinner of 84.00 on a meals account: GST 5% of
+    825.60 = 41.28. The dinner's GST was shared by the lines' amounts (4.31, its half 2.16); it is 5% of its own 84.00,
+    4.20, its half 2.10, the room's 37.08 (5% of 741.60). The G/L lines, the keying sheet and the batch files, one pay
+    item or one a line, say the same."""
+    from ap_coder.erp import jde_keying, jde_settings, jde_zfiles
+    from tests.erp.test_e1_readiness import invoice, meals_setup, prototype
+
+    final = invoice([line(1, 720.0, "6431", ["GST", "PST"], desc="Room, 4 nights"),
+                     line(2, 84.0, "6510", ["GST"], exempt=["PST"], desc="Dinner")],
+                    [tl("PST", "BC", 0.08, 720.0, 57.60), tl("OTHER", "BC", 0.03, 720.0, 21.60),
+                     tl("GST", "", 0.05, 825.60, 41.28)], prov="BC", vendor_name="Tidewater Lodge",
+                    invoice_date="2026-03-12", setup=meals_setup())  # fmt: skip
+    dist = final["final_output"]["gl_distribution"]
+    assert [(e["kind"], e["amount"], e.get("meals_tax", 0.0)) for e in dist] == [
+        ("expense", 799.20, 0.0), ("expense", 86.10, 2.10), ("tax", 39.18, 2.10)]  # fmt: skip
+    for js in (prototype(), prototype(line_numbering=jde_settings.MATCH_HEADER)):
+        (sheet,), held = jde_keying.vouchers([final], js, lambda f: "10023")
+        assert not held and (sheet.tax, [x.amount for x in sheet.lines]) == (39.18, [799.20, 86.10])
+        headers, _dist, _match = jde_zfiles.voucher_rows(final, "10023", js)
+        assert sum(int(h["VLSTAM"]) for h in headers) == 3918
+        if len(headers) == 2:
+            assert [(int(h["VLATXA"]), int(h["VLATXN"]), int(h["VLSTAM"])) for h in headers] == [
+                (74160, 5760, 3708), (8400, 210, 210)]  # fmt: skip
+
+
+def test_a_tax_on_a_stay_no_table_names_inside_the_hsts_base_is_on_its_own_lines_as_the_hst_on_it():
+    """B-3311: an Ontario hotel's bill, a room of 389.00 with a 4% tax of 15.56 no table names (an OTHER line), a
+    dinner of 47.50 and parking of 30.00, the HST 13% on 482.06 (the lines and that tax) = 62.67. The HST on the 4% tax
+    went to the room (B-3299), but the tax itself was spread over all three lines, so with a pay item a line the
+    room's HST was 52.59 on 402.87 and the parking's 3.90 on 31.00, neither its area's rate. The 4% tax is on the room
+    alone: the room 404.56 (HST 52.59, 13%), the dinner 47.50 + its half of 6.18 = 50.59, the parking 30.00 (HST 3.90);
+    the tax line 62.67 - 3.09 = 59.58."""
+    from ap_coder.erp import jde_keying, jde_settings, jde_zfiles
+    from tests.erp.test_e1_readiness import invoice, meals_setup, prototype
+
+    final = invoice([line(1, 389.0, "6431", ["HST"], desc="Room, 2 nights"),
+                     line(2, 47.50, "6510", ["HST"], desc="Dinner"), line(3, 30.0, "6440", ["HST"], desc="Parking")],
+                    [tl("OTHER", "ON", 0.04, 389.0, 15.56), tl("HST", "ON", 0.13, 482.06, 62.67)], prov="ON",
+                    vendor_name="Rideau Lock Hotel", setup=meals_setup())  # fmt: skip
+    dist = final["final_output"]["gl_distribution"]
+    assert [(e["kind"], e["amount"], e.get("meals_tax", 0.0)) for e in dist] == [
+        ("expense", 404.56, 0.0), ("expense", 50.59, 3.09), ("expense", 30.0, 0.0), ("tax", 59.58, 3.09)]  # fmt: skip
+    for js in (prototype(), prototype(line_numbering=jde_settings.MATCH_HEADER)):
+        (sheet,), held = jde_keying.vouchers([final], js, lambda f: "10023")
+        assert not held and (sheet.tax, [x.amount for x in sheet.lines]) == (59.58, [404.56, 50.59, 30.0])
+        headers, _dist, _match = jde_zfiles.voucher_rows(final, "10023", js)
+        assert sum(int(h["VLSTAM"]) for h in headers) == 5958
+        if len(headers) == 3:
+            assert [(int(h["VLATXA"]), int(h["VLATXN"]), int(h["VLSTAM"])) for h in headers] == [
+                (40456, 0, 5259), (4750, 309, 309), (3000, 0, 390)]  # fmt: skip
+
+
+def test_a_tax_on_a_stay_no_table_names_outside_the_gsts_base_is_on_the_lines_its_taxable_amount_makes():
+    """B-3333: an Alberta lodge's bill, a room of 286.00 with a 4% levy of 11.44 no table names (an OTHER line, its
+    own taxable amount the room's) outside the GST's base, a dinner of 58.00 on a meals account, the GST 5% of 344.00
+    = 17.20. The levy was shared over the room and the dinner by their amounts, as before B-3311, which only put such
+    a tax on its own lines when the GST was charged on it too. It now goes on the lines its own taxable amount makes,
+    whatever the GST: the room 286.00 + 11.44 = 297.44, the dinner 58.00 + half its 2.90 of GST = 59.45; with a pay
+    item a line, the room's non-taxable amount is the levy and the dinner's the meals' half."""
+    from ap_coder.erp import jde_keying, jde_settings, jde_zfiles
+    from tests.erp.test_e1_readiness import invoice, meals_setup, prototype
+
+    final = invoice([line(1, 286.0, "6431", ["GST"], desc="Room, 2 nights"),
+                     line(2, 58.0, "6510", ["GST"], desc="Dinner")],
+                    [tl("OTHER", "AB", 0.04, 286.0, 11.44), tl("GST", "", 0.05, 344.0, 17.2)], prov="AB",
+                    vendor_name="Bow Valley Lodge", setup=meals_setup())  # fmt: skip
+    dist = final["final_output"]["gl_distribution"]
+    assert [(e["kind"], e["amount"], e.get("meals_tax", 0.0)) for e in dist] == [
+        ("expense", 297.44, 0.0), ("expense", 59.45, 1.45), ("tax", 15.75, 1.45)]  # fmt: skip
+    for js in (prototype(), prototype(line_numbering=jde_settings.MATCH_HEADER)):
+        (sheet,), held = jde_keying.vouchers([final], js, lambda f: "10023")
+        assert not held and (sheet.tax, [x.amount for x in sheet.lines]) == (15.75, [297.44, 59.45])
+        headers, _dist, _match = jde_zfiles.voucher_rows(final, "10023", js)
+        if js.line_numbering == jde_settings.MATCH_HEADER:
+            assert [(int(h["VLATXA"]), int(h["VLATXN"]), int(h["VLSTAM"])) for h in headers] == [
+                (28600, 1144, 1430), (5800, 145, 145)]  # fmt: skip
+    # Manitoba: a city's 5% of a room of 318.00 = 15.90, no table names it, beside parking of 42.00 (its own amount)
+    mb = invoice([line(1, 318.0, "6431", ["GST"], desc="Room, 1 night"),
+                  line(2, 42.0, "6440", ["GST"], desc="Parking")],
+                 [tl("OTHER", "MB", 0.05, 318.0, 15.9), tl("GST", "", 0.05, 360.0, 18.0)], prov="MB",
+                 vendor_name="Assiniboine Suites")  # fmt: skip
+    assert [e["amount"] for e in mb["final_output"]["gl_distribution"] if e["kind"] == "expense"] == [333.9, 42.0]
+
+
+def test_a_lodging_tax_inside_the_hst_or_the_gst_and_qst_base_is_no_wrong_tax_nor_a_foreign_one(reference):
+    """B-3240 (T-28, T-29): Toronto's municipal accommodation tax is subject to the HST, and Quebec's tax on lodging
+    is in the GST's and the QST's base: read as an OTHER tax line on a stay, it is neither a non-Canadian tax nor the
+    reason for a wrong HST, GST or QST, at the rate in force (Toronto's 8.5% to 31 July 2026, 6% after), and the
+    voucher sends the room and that tax as the taxable amount. On a bill that is no stay it is said as before."""
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_e1_readiness import invoice, prototype
+
+    wrong = {"TAX_CALC_MISMATCH", "TAX_BASE_MISMATCH", "TAX_NON_CANADIAN"}
+    room = 438.0
+
+    def toronto(mat: float, rate: float, hst_base: float, hst: float, day: str, vendor: str = "Spadina Grand Hotel",
+                desc: str = "Room, 2 nights") -> dict:  # fmt: skip
+        return doc([line(1, room, "6431", ["HST"], desc=desc)],
+                   [tl("OTHER", "ON", rate, room, mat), tl("HST", "ON", 0.13, hst_base, hst)], prov="ON",
+                   vendor_name=vendor, invoice_date=day)  # fmt: skip
+
+    # 8.5% of 438.00 = 37.23; HST 13% of 475.23 = 61.78. From 1 August 2026, 6%: 26.28; 13% of 464.28 = 60.36
+    for hst_base in (room, 475.23):
+        assert not _codes(toronto(37.23, 0.085, hst_base, 61.78, "2026-03-10"), reference) & wrong, hst_base
+    assert not _codes(toronto(26.28, 0.06, room, 60.36, "2026-09-15"), reference) & wrong
+    assert "TAX_CALC_MISMATCH" in _codes(toronto(37.23, 0.085, room, 63.4, "2026-03-10"), reference)  # (no base)
+    assert "TAX_NON_CANADIAN" in _codes(toronto(37.23, 0.085, room, 61.78, "2026-03-10", "Front Desk Consulting Inc",
+                                                "Advisory services, March"), reference)  # fmt: skip
+    # Montreal: 3.5% of 296.00 = 10.36; GST 5% of 306.36 = 15.32, QST 9.975% of 306.36 = 30.56
+    for base in (296.0, 306.36):
+        montreal = doc([line(1, 296.0, "6431", ["GST", "QST"], desc="Chambre, 1 nuit")],
+                       [tl("OTHER", "QC", 0.035, 296.0, 10.36), tl("GST", "", 0.05, base, 15.32),
+                        tl("QST", "QC", 0.09975, base, 30.56)], prov="QC", vendor_name="Hotel Place Jacques",
+                       invoice_date="2026-05-20", qst_registration_number="1234567890TQ0001")  # fmt: skip
+        assert not _codes(montreal, reference) & wrong, base
+    final = invoice([line(1, room, "6431", ["HST"], desc="Room, 2 nights")],
+                    [tl("OTHER", "ON", 0.085, room, 37.23), tl("HST", "ON", 0.13, room, 61.78)], prov="ON",
+                    vendor_name="Spadina Grand Hotel", invoice_date="2026-03-10")  # fmt: skip
+    v = jde_voucher._prepare(final, prototype(), "10023")
+    assert (v.atxa, v.stam, v.rate_said, v.codes) == (47523, 6178, "", [])
+
+
+def test_halifaxs_marketing_levy_on_a_stay_is_a_lodging_tax_in_the_hsts_base_not_a_foreign_one(reference):
+    """B-3365 (T-32): Halifax's marketing levy, 3% of the room from 1 October 2023 (By-law M-400) with the HST charged
+    on the room and the levy, was said as a non-Canadian tax on a Halifax hotel bill. It is a lodging tax now, at its
+    rate from its start, in the HST's base; before its start, or on a bill that is no stay, it is said as before."""
+    wrong = {"TAX_CALC_MISMATCH", "TAX_BASE_MISMATCH", "TAX_NON_CANADIAN"}
+
+    def halifax(day: str, hst: float, desc: str = "Room, 3 nights", vendor: str = "Harbourfront Inn") -> dict:
+        # room 516.00, levy 3% 15.48, HST on 531.48 (14% from 1 April 2025: 74.41; 15% before: 79.72)
+        rate = 0.14 if day >= "2025-04-01" else 0.15
+        return doc([line(1, 516.0, "6431", ["HST"], desc=desc)],
+                   [tl("OTHER", "NS", 0.03, 516.0, 15.48), tl("HST", "NS", rate, 531.48, hst)], prov="NS",
+                   vendor_name=vendor, invoice_date=day)  # fmt: skip
+
+    assert not _codes(halifax("2026-02-12", 74.41), reference) & wrong
+    assert not _codes(halifax("2024-06-05", 79.72), reference) & wrong
+    assert "TAX_NON_CANADIAN" in _codes(halifax("2023-08-14", 79.72), reference)  # (before 1 October 2023)
+    assert "TAX_NON_CANADIAN" in _codes(halifax("2026-02-12", 74.41, "Advisory services, January", "Front Desk "
+                                                "Consulting Inc"), reference)  # fmt: skip
+
+
+def test_a_quebec_stay_worded_in_french_or_shaped_as_one_has_its_tax_on_lodging_taken_as_such(reference):
+    """B-3331 (T-29): Quebec's tax on lodging was taken for what it is only on a bill saying hotel, inn, lodge, "N
+    nights" or "room charge": a French folio ("Chambre - 2 nuits", "Nuitées (2)") from a hotel whose name has none of
+    those words got the GST and QST charged said wrong, with a corrected invoice to ask for, and a foreign tax. A stay
+    is now known by its French words too, and by its shape: an OTHER tax at a lodging tax's rate in its province and
+    dates whose own taxable amount is one set of the bill's lines is that tax, whatever the words. A bill that is no
+    stay keeps its warning."""
+    from ap_coder.coding.tax import _STAY
+
+    wrong = {"TAX_CALC_MISMATCH", "TAX_BASE_MISMATCH", "TAX_NON_CANADIAN"}
+
+    # 3.5% of 312.00 = 10.92; GST 5% of 416.92 (the lines and that tax) = 20.85, QST 9.975% = 41.59
+    def folio(vendor: str, room: str, base: float = 312.0, rate: float = 0.035, tax: float = 10.92) -> dict:
+        lines = [line(1, 312.0, "6431", ["GST", "QST"], desc=room),
+                 line(2, 64.0, "6510", ["GST", "QST"], desc="Souper"),
+                 line(3, 30.0, "6440", ["GST", "QST"], desc="Stationnement")]  # fmt: skip
+        return doc(lines, [tl("OTHER", "QC", rate, base, tax), tl("GST", "", 0.05, 416.92, 20.85),
+                           tl("QST", "QC", 0.09975, 416.92, 41.59)], prov="QC", vendor_name=vendor,
+                   invoice_date="2026-06-14", qst_registration_number="1234567890TQ0001")  # fmt: skip
+
+    for room in ("Chambre - 2 nuits", "Nuitées (2)", "NUITEES", "Séjour du 12 au 14 juin", "Unité 1412"):
+        assert not _codes(folio("Le Castel Saint-Denis", room), reference) & wrong, room
+        assert bool(_STAY.search(room)) is (room != "Unité 1412"), room  # (the last by its shape alone)
+    # (no taxable amount of its own to tell its lines, nor a stay's words; another rate: a foreign tax, as before)
+    assert "TAX_NON_CANADIAN" in _codes(folio("Le Castel Saint-Denis", "Unité 1412", base=0.0), reference)
+    assert "TAX_NON_CANADIAN" in _codes(folio("Le Castel Saint-Denis", "Unité 1412", rate=0.04, tax=12.48), reference)
+    assert not _STAY.search("Chambre de commerce du Québec, cotisation annuelle")
+
+
+def test_a_retail_sales_tax_on_premiums_is_only_on_the_premiums_lines(reference):
+    """B-3207 (T-26): a PST at Ontario's 8% is a premium's retail sales tax only when the lines it is charged on are
+    insurance (each says so, or the supplier is an insurer) and carry no GST or HST (insurance is exempt from them).
+    Office chairs with a shipping insurance line, or a line taxed with both the HST and 8%, are said as before; a
+    broker's premium and policy fee with the 8%, beside its own fee with the HST, are not."""
+
+    def codes(lines: list, taxes: list, vendor: str) -> set:
+        return _codes(doc(lines, taxes, prov="ON", vendor_name=vendor), reference)
+
+    chairs = [line(1, 1150.0, "6010", ["PST"], desc="Office chairs"),
+              line(2, 30.0, "6010", ["PST"], desc="Shipping insurance")]  # fmt: skip
+    # (not quiet: the premium tax's shape is a warning to confirm, B-3239)
+    assert "TAX_PREMIUM_TO_CONFIRM" in codes(chairs, [tl("PST", "ON", 0.08, 1180.0, 94.4)], "Lakeshore Office Supply")
+    both = [line(1, 2600.0, "6620", ["HST", "PST"], desc="Commercial property insurance")]
+    taxes = [tl("HST", "ON", 0.13, 2600.0, 338.0), tl("PST", "ON", 0.08, 2600.0, 208.0)]
+    assert "TAX_TYPE_NOT_LEVIED" in codes(both, taxes, "Harbour Mutual Insurance")
+    broker = [
+        line(1, 3400.0, "6620", ["PST"], desc="Commercial property insurance"),
+        line(2, 50.0, "6620", ["PST"], desc="Policy fee"),
+        line(3, 120.0, "6620", ["HST"], desc="Broker fee"),
+    ]
+    taxes = [tl("PST", "ON", 0.08, 3450.0, 276.0), tl("HST", "ON", 0.13, 120.0, 15.6)]
+    assert not codes(broker, taxes, "Avalon Brokers Ltd") & {"TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH"}
+
+
 def test_an_other_tax_named_bc_on_a_supply_elsewhere_is_still_a_foreign_tax(reference):
     """B-3150's MRDT is BC's tax on accommodation in BC: an OTHER tax line named BC on a supply in another province
     is said as a foreign tax, as before."""
     room = 380.0
     nl = doc([line(1, room, "6431", ["OTHER"])], [tl("OTHER", "BC", 0.03, room, 11.4)], prov="NL")
     assert "TAX_NON_CANADIAN" in _codes(nl, reference)
+
+
+def test_the_review_screens_tax_check_shows_a_premium_tax_to_confirm_as_the_checks_say_it(reference):
+    """B-3253 (T-26): a PST at Ontario's premium rate on lines with no HST, on a bill whose words don't say insurance,
+    is a warning to confirm (TAX_PREMIUM_TO_CONFIRM, never "not levied"), but the review screen's Tax check still
+    marked it wrong as "not levied". It now shows no mark and the premium rate, to confirm; a bill that says insurance
+    is right at that rate, and the same 8% beside the HST is still wrong, not levied."""
+    from ap_coder.web.invoice_totals import tax_check
+
+    def row(vendor: str, desc: str, taxes: list[str], extra: list) -> dict:
+        bill = doc([line(1, 2950.0, "6620", taxes, desc=desc)], [tl("PST", "ON", 0.08, 2950.0, 236.0), *extra],
+                   prov="ON", vendor_name=vendor, invoice_date="2026-07-06")  # fmt: skip
+        return next(r for r in tax_check(InvoiceCoding.model_validate(bill), reference) if r["tax"] == "PST")
+
+    plain = row("Birchmount Risk Partners Ltd", "Annual account services", ["PST"], [])
+    assert plain["rate_ok"] is None and plain["official"].startswith("8.000%") and "confirm" in plain["official"]
+    said = row("Birchmount Risk Partners Ltd", "Commercial general liability 2026-27", ["PST"], [])
+    assert (said["rate_ok"], said["official"]) == (True, "8.000%")
+    beside = row("Tamarack Supply", "Shelving", ["HST", "PST"], [tl("HST", "ON", 0.13, 2950.0, 383.5)])
+    assert (beside["rate_ok"], beside["official"]) == (False, "not levied")

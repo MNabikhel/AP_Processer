@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import csv
 import datetime as dt
+import functools
 import io
 import re
 from collections.abc import Sequence
@@ -79,7 +80,12 @@ def read_date(value: Any, day_first: bool | None = None) -> str:
     """YYYY-MM-DD when the date can be read ("2026-09-15", "15/09/2026", "09/15/2026 0:00"), else the text as
     it is. ``day_first``: how the file writes its dates (``day_first_order``), for one that could be read either
     way ("09/10/2026")."""
-    text = date_part(value)
+    return _read_date(date_part(value), day_first)
+
+
+@functools.lru_cache(maxsize=4096)
+def _read_date(text: str, day_first: bool | None) -> str:
+    """``read_date`` of a date's text, read once a process: a pull has few dates, each on many rows (B-3405)."""
     try:
         return parse_date(text).isoformat()
     except ValueError:
@@ -142,10 +148,13 @@ def two_ways(records: list[dict[str, Any]], columns: dict[str, str], orders: dic
 
 
 def two_ways_said(unread: str, what: str = "the file") -> str:
-    """What a column of dates that read two ways says (``two_ways``; ``what``: the file it is in)."""
+    """What a column of dates that read two ways says (``two_ways``; ``what``: the file it is in): first the choice
+    that reads the same file as it is (``ops/jde_dates``: the JD Edwards files page's Dates, ``jde import --dates``,
+    B-3273), then an export that tells by itself."""
     return (f"The dates of {unread} read two ways, day/month/year or month/day/year, and no date of the file "
-            f"tells which: they are not guessed. Export the dates as year-month-day (2025-04-01) and load {what} "
-            "again.")  # fmt: skip
+            "tells which: they are not guessed. Choose how such dates read under Dates on the JD Edwards files page "
+            f"(or give jde import --dates month-first or --dates day-first) and load {what} again: the same file is "
+            "then read as it is. Or export the dates as year-month-day (2025-04-01).")  # fmt: skip
 
 
 @dataclass

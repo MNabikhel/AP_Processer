@@ -536,3 +536,18 @@ def test_text_whose_first_accent_comes_after_its_first_megabyte_is_read_in_its_o
     assert chart_file.text_encoding(path) == encoding
     read, given = _streamed(path)
     assert (read.parsed, read.skipped) == (20_001, {}) and given[-1].description == "Matériaux coût"
+
+
+def test_a_comma_chart_under_a_title_line_holding_a_semicolon_is_still_read_as_commas(tmp_path):
+    """B-3205: B-3199 told a CSV chart's separator from its first lines, so a comma chart whose title line above its
+    column names holds one semicolon was split on semicolons, its column names one cell, and refused as no chart,
+    where it was read before. The separator told is tried first, then commas, as the file was read before."""
+    path = tmp_path / "F0901.csv"
+    lines = ["Account master; printed 2026-11-10", "Business Unit,Object Account,Subsidiary,Description,Posting Edit",
+             "0731066120,5400,,Shop supplies,", "0731066120,5410,,Pipe fittings,",
+             "0731066120,5420,,Small tools,L"]  # fmt: skip
+    path.write_text("\r\n".join(lines) + "\r\n", encoding="utf-8")
+    read, rows = _streamed(path)
+    assert (read.parsed, read.skipped) == (3, {})
+    assert [(r.object, r.description, r.line) for r in rows] == [
+        ("5400", "Shop supplies", 3), ("5410", "Pipe fittings", 4), ("5420", "Small tools", 5)]  # fmt: skip

@@ -56,9 +56,9 @@ from .rules import RULES_SCHEMA, rule_rows
 
 # What the summary works out, by version: a change to it (a new column, a report's facts read differently, the
 # vendor-matching or invoice-number rules) changes this, and every database builds its summary again once.
-SUMMARY_RULES = "7"  # 2: the review queue's facts (D-155); 3: the tax claimed as posted (D-238); 4: q_others (D-241);
+SUMMARY_RULES = "8"  # 2: the review queue's facts (D-155); 3: the tax claimed as posted (D-238); 4: q_others (D-241);
 # 5: demo read as JSON (B-2556); 6: a US company's invoices on no Canadian tax report (B-2872); 7: the queue's Pay from
-# by the vendor an invoice is filed under (B-2970)
+# by the vendor an invoice is filed under (B-2970); 8: a tip that bears no tax out of the self-assessed base (B-3246)
 
 # The columns of ``invoices`` the summary keeps as they are, with their declared types (so they compare and sort as
 # the columns of ``invoices`` do).
@@ -390,7 +390,7 @@ _TOPIC_COLUMNS = tuple(dict.fromkeys(("id", "status", "vendor_key", "vendor_name
                                       "currency", "export_batch", "w_key", "w_name", "w_codes", "w_corrected",
                                       *QUEUE_READ, *LISTED_COLUMNS)))  # fmt: skip
 # ``summary_memo``: (database, name) -> (stamp, value, when it began: ``monotonic``, how long), within its bytes (D-195)
-_MEMO = Bounded("summary_memo", 112 * MB, size=lambda kept: size_of(kept[1]))
+_MEMO = Bounded("summary_memo", 86 * MB, size=lambda kept: size_of(kept[1]))
 _MEMO_LOCK = threading.Lock()
 # One ``summary_memo`` worked out at a time, by name and what is asked (its ``repr``'s hash: two asks hashed alike only
 # wait for each other); past COMPUTING_KEPT, the locks no page holds are let go.

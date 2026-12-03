@@ -11,6 +11,9 @@ The rules that matter most:
 - **No real JD Edwards data in the repository, private as it is.** Set-up may go in (column titles, code formats, UDC
   values); rows never (suppliers, vouchers, invoices, purchase orders, bank details, people, amounts, the chart of
   accounts). Tests use the made-up company, `ap_coder/bench/jde_company.py`; real data stays in the data folder.
+- **The public repository is upstream** (D-389): a company's own pulls each tested release; a company value comes
+  in by an import or a Setting, never by a change to the code; a fix to shared code is made upstream, with made-up
+  values (`docs/HANDOFF.md`, *Pulling a release*).
 - **The ReportsNow MCP server is read-only for you.** Ask E1 for its set-up and the shapes of its data (titles,
   formats, UDC values, counts), never for rows to keep; nothing it returns about a record goes into a file, a test, a
   commit message, a pull request or an issue. The JD Edwards set-up questions and their intake, once the owner adds

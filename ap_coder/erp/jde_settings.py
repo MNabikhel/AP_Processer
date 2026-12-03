@@ -21,7 +21,9 @@ from ..core.memory import refresh_vendor_key
 from ..core.parsing import parse_date
 from ..core.safe import parse_amount
 from ..core.tax_setup import TaxRateTable, supplier_number
-from .jde_formats import _date
+from ..core.ui import plural
+from .jde_formats import _date, from_julian
+from .statements import date_part, orders_of, reads_two_ways, two_ways, two_ways_said
 
 SETTING_KEY = "jde_e1"
 FORMAT = "jde"
@@ -137,7 +139,8 @@ def _ta(*items: str) -> tuple[str, ...]:
 
 # Its columns: the build sheet's titles, the data dictionary's, the fields. The effective date is EFTJ and the expiry
 # EFDJ, the description TAXA (B-3073; DL01 as a pull may name it). A line 3 to 5 marked VAT Expense (Oracle's data item
-# TT3; lines 4 and 5 believed TT4 and TT5) holds the share of the tax not recoverable (D-343).
+# TT3; the others TT1, TT2, TT4 and TT5) holds the share of the tax not recoverable (D-343); a mark on line 1 or 2, or
+# other than ``VAT_EXPENSE`` and blank, is one AP Coder can't read (J-80, B-3373).
 TAX_AREA_ALIASES: dict[str, tuple[str, ...]] = {
     "area": ("Tax Rate/Area", "Tax Area", *_ta("TXA1")),
     "description": ("Description", "Tax Area Description", "Description - Tax Area", *_ta("TAXA"), *_ta("DL01")),
@@ -145,16 +148,104 @@ TAX_AREA_ALIASES: dict[str, tuple[str, ...]] = {
     **{f"rate{n}": (f"Tax Rate {n}", *_ta(f"TXR{n}")) for n in range(1, 6)},
     "effective": ("Effective Date", "Date - Effective", *_ta("EFTJ")),
     "expired": ("Expired Date", "Date - Expired", "Expiration Date", *_ta("EFDJ")),
-    **{f"vat_expense{n}": (f"VAT Expense {n}", *_ta(f"TT{n}")) for n in range(3, 6)},
+    **{f"vat_expense{n}": (f"VAT Expense {n}", *_ta(f"TT{n}")) for n in range(1, 6)},
 }  # fmt: skip
 TAX_AREA_NEEDS = ("area", "rate1")
+RATE_FIELDS = tuple(f"rate{n}" for n in range(1, 6))
 VAT_EXPENSE = ("R", "Y", "1")  # a line's VAT Expense marked (P4008's check box): its rate is not part of the area's
 
 
-def _day(text: Any) -> str:
-    """A date of F4008 as the table keeps it (YYYY-MM-DD; "" for none, or one that does not read)."""
-    day = parse_date(str(text or "")[:10])
-    return day.isoformat() if day else ""
+# A pull straight from F4008 writes each rate as the table keeps it, without its decimal point (J-67): 5000 for 5.000%.
+# A file whose every rate is above 100, which no percent is (J-03), is read with three decimals (J-68) and said so; one
+# where only some are leaves those rows out, said, never kept as a rate of 5000% (B-3224).
+RATE_DECIMALS = 3
+RAW_RATES = ("The tax rates of this file are all above 100, which no percent is: they are written as JD Edwards' table "
+             "keeps them, without their decimal point, as a pull straight from the tables writes them. They were read "
+             f"with {RATE_DECIMALS} decimals (5000 as 5.000%): check one area's rate against JD Edwards (P4008) before "
+             "relying on them.")  # fmt: skip
+
+
+def _rates_raw(rates: Iterable[float]) -> bool:
+    """Whether a tax areas file's rates (each line's, every row's) are written without their decimal point: every one
+    that is not 0 is above 100 (J-67)."""
+    given = [rate for rate in rates if rate]
+    return bool(given) and all(rate > 100 for rate in given)
+
+
+def raw_rates_said(table: Mapping[str, Mapping[str, Any]]) -> list[str]:
+    """What the tax areas loaded (``tax_area_table``'s) say of rates read without their decimal point: ``RAW_RATES``
+    when they were, else []."""
+    return [RAW_RATES] if any(row.get("raw_rates") for row in table.values()) else []
+
+
+TAX_AREA_DATES = ("effective", "expired")
+_JULIAN = re.compile(r"\d{5,6}(?:\.0+)?")  # (a CYYDDD as the table keeps it, J-01: 127274; 127274.0 from a sheet)
+
+
+def _julian(text: str) -> dt.date | None:
+    """The date of JD Edwards' own CYYDDD (127274: 1 October 2027, J-01), None when ``text`` is not one."""
+    if not _JULIAN.fullmatch(text) or not 1 <= int(float(text)) % 1000 <= 366:
+        return None
+    day = from_julian(int(float(text)))
+    return day if day and day.year == 1900 + int(float(text)) // 1000 else None
+
+
+def _date_columns(records: list[dict[str, Any]], columns: dict[str, str]) -> dict[str, bool | None | str]:
+    """How each date column of F4008's rows writes its dates: "julian" when every date of it is a CYYDDD (J-01),
+    else its order as the other readers tell it (``statements.orders_of``: its own dates, else the file's other date
+    column; None when nothing tells, B-3156)."""
+    fields = [f for f in TAX_AREA_DATES if f in columns]
+    found: dict[str, bool | None | str] = dict(orders_of(records, columns, fields))
+    for f in fields:
+        texts = [t for r in records if (t := date_part(r.get(columns[f]))) and t != "0"]
+        if texts and all(_julian(t) for t in texts):
+            found[f] = "julian"
+    return found
+
+
+def _day(text: Any, order: bool | None | str = None) -> str | None:
+    """A date of F4008 as the table keeps it (YYYY-MM-DD; "" for none), None for one that does not read one way.
+    ``order``: how its column writes its dates (``_date_columns``)."""
+    text = date_part(text)
+    if not text or text == "0":  # (JD Edwards' own no date)
+        return ""
+    day = _julian(text) if order == "julian" else parse_date(text, day_first=order if order != "julian" else None)
+    return day.isoformat() if day else None
+
+
+def tax_area_dates_said(records: list[dict[str, Any]], columns: dict[str, str]) -> list[str]:
+    """What F4008's rows say of a date column whose rows were left out (``tax_area_table``): one of dates that read
+    two ways that nothing tells the order of (``statements.two_ways_said``), and one with a date that does not read
+    as a date; [] when every date reads."""
+    orders = _date_columns(records, columns)
+    said = []
+    if unread := two_ways(records, columns, {f: o for f, o in orders.items() if o != "julian"}):
+        said.append(two_ways_said(unread))
+    for f, order in orders.items():
+        bad = next((text for r in records if _day(text := str(r.get(columns[f]) or "").strip(), order) is None
+                    and not reads_two_ways(text)), "")  # fmt: skip
+        if bad:
+            said.append(f"A date of {columns[f]} ({bad}) does not read as a date: the rows with such a date were "
+                        "left out, so their rates are not used. Export the dates as year-month-day and load the file "
+                        "again.")  # fmt: skip
+    return said
+
+
+def tax_area_rates_said(records: list[dict[str, Any]], columns: dict[str, str]) -> list[str]:
+    """What F4008's rows say of rates written without their decimal point (J-67): ``RAW_RATES`` when every rate is
+    (``tax_area_table`` read them with three decimals: decided by the rows it keeps, B-3248), or the rows left out
+    when only some are; [] for neither."""
+    if said := raw_rates_said(tax_area_table(records, columns)[0]):
+        return said
+    rated = [(str(r.get(columns.get("area", "")) or "").strip().upper(),
+              [parse_amount(str(r.get(columns[f]) or "")) or 0.0 for f in RATE_FIELDS if f in columns])
+             for r in records]  # fmt: skip
+    if not (high := [area for area, rates in rated if any(rate > 100 for rate in rates)]):
+        return []
+    return [f"{plural(len(high), 'row')} {'has' if len(high) == 1 else 'have'} a tax rate above 100 "
+            f"({', '.join(dict.fromkeys(high))}), which no percent is, beside rates that read as percents: those rows "
+            "were left out, so their rates are not used. Export the rates as JD Edwards shows them (5.000 for 5%) "
+            "and load the file again."]  # fmt: skip
 
 
 def tax_area_table(records: list[dict[str, Any]], columns: dict[str, str],
@@ -163,14 +254,18 @@ def tax_area_table(records: list[dict[str, Any]], columns: dict[str, str],
     in force ``today``, else of its latest row: it reads ``row["rate"]``, B-3087), "eras": its rows by the date each
     takes effect, each {"effective", "expired" (YYYY-MM-DD, "" for none), "rate" (its lines added up, a percent),
     "rates", "authorities" (each line's, to the last one given), and when it has one "not_recoverable" (the share of
-    its tax its lines marked VAT Expense keep in the expense, a percent, left out of "rate", D-343)}}}, how many rows
+    its tax its lines marked VAT Expense keep in the expense, a percent, left out of "rate", D-343), and "unread"
+    ([line, mark] of a mark on line 1 or 2, or other than ``VAT_EXPENSE``: J-80)}}}, how many rows
     were left out: no area, or no rate that reads) of the F4008 export's rows under ``columns`` ({field: header}). A row
     given again with the same dates: the later one. The row in force on a day: ``area_in_force`` (D-342). A rate is a
     percent, as F4008 keeps it (5.000 is 5%); a file whose every rate is under 1 is read as fractions (.05 for 5%: a
-    sheet formatted as percents, B-3074)."""
+    sheet formatted as percents, B-3074), and one whose every rate is above 100 as written without its decimal point
+    (5000 for 5%: a pull straight from the table, J-67), each area then marked "raw_rates"; a row with a rate above 100
+    in a file whose other rates read as percents is left out (``RAW_RATES``, ``tax_area_dates_said``)."""
     found: dict[str, dict[tuple[str, str], dict[str, Any]]] = {}
     described: dict[str, tuple[str, str]] = {}
     left = 0
+    orders = _date_columns(records, columns)
     for record in records:
         cell = {f: "" if record.get(h) is None else str(record.get(h)).strip() for f, h in columns.items()}
         lines = [(cell.get(f"authority{n}", ""), cell.get(f"rate{n}", "")) for n in range(1, 6)]
@@ -180,18 +275,31 @@ def tax_area_table(records: list[dict[str, Any]], columns: dict[str, str],
         if not cell.get("area") or not any(rate for _authority, rate in lines) or None in rates:
             left += any(cell.values())
             continue
-        dates = [_day(cell.get("effective")), _day(cell.get("expired"))]
+        dates = [_day(cell.get(f), orders.get(f)) for f in TAX_AREA_DATES]
+        if None in dates:  # (a date that does not read: the row is left out and said, never one with no date)
+            left += 1
+            continue
         if all(dates) and dates[0] > dates[1]:  # (its dates the wrong way round: the earlier takes effect, B-3073)
             dates.reverse()
-        marked = [n for n in range(3, 6) if cell.get(f"vat_expense{n}", "").upper() in VAT_EXPENSE]
+        marks = {n: cell.get(f"vat_expense{n}", "").upper() for n in range(1, 6)}
+        marked = [n for n in range(3, 6) if marks[n] in VAT_EXPENSE]
         era = {"effective": dates[0], "expired": dates[1], "rate": 0.0, "rates": [rate or 0.0 for rate in rates],
                "authorities": [authority for authority, _rate in lines], "expense": marked}  # fmt: skip
+        if unread := [[n, m] for n, m in marks.items() if m and (n < 3 or m not in VAT_EXPENSE)]:
+            era["unread"] = unread  # (a mark JD Edwards' form doesn't have: what it means can't be told, J-80)
         area = cell["area"].upper()
         found.setdefault(area, {})[(era["effective"], era["expired"])] = era
         if area not in described or described[area][0] <= era["effective"]:
             described[area] = (era["effective"], cell.get("description", ""))
+    raw = _rates_raw(rate for eras in found.values() for era in eras.values() for rate in era["rates"])
+    for area, eras in list(found.items()):  # (a rate above 100 beside percents reads no way: the row is left out)
+        for key in [key for key, era in eras.items() if not raw and any(rate > 100 for rate in era["rates"])]:
+            del eras[key]
+            left += 1
+        if not eras:
+            del found[area]
     every = [rate for eras in found.values() for era in eras.values() for rate in era["rates"]]
-    scale = 100 if any(every) and all(rate < 1 for rate in every) else 1
+    scale = 10**-RATE_DECIMALS if raw else 100 if any(every) and all(rate < 1 for rate in every) else 1
     for era in (era for eras in found.values() for era in eras.values()):
         era["rates"] = [round(rate * scale, 4) for rate in era["rates"]]
         marked = era.pop("expense")
@@ -199,12 +307,29 @@ def tax_area_table(records: list[dict[str, Any]], columns: dict[str, str],
         era["rate"] = round(sum(era["rates"]) - sum(kept), 4)
         if any(kept):
             era["not_recoverable"] = round(sum(kept), 4)
-    table = {area: {"description": described[area][1], "eras": [eras[key] for key in sorted(eras)]}
-             for area, eras in found.items()}  # fmt: skip
+    table = {area: {"description": described[area][1], "eras": [eras[key] for key in sorted(eras)],
+                    **({"raw_rates": True} if raw else {})} for area, eras in found.items()}  # fmt: skip
     today = today or dt.date.today()
     for row in table.values():  # (gone back to an older build, it reads the area's own rate: B-3087)
         row["rate"] = (area_in_force(row, today) or row["eras"][-1])["rate"]
     return table, left
+
+
+def merged_area(kept: Mapping[str, Any], pulled: dict[str, Any], today: dt.date | None = None) -> dict[str, Any]:
+    """A tax area of a refresh (``tax_area_table``'s ``pulled``) merged into the same area kept, by F4008's key
+    (J-95): each row pulled takes the place of the kept row of its expiry date, a new one is added, the kept rows of
+    other dates stay. Its description is that of its latest row; an area kept before its rows were kept by date takes
+    the pulled one's whole."""
+    if "eras" not in kept:
+        return pulled
+    expiring = {era["expired"] for era in pulled["eras"]}
+    eras = sorted([*(era for era in kept["eras"] if era.get("expired") not in expiring), *pulled["eras"]],
+                  key=lambda era: (era.get("effective", ""), era.get("expired", "")))  # fmt: skip
+    latest = max((era.get("effective", "") for era in kept["eras"]), default="")
+    newer = max(era["effective"] for era in pulled["eras"]) >= latest
+    row = {**pulled, "description": pulled["description"] if newer else kept.get("description", ""), "eras": eras}
+    row["rate"] = (area_in_force(row, today or dt.date.today()) or eras[-1])["rate"]
+    return row
 
 
 def area_in_force(row: Mapping[str, Any], on: dt.date) -> Mapping[str, Any] | None:
@@ -221,32 +346,70 @@ def area_in_force(row: Mapping[str, Any], on: dt.date) -> Mapping[str, Any] | No
     return found
 
 
+def and_joined(items: list[str]) -> str:
+    """``items`` in words: "AB", "AB and YT", "AB, NT and YT"."""
+    return " and ".join([", ".join(items[:-1]), items[-1]] if len(items) > 1 else items)
+
+
 def tax_areas_compared(table: Mapping[str, Mapping[str, Any]], settings: JdeSettings,
                        rates: TaxRateTable | None = None, on: dt.date | None = None) -> list[str]:  # fmt: skip
     """What JD Edwards' tax areas (``tax_area_table``) say of the ones Settings gives each province (``tax_map``) on
-    ``on`` (today when None), a line each: an area JD Edwards does not have, or has not in force that day, or whose
-    rates add up to another rate than the province's taxes; and one that keeps a share of its tax in the expense
-    (its lines marked VAT Expense, D-343)."""
+    ``on`` (today when None), a line for each area and what is found, naming the provinces whose rows hold it
+    (B-3447): an area JD Edwards does not have, or has not in force that day, or whose rates add up to another rate
+    than the provinces' taxes; and one that keeps a share of its tax in the expense (its lines marked VAT Expense,
+    D-343); the GST-only and meals tax areas JD Edwards does not have, each said of its own box (B-3361). The PST use
+    tax areas: ``jde_tax_areas.areas_compared``."""
     rates, on = rates or TaxRateTable.load(), on or dt.date.today()
     said = []
+    found: dict[tuple[str, ...], list[str]] = {}  # (what is found, the area, its rate): the provinces holding it
+    dues: dict[tuple[str, ...], dict[str, list[str]]] = {}  # (of an area that adds up to another rate) {due: provinces}
     for province, area in sorted(settings.tax_map.items()):
         if not area.tax_area or province == OUTSIDE_CANADA:
             continue
         row = table.get(area.tax_area.strip().upper())
         if row is None:
-            said.append(f"{province}: the tax area {area.tax_area} in Settings is not one of JD Edwards' tax areas.")
+            found.setdefault(("missing", area.tax_area), []).append(province)
             continue
         era = area_in_force(row, on)
         if era is None:
-            said.append(f"{province}: the tax area {area.tax_area} in Settings is not in force in JD Edwards on {on}.")
+            found.setdefault(("not in force", area.tax_area), []).append(province)
             continue
         due = 100 * sum(rates.rate_for(t, province, on) or 0.0 for t in regime_on(province, on, rates))
         if due and abs(era["rate"] - due) > 0.005:
-            said.append(f"{province}: the tax area {area.tax_area} adds up to {era['rate']:g}% in JD Edwards, and "
-                        f"{province}'s taxes to {due:g}%.")  # fmt: skip
+            found.setdefault(key := ("adds up", area.tax_area, f"{era['rate']:g}"), []).append(province)
+            dues.setdefault(key, {}).setdefault(f"{due:g}", []).append(province)
         if era.get("not_recoverable"):
-            said.append(f"{province}: the tax area {area.tax_area} keeps {era['not_recoverable']:g}% of its tax in "
-                        "the expense in JD Edwards (VAT Expense), not recovered.")  # fmt: skip
+            found.setdefault(("expense", area.tax_area, f"{era['not_recoverable']:g}"), []).append(province)
+    for key, provinces in found.items():  # (in the order of the first province each is said of)
+        (what, area, *rate), rows, one = key, and_joined(provinces), len(provinces) == 1
+        if what == "missing":
+            said.append(f"{rows}: the tax area {area} in Settings is not one of JD Edwards' tax areas: a voucher on it "
+                        f"is held until {rows if one else 'each'} is given one of them (Use JD Edwards' tax areas, "
+                        "then Save the tax areas).")  # fmt: skip
+        elif what == "not in force":
+            said.append(f"{rows}: the tax area {area} in Settings is not in force in JD Edwards on {on}: a voucher on "
+                        "it dated then is held to key by hand.")  # fmt: skip
+        elif what == "adds up":
+            each = dues[key]
+            if one:
+                taxes = f"{rows}'s taxes to {next(iter(each))}%"
+            elif len(each) == 1:
+                taxes = f"their taxes to {next(iter(each))}%"
+            else:  # (each due rate with its provinces)
+                taxes = "their taxes to " + and_joined([f"{due}% ({and_joined(ps)})" for due, ps in each.items()])
+            said.append(f"{rows}: the tax area {area} adds up to {rate[0]}% in JD Edwards, and {taxes}.")
+        else:
+            said.append(f"{rows}: the tax area {area} keeps {rate[0]}% of its tax in the expense in JD Edwards (VAT "
+                        "Expense), not recovered.")  # fmt: skip
+    then = "is given one of them (Use JD Edwards' tax areas, then Save the tax areas)."
+    if settings.gst_only_area and settings.gst_only_area.strip().upper() not in table:  # (each its own box: B-3361)
+        said.append(f"The GST-only tax area {settings.gst_only_area} in Settings is not one of JD Edwards' tax areas: "
+                    f"a voucher of the GST alone on it is held until the GST-only tax area {then}")  # fmt: skip
+    for province, area in sorted(settings.meals_areas.items()):
+        if area and area.strip().upper() not in table:
+            said.append(f"{province}: the meals tax area {area} in Settings is not one of JD Edwards' tax areas: an "
+                        f"invoice all of meals goes on {province}'s tax area, the half not claimable on its G/L lines, "
+                        f"until the {province} meals tax area {then}")  # fmt: skip
     return said
 
 
@@ -813,6 +976,23 @@ def in_use(store: Any) -> bool:
         return bool(store.get_setting(SETTING_KEY)) or any(b["format"] == FORMAT for b in store.export_batches())
     except Exception:  # noqa: BLE001 - a setting that can't be read: no JD Edwards checks
         return False
+
+
+def receipts_none(store: Any) -> bool:
+    """Whether Settings → JD Edwards E1 matches to receipts (3-way, D-281) with no receipt loaded
+    (``receipts_none_said``): JD Edwards in use only."""
+    return in_use(store) and load(store).po_match_to == MATCH_RECEIPTS and not store.receipt_count()
+
+
+def receipts_none_said() -> str:
+    """What is said when Settings matches to receipts with none loaded (``receipts_none``), the receipts' card named as
+    the JD Edwards files page names it (``import_specs.RECEIVERS.card``, B-3403)."""
+    from .import_specs import RECEIVERS  # (it reads this module's tables)
+
+    return ("Match to is Receipts (3-way), but no receipt (JD Edwards' receivers, F43121) has been loaded: what each "
+            "PO line received is taken from the open PO lines' file alone. Load the receivers on the JD Edwards files "
+            f"page ({RECEIVERS.card}), or choose PO lines (2-way) if JD Edwards here matches vouchers to purchase "
+            "order lines without receipts.")  # fmt: skip
 
 
 def receipts_checked(store: Any) -> bool:

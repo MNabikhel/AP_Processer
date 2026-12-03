@@ -2,7 +2,9 @@
 file imported on the Exports page, or JD Edwards' vouchers, which the API's sync brings a page at a time (D-181).
 
 A JD Edwards voucher is kept by its own key (``erp_vouchers``: KCO-DCT-DOC-SFX) under the bill it is: the vendor, the
-invoice number and the total, a row of ``erp_invoices``, what every check reads. A bill counts its ``copies`` by its
+invoice number and the total, a row of ``erp_invoices``, what every check reads. A voucher list that gives F0411's
+whole key keeps each voucher's rows with it (``items``), so a later pull of only some of its pay items is merged into
+them (``registers.merged_items``) rather than taking their gross for the voucher's. A bill counts its ``copies`` by its
 vouchers' dates, as the file import counts a bill's dates, and keeps its supplier's number (``an8``), so a check finds
 it by that number too (the supplier renamed in JDE, R7). A voucher a complete read of its dates no longer lists
 (voided or deleted in JDE) leaves, and its bill with its last voucher; nothing leaves while a read is under way, so a
@@ -42,6 +44,11 @@ JDE_REGISTER = (
 # What a voucher of JD Edwards' voucher list keeps besides (B-2084): its document number and batch, read back by bill
 # (``erp_vouchers_of``), and the currency of its gross. Added to a table made before them.
 VOUCHER_COLUMNS = ("document", "batch", "currency", "gl_date")  # (the G/L date: the period a list covers, B-2164)
+# A voucher's rows of the voucher list as read (``registers.vouchers_from_pay_items``' ``items``, JSON; '' when the list
+# had no pay item extension, the sync's whole vouchers and one an older AP Coder kept), and the ``seen`` they were
+# written with: a voucher an older AP Coder wrote since has another ``seen`` (``stale_pay_items``). No version of their
+# own: an older AP Coder leaves them be.
+PAY_ITEM_COLUMNS = (("items", "TEXT NOT NULL DEFAULT ''"), ("items_seen", "INTEGER NOT NULL DEFAULT 0"))
 WRITE_ROWS = 500  # vouchers removed in one transaction: each a moment, never long enough to hold up an approval
 # When the register was last cleared or replaced (a setting): what the JD Edwards sync's reads before then wrote is
 # gone, so its next read of the vouchers is whole.
@@ -141,6 +148,31 @@ def add_jde_register(conn: sqlite3.Connection, columns: Any) -> None:
     for column in VOUCHER_COLUMNS:
         if column not in kept:
             add_column(conn, "erp_vouchers", column, "TEXT NOT NULL DEFAULT ''")
+    for column, kind in PAY_ITEM_COLUMNS:
+        if column not in kept:
+            add_column(conn, "erp_vouchers", column, kind)
+
+
+def _read_keys_gone(conn: sqlite3.Connection, vouchers: dict[str, Any]) -> set[tuple[Any, ...]]:
+    """The vouchers kept whole (no rows) under the JD Edwards sync's read ``Key`` (company, type, document and pay
+    item, as an older AP Coder kept them) of the vouchers ``vouchers`` now keeps under their own key (company, type,
+    document: B-3353), deleted, so one voucher is never kept twice; their bills, to be counted again."""
+    found = []
+    for key in vouchers:
+        if key.count("-") == 2:  # (each an indexed look at the keys just after it: "<key>-...")
+            found += [tuple(r) for r in conn.execute(
+                "SELECT erp_key, vendor_key, number_key, total FROM erp_vouchers WHERE erp_key > ? AND erp_key < ? "
+                "AND items = ''", (f"{key}-", f"{key}.")) if r[0][len(key) + 1:].isdigit()]  # fmt: skip
+    conn.executemany("DELETE FROM erp_vouchers WHERE erp_key = ?", [(r[0],) for r in found])
+    return {r[1:] for r in found}
+
+
+def stale_pay_items(conn: sqlite3.Connection) -> None:
+    """The rows kept of a voucher an older AP Coder wrote since (after a rollback: its ``seen`` moved, its rows did
+    not) forgotten, so the next pull takes that voucher whole, as the older AP Coder did. Looked for first: an
+    up-to-date database writes nothing (B-3062)."""
+    if conn.execute("SELECT 1 FROM erp_vouchers WHERE items != '' AND items_seen != seen LIMIT 1").fetchone():
+        conn.execute("UPDATE erp_vouchers SET items = '' WHERE items != '' AND items_seen != seen")
 
 
 class RegisterMixin:
@@ -324,14 +356,15 @@ class RegisterMixin:
         with self._conn() as conn:
             begin_write(conn)
             top = _search_top(conn) if search_in_step(conn) else None  # (the search's index kept with it, D-194)
-            new = self._write_vouchers(conn, vouchers, seen, top is not None)
+            new = self._write_vouchers(conn, vouchers, seen, top is not None)[0]
             _search_kept(conn, top)
         return new
 
     def _write_vouchers(self, conn: sqlite3.Connection, vouchers: dict[str, tuple[str, str, float, dict[str, Any]]],
-                        seen: int, indexed: bool) -> int:  # fmt: skip
+                        seen: int, indexed: bool) -> tuple[int, list[str]]:  # fmt: skip
         """``vouchers`` (``_vouchers_by_key``) written under their bills in the caller's transaction, each with its
-        document number, batch and currency when it gives them; the bills counted again. How many bills are new."""
+        document number, batch and currency when it gives them, and its rows (``items``; none: ''); the bills counted
+        again. (How many bills are new, the keys of the vouchers kept before whose gross changed.)"""
         bills = {v[:3]: v[3] for v in vouchers.values()}  # (named by its last voucher)
         before = {r[0]: tuple(r[1:]) for r in conn.execute(
             f"SELECT erp_key, vendor_key, number_key, total FROM erp_vouchers WHERE {_in_list('erp_key')}",
@@ -341,13 +374,18 @@ class RegisterMixin:
             (json.dumps(sorted({bill[1] for bill in bills})),))}  # fmt: skip
         conn.executemany(
             "INSERT INTO erp_vouchers (erp_key, vendor_key, number_key, total, invoice_date, seen, document, batch, "
-            "currency, gl_date) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(erp_key) DO UPDATE SET "
-            "vendor_key = excluded.vendor_key, number_key = excluded.number_key, total = excluded.total, "
+            "currency, gl_date, items, items_seen) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(erp_key) "
+            "DO UPDATE SET vendor_key = excluded.vendor_key, number_key = excluded.number_key, total = excluded.total, "
             "invoice_date = excluded.invoice_date, "
+            # (a voucher written whole, without its rows, keeps those kept while they add up to its gross: B-3353)
+            "items = CASE WHEN excluded.items != '' OR excluded.total != erp_vouchers.total THEN excluded.items ELSE "
+            "erp_vouchers.items END, "
             "seen = MAX(erp_vouchers.seen, excluded.seen), "  # (an older read writing after a newer one)
+            "items_seen = MAX(erp_vouchers.seen, excluded.seen), "
             + ", ".join(f"{c} = CASE WHEN excluded.{c} != '' THEN excluded.{c} ELSE erp_vouchers.{c} END"
                         for c in VOUCHER_COLUMNS),
-            [(key, *v[:3], v[3].get("invoice_date") or "", seen, *(str(v[3].get(c) or "") for c in VOUCHER_COLUMNS))
+            [(key, *v[:3], v[3].get("invoice_date") or "", seen, *(str(v[3].get(c) or "") for c in VOUCHER_COLUMNS),
+              json.dumps(v[3]["items"], ensure_ascii=False) if v[3].get("items") else "", seen)
              for key, v in vouchers.items()],
         )  # fmt: skip
         conn.executemany(
@@ -361,16 +399,19 @@ class RegisterMixin:
              for bill, r in bills.items()],
         )  # fmt: skip
         moved = {bill for key, bill in before.items() if bill != vouchers[key][:3]}
+        moved |= _read_keys_gone(conn, vouchers)
         self._recount(conn, set(bills) | moved, indexed)
-        return len(set(bills) - known)
+        return len(set(bills) - known), sorted(key for key, bill in before.items() if bill[2] != vouchers[key][2])
 
     def import_erp_vouchers(self, rows: list[dict[str, Any]], replace_all: bool = False,
-                            actor: str | None = None) -> int:  # fmt: skip
+                            actor: str | None = None, changed: list[str] | None = None) -> int:  # fmt: skip
         """JD Edwards' voucher list imported from a file (``registers.vouchers_from_pay_items``: a voucher's key,
-        its supplier's name and number, the invoice number, date and gross, its document number, batch and currency)
-        into the register, as the sync's vouchers are kept: each by its key under its bill, so the same list imported
-        again adds nothing and a bill entered twice in JD Edwards (two documents) counts two copies. ``replace_all``:
-        the register is these vouchers and nothing else. Returns how many bills the register holds (B-2084)."""
+        its supplier's name and number, the invoice number, date and gross, its document number, batch and currency,
+        and its rows when the list gives F0411's whole key) into the register, as the sync's vouchers are kept: each
+        by its key under its bill, so the same list imported again adds nothing and a bill entered twice in JD Edwards
+        (two documents) counts two copies. ``replace_all``: the register is these vouchers and nothing else. Returns
+        how many bills the register holds (B-2084); ``changed`` gets the keys of the vouchers kept before whose gross
+        this changed."""
         vouchers = _vouchers_by_key(rows)
         seen = time.time_ns() // 1_000_000  # as a read of the sync stamps what it lists
         with self._conn() as conn:
@@ -380,12 +421,27 @@ class RegisterMixin:
                 conn.execute("DELETE FROM erp_invoices")
                 conn.execute("DELETE FROM erp_vouchers")
                 _cleared(conn)
-            self._write_vouchers(conn, vouchers, seen, top is not None and not replace_all)
+            moved = self._write_vouchers(conn, vouchers, seen, top is not None and not replace_all)[1]
             _search_kept(conn, None if top is None else 0 if replace_all else top, cleared=replace_all)
             count = int(conn.execute("SELECT COUNT(*) FROM erp_invoices").fetchone()[0])
             self._log(conn, "erp_register_imported", actor=actor,
-                      detail={"rows": len(rows), "total": count, "vouchers": len(vouchers)})  # fmt: skip
+                      detail={"rows": len(rows), "total": count, "vouchers": len(vouchers),
+                              **({"changed": len(moved)} if moved else {})})  # fmt: skip
+        if changed is not None:
+            changed += moved
         return count
+
+    def erp_pay_items(self, keys: list[str], lock: bool = False) -> dict[str, list[dict[str, str]]]:
+        """{a voucher's key: its rows kept (``import_erp_vouchers``' ``items``)} of the vouchers ``keys`` kept, read in
+        one go; [] for one kept whole, without its rows (the JD Edwards sync's, B-3416). ``lock``: read under the
+        write lock, held to the end of the caller's ``transaction``, so the vouchers merged from them are written with
+        no other load's write between (B-3351)."""
+        with self._conn() as conn:
+            if lock:
+                begin_write(conn)
+            return {r[0]: json.loads(r[1]) if r[1] else [] for r in conn.execute(
+                f"SELECT erp_key, items FROM erp_vouchers WHERE {_in_list('erp_key')}",
+                (json.dumps(sorted(set(keys))),))}  # fmt: skip
 
     def erp_vouchers_left(self, voided: list[str], covers: dict[str, Any], listed: list[str]) -> int:
         """The vouchers an earlier voucher list gave that a later one says are gone, taken off the register, a bill

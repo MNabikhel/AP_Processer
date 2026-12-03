@@ -35,13 +35,14 @@ from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingRes
 from markupsafe import Markup
 
 from ap_coder.ai import history
-from ap_coder.core import ui
+from ap_coder.core import import_lock, ui
 from ap_coder.core.reference_data import UNASSIGNED
 from ap_coder.core.store import Store, reports
 from ap_coder.erp import insights
 from ap_coder.erp.import_specs import PAST_CODING
-from ap_coder.erp.journal import looks_like_journal
-from ap_coder.ops import journal_cmd
+from ap_coder.erp.journal import looks_like_journal, numbered_lines
+from ap_coder.ops import jde_dates, journal_cmd
+from ap_coder.ops.jde_loads import kept_dates
 from ap_coder.web.charts import SERIES, Series, line_chart, percent
 from ap_coder.web.core import (
     TARGET_ACCURACY,
@@ -66,6 +67,7 @@ from ap_coder.web.files import (
     TOO_BIG,
     SheetError,
     Upload,
+    bank_refusal,
     cannot_read,
     pick_refusal,
     picked_columns,
@@ -266,7 +268,9 @@ def _journal_context(store: Store, token: str | None, q: Any) -> dict[str, Any]:
         context["upload_gone"] = True
     if kept:
         name, data = kept
-        seen = journal_cmd.look(store, data, name, **{key: q.get(key) for key in JOURNAL_LABELS})
+        read = jde_dates.look_csv(store, "gl_lines", data)  # (as its load reads its dates: B-3273)
+        seen = journal_cmd.look(store, data, name, **{key: q.get(key) for key in JOURNAL_LABELS},
+                                day_first=read.given("gl_date"))  # fmt: skip
         context["journal"] = {
             "token": token, "name": name, "said": _outline(seen.said), "state": seen.state, "problem": seen.problem,
             "note": JOURNAL_NOTES.get(seen.state, ""), "labels": JOURNAL_LABELS, "read": seen.journal is not None,
@@ -797,6 +801,8 @@ async def history_upload(request: Request, file: UploadFile = File(...)) -> JSON
 
 @one_connection
 def _history_upload(request: Request, name: str, content: bytes) -> JSONResponse:
+    if refusal := bank_refusal(name, content):  # (never kept: D-353)
+        return refuse(refusal)
     if not name.lower().endswith((".xlsx", ".xls")) and looks_like_journal(content):
         # JD Edwards' Transaction Journal is a printed report, not a table: its own summary, then its own load
         said = f"Read {name}: JD Edwards' Transaction Journal. Check the summary below, then load it."
@@ -821,6 +827,7 @@ async def history_teach(request: Request) -> JSONResponse:
 
 
 @one_connection
+@import_lock.loading(store_of=lambda request, *_a, **_k: get_store(request), who_of=lambda *_a, **_k: reviewer())
 def _history_teach(request: Request, form: Any) -> JSONResponse:
     token = str(form.get("token") or "")
     upload = get_upload(token)
@@ -850,7 +857,9 @@ def _history_teach(request: Request, form: Any) -> JSONResponse:
 
 @router.post("/learning/history/forget")
 def history_forget(request: Request) -> JSONResponse:
-    n = get_store(request).forget_history(actor=reviewer())
+    store = get_store(request)
+    with import_lock.held(store.path, reviewer()):  # (what a load of the past coding reads: D-399)
+        n = store.forget_history(actor=reviewer())
     return done(request, "/learning#history", f"Forgot {ui.plural(n, 'past line')}.")
 
 
@@ -869,12 +878,18 @@ def _journal_load(request: Request, form: Any) -> JSONResponse:
         return refuse(GONE)
     name, data = kept
     given = {key: form.get(key) for key in JOURNAL_LABELS}
+    read = jde_dates.look_csv(get_store(request), "gl_lines", data)  # (the G/L lines as a table: in their order)
+    if read.refused:
+        return refuse(read.refused + jde_dates.ELSEWHERE_ANYWAY)
+    # (the G/L lines with their line numbers: merged by line into the documents kept, B-3259)
     outcome, said = journal_cmd.load(get_store(request), data, name, **given, anyway=bool(form.get("anyway")),
-                                     actor=reviewer())  # fmt: skip
+                                     actor=reviewer(), once=numbered_lines(data),
+                                     day_first=read.given("gl_date"))  # fmt: skip
     if outcome in (journal_cmd.REFUSED, journal_cmd.DIFFERS):
         return refuse(said[-1])
     current_store().drop_ephemeral(JOURNAL_KIND, token)
-    return done(request, "/learning#history", said[-1], tone="ok" if outcome == journal_cmd.DONE else "warn")
+    text = " ".join([said[-1], *kept_dates(get_store(request), read)])
+    return done(request, "/learning#history", text, tone="ok" if outcome == journal_cmd.DONE else "warn")
 
 
 @router.post("/learning/journal/as-table")

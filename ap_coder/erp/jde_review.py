@@ -73,7 +73,9 @@ def voucher_findings(output: dict[str, Any], settings: JdeSettings, an8: str) ->
     po = str(output.get("po_number") or "").strip()
     for problem, (code, line) in zip(v.problems, v.codes, strict=True):
         if problem in v.by_hand:  # keyed by hand: approved anyway with a reason, so never one with a hard hold's code
-            code = "TAX_RATE_BY_HAND" if code == "JDE_TAX_RATE" else "TAX_AREA_BY_HAND"
+            code = {"JDE_TAX_RATE": "TAX_RATE_BY_HAND", "JDE_TAX_BASE": "TAX_BASE_BY_HAND"}.get(
+                code, "TAX_AREA_BY_HAND"
+            )
         if code in SAID_ELSEWHERE or (code, line) in seen:
             continue
         seen.add((code, line))
@@ -104,6 +106,8 @@ def voucher_findings(output: dict[str, Any], settings: JdeSettings, an8: str) ->
             out.append((ERROR, "TAX_RATE_BY_HAND", f"JD Edwards: {problem}", None))
         elif code == "TAX_AREA_BY_HAND":  # (a tax area that doesn't fit the pay item's taxes)
             out.append((ERROR, "TAX_AREA_BY_HAND", f"JD Edwards: {problem}", None))
+        elif code == "TAX_BASE_BY_HAND":  # (a tax with no taxable amount)
+            out.append((ERROR, "TAX_BASE_BY_HAND", f"JD Edwards: {problem}", None))
         elif code in SAID_AS_IS:
             out.append((ERROR, code, f"JD Edwards: {problem}", None))
         elif code == HOLDBACK:  # keyed by hand: approved anyway, with a reason (B-2945)
@@ -214,7 +218,7 @@ def taxes_e1_posts(final: dict[str, Any], settings: JdeSettings) -> frozenset[st
     the tax coded to G/L lines, or under a code that recovers nothing."""
     v = _Voucher(0, final, [])
     charged = _check_tax_area(v, final, settings)
-    _tax_amounts(v, final, {}, settings, charged, _distribution(final))
+    _tax_amounts(v, final, {}, settings, charged, _distribution(final), "")  # (its problems unread)
     return v.recoverable_types
 
 
@@ -266,6 +270,8 @@ def voucher_view(
 
     if not settings.send_due_date:
         due_text = "Not sent: JD Edwards works it out"
+    elif source == TERMS_GROUP:  # (``due_sent``)
+        due_text = f"Not sent: JD Edwards works it out from the intercompany terms code {code}"
     elif due is None:
         due_text = "Not sent: JD Edwards works it out from the supplier's terms"
     else:

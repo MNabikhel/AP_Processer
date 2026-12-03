@@ -116,8 +116,11 @@ sheets of the business units with a company in both are both left out, said. The
 one: every sheet read and checked, then put in place at once (a company split across sheets is loaded whole). A
 ledger or past coding split into several sheets (by company or year) loads as one, an overlap counted once. The open
 PO lines too: **Load all** closes each open order of their companies and order types that no part has (closed in JD
-Edwards since); card 6 does only when you tick "This file is the whole pull" (its preview says how many orders the
-file doesn't list), as a pull too big for one file loads one part at a time. **Load all** loads them in the order below;
+Edwards since); card 6 does only when you choose "The whole pull" (its preview says how many orders the
+file doesn't list), as a pull too big for one file loads one part at a time; a refresh of only the lines changed since
+your last pull is loaded there with "The lines changed since my last pull", each line merged into its order. **Load all** loads them in the order below, the companies, the fiscal date
+patterns and the AAIs (cards 9, 12 and 11) first, so the past coding is read with the AAIs' tax objects (past
+coding kept before them keeps its lines' kinds until it is loaded again);
 each card's own upload stays for one file at a time. The same box takes a pull's CSV files chosen together (up to 24,
 200 MB in all): each file is a row of the same table, the parts of one report load as one, and **Load all** loads them
 as the folder command below does: it adds and updates, and closes no purchase order.
@@ -145,21 +148,58 @@ python -m ap_coder jde import "C:\JDE pull" --dry-run
 python -m ap_coder jde import "C:\JDE pull"
 ```
 
-The first line only says what each file is and how many rows it has; the second loads them, in the order below, each
-as its card would. The parts of one report are one load, a voucher cut across two parts read whole; sort a long
-report by company, document type and document number (the G/L lines by G/L date too), or it is refused, nothing of
-it loaded. Loading adds and updates and never closes or deletes; when the folder is the whole pull, add
-`--mode replace` to close the purchase orders it no longer lists and load the voucher list and the past coding afresh
-(`--by-company`: the voucher list of the pull's companies only); a replace with fewer than half the vouchers kept
+A file of JD Edwards' supplier bank accounts (F0030) does not belong there: AP Coder loads no supplier bank accounts
+from a file, and such a file is said by its column titles, nothing under them read. Uploaded on a page, a file holding
+supplier bank accounts (a supplier list with bank columns too) is refused and nothing of it kept (B-3442). The first line only says what each file
+is and how many rows it has; the second loads them, in the order below (the AAIs before the past coding, as Load
+all), each as its card would. One load of JD Edwards' files runs at a time: while one runs (this command, or a card or Load all
+on the JD Edwards files page), another is refused at once with who is loading and since when, nothing loaded, and is
+simply run again once the first has finished (D-399). The parts of one report are one load, and a long report needs
+no sorting: the rows of one voucher or G/L document may be in any of its files (a void or a retainage release in a
+later part) and are put together before they are loaded, each voucher and document whole. Loading adds and updates
+and never closes or deletes; when the folder is the whole pull, add `--mode replace` to close the purchase orders it
+no longer lists and load the voucher list and the past coding afresh
+(`--by-company`: the voucher list, the companies and the AAIs of the pull's companies only); a replace with fewer than half the vouchers kept
 now is refused, saying both counts, until you add `--yes`. A report that fails is said, and the ones loaded
-before it stay loaded. `--only vouchers journal` loads only those (`python -m ap_coder jde --help` lists them).
+before it stay loaded. `--only vouchers journal` loads only those (`python -m ap_coder jde --help` lists them). Each
+table's lines are printed as soon as it is loaded, and a table of many files or rows says it is being read as it
+starts, so a first load of many minutes is seen to move; with `--json` those starts go to the error output and the
+standard output is still the one JSON document.
+
+**A refresh can be only the rows changed since the last pull** (each report filtered on its Date Updated, UPMJ, on
+or after the last pull's date), loaded the same way, without `--mode replace`: a voucher is kept by its pay items and
+a G/L document by its lines, so a pull holding one paid pay item of a voucher, or one changed line of a document,
+changes only that pay item or line. The receipts and the suppliers are kept row by row too, the business units by
+their code, the chart's accounts by their business unit, object and subsidiary, the PO lines by their order and
+line number, the payment terms by their code, the tax areas by area and expiry date (an area's other dated rows
+stay), the companies by company, the AAIs by item and company and the fiscal date patterns by pattern and year (a
+refresh adds and updates them, and removes none; the load says how many changed, how many are new and how many
+stayed). The cards of those five tables, and Load all, take a file as the whole table: one listing under half the
+rows loaded is refused with both counts (a card loads it with Replace them all the same ticked), so load their
+refresh with `jde import`. **Pull the refresh of the PO lines by Date Updated
+without a filter to open lines only**: a line closed or cancelled since is then in it, marked so (next status 999,
+or a closing last status), and leaves its order; a refresh filtered to open lines can't show it, and only a whole
+pull loaded with `--mode replace` takes it out. For the merge by row the voucher list must have the Pay Item and Pay
+Item Extension columns (RPSFX, RPSFXE) and the G/L lines the Line Number and Line Extension (GLJELN, GLEXTL), as the
+build sheet has them (a G/L pull without the line extension loads as before, its lines told by their number). Each load says the vouchers
+whose gross and the documents whose lines it changed; look at them the day it happens. The first refresh after
+updating from an AP Coder that kept neither (before B-3257) is a whole pull: what was kept before has no pay items or
+line numbers to merge into. Such a pull can't show a row deleted in JD Edwards: pull the whole reports with
+`--mode replace` from time to time (a month end).
+
+**Pull through ReportsNow, not straight from the tables.** AP Coder expects each number as JD Edwards' screens show
+it (a 5% tax rate as 5.000, PO line 1 as 1.000, $1,234.56 as 1234.56), as ReportsNow writes it with the build sheet.
+A query straight on the tables writes them without their decimal point (5000, 1000, 123456). Met with such a file,
+the card, Load all and `jde import` say so: tax rates all over 100 and line numbers all 1000 or more are read as
+JD Edwards shows them; amounts are never changed, only warned on ("check one against JD Edwards before relying on
+them"): export that report again through ReportsNow. More in docs/JDE_E1.md, *Pulling the tables*.
 
 | # | File | What it gives AP Coder | From JD Edwards |
 |---|---|---|---|
 | 1 | Chart of accounts (Excel) | every account string a line may be coded to, and which can be posted to | account master |
-| 2 | Business units (Excel) | their names, and which are closed | business unit master |
-| 3 | Suppliers (Excel): two exports, loaded one after the other in either order | the supplier master's grid: supplier numbers, names, payment holds; the vendor information list: each supplier's tax ID, currency, payment terms, address and e-mail | supplier master; vendor information list |
-| 4 | Past invoice coding (CSV, or Excel) | what each supplier's lines were coded to, and their remarks, of any period (the more history, the better the suggestions); several files add up | the Transaction Journal, saved as CSV; or the G/L lines of the vouchers (F0911) from ReportsNow |
+| 2 | Business units (Excel) | their names, which are closed, and each one's tax rate/area (what JD Edwards offers a voucher on it) | business unit master, with its Tax Rate/Area column |
+| 3 | Suppliers (Excel): two exports, loaded one after the other in either order | the supplier master's grid: supplier numbers, names, payment holds, and each one's tax rate/area and tax explanation code (what JD Edwards offers a voucher of it); the vendor information list: each supplier's tax ID, currency, payment terms, address and e-mail | supplier master; vendor information list |
+| 4 | Past invoice coding (CSV, or Excel) | what each supplier's lines were coded to, and their remarks, of any period (the more history, the better the suggestions); several files add up | the Transaction Journal, saved as CSV; or the G/L lines of the vouchers (F0911) from ReportsNow: only your vouchers' own document types, posted, ledger type AA; leave out JD Edwards' automatic entries (document type AE, the payable and tax lines the post adds), and load the AAIs (card 11) first: without the post's tax lines, they are what tells a tax-account line keyed by hand from AP's coding (loaded after it, they change none of its lines: forget the past coding and load it again, or load the G/L lines again with `jde import --mode replace`) |
 | 5 | Invoices already in JD Edwards: the voucher list (Excel) | the duplicate check, and the voucher and batch numbers; several files add up | supplier ledger inquiry, or F0411 from ReportsNow |
 | 6 | Open purchase order lines (Excel) | the lines an invoice quoting a PO is matched to; a subcontract's retainage percent (Retainage %) for its progress billings | Work With Order Details, or F4311 from ReportsNow joined to its order header F4301 (order types OP and OS, and your company's own order types that invoices bill) |
 | 7 | Payment terms (optional) | what each supplier's terms code means (N: Net 30), for the due date | F0014 from ReportsNow |
@@ -178,8 +218,9 @@ names to compare with your export. The columns can be in any order. Choose (or d
 the file**: the card shows the file first, with nothing kept yet: its rows, each column it needs found as which of
 your headers or missing, its other columns and its first 5 rows. **Load** is offered only when every column it needs
 is there; a file without one is not loaded (the card names the missing column), and a file that belongs on another
-card says which. A newer chart, business unit list or voucher list replaces the older one, a newer supplier list adds
-the new suppliers and updates the others, and what you changed by hand is kept (below).
+card says which. A newer chart or business unit list replaces the older one; a newer voucher list is added to the one
+loaded, each pay item taking the place of its own (tick **Replace the list loaded now** for it to be the whole list);
+a newer supplier list adds the new suppliers and updates the others, and what you changed by hand is kept (below).
 
 Box 3 takes both supplier exports and tells them apart by their column names; the build sheet's suppliers report (the
 supplier master with its address book) is both at once. Each row goes to the supplier of its
@@ -249,6 +290,39 @@ GST-only area other provinces share, a voucher carrying a QST is held, as JD Edw
 same card, type **Your company's names** (the legal name and any other name invoices are addressed to, one a line):
 a name printed there is the customer, never read as the supplier. JD Edwards' companies, once loaded, count too and
 are listed under the box: an invoice one of them sends another offers that company under the **Supplier** box, to pick.
+
+**Keying with your company's own tax areas** (D-391). The set-up above is the simple one, the fallback for a company
+with no tax areas loaded: one GST-only area for the provinces without the HST, code V, the PST and the QST in the
+expense.
+A company that keys with its own tax areas and explanation codes (V, C, B, U, E) sets them up from JD Edwards:
+
+1. Load the tax areas first (card 8, F4008).
+2. If the company is registered for the QST and claims it (input tax refunds), set QST *Recoverable* on **Setup → GL
+   accounts & tax → Sales tax accounts** and **Save tax setup**. Later starts and updates keep it, and your areas.
+3. On **Settings → JD Edwards E1**, the tax areas card, click **Use JD Edwards' tax areas**. The page puts in each
+   box the one area of JD Edwards' that fits it (a province's taxes at their rates, the GST-only area, the meals
+   areas, the PST use tax areas) and lists what it changes and what it left and why (none fits, or several do: one
+   click beside the box puts one in). Nothing is saved yet.
+4. Choose each province's code. The code that fits its area is offered beside it, one click: C for an area of the GST
+   and a PST the supplier charged (the PST stays in the expense), V for the GST or the HST alone, and for the GST and
+   the QST when the QST is recoverable. Then **Save the tax areas**.
+
+Until step 4 is saved, an invoice whose province's area in Settings is not one of JD Edwards' tax areas is held on
+the review screen with an error to fix first (not one to approve anyway or key by hand): do steps 3 and 4, then
+check the invoice again.
+
+The keying sheet then keys each voucher on the area and code of its province. Two made-up invoices, as it shows them:
+
+- **British Columbia** (code C, a GST and PST area): two lines, 860.00 and 424.00, GST 5% 64.20 and PST 7% 89.88,
+  total 1,438.08. Gross amount 1,438.08; tax amount 154.08 on a taxable amount of 1,284.00, which a note splits
+  into 64.20 that JD Edwards recovers and 89.88 of PST inside the G/L lines; the G/L lines 920.20 and 453.68 (each
+  with its PST); the check line 1,373.88 + 64.20 = 1,438.08.
+- **Quebec** (code V, a GST and QST area, the QST recoverable): one line, 2,360.00, GST 5% 118.00 and QST 9.975%
+  235.41, total 2,713.41. Gross amount 2,713.41; tax amount 353.41 on 2,360.00, all recovered; the G/L line
+  2,360.00; the check line 2,360.00 + 353.41 = 2,713.41.
+
+When JD Edwards' supplier master gives a supplier another tax area than the one keyed, the voucher's block says which
+to key: Standard Voucher Entry fills in the supplier's own.
 
 **Bank accounts (optional).** JD Edwards' voucher entry takes a G/L bank account. To have each voucher carry
 one, type your bank accounts on **Setup → GL accounts & tax → Bank accounts**: the account as you key it in
@@ -322,7 +396,10 @@ and how what it proposed compares with what was keyed; `proposed_score.md` has e
    explanation code, tax rate/area, tax amount, taxable amount, the pay status and business unit when Settings set
    them, and the G/L bank account once bank accounts are entered), then one row a line (account, amount, remark).
    Print it or keep it beside JD Edwards and key from it.
-   An invoice that is not ready is listed with why and is not put on the sheet. Under **Other formats and tools** the
+   An invoice that is not ready is listed with why and is not put on the sheet. One approved anyway as keyed by hand
+   in JD Edwards (the review screen said it must be keyed by hand) is never put on a sheet or a batch, even once the
+   settings change: it is in JD Edwards already. To send it from AP Coder after all, reopen it and approve it again.
+   Under **Other formats and tools** the
    same page makes the JD Edwards batch files (*JD Edwards E1 (Z-tables)*), for when the JDE team can load one.
 
 What AP Coder leaves to a person, always with a reason: a supplier it does not know, a line it cannot code with

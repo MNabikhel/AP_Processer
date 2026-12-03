@@ -21,8 +21,12 @@ from ap_coder.coding.tax import (
     PROVINCE_NAMES,
     PROVINCES,
     currency_places,
+    lawful_other_rate,
     place_of_supply,
+    premium_shape_rate,
+    premium_tax_rate,
     province_label,
+    stay_tax_name,
     stored_supply,
     tax_line_ways,
 )
@@ -150,17 +154,28 @@ def tax_check(coding: InvoiceCoding, reference: ReferenceData, canadian: bool = 
         on = dt.date.today()
     rows = []
     places = currency_places(coding.currency)
+    supply = place_of_supply(coding, reference.tax)
     for t in coding.tax_lines:
-        prov = t.province or place_of_supply(coding, reference.tax)
+        prov = t.province or supply
         official = reference.tax.rates.rate_for(t.tax_type, prov if prov in PROVINCE_NAMES else "", on)
+        confirm = None
+        if official is None:  # a province's retail sales tax on insurance premiums (T-26)
+            official = premium_tax_rate(coding, t, prov, on)
+            # its shape on a bill whose words don't say insurance: TAX_PREMIUM_TO_CONFIRM, no mark (B-3253)
+            confirm = premium_shape_rate(coding, t, prov, on) if official is None else None
+        elif abs(official - t.rate) >= 1e-6 and lawful_other_rate(coding, t, prov, supply, on):
+            official = t.rate  # BC's PST on a stay, on liquor (T-22), as the checks take it (B-3242)
+        stay = stay_tax_name(coding, supply, on, t)  # an MRDT or a lodging tax: no foreign tax (T-22, T-28, T-29)
         treat = reference.tax.treatment(t.tax_type)
         gl = treat.gl_code if treat.needs_gl else "expense lines"
         rows.append({
             "tax": TAX_LABELS.get(t.tax_type, t.tax_type), "province": t.province,
-            "rate_ok": (official is not None and abs(official - t.rate) < 1e-6) if canadian else None,
+            "rate_ok": ((bool(stay) or official is not None and abs(official - t.rate) < 1e-6)
+                        if canadian and confirm is None else None),
             "rate": f"{t.rate * 100:.3f}%",
-            "official": ("not checked" if not canadian else "not levied" if official is None
-                         else f"{official * 100:.3f}%"),
+            "official": ("not checked" if not canadian else stay
+                         or (f"{confirm * 100:.3f}% on insurance: confirm" if confirm is not None else None)
+                         or ("not levied" if official is None else f"{official * 100:.3f}%")),
             # As TAX_CALC_MISMATCH and the Tax check above it: a unit either way, in the currency's units (B-1908)
             "math_ok": tax_right(t.tax_amount, tax_line_ways(coding, t, places), places),
             "amount": signed(t.tax_amount), "posts_to": gl or "⚠ not mapped",
