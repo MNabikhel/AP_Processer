@@ -941,3 +941,19 @@ def test_a_documents_lines_pulled_later_take_the_place_of_those_kept_of_their_nu
     assert jr.merged_voucher(changed, older) is None
     unnumbered = _ledger(f"{MAIN}.7410,61.25,courier", f"{MAIN}.{TRADE},-61.25,", numbered=False)
     assert jr.merged_voucher(unnumbered, older) is unnumbered  # (balances: the whole document)
+
+
+def test_a_g_l_table_row_of_a_document_with_no_account_is_left_out_as_unreadable_not_skipped_as_a_total():
+    """A G/L table row of a document whose account is blank, or a business unit alone, was skipped as a total row
+    ("Skipped: 0 title or page header rows and 2 total rows."), though it is a line of a voucher: it is left out as a
+    row that could not be read, named by its row; a row of neither account nor document is still a total row. What
+    each read leaves out is counted (``left_out``, B-3486)."""
+    rows = [
+        gl(6101, f"{MAIN}.7410", 214.0, "COURIER APRIL"),
+        gl(6101, "", 36.5, line=2.0),
+        gl(6101, MAIN, 12.25, line=3.0),
+        ["", "", "", "", "", "", "", 262.75, "", "", "", ""],
+    ]
+    read = jr.read_journal(flat(*rows), payable_objects=OBJECTS, tax_objects=(GST,))
+    assert read.unreadable == (4, 5) and read.titles_totals == (1, 1) and read.left_out == 3, read  # (its title too)
+    assert jr.unreadable_said(2, "row 4, 5") in read.notes and jr.skipped_said(1, 1) in read.notes, read.notes

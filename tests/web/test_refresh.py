@@ -117,7 +117,7 @@ def test_two_processes_one_works_the_answers_out_again_and_the_other_waits_for_o
                    settle=0.5, again=[])  # fmt: skip
     assert asked() == [] and asked.worked == 1
     background = subprocess.Popen([sys.executable, "-c", _BACKGROUND, str(store.path)], cwd=ROOT,
-                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)  # fmt: skip
+                                  stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, text=True)  # fmt: skip
     try:
         ends = time.monotonic() + 30
         while not store._lease_held(reports.REFRESHER) and time.monotonic() < ends:

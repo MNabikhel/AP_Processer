@@ -23,7 +23,10 @@ A lock file that can't be written (read-only, made by another account) is locked
 who holds it not written; one that can't be opened at all is opened again for about two seconds (an antivirus or an
 indexer may have it open for a moment, sharing it with no one, on Windows), then, like a locking call that fails for
 any reason but these, refuses the load naming the file (``Unlocked``). Only a folder whose file system says it has
-no locks (ENOLCK, ENOTSUP: a network share, which docs/SERVER.md rules out) loads without one.
+no locks loads without one, and only ``flock`` says so (ENOLCK, ENOTSUP: Linux or macOS on a network share, which
+docs/SERVER.md rules out): Microsoft's ``_locking``, which ``msvcrt.locking`` calls, names only EACCES and EDEADLOCK
+(the bytes locked already) and EBADF and EINVAL, so on Windows a folder whose file system can't lock never loads
+without the lock: it is refused naming the file (or, answering EACCES, told someone is loading).
 With PostgreSQL (docs/POSTGRES.md, not built) the database is the server's: the lock would be the session's
 ``pg_try_advisory_lock(<key>)``, which the server releases when the connection ends, and this file is not used.
 """
@@ -62,7 +65,8 @@ UNLOCKED = ("AP Coder could not open or lock {path} ({why}), the file that keeps
             "the program that has the file open, or let the account AP Coder runs as read and write it (or delete it "
             "while nothing loads).")  # fmt: skip
 # How the operating system says another process holds the lock (flock: EWOULDBLOCK; msvcrt: EACCES or EDEADLK), and
-# that this folder's file system has no locks (a load then goes ahead without one); any other error refuses the load.
+# that this folder's file system has no locks (a load then goes ahead without one: flock's alone, msvcrt.locking never
+# gives these); any other error refuses the load.
 _TAKEN = {errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK, errno.EDEADLK, None}
 _NO_LOCKS = {errno.ENOLCK, errno.ENOTSUP, errno.EOPNOTSUPP}
 _WINDOWS = os.name == "nt"

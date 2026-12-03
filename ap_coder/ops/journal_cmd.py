@@ -39,6 +39,21 @@ ACTOR = "the console (journal import)"
 SHOWN = 5  # the suppliers or accounts a line names before "and N more"
 # What a look at a file finds (``Look.state``) and what a load did (``load``'s first value).
 READY, DIFFERS, SAME_FILE, REFUSED, DONE = "ready", "differs", "same_file", "refused", "done"
+# (a pull's chunk of rows its reader left out alone, as they could not be read, are of an entry reversed by itself or
+# are totals: nothing kept, no voucher to refuse it for; its rows said by the pull's load, ``jde import``)
+NOTHING_KEPT = "nothing_kept"
+# (what a load gives its caller's ``result`` of what the reader left out, for it to say: B-3390, B-3325, B-3485, B-3486)
+LEFT = (
+    "automatic",
+    "repeated",
+    "unnumbered",
+    "unreadable",
+    "voided",
+    "reversing",
+    "ledgers",
+    "titles_totals",
+    "left_out",
+)
 NAMES = {"trade": "trade payable", "intercompany": "intercompany payable", "retainage": "retainage payable",
          "tax": "tax"}  # fmt: skip
 GUESSED = ("trade", "intercompany", "tax")  # the kinds worked out from a file when not given or saved
@@ -501,8 +516,9 @@ def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
     """Look at the journal file ``data`` (``look``) and keep it. Returns (what was done, what to say, a line each:
     the summary, then what was done or why nothing was). What was done: ``DONE`` (loaded); ``SAME_FILE`` (this very
     file is loaded already: nothing to do); ``DIFFERS`` (not loaded: the lines read do not add up to the report's
-    total, and ``anyway`` was not given); ``REFUSED`` (not loaded, for the reason said). The objects a journal was
-    loaded with are saved for the next one; of a file with its payable lines left out, which has no line to say them
+    total, and ``anyway`` was not given); ``REFUSED`` (not loaded, for the reason said); ``NOTHING_KEPT`` (``told``
+    False: a pull's chunk of rows left out alone, ``result`` what was left out). The objects a journal was loaded with
+    are saved for the next one; of a file with its payable lines left out, which has no line to say them
     by, the payable objects saved stay unless given (B-2749), and of one with no tax line (a refresh's few lines) the
     tax objects (B-3337). ``once``: a pull's chunk (``Store.import_journal``'s,
     B-3175), each voucher kept once, its lines merged into those kept of it (``jr.merged_voucher``, B-3259);
@@ -515,10 +531,16 @@ def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
     said = list(seen.said)
     if seen.state == SAME_FILE:
         return SAME_FILE, [*said, *_kept_kind(store, said), seen.problem]
+    if not told and seen.state == REFUSED and seen.journal is not None and not seen.journal.vouchers:
+        if seen.journal.left_out:  # (a pull's chunk of rows left out alone: B-3485, B-3486)
+            if result is not None:
+                result |= {key: getattr(seen.journal, key) for key in LEFT}
+            return NOTHING_KEPT, [*said, f"Not loaded: {seen.problem}"]  # (the pull's when no chunk kept any, B-3495)
     if seen.journal is None or seen.state == REFUSED or (seen.state == DIFFERS and not anyway):
         return seen.state, [*said, f"Not loaded: {seen.problem}"]
-    if result is not None:  # (its rows of JD Edwards' automatic entries left out, J-90; of a key twice, B-3325)
-        result |= {key: getattr(seen.journal, key) for key in ("automatic", "repeated", "unnumbered")}
+    if result is not None:  # (its rows of JD Edwards' automatic entries left out, J-90; of a key twice, B-3325; and
+        # the others it left out)
+        result |= {key: getattr(seen.journal, key) for key in LEFT}
     if not seen.journal.vouchers and not seen.journal.voided:
         if not seen.journal.automatic:
             return DONE, [*said, OTHER_LEDGERS]

@@ -287,21 +287,25 @@ def with_master(rows: list[dict[str, Any]], info: list[dict[str, str]]) -> list[
     return out
 
 
-def said(read: dict[str, Any], known: set[str], markers: int) -> list[str]:
-    """What the list holds, a line each, before anything is kept. ``known``: the supplier numbers the vendor list has
-    already; ``markers``: how many of the names carry a retired supplier's marker."""
-    rows, left = read["rows"], read["left"]
-    there = sum(1 for row in rows if row["erp_id"].lstrip("0") in known)
-    lines = [f"{ui.plural(len(rows), 'supplier')} to load: {there:,} already in the supplier list by their number "
-             f"(each keeps its hold and everything set on it), {len(rows) - there:,} new."]  # fmt: skip
+def left_said(left: dict[str, int]) -> list[str]:
+    """What is said of the rows the list leaves out (``read``'s ``left``): a line, none when none is."""
     out = [f"{ui.plural(left[why], 'row')} {words}" for why, words in (
         ("totals", "of totals at the end"), ("no number", "without a supplier number"),
         ("no name", "without a name"), ("twice", "of a supplier number listed twice (its last row is kept)"),
         ("employee", "of search type E (employees): AP Coder takes no employees"),
     ) if left.get(why)] + [f"{ui.plural(count, 'row')} of {why}, never taken" for why, count in left.items()
                            if why.startswith("search type ") and count]  # fmt: skip
-    if out:
-        lines.append(f"Left out: {'; '.join(out)}.")
+    return [f"Left out: {'; '.join(out)}."] if out else []
+
+
+def said(read: dict[str, Any], known: set[str], markers: int) -> list[str]:
+    """What the list holds, a line each, before anything is kept. ``known``: the supplier numbers the vendor list has
+    already; ``markers``: how many of the names carry a retired supplier's marker."""
+    rows, left = read["rows"], read["left"]
+    there = sum(1 for row in rows if row["erp_id"].lstrip("0") in known)
+    lines = [f"{ui.plural(len(rows), 'supplier')} to load: {there:,} already in the supplier list by their number "
+             f"(each keeps its hold and everything set on it), {len(rows) - there:,} new.",
+             *left_said(left)]  # fmt: skip
     with_id = [row for row in rows if row.get("tax_id")]
     numbers = Counter(row["gst"] for row in rows if row["gst"])
     if any("tax_id" in row for row in rows):  # (a supplier file without a tax ID column says nothing of them)

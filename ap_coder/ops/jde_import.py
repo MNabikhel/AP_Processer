@@ -90,6 +90,7 @@ import tempfile
 import threading
 import time
 import zlib
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,10 +161,13 @@ NOT_ALL = "{done:,} of its rows were loaded before it stopped, and stay loaded."
 UNDONE = (
     "With --mode replace a table is loaded whole or not at all: nothing of it was kept, and what was kept is as it was."
 )
+# (a replace of the past coding some rows of which could not be read is not whole: refused unless --yes, B-3495)
+UNREAD_REPLACE = ("{rows} of it could not be read (the account, the amount or the voucher it belongs to), in {where}. "
+                  "Give --yes to replace the past coding without them.")  # fmt: skip
 # (a replace with no row: refused, as the page refuses it, B-1405, B-3124)
 NOTHING_TO_REPLACE = (
     "Its files have no row under their column names, and with --mode replace that would empty the "
-    "{what}: nothing was loaded, the {what} is as it was."
+    "{what}: nothing was loaded, and what was kept is as it was."
 )
 # (a refresh of a table nothing changed in since the last pull: its report's column titles alone, loaded as such; the
 # voucher list's, the G/L lines' and the suppliers' loaders take it so themselves, the others' refuse a file of no row)
@@ -1104,13 +1108,14 @@ def _load_whole(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]
     pull's companies alone), refused when it holds under half as many unless ``--yes``."""
     _refused_before(run, parts[0].key, parts)
     frame = run.frame(parts)
+    counted: dict[str, int] = {}
     try:
         said = jde_loads.load_table(_store(run), WHOLE_CARDS[parts[0].key], frame, run.actor,
                                     merge=run.mode != "replace", anyway=run.yes,
-                                    by_company=run.by_company)  # fmt: skip
+                                    by_company=run.by_company, counted=counted)  # fmt: skip
     except jde_loads.TableShort as exc:  # (said with this command's own ways to go on)
         raise ValueError(f"{exc} {TABLE_SHORT}") from exc
-    return len(frame), said
+    return len(frame) - counted["left"], said  # (the rows left out never loaded: B-3491)
 
 
 def _charts(parts: list[Part]) -> list[tuple[Any, str, str]]:
@@ -1134,7 +1139,7 @@ def _load_chart(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]
     if (moved := results[-1]) and (moved["added"] or moved["updated"] or moved["removed"]):
         run.changed = {"accounts": moved["added"] + moved["updated"] + moved["removed"],
                        **({"first": moved["first"][:CHANGED_SHOWN]} if moved.get("first") else {})}  # fmt: skip
-    return run.read, said
+    return results[-1]["kept"], said  # (the rows rejected never loaded: B-3488)
 
 
 def _load_units(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]]:
@@ -1147,12 +1152,13 @@ def _load_units(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]
     said: list[str] = []
     merge, yes = run.mode != "replace", run.yes
     before = {unit.code: unit for unit in _store(run).business_units()}  # (what the load changed: said, B-3257's way)
+    results: list[dict[str, Any]] = []
     for source, sheet in _unit_sources(run, parts):
-        said += _units_loaded(run, units_source=source, units_sheet=sheet, merge=merge, anyway=yes)
+        said += _units_loaded(run, units_source=source, units_sheet=sheet, merge=merge, anyway=yes, results=results)
     after = {unit.code: unit for unit in _store(run).business_units()}
     if moved := sorted(code for code in before.keys() | after.keys() if before.get(code) != after.get(code)):
         run.changed = {"units": len(moved), "first": moved[:CHANGED_SHOWN]}
-    return run.read, said
+    return sum(result["kept"] for result in results), said  # (the rows left out never loaded: B-3489)
 
 
 def _unit_sources(run: Run, parts: list[Part]) -> Iterator[tuple[bytes, str]]:
@@ -1233,16 +1239,23 @@ def _load_suppliers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[
     _refused_before(run, parts[0].key, parts)
     said: list[str] = []
     for part in [p for p in parts if not p.csv and p.key == "vendor_info"]:
+        counted: dict[str, int] = {}
         said += jde_loads._load_sheet(_store(run), part.key, part.path.read_bytes(), part.path.name, part.sheet,
-                                      run.actor)  # fmt: skip
-        run.done += part.sheet["rows"]
+                                      run.actor, counted=counted)  # fmt: skip
+        run.done += part.sheet["rows"] - counted["left"]  # (the rows left out never loaded: B-3492)
     if text := [p for p in parts if p.key == "supplier_master"]:  # (its CSV files and sheets one table, B-3225)
         _check_order(run, table, "supplier_master", text)
+        no_name, types = 0, Counter[str]()  # (its rows left out, said once for the pull: B-3490)
         for chunk in _chunks(run, "supplier_master", text):
+            counted: dict[str, Any] = {}
             lines = jde_loads.load_supplier_master(_store(run), files.rows_frame([text[0].headers, *chunk]),
-                                                   run.actor)  # fmt: skip
-            said += [line for line in lines if not (line.startswith(jde_loads.BANKS_NOT_READ) and line in said)]
-            run.done += len(chunk)
+                                                   run.actor, counted)  # fmt: skip
+            left = jde_loads.suppliers_left_said(counted["no_name"], counted["types"])
+            said += [line for line in lines if not (line.startswith(jde_loads.BANKS_NOT_READ) and line in said)
+                     and line not in left]  # fmt: skip
+            no_name, types = no_name + counted["no_name"], types + Counter(counted["types"])
+            run.done += counted["kept"]
+        said += jde_loads.suppliers_left_said(no_name, dict(types))
     return run.done, said
 
 
@@ -1323,13 +1336,24 @@ def _journal_said(outcome: str, said: list[str]) -> None:
 def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]]:
     """The Transaction Journal (R09321) saved as CSV: a printed report, each file whole (``journal_cmd.load``)."""
     said = _forget_journals(run, "journal", parts)
+    unread: dict[str, list[str]] = {}  # (by file, its rows that could not be read: each file read whole)
     for part in parts:
+        loaded: dict[str, Any] = {}
         outcome, lines = journal_cmd.load(
-            _store(run), part.path.read_bytes(), part.name, actor=run.actor, learn=False
+            _store(run), part.path.read_bytes(), part.name, actor=run.actor, learn=False, result=loaded
         )  # (learned once the run is done)
         _journal_said(outcome, lines)
         said.append(lines[-1])
         run.done += 1
+        if rows := [str(n) for n in loaded.get("unreadable", ())]:
+            unread[part.name] = rows
+    if unread:
+        count = sum(map(len, unread.values()))
+        if run.mode == "replace" and not run.yes:  # (undone in its one transaction: B-3495)
+            where = "; ".join(f"{name}, row {_first(rows)}" for name, rows in unread.items())
+            raise ValueError(UNREAD_REPLACE.format(rows=plural(count, "row"), where=where))
+        run.notes.append(journal.unreadable_said(count, "; ".join(f"in {name}, row {_first(rows)}"
+                                                                  for name, rows in unread.items())))  # fmt: skip
     return run.done, said
 
 
@@ -1340,7 +1364,9 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     store, text = _store(run), parts
     _check_order(run, table, "gl_lines", text)
     said = _forget_journals(run, "gl_lines", text)
-    first, already = 1, 0
+    first, already, unread, kept, refusal = 1, 0, 0, False, ""
+    # (what the reader left out besides, put together over the chunks and said once: B-3486)
+    left: dict[str, Any] = {"voided": set(), "reversing": set(), "ledgers": Counter(), "titles_totals": [0, 0]}
     documents: dict[str, list[str]] = {"replaced": [], "kept_as_was": []}  # (what the pull changed of what was kept)
     pull = journal_cmd.pull_objects(store, _gl_sample(run, text))  # (a line's kind whatever its chunk, B-3255)
     masters = journal_cmd.Masters()  # (the vendor master and the chart read once, again only when changed)
@@ -1361,14 +1387,29 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         for kind, numbers in loaded.get("documents", {}).items():
             documents[kind] += numbers
         already += len(chunk) if outcome == journal_cmd.SAME_FILE else 0
-        said += [] if outcome == journal_cmd.SAME_FILE else [lines[-1]]
+        said += [] if outcome in (journal_cmd.SAME_FILE, journal_cmd.NOTHING_KEPT) else [lines[-1]]
+        kept |= outcome != journal_cmd.NOTHING_KEPT
+        refusal = refusal or (lines[-1] if outcome == journal_cmd.NOTHING_KEPT else "")
         first += len(chunk)
-        run.done += len(chunk)
+        unread += len(loaded.get("unreadable", ()))  # (numbered by the chunk: the files named instead, B-3485)
+        run.done += len(chunk) - loaded.get("left_out", 0)
+        left["voided"] |= set(loaded.get("voided", ()))
+        left["reversing"] |= set(loaded.get("reversing", ()))
+        left["ledgers"].update(dict(loaded.get("ledgers", ())))
+        left["titles_totals"] = [
+            a + b for a, b in zip(left["titles_totals"], loaded.get("titles_totals", (0, 0)), strict=True)
+        ]
+    if refusal and not kept:  # (no chunk kept a voucher: refused as the reader refuses such a file, B-3495)
+        raise ValueError(refusal)
+    if unread and run.mode == "replace" and not run.yes:  # (undone in its one transaction: B-3495)
+        raise ValueError(UNREAD_REPLACE.format(rows=plural(unread, "row"), where=_label(text)))
     if already:
         said.append(f"{plural(already, 'row')} of chunks loaded before: nothing added.")
+    run.notes += [journal.unreadable_said(unread, f"in {_label(text)}")] if unread else []
     said += _documents_said(run, documents)
     if run.automatic.get("gl_lines"):  # (left out before the rows were chunked: J-90)
         said.append(journal.automatic_said(run.automatic["gl_lines"]))
+    said += journal.left_out_said({**left, "ledgers": sorted(left["ledgers"].items())})
     if not pull[0]["tax"]:  # (no tax object given, saved, named by the AAIs or told by the lines: B-3400)
         said += [journal_cmd.NO_TAX_OBJECT, *([journal_cmd.KEPT_KIND] if journal_cmd.kept_without_tax(store) else [])]
     said += [line.strip() for line in pull[1] if journal_cmd.NOT_SAVED in line]  # (B-3413)
@@ -1546,7 +1587,7 @@ def _load_orders(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str
     if merge and (moved := results[-1])["changed"]:
         lines = sum(moved["lines_merged"].values())
         run.changed = {"orders": moved["changed"], "lines": lines, "first": moved["first"][:CHANGED_SHOWN]}
-    return rows, said
+    return rows - results[-1]["rows_skipped"], said  # (the rows skipped never loaded: B-3487)
 
 
 def _load_orders_streamed(run: Run, parts: list[Part]) -> tuple[int, list[str]]:
@@ -1571,7 +1612,7 @@ def _load_orders_streamed(run: Run, parts: list[Part]) -> tuple[int, list[str]]:
             rows: dict[tuple[str, ...], dict[str, Any]] = {}
             for row in read:
                 rows[jde_loads.order_line_key(row, len(rows))] = row
-            waiting += len(chunk)
+            waiting += len(chunk) - left  # (the rows skipped never loaded: B-3487)
             if not rows:
                 continue
             result = store.import_purchase_orders(list(rows.values()), actor=run.actor, merge=merge, log=False)
@@ -1599,7 +1640,7 @@ def _load_orders_streamed(run: Run, parts: list[Part]) -> tuple[int, list[str]]:
         run.changed = {"orders": changed, "lines": sum(moved.values()), "first": first[:CHANGED_SHOWN]}
     raw = [po.RAW_LINES] if any(seen.raw.values()) else []
     more = [*raw, *amounts.said(), *po.retainage_unread([], {}, seen.over)]
-    return seen.count, jde_loads.orders_said(counts, lines, skipped, merge, more)
+    return seen.count - skipped, jde_loads.orders_said(counts, lines, skipped, merge, more)
 
 
 def _load_receivers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[str]]:
@@ -1618,9 +1659,10 @@ def _load_receivers(run: Run, table: str, parts: list[Part]) -> tuple[int, list[
         run.emptied = True
     said: list[str] = []
     for part in [p for p in parts if not p.csv]:
+        counted: dict[str, int] = {}
         said += jde_loads._load_sheet(store, "receivers", part.path.read_bytes(), part.path.name, part.sheet,
-                                      run.actor, dates=run.date_reads.get("receivers"))  # fmt: skip
-        run.done += part.sheet["rows"]
+                                      run.actor, dates=run.date_reads.get("receivers"), counted=counted)  # fmt: skip
+        run.done += part.sheet["rows"] - counted.get("left", 0)  # (the rows skipped never loaded: B-3493)
     if not text:
         return run.done, said
     headers = text[0].headers

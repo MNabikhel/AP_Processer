@@ -4,6 +4,7 @@ host names, the security headers, and the computer's own name looked up once (N-
 from __future__ import annotations
 
 import os
+import signal
 import ssl
 import subprocess
 import sys
@@ -49,7 +50,15 @@ def _start(tmp_path, *args: str, env: dict[str, str] | None = None) -> tuple[sub
     group = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt" else {"start_new_session": True}
     proc = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                             text=True, **group)  # fmt: skip  # (its own group: ended whole if it won't stop)
-    return proc, port
+    return _reading(proc), port
+
+
+def _reading(proc: subprocess.Popen) -> subprocess.Popen:
+    """``proc`` with its output read as it comes by a thread, not left in the pipe until it stops (B-3497)."""
+    proc.said = []
+    proc.reader = threading.Thread(target=lambda: proc.said.extend(proc.stdout), daemon=True)
+    proc.reader.start()
+    return proc
 
 
 def _get(url: str, context: ssl.SSLContext | None = None, timeout: float = 60) -> tuple[int, dict[str, str]]:
@@ -65,19 +74,47 @@ def _get(url: str, context: ssl.SSLContext | None = None, timeout: float = 60) -
             time.sleep(0.25)
 
 
-def _stop(proc: subprocess.Popen) -> str:
+def _stop(proc: subprocess.Popen, waits: tuple[float, float] = (20, 30)) -> str:
+    """What the server said, once it and every process holding its output have ended: when one of them is still
+    running ``waits`` seconds after it was told to stop and then killed, the test fails (B-3500)."""
     proc.terminate()
-    try:
-        out, _ = proc.communicate(timeout=20)
-    except subprocess.TimeoutExpired:  # the server and every process it started: a worker left running holds the pipe
+    proc.reader.join(timeout=waits[0])
+    if proc.reader.is_alive():  # the server and every process it started: a worker left running holds the pipe
         if os.name == "nt":
             subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)], capture_output=True)
         else:
-            import signal
-
             os.killpg(proc.pid, signal.SIGKILL)
-        out, _ = proc.communicate(timeout=30)
-    return out or ""
+        proc.reader.join(timeout=waits[1])
+        if proc.reader.is_alive():
+            raise subprocess.TimeoutExpired(proc.args, waits[1])
+    proc.wait(timeout=30)
+    return "".join(proc.said)
+
+
+def test_a_process_of_the_server_still_running_once_it_is_stopped_and_killed_fails_the_test(monkeypatch):
+    """B-3500: once the server's output was read by a thread, a process of it that outlived the kill (still holding
+    that output) was let through in silence, where reading it to the end had failed the test."""
+    left = ("import subprocess, sys, time\n"
+            "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], stdout=sys.stdout)\n"
+            "print(child.pid, flush=True)\n"
+            "time.sleep(60)\n")  # fmt: skip
+    proc = _reading(subprocess.Popen([sys.executable, "-c", left], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                     text=True))  # fmt: skip
+    monkeypatch.setattr(os, "killpg", lambda pid, sig: None, raising=False)  # (the kill misses the process left)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    deadline = time.monotonic() + 60
+    while not proc.said and time.monotonic() < deadline:
+        time.sleep(0.05)
+    try:
+        assert proc.said, "the stand-in server never started its process"
+        with pytest.raises(subprocess.TimeoutExpired):
+            _stop(proc, waits=(1, 1))
+    finally:
+        if proc.said:
+            os.kill(int(proc.said[0]), signal.SIGTERM)
+        proc.kill()
+        proc.reader.join(timeout=30)
+        proc.wait(timeout=30)
 
 
 # --- HTTPS and plain HTTP -----------------------------------------------------------------------------------------

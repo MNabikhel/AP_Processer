@@ -223,3 +223,65 @@ def test_a_list_holding_only_a_voided_pay_item_of_a_voucher_the_sync_kept_whole_
     refusal, left, read = jde_loads.merge_vouchers(empty, [_item(840200, 1, "0.00", "V")], COLUMNS, actor="test")
     assert refusal.startswith("No voucher of this list can be kept: nothing was loaded") and left == 0, refusal
     assert empty.erp_register_count() == 0
+
+
+def test_a_workbook_sheet_of_g_l_lines_says_the_rows_the_reader_could_not_read(tmp_path):
+    """A workbook's sheet of G/L lines loaded as Load all loads it, a row's amount not a number and another's document
+    number blank: it said its lines kept and nothing of the two rows left out. They are said, counted, naming the
+    workbook and its sheet (B-3485)."""
+    import io
+
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    book.active.title = "GL lines"
+    for row in (["Document Number", "Doc Type", "Doc Co", "G/L Date", "Account Number", "Amount", "Supplier Number"],
+                ["5521", "ZP", "00001", "2026-10-06", "1110.6300", "143.20", "20001"],
+                ["5521", "ZP", "00001", "2026-10-06", "1110.6420", "twelve", "20001"],
+                ["5521", "ZP", "00001", "2026-10-06", "1000.4110", "-143.20", "20001"],
+                ["", "ZP", "00001", "2026-10-06", "1110.6300", "18.05", "20001"]):  # fmt: skip
+        book.active.append(row)
+    content = io.BytesIO()
+    book.save(content)
+    said = jde_loads._load_sheet(Store(tmp_path / "ap.db"), "gl_lines", content.getvalue(), "pull.xlsx",
+                                 {"title": "GL lines"}, actor="test")  # fmt: skip
+    assert jde_loads.journal.unreadable_said(2, "in pull.xlsx (GL lines)") in said, said
+
+
+def test_a_workbook_sheet_of_g_l_lines_says_the_documents_and_lines_the_reader_left_out(tmp_path):
+    """A workbook's sheet of G/L lines loaded as Load all loads it, with a voided document and a line of another
+    ledger: it said only its lines kept. What the reader left out is said in its words (B-3486)."""
+    import io
+
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    book.active.title = "GL lines"
+    head = ["Document Number", "Doc Type", "Doc Co", "G/L Date", "Account Number", "Amount", "Supplier Number",
+            "Reverse or Void", "Ledger Type"]  # fmt: skip
+    for row in (head,
+                ["5531", "ZP", "00001", "2026-10-08", "1110.6300", "77.90", "20001", "", "AA"],
+                ["5531", "ZP", "00001", "2026-10-08", "1000.4110", "-77.90", "20001", "", "AA"],
+                ["5531", "ZP", "00001", "2026-10-08", "1110.6300", "70.00", "20001", "", "BA"],
+                ["5532", "ZP", "00001", "2026-10-09", "1110.6420", "8.15", "20001", "V", "AA"],
+                ["5532", "ZP", "00001", "2026-10-09", "1000.4110", "-8.15", "20001", "V", "AA"]):  # fmt: skip
+        book.active.append(row)
+    content = io.BytesIO()
+    book.save(content)
+    said = jde_loads._load_sheet(Store(tmp_path / "ap.db"), "gl_lines", content.getvalue(), "pull.xlsx",
+                                 {"title": "GL lines"}, actor="test")  # fmt: skip
+    reader = jde_loads.journal
+    assert reader.voided_said(1) in said and reader.ledgers_said([("BA", 1)]) in said, said
+
+
+def test_a_supplier_master_says_its_rows_with_no_supplier_name_left_out(tmp_path):
+    """A supplier master whose row has no name: left out with nothing said, on the card and Load all. It is said
+    (B-3490)."""
+    import pandas as pd
+
+    df = pd.DataFrame([{"Address Number": "20001", "Alpha Name": "RIDGEWAY SUPPLY", "Sch Typ": "V"},
+                       {"Address Number": "20002", "Alpha Name": "", "Sch Typ": "V"},
+                       {"Address Number": "10023", "Alpha Name": "NORTH BAY FREIGHT", "Sch Typ": "V"}])  # fmt: skip
+    store = Store(tmp_path / "ap.db")
+    said = jde_loads.load_supplier_master(store, df, "test")
+    assert "Left out: 1 row with no supplier name." in said and store.master_vendor_count() == 2, said

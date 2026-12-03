@@ -223,6 +223,13 @@ class Journal:
         0  # (the account ledger as a table) its rows of a key read before in it: each kept once, as last read
     )
     unnumbered: int = 0  # (the account ledger as a table, with the line number column) its rows with none: each kept
+    unreadable: tuple[int, ...] = ()  # the rows left out as their account, amount or voucher could not be read
+    # (the account ledger as a table) the documents JD Edwards reverses by itself next period (a line marked R), left
+    # out: (company, type, number) each; its lines of another ledger, by ledger; its title and total rows, skipped
+    reversing: tuple[tuple[str, str, str], ...] = ()
+    ledgers: tuple[tuple[str, int], ...] = ()
+    titles_totals: tuple[int, int] = (0, 0)
+    left_out: int = 0  # (the account ledger as a table) its rows neither a line kept nor a void's (B-3486)
 
 
 @dataclass(frozen=True, slots=True)
@@ -271,6 +278,7 @@ class _Seen:
     automatic: int = 0  # the rows of JD Edwards' automatic entries (AUTOMATIC): left out
     repeated: int = 0  # the rows of a key read before in the file (``row_key``): each kept once, the last read
     unnumbered: int = 0  # the rows of a document with no line number, in a table with the column: each kept
+    left_out: int = 0  # (the account ledger as a table) the rows neither a line kept nor a void's
 
 
 def _rows(data: bytes) -> list[list[str]]:
@@ -516,7 +524,9 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
         seen.credit += credit
     vouchers = tuple(_voucher(draft, intercompany, retainage) for draft in drafts if draft.lines)
     totals = _totals(vouchers, seen)
-    return Journal(vouchers, tuple(_notes(vouchers, totals, seen)), totals, day_first)
+    return Journal(
+        vouchers, tuple(_notes(vouchers, totals, seen)), totals, day_first, unreadable=tuple(seen.unreadable)
+    )
 
 
 def _flat_account(row: list[str], where: dict[str, int], parts: bool) -> str:
@@ -563,24 +573,28 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
     drafts: dict[tuple[str, str, str, str], _Draft] = {}
     for (n, row), account in zip(numbered, accounts, strict=True):
         cents = _cents(_cell(row, where["amount"]))
-        if SEPARATOR not in account:
+        document = _cell(row, where["document"])
+        if SEPARATOR not in account and not document:
             if any(cell.strip() for cell in row):
                 seen.total_rows += cents is not None and bool(_cell(row, where["amount"]))
                 seen.titles += cents is None or not _cell(row, where["amount"])
+                seen.left_out += 1
             continue
         ledger = _cell(row, where["ledger_type"]).upper()
         if ledger and ledger != ACTUAL:
             seen.ledgers[ledger] += 1
+            seen.left_out += 1
             continue
-        document = _cell(row, where["document"])
         business_unit, code = split_account(account)
         obj, subsidiary = split_code(code)
-        if cents is None or not document or not obj:
+        if cents is None or not document or not obj or SEPARATOR not in account:  # (a document's line: B-3486)
             seen.unreadable.append(n)
+            seen.left_out += 1
             continue
         key = _document(row, where)
         if key in marked:
             (seen.voided if marked[key] == VOIDED else seen.reversing).add(key)
+            seen.left_out += marked[key] != VOIDED  # (a void's rows take its voucher out of the learning: B-3107)
             continue
         date = _gl_date(_cell(row, where["gl_date"]), day_first=day_first)
         day = date.isoformat() if date else ""
@@ -609,7 +623,9 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
     return Journal(vouchers, tuple(_notes(vouchers, totals, seen, flat=True)), totals, day_first, flat=True,
                    voided=tuple(sorted(seen.voided)), order_guessed=guessed,
                    other_ledgers=seen.ledgers.total(), automatic=seen.automatic, repeated=seen.repeated,
-                   unnumbered=seen.unnumbered)  # fmt: skip
+                   unnumbered=seen.unnumbered, unreadable=tuple(seen.unreadable),
+                   reversing=tuple(sorted(seen.reversing)), ledgers=tuple(sorted(seen.ledgers.items())),
+                   titles_totals=(seen.titles, seen.total_rows), left_out=seen.left_out)  # fmt: skip
 
 
 def row_key(header: Sequence[Any]) -> Callable[[Sequence[Any]], tuple[str, ...] | None] | None:
@@ -687,6 +703,53 @@ def automatic_said(count: int) -> str:
         f"{plural(count, 'row')} of JD Edwards' automatic entries (document type {AUTOMATIC}: the payable and tax "
         f"lines the post adds) left out: nothing to learn from {it}."
     )
+
+
+def voided_said(count: int) -> str:
+    """What is said of ``count`` documents voided in JD Edwards (``VOIDED``), left out."""
+    were, them = ("was", "it") if count == 1 else ("were", "them")
+    return (f"{plural(count, 'voucher')} voided in JD Edwards (a line marked {VOIDED}) {were} left out: nothing is "
+            f"learned from {them}.")  # fmt: skip
+
+
+def reversing_said(count: int) -> str:
+    """What is said of ``count`` entries JD Edwards reverses by itself next period (``REVERSING``), left out."""
+    were, them = ("was", "it") if count == 1 else ("were", "them")
+    return (f"{plural(count, 'entry', 'entries')} JD Edwards reverses by itself in the next period (a line marked "
+            f"{REVERSING}, an accrual) {were} left out: nothing is learned from {them}.")  # fmt: skip
+
+
+def ledgers_said(ledgers: Iterable[tuple[str, int]]) -> str:
+    """What is said of the lines of another ledger than ``ACTUAL`` left out, ``ledgers`` (ledger, lines) in order."""
+    ledgers = list(ledgers)
+    count = sum(n for _ledger, n in ledgers)
+    return (f"{plural(count, 'line')} of another ledger than the actual amounts ({ACTUAL}) "
+            f"{'was' if count == 1 else 'were'} left out: " + ", ".join(f"{ledger} {n:,}" for ledger, n in ledgers)
+            + ".")  # fmt: skip
+
+
+def skipped_said(titles: int, totals: int) -> str:
+    """What is said of a file's title or page header rows and its total rows, skipped."""
+    return f"Skipped: {plural(titles, 'title or page header row')} and {plural(totals, 'total row')}."
+
+
+def left_out_said(left: dict[str, Any]) -> list[str]:
+    """What is said of the documents and rows a G/L table's reader left out but those it could not read
+    (``unreadable_said``) and JD Edwards' automatic entries (``automatic_said``): ``left`` a ``Journal``'s, or several
+    chunks' put together (B-3486): its ``voided`` and ``reversing`` documents, its ``ledgers`` (ledger, lines) and its
+    ``titles_totals`` (title rows, total rows)."""
+    said = [voided_said(len(left["voided"]))] if left.get("voided") else []
+    said += [reversing_said(len(left["reversing"]))] if left.get("reversing") else []
+    said += [ledgers_said(left["ledgers"])] if left.get("ledgers") else []
+    said += [skipped_said(*left["titles_totals"])] if any(left.get("titles_totals", ())) else []
+    return said
+
+
+def unreadable_said(count: int, where: str) -> str:
+    """What is said of ``count`` rows left out as their account, amount or voucher could not be read (``where``: the
+    rows' numbers, or the files of a pull whose chunks number their rows their own way)."""
+    return (f"{plural(count, 'row')} left out, because the account, the amount or the voucher it belongs to could not "
+            f"be read: {where}.")  # fmt: skip
 
 
 def _line_number(text: str) -> str:
@@ -771,14 +834,9 @@ def _notes(vouchers: tuple[Voucher, ...], totals: Totals, seen: _Seen, flat: boo
         notes.append("Vouchers by company: " + ", ".join(f"{company} {count:,}" for company, count in
                                                          sorted(companies.items())) + ".")  # fmt: skip
     if seen.voided:
-        were, them = ("was", "it") if len(seen.voided) == 1 else ("were", "them")
-        notes.append(f"{plural(len(seen.voided), 'voucher')} voided in JD Edwards (a line marked {VOIDED}) {were} left "
-                     f"out: nothing is learned from {them}.")  # fmt: skip
+        notes.append(voided_said(len(seen.voided)))
     if seen.reversing:
-        were, them = ("was", "it") if len(seen.reversing) == 1 else ("were", "them")
-        notes.append(f"{plural(len(seen.reversing), 'entry', 'entries')} JD Edwards reverses by itself in the next "
-                     f"period (a line marked {REVERSING}, an accrual) {were} left out: nothing is learned from "
-                     f"{them}.")  # fmt: skip
+        notes.append(reversing_said(len(seen.reversing)))
     if seen.automatic:
         notes.append(automatic_said(seen.automatic))
     if seen.repeated:
@@ -786,10 +844,7 @@ def _notes(vouchers: tuple[Voucher, ...], totals: Totals, seen: _Seen, flat: boo
     if seen.unnumbered:
         notes.append(unnumbered_said(seen.unnumbered))
     if seen.ledgers:
-        were = "was" if seen.ledgers.total() == 1 else "were"
-        notes.append(f"{plural(seen.ledgers.total(), 'line')} of another ledger than the actual amounts ({ACTUAL}) "
-                     f"{were} left out: " + ", ".join(f"{ledger} {n:,}" for ledger, n in sorted(seen.ledgers.items()))
-                     + ".")  # fmt: skip
+        notes.append(ledgers_said(sorted(seen.ledgers.items())))
     left_out = sum(voucher.payable_left_out for voucher in vouchers)
     if left_out:
         notes.append(
@@ -797,9 +852,7 @@ def _notes(vouchers: tuple[Voucher, ...], totals: Totals, seen: _Seen, flat: boo
             "Edwards adds): each is read as complete, what the supplier is owed the sum of its lines."
         )
     if seen.titles or seen.total_rows:
-        notes.append(
-            f"Skipped: {plural(seen.titles, 'title or page header row')} and {plural(seen.total_rows, 'total row')}."
-        )
+        notes.append(skipped_said(seen.titles, seen.total_rows))
     if seen.dates:
         notes.append(seen.dates)
     undated = [str(voucher.row) for voucher in vouchers if not voucher.gl_date]
@@ -825,11 +878,7 @@ def _notes(vouchers: tuple[Voucher, ...], totals: Totals, seen: _Seen, flat: boo
             f"(kept and marked): row {_first(both)}."
         )
     if seen.unreadable:
-        rows = [str(n) for n in seen.unreadable]
-        notes.append(
-            f"{plural(len(rows), 'row')} left out, because the account, the amount or the voucher it belongs to "
-            f"could not be read: row {_first(rows)}."
-        )
+        notes.append(unreadable_said(len(seen.unreadable), f"row {_first([str(n) for n in seen.unreadable])}"))
     notes.append(_control_note(totals, flat))
     return notes
 

@@ -1261,7 +1261,8 @@ def test_purchase_order_lines_keep_a_change_order_and_a_foreign_order_and_leave_
         {**line_of, "PDDOCO": 4500032, "PDDCTO": "ZB", "PDLNID": 1, "PDDSC1": "PUMP SEALS", "PDCRCD": "USD",
          "PDUORG": 12, "PDUOPN": 12, "PDPRRC": 54.0, "PDAEXP": 648, "PDAOPN": 648, "PDFRRC": 40.5, "PDFEA": 486,
          "PDFAP": 486}])  # fmt: skip
-    assert (said["read"], said["skipped"]) == (5, 0) and "2 rows skipped" in said["said"][0]
+    # (the two rows skipped are counted so, not as loaded: B-3487)
+    assert (said["read"], said["imported"], said["skipped"]) == (5, 3, 2) and "2 rows skipped" in said["said"][0]
     gravel = store.purchase_order(po_key("4500031"))
     assert [(li["erp_line"], li["order_suffix"], li["amount"]) for li in gravel["lines"]] == [
         ("1.000", "", 740.0), ("1.000", "001", 185.0)]  # fmt: skip

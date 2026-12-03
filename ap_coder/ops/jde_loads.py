@@ -103,14 +103,32 @@ def banks_said(columns: Iterable[Any]) -> list[str]:
             "accounts from a file."]  # fmt: skip
 
 
+def suppliers_left_said(no_name: int, types: dict[str, int]) -> list[str]:
+    """What a supplier master's load says of its rows left out: ``no_name`` rows with no supplier name (B-3490), and
+    ``types`` ({search type: rows}) of the search types never taken (D-349)."""
+    said = [f"Left out: {ui.plural(no_name, 'row')} with no supplier name."] if no_name else []
+    if people := types.get("E"):  # (D-349)
+        said.append(f"Left out: {ui.plural(people, 'row')} of search type E (employees): AP Coder takes no employees.")
+    for kind, count in types.items():
+        if kind != "E":
+            said.append(f"Left out: {ui.plural(count, 'row')} of search type {kind}, never taken.")
+    return said
+
+
 @import_lock.loading
-def load_supplier_master(store: Store, df: Any, actor: str | None = None) -> list[str]:
+def load_supplier_master(store: Store, df: Any, actor: str | None = None,
+                         counted: dict[str, Any] | None = None) -> list[str]:  # fmt: skip
     """Load a supplier master sheet (``df``, every column it needs: the card's or the workbook's) by supplier number,
     and what it says, a line each. One that carries the vendor information too (the build sheet's suppliers report,
-    D-266) is loaded as both, in one go: each supplier's hold, and its tax ID, currency, terms and address."""
+    D-266) is loaded as both, in one go: each supplier's hold, and its tax ID, currency, terms and address.
+    ``counted``: given, its rows ``kept``, and those left out with no supplier name (``no_name``) and by search type
+    (``types``), for ``jde import`` to count and say once for a pull's chunks (B-3490)."""
     records, columns = df.to_dict("records"), master_columns(list(df.columns))
     never = store.never_search_types()
     rows, left_types = master_rows(records, columns, never), left_out_types(records, columns, never)
+    no_name = len(records) - len(rows) - sum(left_types.values())
+    if counted is not None:
+        counted |= {"kept": len(rows), "no_name": no_name, "types": left_types}
     found, info = _info_of_master(df, never)
     if info and "tax_id" in info[0]:
         result = store.import_vendor_info(vendor_info.with_master(rows, info), info, actor=actor)
@@ -143,11 +161,7 @@ def load_supplier_master(store: Store, df: Any, actor: str | None = None) -> lis
         said.append(f"Companies of the group: {ui.plural(group, 'supplier')}, by their search type or G/L offset "
                     "class.")  # fmt: skip
     said += banks_said(df.columns)
-    if people := left_types.get("E"):  # (D-349)
-        said.append(f"Left out: {ui.plural(people, 'row')} of search type E (employees): AP Coder takes no employees.")
-    for kind, count in left_types.items():
-        if kind != "E":
-            said.append(f"Left out: {ui.plural(count, 'row')} of search type {kind}, never taken.")
+    said += suppliers_left_said(no_name, left_types)
     return said + _duplicates_said(result)
 
 
@@ -199,8 +213,8 @@ def load_orders(store: Store, frames: list[Any], close_missing: bool = False, ac
     Load all's every sheet), so an open order of their companies and order types that they don't have is closed.
     ``merge``: a refresh of only the lines changed since (J-71, ``jde import``'s default mode): each line merged into
     its order kept by its own key, the others kept, a line it marks closed or cancelled closed (B-3279). ``results``:
-    given, the store's result is added to it (``Store.import_purchase_orders``). ``ValueError`` when no line can be
-    read."""
+    given, the store's result is added to it (``Store.import_purchase_orders``), with ``rows_skipped``: the rows
+    left out. ``ValueError`` when no line can be read."""
     rows: dict[tuple[str, ...], dict[str, Any]] = {}
     skipped = 0
     amounts, unread = jde_raw.Amounts.of(jde_raw.ORDERS, jde_settings.currencies_of(store)), []
@@ -218,7 +232,7 @@ def load_orders(store: Store, frames: list[Any], close_missing: bool = False, ac
     # closed in JD Edwards and aged out of report 6, gate PO-LIN-27; a part of a pull closes none, D-344)
     result = store.import_purchase_orders(list(rows.values()), actor=actor, close_missing=close_missing, merge=merge)
     if results is not None:
-        results.append(result)
+        results.append({**result, "rows_skipped": skipped})
     return orders_said(result, len(rows), skipped, merge, [*po_mod.lines_said(rows.values()), *amounts.said(),
                                                            *unread])  # fmt: skip
 
@@ -389,14 +403,18 @@ def _merged(card: str, kept: dict[str, Any], table: dict[str, Any]) -> tuple[dic
 
 @import_lock.loading
 def load_table(store: Store, card: str, df: Any, actor: str | None = None, *, merge: bool = False,
-               anyway: bool = False, by_company: bool = False) -> list[str]:  # fmt: skip
+               anyway: bool = False, by_company: bool = False,
+               counted: dict[str, int] | None = None) -> list[str]:  # fmt: skip
     """Load JD Edwards' payment terms (``card`` "terms"), tax areas ("areas"), companies ("companies"), AAIs ("aai")
     or fiscal date patterns ("fiscal") of a sheet, replacing those loaded, and what that says. ``ValueError`` when no
     row can be read; ``TableShort`` when it would replace them by fewer than half as many, unless ``anyway``.
     ``merge``: a refresh (``jde import``'s default), merged into those loaded by the table's key, none removed.
     ``by_company`` (``jde import --by-company``): a table that holds a company (``COMPANY_OF``) replaces the rows of
-    its companies alone, the others kept, each company refused as short against its own rows."""
+    its companies alone, the others kept, each company refused as short against its own rows. ``counted``: given,
+    its rows ``left`` out (``jde import``'s count of the rows loaded, B-3491)."""
     table, left = _table_of(card, df)
+    if counted is not None:
+        counted["left"] = left
     what = TABLE_WHAT[card]
     unread = companies.fiscal_unread(df.to_dict("records"), match_columns([str(c) for c in df.columns],
                                      companies.FISCAL_ALIASES)) if card == "fiscal" else ""  # fmt: skip
@@ -781,9 +799,12 @@ def kept_dates(store: Store, found: jde_dates.Dates, dates: jde_dates.Dates | No
 
 @import_lock.loading
 def _load_sheet(store: Store, key: str, content: bytes, name: str, sheet: dict[str, Any],
-                actor: str | None = None, dates: jde_dates.Dates | None = None) -> list[str]:  # fmt: skip
+                actor: str | None = None, dates: jde_dates.Dates | None = None,
+                counted: dict[str, int] | None = None) -> list[str]:  # fmt: skip
     """Load one sheet as its card loads its report, and what that says; ``ValueError`` (or ``ChartError``) when it
-    cannot be. Its dates are read in its table's order (``dated``; ``dates``: ``jde import``'s for the whole pull)."""
+    cannot be. Its dates are read in its table's order (``dated``; ``dates``: ``jde import``'s for the whole pull).
+    ``counted``: given, the vendor information list's or the receivers' rows ``left`` out (but a supplier number's
+    repeats, its last row kept: ``jde import``'s count of the rows loaded, B-3492, B-3493)."""
     title = sheet["title"]
     if key == "chart":  # (its sheets one load, each named by its title: D-272)
         parts = sheet.get("parts") or [title]
@@ -795,8 +816,10 @@ def _load_sheet(store: Store, key: str, content: bytes, name: str, sheet: dict[s
         if read is None or not read["rows"]:
             raise ValueError(NO_ROWS)
         result = store.import_vendor_info(vendor_info.master_rows(read["rows"]), read["rows"], actor=actor)
+        if counted is not None:
+            counted["left"] = sum(n for why, n in read["left"].items() if why != "twice")
         return [f"Suppliers: {result['added']:,} added, {result['updated']:,} updated, from the vendor information "
-                "list; the payment holds are as they were."]  # fmt: skip
+                "list; the payment holds are as they were.", *vendor_info.left_said(read["left"])]  # fmt: skip
     if key == "gl_lines":
         data = gl_lines_csv(content, name, title) or b""
         read = dates or jde_dates.look_csv(store, key, data)
@@ -817,6 +840,9 @@ def _load_sheet(store: Store, key: str, content: bytes, name: str, sheet: dict[s
             )
             if loaded.get(key)
         ]  # (J-90, B-3325)
+        if loaded.get("unreadable"):  # (numbered from the sheet's header row on: the sheet named instead)
+            told.append(journal.unreadable_said(len(loaded["unreadable"]), f"in {name} ({title})"))
+        told += journal.left_out_said(loaded)  # (B-3486)
         return [said[-1], *told, *(line for line in said if line == jde_raw.RAW_AMOUNTS),
                 *kept_dates(store, read, dates)]  # fmt: skip
     df = _frame(content, name, sheet)
@@ -829,7 +855,7 @@ def _load_sheet(store: Store, key: str, content: bytes, name: str, sheet: dict[s
         with store.transaction():  # (its rows, its event and the order its dates showed one write: B-3440)
             return load_table(store, card, df, actor) + (kept_dates(store, read, dates) if read else [])
     elif key == "receivers":  # (each receipt by F43121's key: a row loaded again replaces itself, J-29)
-        said = receipts.load_receivers(store, df, actor)
+        said = receipts.load_receivers(store, df, actor, counted=counted)
     else:
         columns = registers.voucher_columns(list(df.columns))
         if not columns:

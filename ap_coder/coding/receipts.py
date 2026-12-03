@@ -189,11 +189,13 @@ def _currencies(store: Store) -> Any:
 
 
 @import_lock.loading
-def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = False) -> list[str]:
+def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = False,
+                   counted: dict[str, int] | None = None) -> list[str]:  # fmt: skip
     """Load a sheet of JD Edwards' receivers (a pandas DataFrame, F43121 as a query exports it): each receipt and
     reversal kept by the table's key, a row loaded again replacing itself; ``replace``: every receipt loaded before is
     cleared first. What to say of it (a file of vouchers' matches alone: ``matched_only``, nothing kept); ``ValueError``
-    when a needed column is missing or no row is a receipt or a voucher's match."""
+    when a needed column is missing or no row is a receipt or a voucher's match. ``counted``: given, its rows
+    ``left`` out (``jde import``'s count of the rows loaded, B-3493)."""
     columns = map_columns([str(c) for c in df.columns])
     if lacking := missing(columns):
         raise ValueError("Not loaded: the receivers file has no " + " or ".join(_NAMED[f] for f in lacking)
@@ -201,6 +203,8 @@ def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = Fal
     records = df.to_dict("records")
     orders = date_orders(records, columns)
     rows, skipped = rows_from_records(records, columns, orders)
+    if counted is not None:
+        counted["left"] = skipped
     if not rows and (matched := voucher_matches(records, columns)):
         return [matched_only(matched, receiving=store.receipt_count() > 0)]
     if not rows:

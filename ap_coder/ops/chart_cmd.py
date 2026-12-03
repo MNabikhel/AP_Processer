@@ -306,8 +306,9 @@ def import_files(store: Store, chart_source: str | Path | bytes | None = None,
     not taken (``Store.stage_chart``), then swapped in in one transaction with the business units. A chart saved as
     text (a path ending .csv, .txt or .tsv) is streamed from disk as it is loaded, up to ``chart.STREAMED_MOST`` rows
     a file, never held; ``every``: say how many rows were read after each that many. ``results``: given, each load's
-    result (``Store.import_business_units``, ``Store.swap_chart``) is added to it. ``short``: a chart that looks cut
-    short is loaded all the same, its columns still checked (``jde import --yes``)."""
+    result (``Store.import_business_units``, ``Store.swap_chart``) is added to it, with ``kept``: its rows accepted.
+    ``short``: a chart that looks cut short is loaded all the same, its columns still checked (``jde import
+    --yes``)."""
     units = chart_file.read_business_units(units_source, units_sheet) if units_source is not None else None
     if charts is None and chart_source is not None:
         name = chart.FILE if isinstance(chart_source, bytes) else Path(chart_source).name
@@ -334,13 +335,14 @@ def import_files(store: Store, chart_source: str | Path | bytes | None = None,
                 if units is not None:
                     if not (merge or anyway) and (short := store.units_replaced(units.rows, whole)[1]) is not None:
                         raise short
-                    results.append(store.import_business_units(units.rows, actor=actor, whole=whole, merge=merge))
+                    loaded = store.import_business_units(units.rows, actor=actor, whole=whole, merge=merge)
+                    results.append({**loaded, "kept": len(units.rows)})  # (the rows not left out: B-3489)
                     said += [*_units_read(units), _changed("Business units", results[-1])]
                 if staged is not None:
                     without = tuple(dict.fromkeys(f for _name, read in reads for f in read.without))
-                    results.append(store.swap_chart(staged, actor=actor, without=without, whole=whole,
-                                                    anyway=anyway or short, summary=read_said,
-                                                    merge=merge))  # fmt: skip
+                    results.append({**store.swap_chart(staged, actor=actor, without=without, whole=whole,
+                                                       anyway=anyway or short, summary=read_said, merge=merge),
+                                    "kept": staged.kept})  # fmt: skip
                     said += [*read_said, _changed("Chart of accounts", results[-1], "rows ")]
         except ChartRefused as exc:
             exc.said = read_said

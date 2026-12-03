@@ -11,6 +11,7 @@ import hashlib
 import io
 import itertools
 import json
+import sqlite3
 import time
 import tracemalloc
 from pathlib import Path
@@ -722,12 +723,6 @@ def test_a_receipts_date_column_is_read_one_way_across_the_chunks_of_a_pull(tmp_
     assert kept == sorted([*(f"2026-10-{d:02d}" for d in range(2, 2 + count - 1)), "2026-10-23"])
 
 
-def _spoiled(rows: list[list], title: str, titles: list[str], after: int) -> list[list]:
-    """The rows with the cell under ``title`` unreadable from row ``after`` on: a load that fails part way."""
-    at = titles.index(title)
-    return [[*row[:at], "x", *row[at + 1 :]] if i >= after else list(row) for i, row in enumerate(rows)]
-
-
 def test_a_replace_that_fails_part_way_keeps_what_was_kept_and_says_so(tmp_path, truth, monkeypatch):
     """A replace that stops part way (a chunk that cannot be read, receipts that cannot be kept) leaves the
     voucher list, the past coding and the receipts as they were, and says nothing of it was kept (B-3192)."""
@@ -742,9 +737,14 @@ def test_a_replace_that_fails_part_way_keeps_what_was_kept_and_says_so(tmp_path,
     read = jde_loads.jde_vouchers
     calls = iter(range(1_000))  # (the voucher list's fourth chunk cannot be read)
     monkeypatch.setattr(jde_loads, "jde_vouchers", lambda *a: None if next(calls) == 3 else read(*a))
-    late = len(rows["gl_lines"]) * 3 // 4
-    made.write_pull(tmp_path / "bad", "gl_lines",
-                    _spoiled(rows["gl_lines"], "Amount", made._titles("gl_lines"), late), "00210")  # fmt: skip
+    made.write_pull(tmp_path / "bad", "gl_lines", rows["gl_lines"], "00210")
+    load = jde_import.journal_cmd.load
+    loads = iter(range(1_000))  # (the G/L lines' fourth chunk refused; one of rows that can't be read alone is not)
+
+    def refused(*a, **k):
+        return (jde_import.journal_cmd.REFUSED, ["Not loaded: made up."]) if next(loads) == 3 else load(*a, **k)
+
+    monkeypatch.setattr(jde_import.journal_cmd, "load", refused)
     made.write_pull(tmp_path / "bad", "receivers", rows["receivers"], "00210")
     keep = Store.import_receipts
     chunks = iter(range(1_000))  # (the receivers' first chunk cannot be kept, after the receipts were emptied)
@@ -3415,9 +3415,9 @@ def test_a_refresh_whose_files_have_no_row_changes_nothing_and_ends_with_exit_co
     for key in made.pull_rows(truth):
         made.write_pull(refresh, key, [], truth.company.number)
     code, said = _cli(str(refresh), "--dry-run", db=db)
-    assert code == 0, said
+    assert code == 0, (said["warnings"], said["said"])
     code, said = _cli(str(refresh), db=db)
-    assert code == 0, said
+    assert code == 0, (said["warnings"], said["said"])
     told = [key for key in made.pull_rows(truth) if key in jde_import.NO_ROW_REFUSED]  # (the others load it so)
     assert "not loaded" not in said and said.count(jde_import.NO_ROW_CHANGED) == len(told) == 8, said
     assert _counts(store) == before
@@ -4204,3 +4204,360 @@ def test_a_workbook_sheet_of_a_report_widened_with_a_bank_account_column_is_load
     assert code == 0 and printed.count(not_read) == 1 and "F0030" not in printed, printed
     assert set(Store(tmp_path / "ap.db").jde_terms_table()) == {code for code, *_rest in made.TERMS_TABLE}
     assert b"59310427" not in b"".join(path.read_bytes() for path in tmp_path.glob("ap.db*"))
+
+
+_GL_HEAD = ["Document Number", "Doc Type", "Doc Co", "G/L Date", "Line Number", "Account Number", "Amount",
+            "Supplier Number", "Supplier Name", "Reverse or Void", "Ledger Type"]  # fmt: skip
+
+
+def _gl_rows(first: int, count: int) -> list[list[str]]:
+    """``count`` made-up vouchers of two lines each (a cost and its payable), document numbers from ``first``."""
+    rows = []
+    for n in range(count):
+        amount = f"{61.25 + 7 * n:.2f}"
+        day = f"2026-09-{n + 3:02d}"
+        rows += [
+            [str(first + n), "ZP", "00001", day, "1", "1110.6300", amount, "20001", "RIDGEWAY", "", "AA"],
+            [str(first + n), "ZP", "00001", day, "2", "1000.4110", f"-{amount}", "20001", "RIDGEWAY", "", "AA"],
+        ]
+    return rows
+
+
+def _gl_parts(folder: Path, parts: list[list[list[str]]], sheet: int | None = None) -> Path:
+    """The G/L lines in numbered parts, each a CSV file (``sheet``: that part a workbook's sheet instead)."""
+    import openpyxl
+
+    folder.mkdir()
+    for n, rows in enumerate(parts, 1):
+        path = folder / f"F0911_00001_P{n:02d}.csv"
+        if n == sheet:
+            book = openpyxl.Workbook()
+            for row in [_GL_HEAD, *rows]:
+                book.active.append(row)
+            book.save(path.with_suffix(".xlsx"))
+            continue
+        with path.open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *rows])
+    return folder
+
+
+def test_g_l_rows_the_reader_could_not_read_are_said_once_for_the_table_and_not_counted_as_loaded(tmp_path):
+    """A G/L pull with rows whose amount is not a number or whose document number is blank, in both parts and
+    several chunks: `jde import` said every row was loaded ("12 rows read, 12 loaded") and nothing of the rows the
+    reader left out, which only the JD Edwards files page's card said. They are said once for the table, counted
+    over its chunks and parts, in the reader's words and naming its files, under the warnings in --json, and counted
+    as skipped, not loaded; a row with a G/L date that is not one is kept, as the reader keeps it. A chunk of such
+    rows alone keeps nothing and the load goes on (B-3485)."""
+    good = [_gl_rows(7101, 3), _gl_rows(7104, 3)]
+    bad = [[list(row) for row in rows] for rows in good]
+    bad[0][2][6] = "n/a"  # (7102's cost)
+    bad[0][4][3] = "notadate"  # (7103's cost: kept, its voucher undated)
+    bad[1][2][6] = "abc"  # (7105's cost)
+    bad[1][5][0] = ""  # (7106's payable line: no document)
+    left = "3 rows left out, because the account, the amount or the voucher it belongs to could not be read"
+    for sheet in (None, 2):
+        folder = _gl_parts(tmp_path / f"bad {sheet}", bad, sheet)
+        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--json",
+                         db=tmp_path / f"bad {sheet}.db")  # fmt: skip
+        said = json.loads(out)["tables"]["journal"]
+        assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (12, 9, 3), said
+        warned = [line for line in said["warnings"] if left in line]
+        last = "F0911_00001_P02.xlsx (Sheet)" if sheet else "F0911_00001_P02.csv"
+        assert warned == [f"{left}: in F0911_00001_P01.csv to {last}."], said
+        code, text = _cli(str(folder), "--only", "journal", "--chunk-rows", "3",
+                          db=tmp_path / f"text {sheet}.db")  # fmt: skip
+        assert code == 0 and "journal: 2 files, 12 rows read, 9 loaded." in text and text.count(left) == 1, text
+    code, out = _cli(str(_gl_parts(tmp_path / "good", good)), "--only", "journal", "--chunk-rows", "3", "--json",
+                     db=tmp_path / "good.db")  # fmt: skip
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (12, 12, 0), said
+    assert not said["warnings"] and "left out" not in out, said
+
+
+def test_rows_of_a_printed_transaction_journal_the_reader_could_not_read_are_said_with_their_file_and_rows(tmp_path):
+    """The Transaction Journal (R09321) saved as CSV, each file read whole, a line with no amount and no Grand Total
+    row to show it: `jde import` said only that the file was loaded. The row left out is said with its file and its
+    row in that file, as the reader numbers it (B-3485)."""
+    head = (
+        "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,10/02/2026,08:15:00\r\n"
+        "Number,  Co, G/L Date,                       Account Number,,,,               Description,,      Debit "
+        "Amount,,     Credit Amount,,             Remark,, Number,                   Name\r\n"
+    )
+    lines = (
+        "ZP,00001,9/14/2026,  1110.6300,,,,Supplies,,84.15,,,,Sept supplies,,20001,RIDGEWAY\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,84.15,,Sept supplies,,20001,RIDGEWAY\r\n"
+        "ZP,00001,9/21/2026,  1110.6300,,,,Supplies,,40.30,,,,Sept toner,,20001,RIDGEWAY\r\n"
+        ",,,  1110.6420,,,,Freight,,,,,,Sept toner,,20001,RIDGEWAY\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,40.30,,Sept toner,,20001,RIDGEWAY\r\n"
+    )
+    (tmp_path / "pull").mkdir()
+    (tmp_path / "pull" / "R09321_00001.csv").write_text(head + lines, encoding="utf-8")
+    code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    left = ("1 row left out, because the account, the amount or the voucher it belongs to could not be read: in "
+            "R09321_00001.csv, row 6.")  # fmt: skip
+    assert code == 0 and said["warnings"] == [left], said
+
+
+def test_g_l_rows_and_documents_the_reader_leaves_out_are_said_once_for_the_table_and_not_counted_as_loaded(tmp_path):
+    """A G/L pull in two parts and chunks of a few rows holding a document voided in JD Edwards (V), one JD Edwards
+    reverses by itself next period (R), lines of another ledger than the actual amounts, a line with no account and a
+    total row: `jde import` said every row was loaded and nothing of what the reader left out, and a chunk of the
+    reversed document alone failed the table. Each is said once for the table, in the reader's words, counted over
+    its chunks; the rows left out are not counted as loaded (a void's are: it takes its voucher out of the learning),
+    and the load goes on (B-3486)."""
+    first, second = _gl_rows(7201, 4), _gl_rows(7205, 4)
+    for row in first[2:4]:  # (7202 voided)
+        row[9] = "V"
+    for row in second[4:6]:  # (7207 reversed by itself)
+        row[9] = "R"
+    first.insert(5, ["7203", "ZP", "00001", "2026-09-05", "3", "1110.6300", "12.00", "20001", "RIDGEWAY", "", "BA"])
+    second.insert(1, ["7205", "ZP", "00001", "2026-09-03", "3", "1110.6300", "9.40", "20001", "RIDGEWAY", "", "BA"])
+    second.insert(3, ["7206", "ZP", "00001", "2026-09-04", "3", "1110.6300", "5.10", "20001", "RIDGEWAY", "", "BU"])
+    first[0][5] = ""  # (7201's cost: no account)
+    second.append(["", "", "", "", "", "", "1204.75", "", "", "", ""])  # (a total row)
+    folder = _gl_parts(tmp_path / "pull", [first, second])
+    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "2", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0, (said["warnings"], said["said"])
+    # (left out: 7207's two rows, three of other ledgers, the one with no account and the total row)
+    assert (said["read"], said["imported"], said["skipped"]) == (20, 13, 7), said
+    assert said["warnings"] == [
+        "1 row left out, because the account, the amount or the voucher it belongs to could not be read: in "
+        "F0911_00001_P01.csv to F0911_00001_P02.csv."
+    ], said
+    reader = jde_import.journal
+    for line in (
+        reader.voided_said(1),
+        reader.reversing_said(1),
+        reader.ledgers_said([("BA", 2), ("BU", 1)]),
+        reader.skipped_said(0, 1),
+    ):
+        assert said["said"].count(line) == 1, (line, said["said"])
+
+
+def test_open_po_lines_skipped_for_no_po_number_are_not_counted_as_loaded(tmp_path, truth):
+    """An open PO lines pull, as CSV parts and as a workbook's sheet, some of its rows with no order number: the load
+    said them skipped ("3 rows skipped (no PO number ...)") but counted every row as loaded ("N rows read, N loaded").
+    The rows skipped are counted as skipped, not loaded, as the receipts' are (B-3232, B-3487)."""
+    import openpyxl
+
+    rows = made.pull_rows(truth)["purchase_orders"]
+    titles = made._titles("purchase_orders")
+    at = titles.index("Order Number")
+    spoiled = [[*row[:at], "", *row[at + 1 :]] if n in (1, 4, 6) else list(row) for n, row in enumerate(rows)]
+    made.write_pull(tmp_path / "csv", "purchase_orders", spoiled, "00001", part_rows=5)
+    (tmp_path / "book").mkdir()
+    book = openpyxl.Workbook()
+    for row in [titles, *spoiled]:
+        book.active.append([made._csv_cell(cell) for cell in row])
+    book.save(tmp_path / "book" / "F4311_00001.xlsx")
+    for folder in ("csv", "book"):
+        code, out = _cli(str(tmp_path / folder), "--json", "--chunk-rows", "4", db=tmp_path / f"{folder}.db")
+        said = json.loads(out)["tables"]["pos"]
+        assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows), len(rows) - 3, 3), said
+        assert "3 rows skipped (no PO number" in " ".join(said["said"]), said
+
+
+def test_chart_rows_the_load_rejects_are_not_counted_as_loaded(tmp_path, truth):
+    """A chart pull some of whose account rows have no business unit: the load said them rejected ("2 rejected") but
+    counted every row as loaded. The rows rejected are counted as skipped, not loaded (B-3488)."""
+    rows = made.pull_rows(truth)["chart"]
+    titles = made._titles("chart")
+    unit, obj = titles.index("Business Unit"), titles.index("Object Account")
+    accounts = [n for n, row in enumerate(rows) if made._csv_cell(row[obj])][:2]
+    spoiled = [[*row[:unit], "", *row[unit + 1 :]] if n in accounts else list(row) for n, row in enumerate(rows)]
+    made.write_pull(tmp_path / "pull", "chart", spoiled, "00001")
+    code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["chart"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows), len(rows) - 2, 2), said
+    assert "2 rejected" in " ".join(said["said"]), said
+
+
+def test_business_units_the_load_leaves_out_are_not_counted_as_loaded(tmp_path, truth):
+    """A business units pull, three of its rows with no business unit: the load said them left out ("Left out (rows
+    with no business unit): 3") but counted every row as loaded. They are counted as skipped, not loaded (B-3489)."""
+    rows = made.pull_rows(truth)["units"]
+    at = made._titles("units").index("Job Number")
+    spoiled = [[*row[:at], "", *row[at + 1 :]] if n in (2, 5, 7) else list(row) for n, row in enumerate(rows)]
+    made.write_pull(tmp_path / "pull", "units", spoiled, "00001")
+    code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["units"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows), len(rows) - 3, 3), said
+    assert "Left out (rows with no business unit): 3." in " ".join(said["said"]), said
+
+
+def test_supplier_rows_with_no_name_or_of_employees_are_said_and_not_counted_as_loaded(tmp_path, truth):
+    """A supplier master pull, three of its rows with no name and two an employee's (search type E): the rows with no
+    name were left out with nothing said, and both counted as loaded ("N rows read, N loaded"). The rows with no name
+    are said, as the employees' are, and the rows left out counted as skipped, not loaded (B-3490)."""
+    rows = made.pull_rows(truth)["supplier_master"]
+    titles = made._titles("supplier_master")
+    name, kind = titles.index("Alpha Name"), titles.index("Sch Typ")
+    spoiled = [list(row) for row in rows]
+    for n in (1, 6, 9):
+        spoiled[n][name] = ""
+    for n in (3, 11):
+        spoiled[n][kind] = "E"
+    made.write_pull(tmp_path / "pull", "supplier_master", spoiled, "00001", part_rows=8)
+    code, out = _cli(str(tmp_path / "pull"), "--json", "--chunk-rows", "5", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["suppliers"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows), len(rows) - 5, 5), said
+    assert Store(tmp_path / "ap.db").master_vendor_count() == len(rows) - 5
+    told = " ".join(said["said"])
+    assert "Left out: 3 rows with no supplier name." in told and told.count("with no supplier name") == 1, told
+    assert "Left out: 2 rows of search type E (employees)" in told and told.count("search type E") == 1, told
+
+
+def test_set_up_table_rows_the_load_leaves_out_are_not_counted_as_loaded(tmp_path, truth):
+    """The payment terms and the tax areas, a row of each with a number that is not one: the load said it left out
+    ("1 row left out (...)") but counted every row as loaded. It is counted as skipped, not loaded (B-3491)."""
+    for key, table, column in (("payment_terms", "terms", "Net Days to Pay"), ("tax_areas", "tax", "Tax Rate 1")):
+        rows = made.pull_rows(truth)[key]
+        at = made._titles(key).index(column)
+        spoiled = [[*row[:at], "n/a", *row[at + 1 :]] if n == 1 else list(row) for n, row in enumerate(rows)]
+        made.write_pull(tmp_path / key, key, spoiled, "00001")
+        code, out = _cli(str(tmp_path / key), "--json", db=tmp_path / f"{key}.db")
+        said = json.loads(out)["tables"][table]
+        assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (len(rows), len(rows) - 1, 1), said
+        assert "1 row left out" in " ".join(said["said"]), said
+
+
+def test_vendor_information_list_rows_left_out_are_said_and_not_counted_as_loaded(tmp_path, truth):
+    """The vendor information list, two of its rows with no name and one with no supplier number, loaded by `jde
+    import` (and Load all): it said only the suppliers added and updated, and counted every row as loaded, its
+    totals row too; the page's card said the rows left out. They are said in the card's words and counted as
+    skipped, not loaded (B-3492)."""
+    from openpyxl import load_workbook
+
+    book = load_workbook(io.BytesIO(made.vendor_info_xlsx(truth)))
+    sheet = book.worksheets[0]
+    rows = sheet.max_row - 1
+    for row in (3, 8):
+        sheet.cell(row, 2).value = None
+    sheet.cell(5, 1).value = None
+    (tmp_path / "pull").mkdir()
+    book.save(tmp_path / "pull" / made.VENDOR_INFO_FILE)
+    code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["suppliers"]
+    # (and the list's own totals row at its end)
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (rows, rows - 4, 4), said
+    left = "Left out: 1 row of totals at the end; 1 row without a supplier number; 2 rows without a name."
+    assert left in said["said"], said
+
+
+def test_receivers_sheet_rows_skipped_are_not_counted_as_loaded(tmp_path):
+    """The receivers as a workbook's sheet, a row with no order number: the load said it skipped but counted it as
+    loaded, where the same rows as CSV count only the receipts kept (B-3232). The sheet's are counted the same way
+    (B-3493)."""
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    for row in (["Match Type", "Order Number", "Or Ty", "Order Co", "Order Suffix", "Line Number", "Number of Lines",
+                 "Receipt Document", "Quantity Received", "Amount Received", "Receipt Date"],
+                ["1", "7410", "ZB", "00001", "000", "1.000", "1", "8910", "3", "96.60", "2026-10-14"],
+                ["1", "", "ZB", "00001", "000", "2.000", "1", "8911", "1", "14.25", "2026-10-14"],
+                ["1", "7411", "ZB", "00001", "000", "1.000", "1", "8912", "5", "230.00", "2026-10-15"]):  # fmt: skip
+        book.active.append(row)
+    (tmp_path / "pull").mkdir()
+    book.save(tmp_path / "pull" / "F43121_00001.xlsx")
+    code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["receivers"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (3, 2, 1), said
+    assert "1 row skipped" in " ".join(said["said"]), said
+
+
+def test_a_replace_by_files_of_no_row_is_refused_in_words_right_for_every_table(tmp_path, truth):
+    """The refusal of a replace by files of column titles alone said of the receipts "nothing was loaded, the receipts
+    is as it was". It says, for every table it names, that what was kept is as it was (B-3494)."""
+    folder = tmp_path / "empty"
+    made.write_pull(folder, "receivers", [], "00210")
+    code, out = _cli(str(folder), "--mode", "replace", db=tmp_path / "ap.db")
+    assert code == 1 and "would empty the receipts: nothing was loaded, and what was kept is as it was." in out, out
+    for what in set(jde_import.EMPTIED.values()):
+        assert f"the {what} is as it was" not in jde_import.NOTHING_TO_REPLACE.format(what=what)
+
+
+def _journal_rows(db: Path) -> list[list[tuple]]:
+    """Every row of the past coding's tables, as kept: what a refused load must leave as it was, row for row."""
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        return [conn.execute(f"SELECT * FROM {name} ORDER BY 1").fetchall()  # noqa: S608
+                for name in ("journal_files", "journal_vouchers", "journal_lines", "journal_voids")]  # fmt: skip
+
+
+def test_a_g_l_pull_none_of_whose_rows_can_be_read_is_refused_and_forgets_nothing(tmp_path):
+    """A G/L pull whose every amount is not a number (a column filled in wrong, say), in chunks: before B-3485 it was
+    refused ("No voucher could be read"), exit code 1. Each chunk of such rows alone then kept nothing and the load
+    went on, so the pull ended with exit code 0, "0 loaded", and with --mode replace forgot all the past coding kept.
+    It is refused again, as the reader refuses it, in both modes, and what was kept is as it was (B-3495)."""
+    db = tmp_path / "ap.db"
+    code, out = _cli(str(_gl_parts(tmp_path / "good", [_gl_rows(7301, 3)])), "--only", "journal", db=db)
+    assert code == 0, out
+    before = _journal_rows(db)
+    rows = _gl_rows(7401, 6)
+    bad = [rows[:6], rows[6:]]
+    for rows in bad:
+        for row in rows:
+            row[6] = "abc"
+    folder = _gl_parts(tmp_path / "bad", bad)
+    for mode in ("upsert", "replace"):
+        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "4", "--mode", mode, "--json", db=db)
+        said = json.loads(out)["tables"]["journal"]
+        assert code == 1 and said["imported"] == 0, (mode, said)
+        assert any("No voucher could be read" in line for line in said["warnings"]), (mode, said)
+        assert _journal_rows(db) == before, mode
+
+
+def test_a_replace_of_g_l_lines_with_rows_that_cannot_be_read_is_refused_unless_yes(tmp_path):
+    """`jde import --mode replace` of G/L lines some of whose rows hold an amount that is not a number or no document
+    number: it forgot all the past coding kept and kept only the rows it could read, exit code 0, though "with --mode
+    replace a table is loaded whole or not at all". It is refused, the past coding kept row for row, saying how many
+    rows could not be read, why, where, and that --yes loads the rest; with --yes it loads, the rows said as in the
+    default mode. The printed Transaction Journal too (B-3495)."""
+    db = tmp_path / "ap.db"
+    code, out = _cli(str(_gl_parts(tmp_path / "good", [_gl_rows(7501, 4)])), "--only", "journal", db=db)
+    assert code == 0, out
+    before = _journal_rows(db)
+    rows = _gl_rows(7501, 6)
+    bad = [rows[:6], rows[6:]]
+    bad[0][1][6] = "n/a"  # (7501's payable line)
+    bad[1][4][0] = ""  # (7506's cost: no document)
+    folder = _gl_parts(tmp_path / "bad", bad)
+    left = "2 rows of it could not be read (the account, the amount or the voucher it belongs to), in "
+    for chunk in ("3", "100"):
+        code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--chunk-rows", chunk, "--json", db=db)
+        said = json.loads(out)["tables"]["journal"]
+        assert code == 1 and said["imported"] == 0, said
+        assert said["warnings"] == [
+            f"journal: not loaded. {left}F0911_00001_P01.csv to F0911_00001_P02.csv. Give --yes to replace the past "
+            f"coding without them. {jde_import.UNDONE}"
+        ], said
+        assert _journal_rows(db) == before
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--chunk-rows", "3", "--yes", "--json",
+                     db=db)  # fmt: skip
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (12, 10, 2), said
+    assert said["warnings"] == [
+        "2 rows left out, because the account, the amount or the voucher it belongs to could not be read: in "
+        "F0911_00001_P01.csv to F0911_00001_P02.csv."
+    ], said
+    kept = Store(db).journal_vouchers()
+    assert (len(kept), sum(len(voucher["lines"]) for voucher in kept)) == (6, 10), kept
+    head = (
+        "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,10/02/2026,08:15:00\r\n"
+        "Number,  Co, G/L Date,                       Account Number,,,,               Description,,      Debit "
+        "Amount,,     Credit Amount,,             Remark,, Number,                   Name\r\n"
+        "ZP,00001,9/14/2026,  1110.6300,,,,Supplies,,73.40,,,,Sept supplies,,20001,RIDGEWAY\r\n"
+        ",,,  1110.6420,,,,Freight,,,,,,Sept supplies,,20001,RIDGEWAY\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,73.40,,Sept supplies,,20001,RIDGEWAY\r\n"
+    )
+    (tmp_path / "printed").mkdir()
+    (tmp_path / "printed" / "R09321_00001.csv").write_text(head, encoding="utf-8")
+    before = _journal_rows(db)
+    code, out = _cli(str(tmp_path / "printed"), "--mode", "replace", "--json", db=db)
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 1 and said["warnings"] == [
+        f"journal: not loaded. 1 row of it could not be read (the account, the amount or the voucher it belongs to), "
+        f"in R09321_00001.csv, row 4. Give --yes to replace the past coding without them. {jde_import.UNDONE}"
+    ], said
+    assert _journal_rows(db) == before

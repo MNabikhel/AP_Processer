@@ -1099,7 +1099,11 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   `RPSFXE`, `GLJELN` and `GLEXTL`; a G/L pull without the line extension loads as before, its lines told by their
   number). The build sheet's G/L lines report pulls **only the vouchers' own document types, posted (Posted Code P),
   in the actual amounts' ledger (AA)**, and leaves out JD Edwards' automatic entries (document type AE: the payable
-  and tax lines the post adds, J-90), which AP Coder leaves out, counted and said, if they come (B-3390). Without the pay item extension a voucher list replaces each voucher it lists, as before; without the line
+  and tax lines the post adds, J-90), which AP Coder leaves out, counted and said, if they come (B-3390). A row whose
+  amount, account or document number can't be read is left out too, said once for the table under its warnings (in
+  `--json` too) with the files it is in, and counted as skipped, not loaded (B-3485); so are the documents voided in
+  JD Edwards (V) or that it reverses by itself next period (R), the lines of another ledger and total rows, each said once in
+  the reader's words (a void's rows count as loaded: they take its voucher out of the learning, B-3486). Without the pay item extension a voucher list replaces each voucher it lists, as before; without the line
   number a document is never replaced by fewer lines that do not balance: it is kept as it was. Every load says what
   it changed of what was kept: the vouchers whose gross and the documents whose lines it changed, and those kept as
   they were, the first ten by document number (in `--json` too). A voucher kept by an older build, or by the JD
@@ -1128,7 +1132,11 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   the two counts, unless `--yes` is given (D-369); and a purchase order pull that would close more open orders of its
   companies and order types than it lists (a part missing), saying how many it would close, unless `--yes` (B-3194);
   and a table whose numbered parts skip one (P01 and P03 without P02, or P02 without P01), naming the file missing,
-  unless `--yes` (B-3214; the default mode loads it, saying so).
+  unless `--yes` (B-3214; the default mode loads it, saying so); and G/L lines or a printed Transaction Journal some
+  rows of which can't be read (an amount, account or document number), saying how many and in which files, unless
+  `--yes`, which replaces the past coding without them (B-3495; the default mode loads the rest, saying so, as the
+  JD Edwards files page's card does, which replaces nothing). G/L lines none of whose rows can be read are refused
+  in either mode, as the page refuses such a file.
   The printed Transaction Journal has no document numbers, so the past coding is compared by its G/L lines' documents
   only. A replace that fails part way keeps nothing of that table: it is emptied and loaded in one transaction, and
   what was kept stays as it was (B-3192).

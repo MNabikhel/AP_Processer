@@ -68,19 +68,50 @@ def _env() -> dict[str, str]:
     return {**os.environ, "PYTHONPATH": str(ROOT), "AP_ALLOW_INTERNET": "0"}
 
 
-def _holding(tmp_path: Path, *argv: str) -> tuple[subprocess.Popen, Path]:
+class _Child:
+    """A command started in a process of its own, what it prints and its errors written to files in the test's folder,
+    never to a pipe: a pipe nobody reads while the child runs holds 4,096 bytes on Windows (65,536 on Linux), and a
+    child that prints more waits on it for ever (B-3496)."""
+
+    def __init__(self, tmp_path: Path, argv: list[str], name: str) -> None:
+        self.out, self.err = tmp_path / f"{name}.out", tmp_path / f"{name}.err"
+        with open(self.out, "wb") as out, open(self.err, "wb") as err:
+            self.proc = subprocess.Popen(argv, cwd=str(tmp_path), env=_env(), stdout=out, stderr=err)
+
+    def printed(self) -> str:
+        return self.out.read_text(encoding="utf-8", errors="replace")
+
+    def said(self) -> str:
+        return self.printed() + self.err.read_text(encoding="utf-8", errors="replace")
+
+    def ended(self, timeout: float) -> int:
+        """Its exit code once it ends; when it has not ended within ``timeout`` seconds, killed (it may hold the lock,
+        and on Windows the test's folder) and the test failed with what it printed."""
+        try:
+            return self.proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            self.stop()
+            pytest.fail(f"{self.proc.args} had not ended after {timeout} seconds; it printed:\n{self.said()}")
+
+    def stop(self) -> None:
+        if self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait(timeout=60)
+
+
+def _holding(tmp_path: Path, *argv: str) -> tuple[_Child, Path]:
     """The command ``argv`` started in a process of its own, returned once its load holds the lock (with the file
     that lets it go on)."""
     script, held, go = tmp_path / "holder.py", tmp_path / "held.flag", tmp_path / "go.flag"
     script.write_text(HOLDER, encoding="utf-8")
-    proc = subprocess.Popen([sys.executable, str(script), str(held), str(go), *argv], cwd=str(tmp_path), env=_env(),
-                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)  # fmt: skip
+    child = _Child(tmp_path, [sys.executable, str(script), str(held), str(go), *argv], "holder")
     deadline = time.monotonic() + 120
     while not held.exists():
-        assert proc.poll() is None, proc.stdout.read().decode("utf-8", "replace")
-        assert time.monotonic() < deadline, "the holder never took the lock"
+        if child.proc.poll() is not None or time.monotonic() >= deadline:
+            child.stop()
+            pytest.fail(f"the holder never took the lock; it printed:\n{child.said()}")
         time.sleep(0.05)
-    return proc, go
+    return child, go
 
 
 def _cli(*argv: str, db: Path) -> tuple[int, str]:
@@ -146,7 +177,7 @@ def test_a_command_started_while_another_loads_is_refused_saying_who_and_since_a
         assert _dump(db) == before  # (the holder has not written yet; nothing of the refused ones either)
     finally:
         go.write_text("go", encoding="utf-8")
-        assert proc.wait(timeout=300) == 0, proc.stdout.read().decode("utf-8", "replace")
+        assert proc.ended(300) == 0, proc.said()
     # the refused one loaded afterwards: the store as one load after the other
     assert _cli("jde", "import", str(pull), db=db)[0] == 0
     twice = tmp_path / "twice.db"
@@ -170,7 +201,7 @@ def test_a_card_on_the_page_while_the_command_loads_is_told_plainly_and_loads_no
         assert store.jde_terms_table() == {}
     finally:
         go.write_text("go", encoding="utf-8")
-        assert proc.wait(timeout=300) == 0
+        assert proc.ended(300) == 0, proc.said()
     assert _card_load(client, name, data).status_code == 200  # (the same file again, once the command is done)
     assert store.jde_terms_table()
 
@@ -279,7 +310,7 @@ def test_load_all_while_the_command_loads_is_refused(tmp_path, truth, pull):
         assert store.master_vendor_count() == 0 and store.erp_register_count() == 0
     finally:
         go.write_text("go", encoding="utf-8")
-        assert proc.wait(timeout=300) == 0
+        assert proc.ended(300) == 0, proc.said()
     answer = client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)
     assert answer.status_code == 200 and store.erp_register_count() > 0
 
@@ -288,11 +319,14 @@ def test_two_commands_started_together_load_once_and_the_other_is_refused_or_loa
     db = tmp_path / "ap_coder.db"
     Store(db)
     argv = [sys.executable, "-m", "ap_coder", "--db", str(db), "jde", "import", str(pull), "--json"]
-    procs = [subprocess.Popen(argv, cwd=str(tmp_path), env=_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-             for _ in range(2)]  # fmt: skip
-    codes = sorted(p.wait(timeout=600) for p in procs)
-    outs = [json.loads(p.stdout.read()) for p in procs]
-    assert codes in ([0, 0], [0, import_lock.EXIT]), [p.stderr.read() for p in procs]
+    children = [_Child(tmp_path, argv, f"load{n}") for n in (1, 2)]
+    try:
+        codes = sorted(child.ended(600) for child in children)
+    finally:
+        for child in children:  # (the other one too, when one has not ended)
+            child.stop()
+    outs = [json.loads(child.printed()) for child in children]
+    assert codes in ([0, 0], [0, import_lock.EXIT]), [child.said() for child in children]
     assert all("Traceback" not in json.dumps(out) for out in outs)
     once = tmp_path / "once.db"
     assert _cli("jde", "import", str(pull), db=once)[0] == 0
@@ -304,8 +338,7 @@ def test_the_lock_of_a_load_killed_part_way_is_free_at_once(tmp_path, pull):
     Store(db)
     proc, _go = _holding(tmp_path, "--db", str(db), "jde", "import", str(pull))
     assert import_lock.holder(db)[0] == "the console (jde import)"
-    proc.kill()
-    proc.wait(timeout=60)
+    proc.stop()
     started = time.monotonic()
     with import_lock.held(db, "the next one"):
         assert import_lock.holder(db)[0] == "the next one"
@@ -369,21 +402,33 @@ def test_a_form_whose_write_waited_past_the_busy_timeout_is_told_plainly_that_no
 
 class _Locking:
     """msvcrt (Windows) or fcntl's flock stood in: each call with the lock file's position, failing once the file is
-    closed, as the operating system's call does."""
+    closed, as the operating system's call does (and every call failing with the error ``failing``)."""
 
     LK_UNLCK, LK_NBLCK = 0, 2
     LOCK_EX, LOCK_NB, LOCK_UN = 2, 4, 8
 
-    def __init__(self) -> None:
+    def __init__(self, failing: int = 0) -> None:
         self.calls: list[tuple[int, int]] = []
+        self.failing = failing
 
     def locking(self, fd: int, mode: int, nbytes: int) -> None:
         os.fstat(fd)  # (OSError once the file is closed)
+        if self.failing:
+            raise OSError(self.failing, os.strerror(self.failing))
         self.calls.append((mode, os.lseek(fd, 0, os.SEEK_CUR)))
 
     def flock(self, fd: int, operation: int) -> None:
         os.fstat(fd)
+        if self.failing:
+            raise OSError(self.failing, os.strerror(self.failing))
         self.calls.append((operation, 0))
+
+
+def _path_taken(monkeypatch, windows: bool, stood_in: _Locking) -> None:
+    """The lock's path of Windows (msvcrt's locking) or of other systems (fcntl's flock) taken on any system, its
+    module stood in, so that neither needs the real one (there is no fcntl on Windows: B-3498)."""
+    monkeypatch.setattr(import_lock, "_WINDOWS", windows)
+    monkeypatch.setitem(sys.modules, "msvcrt" if windows else "fcntl", stood_in)
 
 
 def test_letting_go_of_the_lock_on_windows_unlocks_its_byte_before_the_file_is_closed(tmp_path, monkeypatch):
@@ -399,7 +444,7 @@ def test_letting_go_of_the_lock_on_windows_unlocks_its_byte_before_the_file_is_c
 
 def test_letting_go_of_the_lock_elsewhere_unlocks_it_before_the_file_is_closed(tmp_path, monkeypatch):
     stood_in = _Locking()
-    monkeypatch.setitem(sys.modules, "fcntl", stood_in)
+    _path_taken(monkeypatch, False, stood_in)
     with import_lock.held(tmp_path / "ap_coder.db", "Ann"):
         pass
     lock, unlock = (_Locking.LOCK_EX | _Locking.LOCK_NB, 0), (_Locking.LOCK_UN, 0)
@@ -518,26 +563,30 @@ def test_a_lock_file_that_cannot_be_opened_at_all_refuses_the_load_naming_the_fi
     assert "Nothing was loaded" in str(refused.value) and "has been loading" not in str(refused.value)
 
 
+@pytest.mark.parametrize("windows", [False, True], ids=["flock", "msvcrt"])
 @pytest.mark.parametrize("code", [errno.ENOLCK, errno.EOPNOTSUPP])
-def test_a_load_runs_without_the_lock_only_when_the_file_system_says_it_has_no_locks(tmp_path, monkeypatch, code):
-    def no_locks(fd: int, operation: int) -> None:
-        raise OSError(code, os.strerror(code))
-
-    monkeypatch.setattr("fcntl.flock", no_locks)
+def test_a_load_runs_without_the_lock_only_when_the_file_system_says_it_has_no_locks(tmp_path, monkeypatch, code,
+                                                                                      windows):  # fmt: skip
+    """The rule is the same on both paths; Microsoft's _locking names no such error (EACCES, EBADF, EDEADLOCK,
+    EINVAL only), so on Windows a folder with no locks is refused naming the file, as below."""
+    _path_taken(monkeypatch, windows, _Locking(failing=code))
     ran = []
     with import_lock.held(tmp_path / "ap_coder.db", "Ann"):
         ran.append(1)
     assert ran == [1]
 
 
-def test_a_locking_call_failing_for_another_reason_refuses_the_load(tmp_path, monkeypatch):
-    def failing(fd: int, operation: int) -> None:
-        raise OSError(errno.EIO, os.strerror(errno.EIO))
-
-    monkeypatch.setattr("fcntl.flock", failing)
-    with pytest.raises(import_lock.Busy, match="Nothing was loaded"):
-        with import_lock.held(tmp_path / "ap_coder.db", "Ann"):
-            pass
+@pytest.mark.parametrize(("windows", "code"), [(False, errno.EIO), (False, errno.EBADF), (True, errno.EBADF),
+                                               (True, errno.EINVAL), (True, errno.EIO)])  # fmt: skip
+def test_a_locking_call_failing_for_another_reason_refuses_the_load(tmp_path, monkeypatch, windows, code):
+    """On Windows, EBADF and EINVAL are the errors Microsoft's _locking gives besides a lock held (EACCES,
+    EDEADLOCK)."""
+    _path_taken(monkeypatch, windows, _Locking(failing=code))
+    db, ran = tmp_path / "ap_coder.db", []
+    with pytest.raises(import_lock.Unlocked, match="Nothing was loaded") as refused:
+        with import_lock.held(db, "Ann"):
+            ran.append(1)
+    assert not ran and str(import_lock.lock_path(db)) in str(refused.value)
 
 
 def _token(answer, name: str) -> str:
