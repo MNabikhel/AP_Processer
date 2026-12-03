@@ -295,3 +295,144 @@ def test_a_us_companys_invoices_are_never_on_the_canadian_tax_reports(tmp_path):
                   tax_lines=[], tax_total=0.0, grand_total=1746.0, **picked)  # fmt: skip
     assert {c.invoice_number for c in taxreturn.build(store, *YEAR).claims} == {"G-00220"}
     assert {s.invoice_number for s in taxreturn.self_assessment(store, *YEAR)} == {"N-00220"}
+
+
+def test_a_voluntary_tip_is_not_in_the_self_assessed_base_where_the_law_says_it_bears_no_tax():
+    """B-3246 (T-06, T-30): a voluntary tip bears no QST (Revenu Quebec), no BC PST (a gratuity, even a mandatory
+    one, is not part of the purchase price) and no Manitoba RST (a gratuity shown on the bill is not part of the
+    selling price), yet the Self-assessment report counted it in the base and the checks warned it as a tax not
+    charged. It is now left out, on the report, the checks and the voucher alike: a code B voucher that B-3191 held
+    only because of the tip goes, its PST on the taxable amount. Saskatchewan's own word was not found: its tip is
+    still counted."""
+    from ap_coder.coding.tax import check_taxes
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_jde_gl_mode import _setup, coded, doc, line, tl
+    from tests.erp.test_jde_tax_posting import company, held
+
+    setup = _setup()
+
+    def bill(prov: str, lines: list, taxes: list, vendor: str, supplier: str) -> dict:
+        return doc(lines, taxes, prov=prov, vendor_name=vendor, supplier_province=supplier, invoice_date="2026-05-12")
+
+    def said(d: dict) -> dict:
+        found = check_taxes(InvoiceCoding.model_validate(d), setup, None)
+        return {f.code: f.message for f in found}
+
+    # Montreal: dinner 96.00, GST 4.80, QST 9.58, tip 18.00
+    quebec = bill("QC", [line(1, 96.0, "6510", ["GST", "QST"], desc="Souper d'affaires"),
+                         line(2, 18.0, "6510", desc="Pourboire")],
+                  [tl("GST", "", 0.05, 96.0, 4.8), tl("QST", "QC", 0.09975, 96.0, 9.58)], "Bistro Saint-Denis",
+                  "QC")  # fmt: skip
+    assert taxreturn.self_assessment_facts(quebec)["base"]["QST"] == 0.0
+    assert "PROVINCIAL_TAX_NOT_CHARGED" not in said(quebec)
+    # Winnipeg, and Regina, by an Ontario caterer charging the GST only: lunch 860.00, GST 43.00, gratuity 129.00
+    lunch = [line(1, 860.0, "6510", ["GST"], desc="Catering, staff lunch"), line(2, 129.0, "6510", desc="Gratuity")]
+    for prov, base in (("MB", 860.0), ("SK", 989.0)):
+        d = bill(prov, lunch, [tl("GST", "", 0.05, 860.0, 43.0)], "Lakeshore Catering", "ON")
+        assert taxreturn.self_assessment_facts(d)["base"]["PST"] == base, prov
+        assert f"({base:,.2f})" in said(d)["PROVINCIAL_TAX_NOT_CHARGED"], prov
+    # BC, from an Alberta supplier: AV equipment rental 860.00, GST 43.00, its crew's gratuity 129.00 (15%)
+    rental = coded(bill("BC", [line(1, 860.0, "6010", ["GST"], desc="AV equipment rental, 2 days"),
+                               line(2, 129.0, "6010", desc="Gratuity, AV crew")],
+                        [tl("GST", "", 0.05, 860.0, 43.0)], "Foothills Staging Ltd", "AB"))  # fmt: skip
+    assert taxreturn.self_assessment_facts(rental["final_output"])["base"]["PST"] == 860.0
+    js = company()
+    assert held(rental, js) == []
+    v = jde_voucher._prepare(rental, js, "10023")
+    assert (v.atxa, v.accrued) == (86000, 6020)
+    assert [e.get("accrued", 0) for e in v.entries if e.get("kind") == "expense"] == [6020, 0]  # (none on the tip)
+
+
+def test_a_gratuity_the_bill_says_is_mandatory_stays_in_the_qst_base_as_the_law_taxes_it():
+    """B-3252 (T-06, T-30): Revenu Quebec taxes a gratuity added to the bill as a service charge under the QST, and
+    only a tip given freely bears none; B-3246 left every tip-worded line out of the QST's self-assessed base, a
+    "Gratuity 18% (mandatory, party of 12)" too, its words saying it was imposed. It stays in the base, and the QST
+    not charged on it is said; a plain tip is still left out, and BC's PST leaves even a mandatory one out (a gratuity
+    is not part of the purchase price there)."""
+    from ap_coder.coding.tax import check_taxes
+    from tests.erp.test_jde_gl_mode import _setup, doc, line, tl
+
+    setup = _setup()
+
+    def bill(prov: str, gratuity: str, taxes: list, supplier: str) -> dict:
+        lines = [line(1, 1180.0, "6510", [t["tax_type"] for t in taxes], desc="Banquet dinner"),
+                 line(2, 212.4, "6510", desc=gratuity)]  # fmt: skip
+        return doc(lines, taxes, prov=prov, vendor_name="Bistro Saint-Laurent", supplier_province=supplier,
+                   invoice_date="2026-06-09", qst_registration_number="1234567890TQ0001")  # fmt: skip
+
+    # Montreal: dinner 1,180.00, GST 59.00, QST 117.71; gratuity 18% 212.40
+    qc = [tl("GST", "", 0.05, 1180.0, 59.0), tl("QST", "QC", 0.09975, 1180.0, 117.71)]
+    for imposed in ("Gratuity 18% (mandatory, party of 12)", "Pourboire 18 % obligatoire (groupe de 12)",
+                    "Gratuity 18% added automatically"):  # fmt: skip
+        d = bill("QC", imposed, qc, "QC")
+        assert taxreturn.self_assessment_facts(d)["base"]["QST"] == 212.4, imposed
+        found = {f.code: f.message for f in check_taxes(InvoiceCoding.model_validate(d), setup, None)}
+        assert "(212.40)" in found["PROVINCIAL_TAX_NOT_CHARGED"], imposed
+    assert taxreturn.self_assessment_facts(bill("QC", "Tip", qc, "QC"))["base"]["QST"] == 0.0
+    # Vancouver, from an Alberta caterer charging the GST only: the PST owed on the dinner, none on the gratuity
+    bc = bill("BC", "Gratuity 18% (mandatory, party of 12)", [tl("GST", "", 0.05, 1180.0, 59.0)], "AB")
+    assert taxreturn.self_assessment_facts(bc)["base"]["PST"] == 1180.0
+
+
+def test_a_gratuity_the_bill_taxes_with_the_gst_owes_no_bc_pst_nor_manitoba_rst():
+    """B-3334 (T-30): BC's PST leaves even a mandatory gratuity out of the price, and Manitoba's RST a gratuity shown
+    on the bill; but a gratuity the bill taxes with the GST (an imposed one, a service charge for the GST: T-06) was
+    no tip to the checks, so it was warned as owing the PST, counted in the Self-assessment report's base, and a BC
+    code B voucher whose other lines are exempt held as owing the PST on some lines only. It now owes neither, on the
+    checks, the report and the voucher alike; the QST still takes it, and Saskatchewan's PST still counts it."""
+    from ap_coder.coding.tax import check_taxes
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_jde_gl_mode import _setup, coded, doc, line, tl
+    from tests.erp.test_jde_tax_posting import company, held
+
+    setup = _setup()
+
+    # Winnipeg: dinner 264.00, RST 7% 18.48, gratuity 18% 47.52 (party of 9), GST 5% on both: 311.52 = 15.58
+    def winnipeg(prov: str = "MB") -> dict:
+        lines = [line(1, 264.0, "6510", ["GST", "PST"], desc="Dinner for 9"),
+                 line(2, 47.52, "6510", ["GST"], desc="Gratuity 18% (party of 9)")]  # fmt: skip
+        taxes = [tl("GST", "", 0.05, 311.52, 15.58), tl("PST", prov, 0.07 if prov == "MB" else 0.06, 264.0,
+                                                          18.48 if prov == "MB" else 15.84)]  # fmt: skip
+        return doc(lines, taxes, prov=prov, vendor_name="Red River Grill", invoice_date="2026-06-09")
+
+    mb = winnipeg()
+    assert taxreturn.self_assessment_facts(mb)["base"]["PST"] == 0.0
+    found = check_taxes(InvoiceCoding.model_validate(mb), setup, None)
+    assert "PROVINCIAL_TAX_NOT_CHARGED" not in {f.code for f in found}
+    assert taxreturn.self_assessment_facts(winnipeg("SK"))["base"]["PST"] == 47.52  # (Saskatchewan: as before)
+    # Vancouver: the dinner 264.00 exempt from the PST (marked), the same gratuity, GST on both
+    lines = [line(1, 264.0, "6510", ["GST"], exempt=["PST"], desc="Dinner for 9"),
+             line(2, 47.52, "6510", ["GST"], desc="Gratuity 18% (party of 9)")]  # fmt: skip
+    bc = coded(doc(lines, [tl("GST", "", 0.05, 311.52, 15.58)], prov="BC", vendor_name="Red River Grill",
+                   invoice_date="2026-06-09"))  # fmt: skip
+    assert taxreturn.self_assessment_facts(bc["final_output"])["base"]["PST"] == 0.0
+    assert jde_voucher.pst_owed(bc["final_output"]) == jde_voucher.NONE_OWED
+    assert held(bc, company()) == []
+
+
+def test_a_line_the_bill_taxes_that_only_thanks_or_is_no_share_of_the_bill_still_owes_bc_pst_and_manitoba_rst():
+    """B-3334 took every tip-worded line a bill taxes with the GST for a gratuity BC's PST and Manitoba's RST leave
+    out, so a caterer's main line that says "thank you" or "merci", or a dinner "tips included", dropped out of the PST
+    owed: the warning, the Self-assessment report's base and a code B voucher said less than is due. A line the bill
+    taxes is such a gratuity only when it says tip or gratuity (a thank-you is none) and is a whole 10 to 25% of the
+    rest of its bill, as an imposed gratuity is (T-06, T-30)."""
+    from ap_coder.coding.tax import check_taxes
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_jde_gl_mode import _setup, coded, doc, line, tl
+
+    setup = _setup()
+
+    # An Alberta caterer delivering to Winnipeg and Kelowna: boxed lunches 515.00, delivery 35.00, GST 5% of 550.00
+    def lunches(prov: str, desc: str) -> dict:
+        lines = [line(1, 515.0, "6510", ["GST"], desc=desc), line(2, 35.0, "6020", ["GST"], desc="Delivery")]
+        return doc(lines, [tl("GST", "", 0.05, 550.0, 27.5)], prov=prov, vendor_name="Foothills Catering",
+                   supplier_province="AB", ship_to_province=prov, invoice_date="2026-07-21")  # fmt: skip
+
+    for prov in ("MB", "BC"):
+        for desc in ("Boxed lunches for 30 - thank you!", "Boites a lunch - merci", "Boxed lunches, tips included"):
+            final = lunches(prov, desc)
+            assert taxreturn.self_assessment_facts(final)["base"]["PST"] == 550.0, (prov, desc)
+            found = [f.message for f in check_taxes(InvoiceCoding.model_validate(final), setup, None)
+                     if f.code == "PROVINCIAL_TAX_NOT_CHARGED"]  # fmt: skip
+            assert len(found) == 1 and "(550.00)" in found[0], (prov, desc, found)
+            assert jde_voucher.pst_owed(coded(final)["final_output"]) == jde_voucher.ALL_OWED, (prov, desc)

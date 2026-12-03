@@ -536,3 +536,38 @@ def test_the_walk_runs_in_a_folder_of_its_own_removed_after_never_the_data_folde
     assert Path(env["AP_PRIVATE_DIR"]).parent == asked["work"] and "the developers data" not in str(env)
     assert cmd[cmd.index("--start") + 1] == "serve" and int(cmd[cmd.index("--port") + 1]) > 0
     assert not asked["work"].exists()  # (removed after)
+
+
+def test_a_template_no_test_is_named_after_brings_its_page_modules_tests():
+    """B-3360: settings_jde.html changed (the tax areas card's boxes given ids) ran no test at all, and
+    tests/web/test_web_ui_details.py, which reads what the page shows, failed only once branches were combined."""
+    found = check.picks(["ap_coder/web/templates/settings_jde.html"])["ap_coder/web/templates/settings_jde.html"]
+    assert {"tests/web/test_web_settings.py", "tests/web/test_web_ui_details.py"} <= found
+    assert "tests/web/test_web_review_signoff.py" in check.tests_for(["ap_coder/web/templates/review.html"])
+
+
+def test_since_a_ref_the_functions_a_branch_changed_bring_their_tests(monkeypatch, tmp_path):
+    """B-3360: a branch's files, committed and then named (check.py $(git diff --name-only BASE...HEAD)), had no
+    function changed since the last commit, so no test that names one, or ran one, was picked."""
+    module = tmp_path / "ap_coder" / "sums.py"
+    module.parent.mkdir()
+    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+
+    def git(*args: str) -> str:
+        done = subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c",
+                               "commit.gpgsign=false", *args], cwd=tmp_path, env=env, check=True, capture_output=True,
+                              encoding="utf-8")  # fmt: skip
+        return done.stdout.strip()
+
+    git("init", "-q")
+    module.write_text("def total(a, b):\n    return a + b\n\n\ndef rest():\n    return 0\n", encoding="utf-8")
+    git("add", "-A")
+    git("commit", "-q", "-m", "start")
+    base = git("rev-parse", "HEAD")
+    module.write_text("def total(a, b):\n    return a + b + 0\n\n\ndef rest():\n    return 0\n", encoding="utf-8")
+    git("commit", "-q", "-am", "total changed")
+    monkeypatch.setattr(check, "ROOT", tmp_path)
+    assert check.changed_functions("ap_coder/sums.py") == set()  # (since the last commit: nothing)
+    monkeypatch.setattr(check, "SINCE", base)
+    assert check.changed_functions("ap_coder/sums.py") == {"total"}
+    assert check.main(["--since"]) == 2

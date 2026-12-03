@@ -1,0 +1,5 @@
+tax_type,province,rate,effective_from,effective_to,notes
+PST,ON,0.08,2010-07-01,,Ontario retail sales tax on insurance premiums and benefit plans (kept when the HST replaced the RST)
+PST,NL,0.15,2016-07-01,,Newfoundland and Labrador retail sales tax on insurance premiums (brought back on 1 July 2016)
+PST,QC,0.09,2015-01-01,2026-12-31,Quebec tax on insurance premiums (9% on every premium from 2015; read as the QST it is not one)
+PST,QC,0.09975,2027-01-01,,Quebec tax on insurance premiums (9.975% on premiums paid after 31 December 2026)

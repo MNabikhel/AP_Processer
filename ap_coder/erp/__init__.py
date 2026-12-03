@@ -14,6 +14,7 @@ JD Edwards E1, one subject a module, each importing only the ones before it, a n
 billing's Retained Amounts), ``jde_zfiles`` (the Z-files' columns, ``voucher_rows``, ``export_batch``), ``jde_match`` (a
 PO-matched voucher's rows and taxes), ``jde_review`` (``voucher_findings``, ``voucher_view``), ``jde`` (a batch:
 ``validate``, why a voucher is held from it; ``build_zip``, ``dry_run``), ``jde_keying`` (the keying sheet),
-``jde_worksheet`` (the settings worksheet), ``jde_aai`` (the AAIs, F0012: the payable and tax objects they offer); the
-AIS API: ``jde_ais``, ``jde_post``, ``jde_sync``.
+``jde_worksheet`` (the settings worksheet), ``jde_aai`` (the AAIs, F0012: the payable and tax objects they offer),
+``jde_raw`` (a pull's amounts written without their decimal point: warned on, never changed); the AIS API:
+``jde_ais``, ``jde_post``, ``jde_sync``.
 """

@@ -242,3 +242,38 @@ def test_each_list_downloads_as_a_workbook_whose_codes_keep_their_leading_zeros(
     unit = next(r.bu for r in store.chart_accounts() if r.bu.startswith("0"))
     sheet = _xlsx(client, f"{HERE}/chart.xlsx?bu={unit}")
     assert [cells[0] for cells in sheet[1:]] == [unit] * sum(1 for r in store.chart_accounts() if r.bu == unit)
+
+
+def test_the_past_codings_list_counts_from_what_is_kept_with_each_load_never_its_lines_at_each_look(store):
+    """What is loaded > Past coding counted its lines and listed each filter's values from every line of the journal
+    at each look (a large group's 2,000,000 lines: 2 s). They are kept with each load under the journal's stamp: a
+    look, or one filtered by a single value, reads no line to count, and says what the lines say; another journal
+    loaded since moves the stamp and they are counted again (B-3309)."""
+    from tests.books import FACILITIES, MAIN, load_journal, monthly
+
+    load_journal(store, monthly(7100, "BRAMBLE SUPPLY", f"{MAIN}.7340.3307", "{month} janitorial", 5)
+                 + monthly(7200, "FERNHILL PAVING", f"{FACILITIES}.7340.3313", "{month} paving", 3))  # fmt: skip
+
+    def lines(where: str = "1 = 1") -> int:
+        with store._conn() as conn:
+            return conn.execute("SELECT COUNT(*) FROM journal_lines l JOIN journal_vouchers v ON v.id = l.voucher_id "
+                                f"WHERE v.counted = 1 AND {where}").fetchone()[0]  # fmt: skip
+
+    store.loaded_page("journal")
+    seen: list[str] = []
+    with store.session(), store._conn() as conn:
+        conn.set_trace_callback(seen.append)
+        page = store.loaded_page("journal")
+        coding = store.loaded_page("journal", filters={"kind": "coding"})
+        unit = store.loaded_page("journal", filters={"business_unit": FACILITIES})
+        conn.set_trace_callback(None)
+    counting = [sql for sql in seen if "journal_lines" in sql and any(w in sql for w in ("COUNT(", "DISTINCT",
+                                                                                         "GROUP BY"))]  # fmt: skip
+    assert not counting, counting
+    assert page["count"] == page["total"] == lines() == 16
+    assert coding["count"] == lines("l.kind = 'coding'") == 8 and unit["count"] == 3
+    choices = {f["key"]: f["choices"] for f in page["filters"]}
+    assert [value for value, _words in choices["kind"]] == ["coding", "payable"]
+    assert [value for value, _words in choices["business_unit"]] == sorted({MAIN, FACILITIES})
+    load_journal(store, monthly(7300, "LARKSPUR SUPPLY", f"{MAIN}.7340.3307", "{month} janitorial", 2), name="b.csv")
+    assert store.loaded_page("journal")["total"] == lines() == 20

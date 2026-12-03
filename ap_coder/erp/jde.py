@@ -14,7 +14,7 @@ customer's JDE team loads them into the Z-tables and runs R04110ZA (proof mode f
 How the distribution balances
 -----------------------------
 In E1 the tax explanation code decides which part of the tax the system posts by itself (through the
-tax AAIs, e.g. PT / GT) and which part must already be in the G/L distribution:
+tax AAIs, Accounts Payable's PT items, J-136) and which part must already be in the G/L distribution:
 
 * ``V`` (VAT: GST, HST, QST): all the tax is recoverable and posted by E1, so the distribution is the
   gross amount minus the tax. A tax the Tax setup keeps in the expense (the QST of a company that claims the GST
@@ -101,6 +101,7 @@ from .jde_zfiles import (
     bank_notes,
     batch_number,
     export_batch,
+    split_held,
     voucher_rows,
 )
 
@@ -132,7 +133,8 @@ def prior_records(store: Any, exclude_ids: Iterable[int] = (),
     """What is already out (read-only): invoices in live export batches (not ``exclude_ids``), each with its company
     ("company", "" none decided), and the imported ERP invoice register, each bill with the companies JD Edwards has
     it under ("companies"); the vendors on hold now ("held", ``validate``: B-2340); and the warnings of another
-    company's bill each invoice's latest approval went ahead over ("approved_over": [{"id", "codes"}], D-287). With
+    company's bill each invoice's latest approval went ahead over ("approved_over": [{"id", "codes"}], D-287), and of
+    ``invoices`` those approved as keyed by hand in JD Edwards ("keyed_by_hand", ``keyed_by_hand``: B-3330). With
     ``invoices``: only what has one of their invoice numbers (as compared), all ``duplicate_problems`` reads of it for
     them, picked by SQLite (D-156): not the year's exports and the whole register read for a day's batch."""
     exclude = set(exclude_ids)
@@ -153,8 +155,9 @@ def prior_records(store: Any, exclude_ids: Iterable[int] = (),
         *(int(inv.get("id") or 0) for inv in invoices if (inv.get("final_output") or {}).get("company")),
         *(r["id"] for r in exported if r["company"]),
     ]  # fmt: skip
+    mine = None if invoices is None else [int(inv.get("id") or 0) for inv in invoices]
     return {"exported": exported, "register": register, "held": store.held_vendors(),
-            "approved_over": _approved_over(store, coded)}  # fmt: skip
+            "approved_over": _approved_over(store, coded), "keyed_by_hand": keyed_by_hand(store, mine)}  # fmt: skip
 
 
 def _approved_over(store: Any, ids: list[int] | None) -> list[dict[str, Any]]:
@@ -163,6 +166,29 @@ def _approved_over(store: Any, ids: list[int] | None) -> list[dict[str, Any]]:
     over = store.approved_over(ids) if ids is None or ids else {}
     warned = [(n, sorted(codes & {OTHER_IN_ERP, OTHER_INVOICE})) for n, codes in sorted(over.items())]
     return [{"id": n, "codes": codes} for n, codes in warned if codes]
+
+
+# The holds a person approves anyway with a reason, the voucher keyed in JD Edwards by hand (B-2945, B-3144).
+BY_HAND = frozenset({"TAX_AREA_BY_HAND", "TAX_RATE_BY_HAND", "TAX_BASE_BY_HAND", "HOLDBACK_BY_HAND"})
+
+
+def keyed_by_hand(store: Any, ids: list[int] | None) -> list[dict[str, Any]]:
+    """[{"id", "why"}]: the invoices of ``ids`` (None: all) whose latest approval went ahead over a hold to key by hand
+    (``BY_HAND``), each with why it stays out of JD Edwards: keyed there by hand, it is held whatever the settings
+    become (B-3330), read off the approval's own findings (its ``open_issues``, kept since D-75). Reopened and approved
+    again over no such hold, it goes as any other."""
+    over = store.approved_over(ids) if ids is None or ids else {}
+    out = []
+    for n in sorted(n for n, codes in over.items() if codes & BY_HAND):
+        approval = next(iter(store.events(n, ["approved"], limit=1)), None) or {}
+        issues = [i for i in (approval.get("detail") or {}).get("open_issues") or [] if isinstance(i, dict)]
+        reason = next((str(i.get("override_reason") or "").strip() for i in issues
+                       if i.get("code") in BY_HAND and str(i.get("override_reason") or "").strip()), "")  # fmt: skip
+        when = str(approval.get("created_at") or "")[:10]
+        said = f": “{reason}”" if reason else " (no reason given)"
+        out.append({"id": n, "why": f"approved{f' on {when}' if when else ''} as keyed by hand in JD Edwards{said}; "
+                                    "reopen it to send it from here"})  # fmt: skip
+    return out
 
 
 def batch_prior(store: Any, invoices: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -267,16 +293,21 @@ def validate(
     """{invoice id: blocking problems} for the invoices that cannot go out (the others are fine). ``prepared``: the
     invoices' vouchers already prepared (``_vouchers``); ``on``: the batch's day (else today). A voucher whose vendor
     is on hold now (``prior``'s "held", here or in JD Edwards) is held too: approved before the hold, it is not typed
-    or loaded (B-2340). ``files``: for the batch files (and the API), which can't carry what only the keying sheet
-    keys (a Retained Amount, ``files_held``); False: for the keying sheet."""
+    or loaded (B-2340); one approved as keyed by hand in JD Edwards (``prior``'s "keyed_by_hand") is held, said
+    first, whatever the settings say of it now (B-3330). ``files``: for the batch files (and the API), which can't
+    carry what only the keying sheet keys (a Retained Amount, ``files_held``; a pay item a line it cannot share,
+    ``split_held``); False: for the keying sheet."""
     out: dict[int, list[str]] = {}
     if prepared is None:
         prepared = _vouchers(invoices, settings, vendor_lookup, on)
     held = held_index((prior or {}).get("held") or [])
+    by_hand = {int(r["id"]): r["why"] for r in (prior or {}).get("keyed_by_hand") or []}
     for inv, (an8, v) in zip(invoices, prepared, strict=True):
         if v.problems:
             out[int(inv.get("id") or 0)] = _accounts_once(v)
-        if files and (why := files_held(v)):
+        if why := by_hand.get(int(inv.get("id") or 0)):  # keyed by hand, whatever the settings say now (B-3330)
+            out[int(inv.get("id") or 0)] = [why, *out.get(int(inv.get("id") or 0), [])]
+        if files and (why := files_held(v) or split_held(v, settings)):
             out.setdefault(int(inv.get("id") or 0), []).append(why)
         if why := hold_reason(held, inv.get("vendor_key"), an8):
             out.setdefault(int(inv.get("id") or 0), []).append(why)
@@ -466,15 +497,16 @@ def dry_run(
     rows: Mapping[int, tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]] | None = None,
     site: str = "",
     po_matches: Mapping[int, VoucherMatch] | None = None,
+    problems: Mapping[int, list[str]] | None = None,
 ) -> dict[str, Any]:
     """Exactly what a batch of these invoices would load, row by row, and why any invoice is held back, without
     making a batch. {"blocking": [...], "vouchers": [...], "held": [...], "files": {file: rows}, "totals": {...}}.
-    ``prepared``: the invoices' vouchers already prepared (``_vouchers``); ``rows``: {invoice: ``voucher_rows``}
-    already made with the same batch, rates, date, ``site`` (``batch_site``) and ``po_matches`` (D-284)."""
+    ``prepared``: the vouchers already prepared (``_vouchers``); ``rows``: {invoice: ``voucher_rows``} made with the
+    same batch, rates, date, ``site``, ``po_matches`` (D-284); ``problems``: what holds each (else ``validate``)."""
     blocking = settings_problems(settings)
     if prepared is None:
         prepared = _vouchers(invoices, settings, vendor_lookup, on)
-    problems = validate(invoices, settings, vendor_lookup, prior, prepared=prepared)
+    problems = validate(invoices, settings, vendor_lookup, prior, prepared=prepared) if problems is None else problems
     notes = bank_notes(invoices, settings)
     out: dict[str, Any] = {
         "batch": batch_number(settings, batch, site),

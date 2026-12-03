@@ -173,6 +173,7 @@
       <label class="check"><input type="radio" name="po_match_to" value="{{ key }}"{% if js.po_match_to == key %} checked{% endif %}> {{ text }}</label>
       {% endfor %}
       <small class="muted">What an invoice on a purchase order is matched to in JD Edwards. PO lines: Receipt Line left blank in Voucher Match, and what was received is not checked (JD Edwards' exports give 0 received on a line nothing was received on through it). Receipts: each line's quantity billed is checked against what was received, and a line billed before it is received is said.</small>
+      {% if receipts_none %}<p class="flash warn" role="status">{{ receipts_none }}</p>{% endif %}
     </fieldset>
     <label class="field">PO line statuses that close a line
       <input type="text" name="po_closed_statuses" value="{{ po_closed_statuses }}" maxlength="80" placeholder="980" aria-label="PO line statuses that close a line">
@@ -192,7 +193,7 @@
       <small class="muted">On a PO-matched voucher, freight, a fuel surcharge or an environmental fee the purchase order has no line for. Held: the voucher waits on the keying sheet's "Not ready" until a person matches it by hand. Added: each is keyed as its own line in Voucher Match, marked "Not on the PO", on this account, with its tax; JD Edwards' Voucher Match must allow lines that are on no order (its processing options: ask the JD Edwards team).</small>
     </fieldset>
     <label class="check"><input type="checkbox" name="po_subcontracts" value="1"{% if js.po_subcontracts %} checked{% endif %}>
-      Subcontract progress billings: a subcontract's (order type OS) billing is matched with each row's Retained Amount, the holdback it prints (off: held for a person, until the JD Edwards team confirms how Voucher Match retains it)</label>
+      Subcontract progress billings: a subcontract's billing (an order of a type in Order types of subcontracts (retainage), above, or any order with a retainage percent) is matched with each row's Retained Amount, the holdback it prints (off: held for a person, until the JD Edwards team confirms how Voucher Match retains it)</label>
     <fieldset class="st-radios" data-retainage-tax><legend>Tax on a subcontract row that retains a holdback</legend>
       {% for key, text in retainage_taxes.items() %}
       <label class="check"><input type="radio" name="retainage_tax" value="{{ key }}"{% if js.retainage_tax == key %} checked{% endif %}> {{ text }}</label>
@@ -374,26 +375,50 @@
   </form>
 </section>
 
-{# An area of JD Edwards' tax areas as loaded that fits a box: one click puts it in, saved only with the form. #}
+{# An area of JD Edwards' tax areas as loaded that fits a box: one click puts it in, saved only with the form; the
+   first few only, the others counted (hundreds may fit: B-3370). #}
 {% macro offer(into, areas) -%}
-{% if areas %}<span class="muted">{% if into == "gst-only-area" %}In JD Edwards' tax areas: {% endif %}{% for a in areas %}<button type="button" class="btn sm" data-fill-into="{{ into }}" data-fill-area="{{ a }}" title="Put {{ a }} in the box (saved with Save the tax areas)">{{ a }}</button>{% if not loop.last %} {% endif %}{% endfor %}</span>{% elif into != "gst-only-area" %}<span class="muted">none</span>{% endif %}
+{% if areas %}<span class="muted">{% if into == "gst-only-area" %}In JD Edwards' tax areas: {% endif %}{% for a in areas[:offers_shown] %}<button type="button" class="btn sm" data-fill-into="{{ into }}" data-fill-area="{{ a }}" title="Put {{ a }} in the box (saved with Save the tax areas)">{{ a }}</button>{% if not loop.last %} {% endif %}{% endfor %}{% if areas | length > offers_shown %} and {{ areas | length - offers_shown }} more fit: type one in the box{% endif %}</span>{% elif into != "gst-only-area" %}<span class="muted">none</span>{% endif %}
 {%- endmacro %}
 <section class="card" id="tax-map">
   <h4>Province → tax area and explanation code</h4>
-  <p class="muted">The tax area names are placeholders: use your E1 tax areas (F4008). Codes: V = GST/HST/QST recoverable,
-    C = GST + seller-charged PST (PST in the distribution), B = self-assessed PST, E = exempt. Invoices with no tax charged
+  <p class="muted">{% if tax_placeholders | length == provinces_count %}The tax area names are placeholders: use your E1 tax areas (F4008). {% elif tax_placeholders %}The tax areas of {{ tax_placeholders | join(", ") }} are still the placeholders a new set-up starts with: use your E1 tax areas (F4008). {% endif %}Codes: V = GST/HST/QST recoverable,
+    C = GST + seller-charged PST (PST in the distribution), B = self-assessed PST, E = exempt,
+    {{ js.use_tax_code }} = PST owed and not charged, accrued by JD Edwards on the province's PST use tax area (below, not
+    in this table). Invoices with no tax charged
     use the exempt code; PST provinces without PST charged use the self-assessed code when every line owes the PST.
     {% if js.amount_mode == "gl" %}<strong>Not used while the tax is coded to G/L accounts</strong> (Amounts, above):
     each voucher goes with code {{ js.gl_tax_code }} and no tax area.{% endif %}</p>
+  {% if js.tax_areas %}
+  {# "Use JD Edwards' tax areas": the boxes filled from F4008 as loaded, shown here, saved only with Save the tax areas. #}
+  {% if fill %}
+  <div class="flash info" role="status" id="tax-fill"><span class="ms" aria-hidden="true">info</span><div class="stack">
+    <p><strong>Filled from JD Edwards' tax areas, not saved yet.</strong> Check the boxes below, choose each code, then
+      Save the tax areas; <a href="/settings/jde#tax-map">leave without saving</a>.</p>
+    {% if fill.changed %}<p>What it changes:</p><ul>{% for c in fill.changed %}<li>{{ c }}</li>{% endfor %}</ul>
+    {% else %}<p>Nothing changes: the boxes already hold the areas that fit.</p>{% endif %}
+    {% if fill.left %}<p>What it leaves for you:</p><ul>{% for c in fill.left %}<li>{{ c }}</li>{% endfor %}</ul>{% endif %}
+    <p>The codes are yours to choose: the code that fits each province's area is offered beside it (C for an area of
+      the GST and a PST the supplier charged, which stays in the expense; V for the GST or the HST alone, and for the
+      GST and the QST when the QST is recoverable on GL accounts &amp; tax).</p>
+  </div></div>
+  {% else %}
+  <p><a class="btn" href="/settings/jde?{{ fill_query }}#tax-map">Use JD Edwards' tax areas</a>
+    <span class="muted">Puts in each box the one area of JD Edwards' tax areas that fits it, and shows what it changes
+      before anything is saved.</span></p>
+  {% endif %}
+  {% endif %}
   <form method="post" action="/settings/jde/tax-map" class="stack" data-busy="Saving…">
     <div class="table-wrap">
       <table class="apc-table st-edit">
-        <thead><tr><th>Province</th><th>Name</th><th>Tax area (VLTXA1)</th><th>Code (VLEXR1)</th></tr></thead>
+        <thead><tr><th>Province</th><th>Name</th><th>Tax area (VLTXA1)</th><th>Code (VLEXR1)</th>{% if js.tax_areas %}<th class="wrap">In JD Edwards' tax areas</th>{% endif %}</tr></thead>
         <tbody>
           {% for r in tax_rows %}
-          <tr><td><input type="hidden" name="province" value="{{ r.province }}">{{ r.shown }}</td><td>{{ r.name }}</td>
-            <td><input type="text" name="tax_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Tax area for {{ r.name }}"></td>
-            <td><select name="code" aria-label="Code for {{ r.name }}">{% for c in tax_codes %}<option value="{{ c }}"{% if r.code == c %} selected{% endif %}>{{ c or "—" }}</option>{% endfor %}</select></td></tr>
+          <tr><td><input type="hidden" name="province" value="{{ r.province }}">{{ r.shown }}</td><td class="wrap">{{ r.name }}</td>
+            <td><input type="text" name="tax_area" value="{{ r.tax_area }}" maxlength="10" aria-label="Tax area for {{ r.name }}" id="area-{{ r.province }}"></td>
+            <td class="wrap"><select name="code" aria-label="Code for {{ r.name }}" id="code-{{ r.province }}">{% for c in tax_codes %}<option value="{{ c }}"{% if r.code == c %} selected{% endif %}>{{ c or "—" }}</option>{% endfor %}</select>
+              {% if fill and fill.codes.get(r.province) and fill.codes[r.province] != r.code %}<button type="button" class="btn sm" data-fill-into="code-{{ r.province }}" data-fill-area="{{ fill.codes[r.province] }}" title="Choose code {{ fill.codes[r.province] }} (saved with Save the tax areas)">{{ fill.codes[r.province] }} fits</button>{% endif %}</td>
+            {% if js.tax_areas %}<td class="wrap">{% if r.province in area_offers.province or r.shown != "—" %}{{ offer("area-" ~ r.province, area_offers.province.get(r.province, [])) }}{% endif %}</td>{% endif %}</tr>
           {% endfor %}
         </tbody>
       </table>
@@ -404,7 +429,7 @@
       share the GST out between the area's taxes, or take it at the HST's rate. Blank: such an invoice goes on its
       province's area, or is held when that area can't take it.</p>
     <label>GST-only tax area (VLTXA1)
-      <input type="text" name="gst_only_area" value="{{ js.gst_only_area }}" maxlength="10" autocomplete="off" spellcheck="false" id="gst-only-area"></label>
+      <input type="text" name="gst_only_area" value="{{ gst_only_value }}" maxlength="10" autocomplete="off" spellcheck="false" id="gst-only-area"></label>
     {{ offer("gst-only-area", area_offers.gst_only) }}
     <h4 id="meals-areas">Meals: a tax area that keeps half the tax</h4>
     <p class="muted">An invoice all of meals (its GST or HST, half of it not claimable) goes with code V on the tax area

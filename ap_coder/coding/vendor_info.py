@@ -69,6 +69,8 @@ IN_MASTER = {
     "email": ("jdeemailaddress", "electronicaddress", "emailaddress", *jde_names("F01151", "EA", "EMAL")),
     # the supplier's default tax area (D-267: a US company's voucher takes it)
     "tax_area": ("taxratearea", "taxratearea2", *jde_names("F0401", "A6", "TXA2")),
+    # the supplier's tax explanation code, which voucher entry always offers (J-74)
+    "tax_code": ("taxexpl", "taxexplanationcode", "taxexplanationcode2", *jde_names("F0401", "A6", "EXR2")),
     "search_type": SEARCH_TYPE,  # (an employee's row is left out: D-349)
     # the supplier master's G/L offset class (the AAI item PC<class> its vouchers' payable goes to) and payment
     # instrument (UDC 00/PY): kept; a class or search type the company lists marks a company of the group (D-353)
@@ -76,7 +78,8 @@ IN_MASTER = {
     "pay_instrument": ("paymentinstrument", *jde_names("F0401", "A6", "PYIN")),
     "subledger_inactive": SUBLEDGER_INACTIVE,  # kept and shown; a hold only for a company that uses it so
 }  # fmt: skip
-CODES = ("search_type", "gl_class", "pay_instrument", "subledger_inactive")  # JD Edwards' codes, kept upper case
+# JD Edwards' codes, kept upper case
+CODES = ("search_type", "gl_class", "pay_instrument", "subledger_inactive", "tax_code")
 # what only this list gives, the supplier master's grid never: one of them makes a report carry the vendor information
 # (a lean suppliers report gives the country, state and tax area alone: B-3083)
 _OWN = ("tax_id", "tax_id2", "currency", "address1", "postal_code", "email", "country", "state", "tax_area", "gl_class",
@@ -284,21 +287,25 @@ def with_master(rows: list[dict[str, Any]], info: list[dict[str, str]]) -> list[
     return out
 
 
-def said(read: dict[str, Any], known: set[str], markers: int) -> list[str]:
-    """What the list holds, a line each, before anything is kept. ``known``: the supplier numbers the vendor list has
-    already; ``markers``: how many of the names carry a retired supplier's marker."""
-    rows, left = read["rows"], read["left"]
-    there = sum(1 for row in rows if row["erp_id"].lstrip("0") in known)
-    lines = [f"{ui.plural(len(rows), 'supplier')} to load: {there:,} already in the supplier list by their number "
-             f"(each keeps its hold and everything set on it), {len(rows) - there:,} new."]  # fmt: skip
+def left_said(left: dict[str, int]) -> list[str]:
+    """What is said of the rows the list leaves out (``read``'s ``left``): a line, none when none is."""
     out = [f"{ui.plural(left[why], 'row')} {words}" for why, words in (
         ("totals", "of totals at the end"), ("no number", "without a supplier number"),
         ("no name", "without a name"), ("twice", "of a supplier number listed twice (its last row is kept)"),
         ("employee", "of search type E (employees): AP Coder takes no employees"),
     ) if left.get(why)] + [f"{ui.plural(count, 'row')} of {why}, never taken" for why, count in left.items()
                            if why.startswith("search type ") and count]  # fmt: skip
-    if out:
-        lines.append(f"Left out: {'; '.join(out)}.")
+    return [f"Left out: {'; '.join(out)}."] if out else []
+
+
+def said(read: dict[str, Any], known: set[str], markers: int) -> list[str]:
+    """What the list holds, a line each, before anything is kept. ``known``: the supplier numbers the vendor list has
+    already; ``markers``: how many of the names carry a retired supplier's marker."""
+    rows, left = read["rows"], read["left"]
+    there = sum(1 for row in rows if row["erp_id"].lstrip("0") in known)
+    lines = [f"{ui.plural(len(rows), 'supplier')} to load: {there:,} already in the supplier list by their number "
+             f"(each keeps its hold and everything set on it), {len(rows) - there:,} new.",
+             *left_said(left)]  # fmt: skip
     with_id = [row for row in rows if row.get("tax_id")]
     numbers = Counter(row["gst"] for row in rows if row["gst"])
     if any("tax_id" in row for row in rows):  # (a supplier file without a tax ID column says nothing of them)

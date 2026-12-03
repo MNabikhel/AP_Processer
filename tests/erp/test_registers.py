@@ -6,7 +6,7 @@ from ap_coder.ai.pipeline import finalise_coding
 from ap_coder.core.config import Settings
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store, load_sample_setup
-from ap_coder.erp import registers
+from ap_coder.erp import jde_sync, registers
 from tests.jde_exports import LONG_NAME, VOUCHER_HEAD, pay_item, records, sample_pay_items, voucher_headers
 from tests.webclient import gt as _gt
 
@@ -498,3 +498,52 @@ def test_a_voucher_list_without_the_pay_item_extension_says_it_and_names_the_col
     for rows_in, head in ((pair, VOID_HEAD), ([_row(830002, "001", 96.00, "YY-502")], VOUCHER_HEAD)):
         _rows, read = _read(rows_in, head)
         assert "Pay Ext" not in registers.vouchers_said(read)
+
+
+def test_a_voucher_listed_under_company_1_and_00001_is_one_voucher(tmp_path):
+    """B-3211: a company is five characters in JD Edwards (J-29): one pull writes 00001, another 1. The same voucher
+    in both is one voucher of the register, not two copies of its bill; a void or a whole period listed under either
+    spelling takes it off; and one an older AP Coder kept under the short spelling meets the long one."""
+    store = Store(tmp_path / "a.db")
+    tools = (10023, "ACME SUPPLY")
+    first = _read([pay_item(930001, "001", 316.45, *tools, "T-77", company="00001")])[0]
+    later, read = _read([pay_item(930001, "001", 316.45, *tools, "T-77", company="1")])
+    assert [r["key"] for r in later] == ["00001-PV-930001"] and read["covers"] == {"00001-PV-": ["2026-03-04"] * 2}
+    store.import_erp_vouchers(first)
+    store.import_erp_vouchers(later)
+    assert store.erp_register_repeats() == 0
+    assert [b["companies"] for b in store.in_erp(tools[1], "T-77", 316.45)] == [["00001"]]
+    voided = _read([pay_item(930001, "001", 0.00, *tools, "T-77", company="1")])[1]["voided"]
+    assert store.erp_vouchers_left(voided, {}, []) == 1 and store.in_erp(tools[1], "T-77", 316.45) == []
+    # kept by an older build under "1-PV-..." beside the same voucher under "00001-PV-...": one, once opened again
+    store.import_erp_vouchers([{**first[0], "key": "1-PV-930001"}, {**first[0], "key": "00001-PV-930002"},
+                               {**first[0], "key": "1-PV-930002"}])  # fmt: skip
+    again = Store(tmp_path / "a.db")
+    with again._conn() as conn:
+        assert [r[0] for r in conn.execute("SELECT erp_key FROM erp_vouchers ORDER BY erp_key")] == [
+            "00001-PV-930001", "00001-PV-930002"]  # fmt: skip
+    assert again.erp_register_repeats() == 1  # two documents of one bill: entered twice, as JD Edwards keeps them
+    assert again.erp_vouchers_left(["00001-PV-930001"], {}, []) == 1 and again.erp_register_repeats() == 0
+    # the JD Edwards sync's vouchers are kept by the same spelling
+    synced = jde_sync.voucher_rows([{"company": "1", "doc_type": "PV", "document": "930003", "an8": "10023",
+                                     "supplier_name": tools[1], "invoice_number": "T-78", "gross": "12.00"}],
+                                   {})  # fmt: skip
+    assert [r["key"] for r in synced] == ["00001-PV-930003"]
+
+
+def test_a_voided_vouchers_adjusting_row_alone_in_a_later_list_is_no_bill(tmp_path):
+    """A voucher voided after posting (its pay item flagged V and a PE row of minus its gross) leaves the register;
+    a later pull of only the rows changed since then held its PE row alone, which was kept as a bill of minus the
+    voucher's gross, though a whole list of the same rows has no bill of it. A voucher of only rows adjusting a pay
+    item, its own row neither listed nor kept, is no bill: left out and said (B-3343)."""
+    store = Store(tmp_path / "a.db")
+    store.import_erp_vouchers(_read([_row(830001, "001", 612.40, "ZZ-5501")], VOID_HEAD)[0])
+    void = [_row(830001, "001", 612.40, "ZZ-5501", void="V", status="P"),
+            _row(830001, "001", -612.40, "ZZ-5501", ext="001", adjusting="PE")]  # fmt: skip
+    rows, read = _read(void, VOID_HEAD)
+    assert rows == [] and store.erp_vouchers_left(read["voided"], {}, []) == 1
+    columns, listed = records("vouchers.xlsx", voucher_headers([{**void[1], "Pay Stat": "P"}], VOID_HEAD))
+    rows, read = registers.vouchers_from_pay_items(listed, registers.voucher_columns(columns), {},
+                                                   kept=store.erp_pay_items)  # fmt: skip
+    assert rows == [] and read["skipped"] == {registers.ADJUSTED_ONLY: [1, 1]}, (rows, read)
+    assert "1 voucher with only rows adjusting a pay item (PE)" in registers.vouchers_said(read)

@@ -32,10 +32,10 @@ from . import dialect
 from ._base import SCHEMA_VERSION, _due, _forget_learning, _now
 from .chart import ACTIVE_KEY, HASH_KEY, _count, _lists, _lists_rule, _lists_worked_out
 from .folder import add_register_keys, fill_seen_files
-from .journal import JOURNAL_VOIDS
+from .journal import COUNTING, COUNTING_KEY, JOURNAL_VOIDS, LINE_KEY, JournalMixin, recount
 from .old_readings import reading_as_d89
 from .receipts import RECEIPTS
-from .register import add_jde_register, build_register_search
+from .register import RegisterMixin, add_jde_register, build_register_search, stale_pay_items
 from .rules import USE_SINCE
 from .users import add_columns
 
@@ -260,6 +260,15 @@ def _supplier_tax_area(store: Any, conn: sqlite3.Connection) -> None:
         dialect.add_column(conn, "vendor_info", "tax_area", "TEXT NOT NULL DEFAULT ''")
 
 
+def _offered_tax(store: Any, conn: sqlite3.Connection) -> None:
+    """What JD Edwards' voucher entry offers a voucher (J-74): each supplier's tax explanation code as its supplier
+    master gives it (``vendor_info.tax_code``, F0401 EXR2) and each business unit's tax rate/area (``business_units
+    .tax_area``, F0006 TXA1); '' for one loaded before. No version of its own: an older AP Coder leaves them be."""
+    for table, column in (("vendor_info", "tax_code"), ("business_units", "tax_area")):
+        if column not in dialect.columns(conn, table):
+            dialect.add_column(conn, table, column, "TEXT NOT NULL DEFAULT ''")
+
+
 def _supplier_codes(store: Any, conn: sqlite3.Connection) -> None:
     """Each supplier's search type, G/L offset class, payment instrument and subledger inactive code as JD Edwards'
     supplier master gives them (``vendor_info``, D-353: what marks a company of the group); '' for one loaded before.
@@ -473,6 +482,38 @@ def _lookup_indexes(store: Any, conn: sqlite3.Connection) -> None:
     conn.execute("CREATE INDEX IF NOT EXISTS events_action ON events (action, invoice_id)")
 
 
+def _journal_line_numbers(store: Any, conn: sqlite3.Connection) -> None:
+    """Each line of the past coding keeps its line number and extension (``journal_lines.line_number``,
+    ``line_ext``: F0911's key within its document, '' for one loaded before), by which a later pull's lines are merged
+    into the document kept (B-3259). No version of its own: an older AP Coder leaves them be."""
+    kept = dialect.columns(conn, "journal_lines")
+    for column in LINE_KEY:
+        if column not in kept:
+            dialect.add_column(conn, "journal_lines", column, "TEXT NOT NULL DEFAULT ''")
+
+
+def _journal_counting(store: Any, conn: sqlite3.Connection) -> None:
+    """The past coding counted by the rule of ``journal.recount`` (``COUNTING``): of G/L documents that say the same,
+    one of each document, wherever the files kept them; a database counted by an older rule (one of two such documents
+    kept in two files) is counted again, the whole table once, and the journal's stamp moved when any changed; a
+    printed copy (no document number) is left as it was counted, so one a refresh left beside the document it was a
+    copy of is not counted now, and so is every copy of an identity whose copies counted are a printed journal's, so a
+    G/L document a refresh left beside one stays counted. Read first: opening a database counted so writes nothing
+    (B-3062). No version of its own: an older AP Coder reads the flags as they are."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (COUNTING_KEY,)).fetchone()
+    if (row["value"] if row else "") == COUNTING:
+        return
+    if recount(conn, numbered=True)[1]:
+        JournalMixin._journal_changed(conn)
+    _put_setting(conn, COUNTING_KEY, COUNTING)
+
+
+def _register_pay_items(store: Any, conn: sqlite3.Connection) -> None:
+    """The rows kept of each JD Edwards voucher (``erp_vouchers.items``, added with the register's columns) that an
+    older AP Coder wrote over since, after a rollback, forgotten: the next pull takes that voucher whole."""
+    stale_pay_items(conn)
+
+
 def _register_columns(store: Any, conn: sqlite3.Connection) -> None:
     """The ERP register counts a bill entered more than once in the ERP, for the duplicate audit; its search keys
     (schema 22, D-157), its supplier numbers and JD Edwards' vouchers (D-181), each looked for on the columns it had."""
@@ -481,6 +522,31 @@ def _register_columns(store: Any, conn: sqlite3.Connection) -> None:
         dialect.add_column(conn, "erp_invoices", "copies", "INTEGER NOT NULL DEFAULT 1")
     add_register_keys(conn, columns)
     add_jde_register(conn, columns)
+
+
+def _voucher_companies(store: Any, conn: sqlite3.Connection) -> None:
+    """A JD Edwards voucher of the register is kept under its company as JD Edwards keeps it, five characters
+    ("00001-PV-930001", J-29); one an older AP Coder kept as its file wrote it ("1-PV-930001") takes that spelling, the
+    same voucher kept under both is kept once (the one read last), and their bills are counted again. Looked for
+    first: an up-to-date database writes nothing (B-3062)."""
+    short = ("instr(erp_key, '-') BETWEEN 2 AND 5 AND "
+             "substr(erp_key, 1, instr(erp_key, '-') - 1) NOT GLOB '*[^0-9]*'")  # fmt: skip
+    rows = conn.execute(f"SELECT erp_key, vendor_key, number_key, total, seen FROM erp_vouchers WHERE {short}")
+    bills = set()
+    for key, *bill, seen in rows.fetchall():
+        company, rest = key.split("-", 1)
+        padded = f"{company.zfill(5)}-{rest}"
+        there = conn.execute("SELECT vendor_key, number_key, total, seen FROM erp_vouchers WHERE erp_key = ?",
+                             (padded,)).fetchone()  # fmt: skip
+        bills.add(tuple(bill))
+        if there is not None and there["seen"] >= seen:
+            conn.execute("DELETE FROM erp_vouchers WHERE erp_key = ?", (key,))
+            continue
+        if there is not None:
+            bills.add(tuple(there)[:3])
+            conn.execute("DELETE FROM erp_vouchers WHERE erp_key = ?", (padded,))
+        conn.execute("UPDATE erp_vouchers SET erp_key = ? WHERE erp_key = ?", (padded, key))
+    RegisterMixin._recount(conn, bills)
 
 
 def _register_by_number(store: Any, conn: sqlite3.Connection) -> None:
@@ -645,6 +711,7 @@ STEPS: tuple[tuple[int | None, Step], ...] = (
     (EVERY_TIME, _joined_tax),
     (EVERY_TIME, _lookup_indexes),
     (EVERY_TIME, _register_columns),
+    (EVERY_TIME, _voucher_companies),
     (EVERY_TIME, _register_by_number),
     (EVERY_TIME, _po_open_amount),
     (EVERY_TIME, _snapshots_by_seq),
@@ -674,6 +741,10 @@ STEPS: tuple[tuple[int | None, Step], ...] = (
     (EVERY_TIME, _po_header),
     (EVERY_TIME, _journal_voids),
     (EVERY_TIME, _po_receipts),
+    (EVERY_TIME, _register_pay_items),
+    (EVERY_TIME, _journal_line_numbers),
+    (EVERY_TIME, _journal_counting),
+    (EVERY_TIME, _offered_tax),
 )
 MIGRATIONS: dict[int, Step] = {number: step for number, step in STEPS if number is not EVERY_TIME}
 

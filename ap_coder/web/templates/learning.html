@@ -117,7 +117,8 @@
   {% endif %}
   {% if journals %}
   <h4 id="journals-title">JD Edwards journals loaded</h4>
-  <div class="table-wrap"><table class="apc-table" aria-labelledby="journals-title">
+  {% for line in journals_twice %}<div class="flash warn" id="journals-twice"><span class="ms" aria-hidden="true">warning</span><div>{{ line }}</div></div>
+  {% endfor %}<div class="table-wrap"><table class="apc-table" aria-labelledby="journals-title">
     <thead><tr><th>File</th><th>G/L dates</th><th class="r">Vouchers</th><th class="r">Coding lines to learn from</th><th>Loaded</th><th></th></tr></thead>
     <tbody>{% for f in journals %}
       <tr><td>{{ f.name }}</td><td>{{ f.first_date }} to {{ f.last_date }}</td>

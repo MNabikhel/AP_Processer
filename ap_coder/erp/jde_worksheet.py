@@ -5,7 +5,9 @@ first live load (the open questions of ``docs/JDE_E1.md``), what AP Coder uses n
 
 * **Questions**: company, document types, batch and user, amounts, line numbering, dates, PO path, currencies, and
   the questions that are not settings (the R04110ZA version, its duplicate edit, how the AAIs post tax ...), whose
-  answers are kept with the settings so nothing the JDE team wrote is lost;
+  answers are kept with the settings so nothing the JDE team wrote is lost; one asked only while an answer can
+  change a setting, a hold or what a person does, and the newer ones say why it matters, what AP Coder does until it
+  is answered and what it decides (``RETIRED``: those taken off);
 * **Tax areas**: province → tax area (VLTXA1) and explanation code (VLEXR1);
 * **Account mapping**: each AP Coder GL account (and cost centre) → business unit, object, subsidiary, subledger;
 * **Suppliers**: each vendor → its JDE address number (AN8).
@@ -106,8 +108,11 @@ QUESTIONS = [
     Question(
         "info:duplicate_edit",
         "Document types",
-        "Duplicate-invoice edit in the processing options: H (hard error) or I (warning)?",
-        "P0400047",
+        "Invoice Number Editing in the Accounts Payable constants (a constant, not a processing option): H (a hard "
+        "error, voided vouchers left out), I (a hard error, voided vouchers counted), Y (a warning, voided vouchers "
+        "left out), Z (a warning, voided vouchers counted) or N (no check)? Does R04110ZA apply it to the batch's "
+        "vouchers?",
+        "F0009",
         INFO,
     ),
     Question(
@@ -194,7 +199,9 @@ QUESTIONS = [
     Question(
         "info:aai",
         "Tax",
-        "How do the tax AAIs (PT / GT) post GST, HST, QST and PST, in particular for codes C and B?",
+        "How do Accounts Payable's tax AAIs post GST, HST, QST and PST (PT followed by each authority's G/L offset for "
+        "a voucher's GST, HST and QST; PT alone for a use tax), in particular for codes C and B? Is a voucher's use "
+        "tax credited to the voucher company's own PT, else company 00000's?",
         "AAIs",
         INFO,
     ),
@@ -220,7 +227,8 @@ QUESTIONS = [
         "info:nrta",
         "Tax",
         "A voucher on a tax area with a VAT Expense line (meals), with the share not recoverable given: does R04110ZA "
-        "keep it, or work it out again? Left blank: does it fill it from the tax area?",
+        "keep it, or work it out again? Left blank: does it fill it from the tax area? When it takes half of an odd "
+        "tax, does it round the half cent up, down or to even?",
         "VLNRTA",
         INFO,
     ),
@@ -234,10 +242,22 @@ QUESTIONS = [
         INFO,
     ),
     Question(
+        "info:credit_tax_rate",
+        "Tax",
+        "Does Voucher Entry (P0411) work a credit memo's tax out from its tax area's rate on its Service/Tax date, as "
+        "it does an invoice's, or take the tax as keyed? Until we know, AP Coder does not check a credit's tax against "
+        "its tax area's rate.",
+        "VLDSVJ / VLTXA1",
+        INFO,
+    ),
+    Question(
         "info:tax_tolerance",
         "Tax",
         "What are the tax tolerances in Tax Rules (P0022) for company 00000 and for each company AP Coder keys "
-        "vouchers for?",
+        "vouchers for, and is a voucher over them a warning or an error that stops it? Why: a tax amount sent other "
+        "than the one JD Edwards works out passes only within them (a meals half under V among them). Until answered, "
+        "AP Coder checks the tax against its area's rate itself, holding or warning on a voucher off it, whatever the "
+        "tolerance. It decides whether such a voucher may be keyed as it is.",
         "P0022",
         INFO,
     ),
@@ -250,11 +270,43 @@ QUESTIONS = [
         INFO,
     ),
     Question(
+        "info:b_pst_rate",
+        "Tax",
+        "Under code B on a tax area that holds the GST and the PST, does R04110ZA (or P0411) accrue the PST at the "
+        "area's own F4008 rate, or take the tax amount sent? Why: AP Coder works the PST out at the law's rate. Until "
+        "answered, with JD Edwards' tax areas loaded, a code B voucher on an area whose PST rate is not the law's "
+        "that day is held to key by hand. It decides whether that hold is needed.",
+        "VLEXR1 / F4008",
+        INFO,
+    ),
+    Question(
+        "info:tax_area_marks",
+        "Tax",
+        "Does your F4008 export ever write a VAT Expense flag other than R or blank (such as N) for a line, or a mark "
+        "on line 1 or 2? Why: Oracle names R (not recoverable) and blank, on lines 3 to 5 only; AP Coder reads R, Y "
+        "and 1 as a mark and blank as none. Until answered, an area with any other value, or a mark on line 1 or 2, "
+        "is kept unread, never offered, and a voucher on it is held to key by hand. It decides whether such a value "
+        "can be read, and as what.",
+        "F4008 TT1 to TT5",
+        INFO,
+    ),
+    Question(
         "self_assessed_code",
         "Tax",
         "Explanation code for self-assessed PST (supplier charged GST only)?",
         "VLEXR1",
         width=2,
+    ),
+    Question(
+        "info:offered_tax_area",
+        "Tax",
+        "When AP keys a voucher in Voucher Entry (P0411), JD Edwards offers the business unit's tax area (F0006), else "
+        "the supplier's (F0401), and the supplier's explanation code. Does AP keep what is offered, or key the area "
+        "and code of the invoice's province of supply? Why: AP Coder keys the province of supply's area and code "
+        "(the Tax areas sheet). Until answered, the keying sheet says under a voucher what JD Edwards will offer when "
+        "it is not what is keyed. It decides whether AP types over what is offered.",
+        "VLTXA1 / VLEXR1",
+        INFO,
     ),
     Question("exempt_code", "Tax", "Explanation code when no tax is charged?", "VLEXR1", width=2),
     Question("gl_date", "Dates", "Which date is the G/L date?", "VLDGJ", CHOICE, jde_settings.GL_DATES),
@@ -286,6 +338,14 @@ QUESTIONS = [
         "Payment terms with a proximate month of 0: when the invoice is dated after that day of the month, is it due "
         "that day of the next month?",
         "F0014",
+        INFO,
+    ),
+    Question(
+        "info:terms_no_due_date",
+        "Payment",
+        "When a voucher is sent with a payment terms code, should its due date be left blank so E1 works it out from "
+        "the code, rather than sent as printed on the invoice?",
+        "VLPTC / VLDDJ",
         INFO,
     ),
     Question("pay_status", "Payment", "Pay status of new vouchers (e.g. A approved, H held)?", "VLPST", width=1),
@@ -343,11 +403,43 @@ QUESTIONS = [
         INFO,
     ),
     Question(
+        "info:holdback_release_type",
+        "Purchase orders",
+        "Which document type does Voucher Match (P4314) give the release of a subcontract's holdback: the progress "
+        "billing's or another?",
+        "DCT / P4314",
+        INFO,
+    ),
+    Question(
+        "po_closed_statuses",
+        "Purchase orders",
+        "Which last statuses close a PO line, besides a next status of 999 (your order activity rules, UDC 40/AT)? "
+        "List every one, JD Edwards' own 980 (cancelled) too if you use it: your answer replaces the whole list AP "
+        "Coder uses now ({now}), so a list of only your extra codes drops the others.",
+        "F4311 LTTR",
+        LIST,
+    ),
+    Question(
+        "po_approval_statuses",
+        "Purchase orders",
+        "Which next statuses mean a PO line waits for an approval (your order activity rules, UDC 40/AT)?",
+        "F4311 NXTR",
+        LIST,
+    ),
+    Question(
+        "info:text_line_types",
+        "Purchase orders",
+        "Besides T, which line types have the Text Line flag set to Y?",
+        "F40205 LFTXYN",
+        INFO,
+    ),
+    Question(
         "info:receipt_reversal",
         "Purchase orders",
-        "On a receipt reversal (F43121 match type 4): are its quantity and amount negative, and does the receipt's own "
-        "row (match type 1) stay as it was? On a line received by amount, is the quantity 0 or blank, and is the "
-        "amount always filled? Is the foreign received amount (FREC) in the export?",
+        "If you receive purchase orders (3-way): on a receipt reversal (F43121 match type 4), are its quantity and "
+        "amount negative, and does the receipt's own row (match type 1) stay as it was? On a line received by amount, "
+        "is the quantity 0 or blank, and is the amount always filled? Is the foreign received amount (FREC) in the "
+        "export? (Matching vouchers to PO lines alone, 2-way, there are no receipts: skip this.)",
         "F43121",
         INFO,
     ),
@@ -362,9 +454,31 @@ QUESTIONS = [
     Question(
         "info:po_path",
         "Purchase orders",
-        "How are PO invoices matched to receipts: by hand in E1, a custom program reading a match file, "
-        "or an orchestration?",
+        "How are PO invoices matched to their orders (to receipts, or to PO lines alone): by hand in E1, a custom "
+        "program reading a match file, or an orchestration? With a match file, should the order's own rows carry "
+        "suffix 000 in SFXO (AP Coder leaves it blank)?",
         "P4314",
+        INFO,
+    ),
+    Question(
+        "po_match_to",
+        "Purchase orders",
+        "Are vouchers matched to receipts (3-way: formal receiving, F43121 holds a row of each receipt) or to PO lines "
+        "alone (2-way: no receipt, only the voucher's match is written)?",
+        "P4314 / F43121",
+        CHOICE,
+        jde_settings.PO_MATCH_TO,
+    ),
+    Question(
+        "info:match_reversal",
+        "Purchase orders",
+        "When a voucher's match to a PO line or receipt is reversed, how does F43121 show it: the match row's type "
+        "changed from 2 to 3, a new reversing row of type 3, or both? Why: Oracle's pages name types 2 and 3 but not "
+        "how a reversal is written. Until answered, AP Coder reads no voucher match from F43121: what a line received "
+        "is its receipts less their reversals (types 1 and 4), what it billed is counted from the invoices on it. It "
+        "decides whether F43121's matches can be read for what a line billed, a reversed one taken off, and whether "
+        "a refresh by Date Updated shows a reversal.",
+        "F43121 MATC",
         INFO,
     ),
     Question(
@@ -379,9 +493,12 @@ QUESTIONS = [
         "info:revised_vouchers",
         "Vouchers already entered",
         "A posted voucher whose gross is changed: does its own A/P ledger row keep the old gross (the PE row the "
-        "change) or take the new one, and is the adjusting document type ever set on its extension-0 row? Which code "
-        "does the Void Flag hold on a voided voucher, and what does the export write for one not voided (blank, N, "
-        "0)?",
+        "change) or take the new one, and is the adjusting document type ever set on its extension-0 row? (AP Coder "
+        "adds a voucher's rows up, and takes its own rows alone when that would turn the gross to the other sign or "
+        "to 0.00.) Which code does the Void Flag hold on a voided voucher, and what does the export write for one not "
+        "voided? (AP Coder takes blank, N, 0, NO and FALSE as not voided and any other mark as voided, and a list "
+        "whose vouchers read mostly as voided is said before it loads; without the column, a pay item whose rows "
+        "add up to 0.00 is voided.)",
         "RPAG / RPDCTA / RPVOD",
         INFO,
     ),
@@ -393,11 +510,72 @@ QUESTIONS = [
         INFO,
     ),
     Question(
-        "info:pull_order",
+        "info:refresh_rows",
         "Vouchers already entered",
-        "Are the CSV parts of a large export sorted by the table's key (F0411: company, document type, document; "
-        "F0911: the same and the G/L date)? What part size and file names does the export use?",
+        "When a refresh is pulled by Date Updated, does it hold every pay item of a voucher changed since that date "
+        "and every G/L line of a changed document, or only the rows that changed? (AP Coder merges a refresh by pay "
+        "item and line number, so either is kept right when the pull has the pay item extension and line number "
+        "columns; without them, only a refresh of every row of a changed voucher or document is.)",
+        "F0411 RPUPMJ / F0911 GLUPMJ",
+        INFO,
+    ),
+    Question(
+        "info:date_updated",
+        "Vouchers already entered",
+        "Is a row's Date Updated set on every change of it, by every program and process that writes the table? Why: "
+        "a refresh by Date Updated misses a row changed without it. Until answered, AP Coder takes a refresh as "
+        "holding every row changed since, and only a whole pull loaded with replace shows what it missed or what was "
+        "deleted. It decides how often the tables are to be pulled whole.",
+        "UPMJ",
+        INFO,
+    ),
+    Question(
+        "info:csv_encoding",
+        "Vouchers already entered",
+        "Which character encoding does the export write a CSV in: UTF-8, UTF-16 or Windows-1252 (ANSI), or another? "
+        "Why: a supplier's or an account's name with an accent (é, ç) reads wrong in another. Until answered, AP Coder "
+        "takes UTF-16 by its mark, else UTF-8, else Windows-1252, told from the file's start. It decides whether the "
+        "export's encoding is to be changed to one of those.",
+        "CSV",
+        INFO,
+    ),
+    Question(
+        "info:date_format",
+        "Vouchers already entered",
+        "Which date format does the export write into a CSV: year-month-day, day first, month first, or E1's Julian "
+        "(CYYDDD)? (A file whose dates cannot show their order, all on days 1 to 12, is read in the order that "
+        "table's earlier pulls showed; else as chosen in Dates on the JD Edwards files page or with jde import "
+        "--dates; else as before: the G/L lines month first, the voucher list's dates kept as written. Each load "
+        "says which. Your answer is the Dates choice to make.)",
         "F0411 / F0911",
+        INFO,
+    ),
+    Question(
+        "info:pull_numbers",
+        "Vouchers already entered",
+        "Does the export write each number as E1's screens show it (a 5% tax rate as 5.000, PO line 1 as 1.000, "
+        "$1,234.56 as 1234.56) or as the table stores it, without its decimal point (5000, 1000, 123456)? AP Coder "
+        "expects the first; it reads whole-thousand line numbers and tax rates over 100 the second way and says so, "
+        "and only warns on amounts.",
+        "F4008 TXR1-5 / F4311 LNID / amounts",
+        INFO,
+    ),
+    Question(
+        "info:doc_numbers_by_year",
+        "Vouchers already entered",
+        "Are voucher numbers given by Next Numbers by company and fiscal year, so that the same company, document type "
+        "and number can come back in a later year?",
+        "F0411 DOC",
+        INFO,
+    ),
+    Question(
+        "info:offset_gl_date",
+        "Vouchers already entered",
+        "When a voucher's pay items have different G/L dates, does the post (R09801) write each pay item's A/P offset "
+        "on that pay item's own G/L date? Why: AP Coder reads a voucher's G/L lines of one G/L date as one document. "
+        "Until answered, one that does not add up to nothing (its offset on another date) is kept and marked, never "
+        "learned from. It decides whether such vouchers' coding can be learned.",
+        "F0911 DGJ",
         INFO,
     ),
     Question(
@@ -406,6 +584,37 @@ QUESTIONS = [
         "Can the suppliers' orchestration (AIS) return the person/corporation code (F0101 TAXC) and the search type "
         "(AT1)?",
         "AIS",
+        INFO,
+    ),
+    Question(
+        "info:taxc_codes",
+        "Set-up",
+        "Is the person/corporation code checked against UDC H00/TA, and which codes did you add to Oracle's C, N, P "
+        "and 1 to 5?",
+        "F0101 TAXC",
+        INFO,
+    ),
+    Question(
+        "info:search_types",
+        "Set-up",
+        "Which search types (UDC 01/ST) are never paid as suppliers besides E, which mean a retired supplier, and "
+        "which search types or G/L offset classes mark the companies of your group?",
+        "F0101 AT1 / F0401 APC",
+        INFO,
+    ),
+    Question(
+        "info:posting_edits",
+        "Set-up",
+        "Besides blank, which posting edit codes (UDC H00/PE) may AP post to?",
+        "F0901 PEC",
+        INFO,
+    ),
+    Question(
+        "info:fiscal_titles",
+        "Set-up",
+        "What are the field names of F0010's A/P current period and A/P fiscal year start, and the titles your report "
+        "tool gives them and F0008's D01J to D14J?",
+        "F0010 / F0008",
         INFO,
     ),
     Question("domestic_currency", "Currency", "Domestic currency?", "VLCRCD", width=3),
@@ -419,6 +628,21 @@ QUESTIONS = [
     ),
 ]
 BY_ID = {q.id: q for q in QUESTIONS}
+# Questions taken off because no answer changes anything now (B-3364): never an id again, for another meaning; an
+# older worksheet's answer to one is kept with the others, shown by the question it answered (B-3366). Whether a pull's
+# parts are sorted (read in any order since B-3272, B-3298); how F4008 writes its dates (Julian, any order and a blank
+# as 0 all read, a row whose date does not read said); which fields lines 4 and 5's flags are (all five read: B-3373,
+# B-3425)
+RETIRED = {
+    "info:pull_order": "Are the CSV parts of a large export sorted by the table's key (F0411: company, document type, "
+    "document; F0911: the same and the G/L date)? What part size and file names does the export use? (No longer "
+    "asked: the parts are read in any order.)",
+    "info:tax_area_dates": "Does your export write F4008's effective and expiry dates as E1's Julian dates (CYYDDD), "
+    "and a blank date as 0? (No longer asked: every way is read.)",
+    "info:tax_area_lines": "In your release, are F4008's VAT Expense lines 4 and 5 the fields TT4 and TT5 (Oracle "
+    "names TT3 for line 3)? (No longer asked: the flags of all five lines are read under their names, TT1 to TT5.)",
+}
+STATUSES = {"po_closed_statuses", "po_approval_statuses"}  # (JD Edwards' PO line statuses: three digits each)
 UPPER = {"document_type", "credit_document_type", "po_document_type", "domestic_currency", "self_assessed_code",
          "exempt_code", "progress_document_type", "intercompany_terms_code"}  # fmt: skip
 YES, NO = {"yes", "y", "true", "1", "oui", "o", "x"}, {"no", "n", "false", "0", "non"}
@@ -438,6 +662,11 @@ def _current(q: Question, settings: jde_settings.JdeSettings) -> str:
     if q.kind == EXTRAS:
         return ", ".join(f"{k}={v}" for k, v in value.items())
     return str(value)
+
+
+def _asked(q: Question, settings: jde_settings.JdeSettings) -> str:
+    """The question as the worksheet writes it: a question that says what AP Coder uses now ("{now}") names it."""
+    return q.question.replace("{now}", _current(q, settings) or "none")
 
 
 def build(settings: jde_settings.JdeSettings, gl_accounts: list[dict[str, Any]], vendors: list[dict[str, Any]],
@@ -479,13 +708,15 @@ def build(settings: jde_settings.JdeSettings, gl_accounts: list[dict[str, Any]],
         "into a JDE test environment, it needs your answers to the questions in this workbook.",
         "",
         "How to fill it in: write your answer in the yellow column of each sheet. A blank answer keeps what AP Coder",
-        "uses now (shown next to it). Do not change the ID column or the sheet names.",
+        "uses now (shown next to it). Do not change the ID column or the sheet names. Some questions also say why",
+        "they matter, what AP Coder does until they are answered, and what the answer decides.",
         "",
         "Sheets: Questions (settings and questions about R04110ZA), Tax areas (per province), Account mapping (AP",
         "Coder GL account -> BU.Object.Subsidiary), Suppliers (JDE address number, AN8, for each vendor).",
         "",
-        "Send it back to AP, who imports it in AP Coder: Settings -> JD Edwards E1 -> Import the JDE team's worksheet.",
-        "AP Coder then lists what changed and anything it could not use. Every change is in its activity log.",
+        'Send it back to AP, who loads it in AP Coder: Settings -> JD Edwards E1, card "Questions for the JDE team".',
+        'There: choose the file, click "Check the file" (AP Coder lists what it would change and anything it cannot',
+        'use), then "Load N answers". Every change is in its activity log.',
     ]:
         readme.append([line])
     readme["A1"].font = Font(bold=True, size=13)
@@ -499,7 +730,7 @@ def build(settings: jde_settings.JdeSettings, gl_accounts: list[dict[str, Any]],
                    EXTRAS: "COLUMN=value, separated by commas", INFO: "free text"}.get(q.kind, "")  # fmt: skip
         if q.kind == TEXT and q.width:
             allowed = f"up to {q.width} characters"
-        ws.append([q.id, q.topic, q.question, q.jde_field, _current(q, settings), "", allowed])
+        ws.append([q.id, q.topic, _asked(q, settings), q.jde_field, _current(q, settings), "", allowed])
         if q.kind in (BOOL, CHOICE):
             values = ["yes", "no"] if q.kind == BOOL else list(q.choices.values())
             formula = '"' + ",".join(v.replace('"', "'").replace(",", ";") for v in values) + '"'
@@ -602,6 +833,11 @@ def read(content: bytes, settings: jde_settings.JdeSettings) -> Result:
         return out
     for row in _rows(wb, "Questions"):
         q, answer = BY_ID.get(row.get(ID, "")), row.get(ANSWER, "")
+        if q is None and answer and (asked := RETIRED.get(row.get(ID, ""))) is not None:
+            if s.answers.get(row[ID]) != answer:  # (what the JDE team wrote, kept: B-3366)
+                s.answers[row[ID]] = answer
+                out.changes.append(f"{asked} → {answer}")
+            continue
         if q is None or not answer:
             continue
         label = f'"{q.question[:60]}"'
@@ -623,6 +859,9 @@ def read(content: bytes, settings: jde_settings.JdeSettings) -> Result:
                 continue
         elif q.kind == LIST:
             value = [c.strip().upper() for c in re.split(r"[,;\s]+", answer) if c.strip()]
+            if q.id in STATUSES and (bad := [c for c in value if c not in jde_settings.line_statuses(value)]):
+                out.problems.append(f"{label}: “{', '.join(bad)}” is not a line status (three digits, UDC 40/AT).")
+                continue
         elif q.kind == EXTRAS:
             value = {}
             for part in re.split(r"[,;]", answer):
@@ -636,14 +875,16 @@ def read(content: bytes, settings: jde_settings.JdeSettings) -> Result:
                 continue
         if getattr(s, q.id) != value:
             setattr(s, q.id, value)
-            out.changes.append(f"{q.topic}: {q.question} → {_current(q, s)}")
+            out.changes.append(f"{q.topic}: {_asked(q, settings)} → {_current(q, s)}")
     for row in _rows(wb, "Tax areas"):
         prov = row.get("Province", "")
         area, code = row.get("Your tax area (VLTXA1)", ""), row.get("Your code (VLEXR1)", "").upper()
         if prov not in s.tax_map or not (area or code):
             continue
         if code and code not in jde_voucher.MAP_CODES:
-            out.problems.append(f"Tax areas, {prov}: code “{code}” is not one AP Coder knows (V, C, B or E).")
+            out.problems.append(f"Tax areas, {prov}: code “{code}” is not one a province's tax area takes (V, C, B "
+                                "or E; U, the use tax code, goes with a PST province's use tax area, set in Settings "
+                                "→ JD Edwards E1).")  # fmt: skip
             continue
         new = jde_settings.TaxArea(area or s.tax_map[prov].tax_area, code or s.tax_map[prov].code)
         if new != s.tax_map[prov]:

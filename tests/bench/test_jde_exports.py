@@ -672,3 +672,277 @@ def test_a_pull_is_every_build_sheet_report_as_csv_parts_named_by_their_table(sm
         assert all(part[0] == jde_exports._titles(key) and len(part) - 1 <= 50 for part in read), key
         assert sum(len(part) - 1 for part in read) == len(rows[key]), key
     assert len(written["gl_lines"]) > 1
+
+
+def test_the_build_sheet_asks_for_the_tax_values_voucher_entry_offers_and_a_pull_of_them_is_kept(small, tmp_path):
+    """Voucher entry offers a voucher its business unit's tax rate/area (F0006 TXA1), else its supplier's (F0401
+    TXA2), and the supplier's explanation code (F0401 EXR2) always (J-74): the keying sheet's note of what JD Edwards
+    will offer reads all three from the loads (D-395), but the build sheet's business units report did not ask for the
+    unit's area, so the note never had it. The units report now asks for it, the supplier master's report asks for the
+    other two, and a pull of the units with an area of their own keeps it (B-3321)."""
+    from ap_coder.core.store import Store
+    from ap_coder.ops import jde_import
+
+    fields = {key: dict(columns) for key, columns in jde_exports.BUILD_SHEET.items()}
+    assert fields["units"].get("MCTXA1") == "Tax Rate/Area"
+    assert fields["supplier_master"]["A6TXA2"] == "Tax Rate/Area" and fields["supplier_master"]["A6EXR2"] == "Tax Expl"
+    assert jde_exports.DD_TITLES["MCTXA1"] == "Tax Rate/Area"
+    truth = small[0]
+    units = jde_exports.pull_rows(truth)["units"]
+    at = [field for field, _title in jde_exports.BUILD_SHEET["units"]].index("MCTXA1")
+    assert {row[at] for row in units} == {None}  # (the made-up units have no area of their own)
+    units[0][at] = "ZONH"
+    jde_exports.write_pull(tmp_path / "pull", "units", units, "00210")
+    store = Store(tmp_path / "ap.db")
+    parts, unknown = jde_import.discover([str(tmp_path / "pull")])
+    assert jde_import.run(store, parts, unknown=unknown, actor="test")["ok"]
+    assert {u.tax_area for u in store.business_units()} == {"ZONH", ""}
+
+
+def test_the_build_sheets_g_l_lines_ask_for_the_line_extension_and_say_what_to_pull(small, tmp_path):
+    """A G/L row's key within its document is its line number and line extension (F0911 JELN, EXTL: J-29; B-3259,
+    B-3325), but the build sheet's G/L lines report asked for the line number alone, and said nothing of which rows
+    to pull. It now asks for the line extension beside the line number, and its filter says in plain words what to
+    pull and leave out (J-90): the vouchers' own document types, posted, the actual amounts' ledger, not JD Edwards'
+    automatic entries. A pull without the column still loads as before (D-401)."""
+    from ap_coder.core.store import Store
+    from ap_coder.ops import jde_import
+
+    fields = [field for field, _title in jde_exports.BUILD_SHEET["gl_lines"]]
+    assert fields[fields.index("GLJELN") + 1] == "GLEXTL" and jde_exports.DD_TITLES["GLEXTL"] == "Line Extension Code"
+    words = jde_exports.BUILD_SHEET_FILTERS["gl_lines"]
+    for said in ("vouchers' own document types", "posted", "AA", "AE", "automatic entries", "line extension"):
+        assert said in words, said
+    assert "PV" not in words  # (a company's own types are its own: none named)
+    rows = jde_exports.pull_rows(small[0])["gl_lines"]
+    cut = fields.index("GLEXTL")
+    jde_exports.write_pull(tmp_path / "with", "gl_lines", rows, "00210")
+    (tmp_path / "without").mkdir()
+    with (tmp_path / "without" / "F0911_00210_P01.csv").open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle, lineterminator="\r\n")
+        for row in [jde_exports._titles("gl_lines"), *([jde_exports._csv_cell(c) for c in r] for r in rows)]:
+            writer.writerow([cell for n, cell in enumerate(row) if n != cut])
+    kept = []
+    for name in ("with", "without"):
+        store = Store(tmp_path / f"{name}.db")
+        parts, unknown = jde_import.discover([str(tmp_path / name)])
+        result = jde_import.run(store, parts, unknown=unknown, actor="test")
+        assert result["ok"], result
+        with store._conn() as conn:
+            kept.append(sorted(tuple(r) for r in conn.execute(
+                "SELECT v.document, l.line_number, l.line_ext, l.account, l.amount, l.kind FROM journal_lines l "
+                "JOIN journal_vouchers v ON v.id = l.voucher_id")))  # fmt: skip
+    assert kept[0] == kept[1] and kept[0]
+    book = openpyxl.load_workbook(io.BytesIO(jde_exports.master_workbook_xlsx(small[0])), read_only=True)
+    notes = [cell for row in book["Notes"].iter_rows(values_only=True) for cell in row]
+    assert jde_exports.BUILD_SHEET_FILTERS["gl_lines"] in " ".join(str(c) for c in notes), notes
+
+
+# --- a group's year at a large group's size (``volume_pull``) --------------------------------------------------------
+
+
+def _pulled(paths: list[Path]) -> list[dict[str, str]]:
+    rows = []
+    for path in paths:
+        rows += list(csv.DictReader(io.StringIO(path.read_bytes().decode("utf-8-sig"))))
+    return rows
+
+
+@pytest.fixture(scope="module")
+def volume_pull(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("volume")
+    volume = jde_company.VOLUME.scaled(0.002)
+    return volume, folder, jde_exports.volume_pull(folder, volume, part_rows=500)
+
+
+def test_a_volume_pull_has_the_sizes_asked_for_each_documents_rows_together_in_parts(volume_pull):
+    """``volume_pull``: every table in CSV parts of at most the rows asked for, the G/L lines about the count asked
+    for, the voucher list a row a pay item with ``several`` of the vouchers on two to four, each document's rows
+    together and in the order of their documents, a receipt for each open PO line."""
+    volume, folder, counts = volume_pull
+    assert counts["gl_lines"] == pytest.approx(volume.gl_lines, rel=0.05)
+    assert counts["vouchers"] == pytest.approx(volume.vouchers * (1 + 2 * volume.several), rel=0.05)
+    assert counts["purchase_orders"] == counts["receivers"] == volume.po_lines
+    assert counts["supplier_master"] == volume.suppliers
+    assert counts["chart"] == pytest.approx(volume.chart_rows, rel=0.05)
+    for key, table in jde_exports.PULL_TABLES.items():
+        paths = sorted(folder.glob(f"{table}_GROUP_P*.csv"))
+        assert sum(len(_pulled([p])) for p in paths) == counts[key], key
+        assert all(len(_pulled([p])) <= 500 for p in paths), key
+    for key, table in (("vouchers", "F0411"), ("gl_lines", "F0911")):
+        documents = [row[jde_exports._titles(key)[0]] for row in _pulled(sorted(folder.glob(f"{table}_*.csv")))]
+        assert documents == sorted(documents), key  # (each document's rows together, the documents in order)
+    pay_items = Counter(row["Document Number"] for row in _pulled(sorted(folder.glob("F0411_*.csv"))))
+    several = sum(n > 1 for n in pay_items.values()) / len(pay_items)
+    assert volume.several / 2 < several < volume.several * 1.5  # (a few hundred vouchers drawn; D-402)
+
+
+def test_a_volume_pulls_lines_are_coded_to_its_chart_and_its_vouchers_to_its_suppliers_and_orders(volume_pull):
+    """What the tables say of each other holds: a G/L line's account is a postable account of the chart, a voucher's
+    supplier is in the supplier master, a voucher's purchase order is an open order of its company."""
+    _volume, folder, _counts = volume_pull
+    chart = {(row["Business Unit"].strip(), row["Object Account"]) for row in _pulled(sorted(folder.glob("F0901_*")))
+             if row["Object Account"] and not row["P E"]}  # fmt: skip
+    for row in _pulled(sorted(folder.glob("F0911_*"))):
+        unit, obj = row["Account Number"].split(".")
+        assert (unit, obj) in chart
+    suppliers = {row["Address Number"] for row in _pulled(sorted(folder.glob("F0101_*")))}
+    orders = {(row["Order Number"], row["Order Co"]) for row in _pulled(sorted(folder.glob("F4311_*")))}
+    vouchers = _pulled(sorted(folder.glob("F0411_*")))
+    assert {row["Supplier Number"] for row in vouchers} <= suppliers
+    with_po = [row for row in vouchers if row["Purchase Order"]]
+    assert with_po and {(row["Purchase Order"], row["Doc Co"]) for row in with_po} <= orders
+
+
+def test_a_volume_refresh_changes_some_rows_of_some_documents_and_splits_some_across_its_two_files(tmp_path):
+    """``volume_refresh``: only the rows changed, about the share asked for of each table, as two files a table; a
+    voucher on several pay items has only some of them, and with ``apart`` some documents have their first row in
+    the first file and the rest in the second; the same rows again for the same seed."""
+    volume = jde_company.VOLUME.scaled(0.002)
+    counts = jde_exports.volume_refresh(tmp_path / "a", volume, share=0.05)
+    assert counts["gl_lines"] == pytest.approx(volume.gl_lines * 0.05, rel=0.2)
+    assert counts["supplier_master"] == int(volume.suppliers * 0.05)
+    first, second = (_pulled([tmp_path / "a" / f"F0911_{half}_P01.csv"]) for half in ("H1", "H2"))
+    split = {row["Document Number"] for row in first} & {row["Document Number"] for row in second}
+    assert split
+    pay = _pulled(sorted((tmp_path / "a").glob("F0411_*.csv")))
+    assert {row["Pay Stat"] for row in pay} == {"P"} and {row["Open Amount"] for row in pay} == {"0.00"}
+    together = jde_exports.volume_refresh(tmp_path / "t", volume, share=0.05, apart=False)
+    assert together == counts
+    first, second = (_pulled([tmp_path / "t" / f"F0911_{half}_P01.csv"]) for half in ("H1", "H2"))
+    assert not {row["Document Number"] for row in first} & {row["Document Number"] for row in second}
+    jde_exports.volume_refresh(tmp_path / "b", volume, share=0.05)
+    assert (tmp_path / "b" / "F0911_H1_P01.csv").read_bytes() == (tmp_path / "a" / "F0911_H1_P01.csv").read_bytes()
+    assert jde_exports.volume_refresh(tmp_path / "c", volume, rows=20)["supplier_master"] == 20
+
+
+def test_a_volume_pull_loads_whole_with_jde_import(volume_pull, store):
+    """The pull ``python -m ap_coder jde import`` is given at a large group's size, at a small share: every table
+    loads, every row of it."""
+    from ap_coder.ops import jde_import
+
+    _volume, folder, counts = volume_pull
+    parts, unknown = jde_import.discover([str(folder)])
+    result = jde_import.run(store, parts, unknown=unknown)
+    assert result["ok"], result
+    assert result["tables"]["journal"]["imported"] == counts["gl_lines"]
+    assert result["tables"]["vouchers"]["imported"] == counts["vouchers"]
+
+
+def test_a_volume_pull_has_varied_remarks_credits_and_voids(volume_pull):
+    """The G/L lines' remarks are as varied as AP's own (hundreds of different remarks at this small share, from
+    thousands of phrases), some vouchers are debit memos (PD) whose every amount is negative, and some are voided:
+    their pay items flagged V and their G/L lines marked V and reversed on a later G/L date of the same document."""
+    from ap_coder.ai.supplier_prior import remark_shape
+
+    _volume, folder, _counts = volume_pull
+    lines = _pulled(sorted(folder.glob("F0911_*")))
+    assert len({remark_shape(row["Remark"]) for row in lines}) > 500
+    assert all(len(row["Remark"]) <= 30 for row in lines)
+    memos = [row for row in lines if row["Doc Type"] == "PD"]
+    assert memos and all(row["Amount"].startswith("-") for row in memos)
+    voided = [row for row in lines if row["Reverse or Void"] == "V"]
+    documents = {row["Document Number"] for row in voided}
+    assert documents and all(len({row["G/L Date"] for row in voided if row["Document Number"] == d}) == 2
+                             for d in documents)  # fmt: skip
+    assert sum(Decimal(row["Amount"]) for row in voided) == 0
+    pay = _pulled(sorted(folder.glob("F0411_*")))
+    assert {row["Document Number"] for row in pay if row["Void Flag"] == "V"} == documents
+    assert {row["Document Number"] for row in pay if row["Doc Type"] == "PD"} == {r["Document Number"] for r in memos}
+
+
+def test_a_volume_void_on_the_years_last_day_is_reversed_on_a_later_date_each_row_its_own_key():
+    """A voucher of the large group's year voided on the year's last G/L date was reversed on that same date (a later
+    date of the year, at most 31 December), its reversing rows under the same document, date and line numbers: rows
+    F0911 can't hold twice (J-29), which jde import keeps once, saying they repeat (B-3325). The reversal is now on a
+    later date whatever the voucher's own (B-3399)."""
+    from ap_coder.bench import jde_company
+
+    volume, last = jde_company.VOLUME, f"{jde_exports.VOLUME_YEAR}-12-31"
+    voided = []
+    for i in range(volume.vouchers - 1, 0, -1):
+        _pay, lines = jde_exports._volume_voucher(volume, 1, i)
+        if lines[0]["GLDGJ"] != last:
+            break
+        voided += [lines] if lines[0].get("GLRE") == "V" else []
+    assert voided
+    for lines in voided:
+        keys = [(r["GLKCO"], r["GLDCT"], r["GLDOC"], r["GLDGJ"], r["GLJELN"], r["GLLT"]) for r in lines]
+        assert len(set(keys)) == len(keys) and all(r["GLDGJ"] > last for r in lines[len(lines) // 2 :]), lines
+
+
+def test_the_g_l_lines_can_be_written_as_jd_edwards_posts_them(small):
+    """``GL_SHAPES`` (B-3400): as JD Edwards posts a voucher (J-90), its distribution lines alone under its own type,
+    numbered from 1, a tax-account line keyed by hand on the first taxed voucher; the payable and tax lines as
+    automatic entries (document type AE, the voucher's company and number, their own numbers from 1), in the pull or
+    not. The default shape is as it was, the same rows."""
+    truth = small[0]
+    fields = [name for name, _title in jde_exports.BUILD_SHEET["gl_lines"]]
+    at = {name: fields.index(name) for name in ("GLDOC", "GLDCT", "GLJELN", "GLANI", "GLAA")}
+    shaped = {shape: jde_exports.pull_rows(truth, gl_shape=shape)["gl_lines"] for shape in jde_exports.GL_SHAPES}
+    assert shaped[jde_exports.GL_MADE_UP] == jde_exports.pull_rows(truth)["gl_lines"]
+    posted, both = shaped[jde_exports.GL_POSTED], shaped[jde_exports.GL_POSTED_AE]
+    assert [r for r in both if r[at["GLDCT"]] != "AE"] == posted
+    gst = f".{truth.company.gst_object}"
+    hand = [r for r in posted if str(r[at["GLANI"]]).endswith(gst)]
+    assert len({r[at["GLDOC"]] for r in hand}) == 1  # (one taxed voucher in HAND_KEYED_EVERY: the first)
+    documents: dict[tuple, list] = {}
+    for row in both:
+        documents.setdefault((row[at["GLDOC"]], row[at["GLDCT"]]), []).append(row)
+    for (document, kind), rows in documents.items():
+        assert [r[at["GLJELN"]] for r in rows] == [float(n) for n in range(1, len(rows) + 1)], (document, kind)
+        if kind == "AE":  # (the post's lines balance the voucher's own: the whole document adds up to nothing)
+            own = documents[(document, "PV")]
+            assert round(sum(r[at["GLAA"]] for r in rows + own), 2) == 0.0 or any(
+                v.oddity == "unbalanced" for v in truth.vouchers if v.document == document
+            ), document
+
+
+def test_a_volume_pull_and_refresh_with_display_write_the_report_writers_format_and_load_as_the_plain_ones(
+        tmp_path, volume_pull):  # fmt: skip
+    """``--size volume --pull --display`` wrote plain dates and numbers, silently. A volume pull and its refresh
+    written with ``display`` now have every cell as a report writer displays it (dates month first, amounts with
+    their decimals and no leading zero under 1, pay items 001), streamed a row at a time; loaded by jde import they
+    keep what the plain ones keep (B-3418)."""
+    from ap_coder.core.store import Store
+    from ap_coder.ops import jde_import
+    from tests.erp.test_e1_readiness import kept_rows
+
+    volume, plain, _counts = volume_pull
+    shown = tmp_path / "display"
+    assert jde_exports.main([str(shown), "--size", "volume", "--share", "0.002", "--pull", "--display",
+                             "--part-rows", "500"]) == 0  # fmt: skip
+    for table, dated, amount in (("F0411", "Invoice Date", "Gross Amount"), ("F0911", "G/L Date", "Amount")):
+        rows = _pulled(sorted(shown.glob(f"{table}_GROUP_P*.csv")))
+        assert rows == [] or all(re.fullmatch(r"\d{2}/\d{2}/\d{4}", row[dated]) for row in rows), table
+        assert all(re.fullmatch(r"-?\d*\.\d{2}", row[amount]) for row in rows), table
+    assert {row["Pay Item"] for row in _pulled(sorted(shown.glob("F0411_GROUP_P*.csv")))} >= {"001", "002"}
+    refresh = tmp_path / "refresh"
+    jde_exports.volume_refresh(refresh, volume, share=0.05, display=True)
+    assert all(re.fullmatch(r"\d{2}/\d{2}/\d{4}", row["G/L Date"]) for row in _pulled(sorted(refresh.glob("F0911_*"))))
+    loaded = {}
+    for name, folder in (("plain", plain), ("display", shown)):
+        kept = Store(tmp_path / f"{name}.db")
+        parts, unknown = jde_import.discover([str(folder)])
+        assert jde_import.run(kept, parts, unknown=unknown, only=["vouchers", "journal", "suppliers"])["ok"], name
+        loaded[name] = kept_rows(kept)
+    assert loaded["plain"] == loaded["display"]
+
+
+def test_every_flag_of_the_made_up_exporter_says_what_it_does(capsys):
+    """--masters said a refresh changed the chart, the business units and the open PO lines too, though it changes the
+    tax areas, the payment terms and the AAIs as well; --part-rows named --pull alone, though the volume pull and its
+    refresh are cut into parts of as many rows too; --display said 2 decimals, though a tax rate is written with 3 and
+    a quantity with 4 (``DISPLAY_DECIMALS``; B-3441)."""
+    with pytest.raises(SystemExit):
+        jde_exports.main(["--help"])
+    said = " ".join(capsys.readouterr().out.split()).split("options:")[1]
+    masters = said.split("--masters")[1].split("--pull")[0]
+    assert all(table in masters for table in ("chart", "business units", "open PO lines", "tax areas",
+                                              "payment terms", "AAIs")), masters  # fmt: skip
+    assert "--size volume" in said.split("--part-rows PART_ROWS")[1].split("--display")[0], said
+    display = said.split("--display")[1].split("--gl-shape")[0]
+    assert "(2 decimals" not in display and "quantities 4" in display, display
+    # (every count of decimals DISPLAY_DECIMALS writes is named: a G/L line number's 1 and a unit cost's 4 too, B-3451)
+    assert "G/L line numbers 1" in display and "unit costs 4" in display, display
+    assert {jde_exports.DISPLAY_DECIMALS[f] for f in ("GLJELN", "PDPRRC")} == {1, 4}

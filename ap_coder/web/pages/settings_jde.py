@@ -30,6 +30,7 @@ from ap_coder.coding.terms import terms_key
 from ap_coder.core import chart, ui
 from ap_coder.core.memory import vendor_key
 from ap_coder.core.store import Store
+from ap_coder.core.tax_setup import RECOVERABLE
 from ap_coder.erp import (
     import_specs,
     jde_accounts,
@@ -43,7 +44,17 @@ from ap_coder.erp import (
 from ap_coder.erp.import_specs import GL_MAP, JDE_WORKSHEET
 from ap_coder.intake import triage
 from ap_coder.web import minimd
-from ap_coder.web.core import done, get_store, jobs, one_connection, page_router, posted_form, refuse, reviewer
+from ap_coder.web.core import (
+    done,
+    flash_message,
+    get_store,
+    jobs,
+    one_connection,
+    page_router,
+    posted_form,
+    refuse,
+    reviewer,
+)
 from ap_coder.web.files import (
     GONE,
     NO_ROWS,
@@ -69,30 +80,47 @@ Confirm with your JDE team before the first live load:
 - **Company numbers** (VLCO / VNCO / VLPKCO) and the business units the vouchers and lines go to.
 - **Document type** (PV, or a custom one for imported vouchers) and the **P0400047 version** R04110ZA uses
   (its processing options decide defaults, tax recalculation and edits).
-- **Tax areas and explanation codes** per province (the names here are placeholders): V, C, B, E and how the
-  tax AAIs (PT / GT) post GST, HST, QST and PST.
+- **Tax areas and explanation codes** per province ({areas}): V, C, B, E, and U on a PST province's use tax area,
+  and how Accounts Payable's tax AAIs post GST, HST, QST and PST (PT followed by each authority's G/L offset for a
+  voucher's GST, HST and QST; PT alone for a use tax, codes U and B).
 - **Account mapping**: AP Coder GL code (+ cost center) → BU.Object.Subsidiary, and subledgers if used.
 - **Batch numbering** (VLEDBT): the prefix and the user ID R04110ZA is run for.
 - **Amounts**: implied decimals or a decimal point; the tax coded to G/L accounts, gross only or taxable / tax
   amounts. With the tax coded to G/L accounts: does R04110ZA, with code E and no tax area, post our G/L lines as
   sent (the tax lines to the tax accounts) and work out no tax of its own?
 - **Line numbering** (VNEDLN): sequential, or matching the pay item line (VLEDLN).
-- **Duplicate-invoice edit** in the processing options (H = hard error, I = warning): AP Coder checks
-  supplier + invoice number too, but E1 should be the last word.
+- **Invoice Number Editing** (a constant of the Accounts Payable constants, not a processing option): H (a hard
+  error, voided vouchers left out), I (a hard error, voided vouchers counted), Y (a warning, voided vouchers left
+  out), Z (a warning, voided vouchers counted) or N (no check); and whether R04110ZA applies it to the batch's
+  vouchers. AP Coder checks supplier + invoice number too, but E1 should be the last word.
 - **The PO match path**: whether PO-matched vouchers come in through the Z-tables at all, and the columns of
   the match file (marked *unconfirmed*).
-- **Voucher Match** (P0411, typed from the keying sheet): that its processing options allow a line on no order (a
-  charge not on the purchase order, a PST or QST its tax area does not hold); whether the tax worked out on the
-  rows may be typed over when it is a cent off the invoice's; the tax area and code for a line charged part of what
-  its area holds (GST only on a GST + PST area).
-- **Subcontracts' progress billings** (order type OS, with a retainage percent: kept off until these are confirmed):
-  your subcontract order types (OS, others?); the retainage percent's column in the open PO lines (the order header's
-  PHPCRT, Percent - Retainage, F4301 joined to report 6 of the build sheet); that Voucher Match takes each row's
-  Retained Amount beside its amount matched, the voucher's gross the work and its tax, the supplier paid it less the
-  retained; its Retainage tab's Taxes option (the GST on the work with the holdback in it, as most Canadian billings
-  charge it, or on it less the holdback, its tax deferred to the release); and how a holdback release is keyed (held
-  for a person for now).
+- **Voucher Match** (P4314, where the keying sheet's rows are typed: opened with Add from Match Voucher to Open
+  Receipt's Supplier Ledger Inquiry, P0411): that P4314's processing options allow a line on no order (its New Order
+  Line tab's Order Line Entry: a charge not on the purchase order, a PST or QST its tax area does not hold); whether
+  the tax worked out on the rows may be typed over when it is a cent off the invoice's; the tax area and code for a
+  line charged part of what its area holds (GST only on a GST + PST area).
+- **Subcontracts' progress billings** (an order of a type in Order types of subcontracts (retainage), or any order
+  with a retainage percent: kept off until these are confirmed): your subcontract order types (OS, others?); the
+  retainage percent's column in the open PO lines (the order header's PHPCRT, Percent - Retainage, F4301 joined to
+  report 6 of the build sheet); that Voucher Match takes each row's Retained Amount beside its amount matched, the
+  voucher's gross the work and its tax, the supplier paid it less the retained; its Retainage tab's Taxes option (the
+  GST on the work with the holdback in it, as most Canadian billings charge it, or on it less the holdback, its tax
+  deferred to the release); and how a holdback release is keyed (held for a person for now).
 """
+
+
+def checklist(placeholders: list[str]) -> str:
+    """``CHECKLIST`` as the page shows it: its tax areas called placeholders only of the provinces whose area is still
+    the name a new set-up starts with (``placeholder_areas``, the tax areas card's own rule: B-3404, B-3467)."""
+    if len(placeholders) == len(PROVINCES):
+        areas = "the names here are placeholders"
+    elif placeholders:
+        areas = f"the tax areas of {', '.join(placeholders)} are still the placeholders a new set-up starts with"
+    else:
+        areas = "the tax areas saved here"
+    return CHECKLIST.format(areas=areas)
+
 
 # (field, label, max characters, help) of the voucher header and the "More fields" group.
 HEADER_FIELDS = [
@@ -148,9 +176,58 @@ GL_COLUMNS = [("gl_code", "GL code", 0), ("cost_center", "Cost center", 0), ("bu
 TAX_CODES = ["V", "C", "B", "E", ""]
 
 
+# The query of the page that fills the tax areas card from JD Edwards' tax areas, for the person to save or not
+FILL_QUERY = ("tax_areas", "jde")
+
+
+def filled_areas(store: Store, js: jde_settings.JdeSettings) -> jde_tax_areas.AreasFilled | None:
+    """The tax areas card filled from JD Edwards' tax areas as loaded ("Use JD Edwards' tax areas"), shown with what
+    it changes and leaves, saved only by Save the tax areas; None with no tax areas loaded."""
+    if not js.tax_areas:
+        return None
+    qst = store.tax_treatments()["QST"].treatment == RECOVERABLE
+    return jde_tax_areas.filled_from_jde(js, qst)
+
+
+def placeholder_areas(js: jde_settings.JdeSettings, fill: jde_tax_areas.AreasFilled | None) -> list[str]:
+    """The provinces whose tax area in the boxes (``fill``'s when it fills one) is still the name a new set-up starts
+    with (``jde_settings.default_tax_map``): only they are said to be placeholders (B-3404)."""
+    first = jde_settings.default_tax_map()
+    shown = {p: fill.tax_map.get(p, area.tax_area) if fill else area.tax_area for p, area in js.tax_map.items()}
+    return [p for p in PROVINCES if p in shown and p in first and shown[p] == first[p].tax_area]
+
+
+def area_offers(js: jde_settings.JdeSettings) -> dict[str, Any]:
+    """The areas of JD Edwards' tax areas as loaded offered beside each box of the tax areas card: a province's and
+    its PST use box's, its own first and never another province's (``jde_tax_areas.own_first``)."""
+    offers = jde_tax_areas.offered_areas(js)
+    offers["use"] = jde_tax_areas.own_first(offers["use"], js)
+    return {**offers, "province": jde_tax_areas.own_first(jde_tax_areas.province_offers(js), js)}
+
+
+ELSEWHERE_SAVED = ("{where}: {area}'s description in JD Edwards' tax areas names {named}, not {province}: JD Edwards "
+                   "credits the tax to the area's own authorities, so check it is {province}'s.")  # fmt: skip
+
+
+def named_elsewhere_said(was: jde_settings.JdeSettings, new: jde_settings.JdeSettings) -> list[str]:
+    """A line for each province's box and PST use box saved with another area than before whose description names
+    other provinces only (``jde_tax_areas.named_elsewhere``, by the tax areas loaded, read with ``was``): a warning,
+    never a refusal."""
+    boxes = [(p, p, was.tax_map[p].tax_area if p in was.tax_map else "", area.tax_area)
+             for p, area in new.tax_map.items()]  # fmt: skip
+    boxes += [(p, f"{p} PST use tax area", was.pst_use_tax_areas.get(p, ""), area)
+              for p, area in new.pst_use_tax_areas.items()]  # fmt: skip
+    said = []
+    for province, where, before, area in boxes:
+        if area and area != before and (named := jde_tax_areas.named_elsewhere(area, province, was)):
+            said.append(ELSEWHERE_SAVED.format(where=where, area=area, named=" and ".join(named), province=province))
+    return said
+
+
 def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
     js = jde_settings.load(store)
     query = query or {}
+    fill = filled_areas(store, js) if query.get(FILL_QUERY[0]) == FILL_QUERY[1] else None
     names = {v["vendor_key"]: v["display_name"] for v in store.master_vendors()}
     order = [*PROVINCES, OUTSIDE_CANADA]
     return {
@@ -164,6 +241,7 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
         "po_charges": jde_settings.PO_CHARGES,
         "retainage_taxes": jde_settings.RETAINAGE_TAXES,
         "po_match_to": jde_settings.PO_MATCH_TO,
+        "receipts_none": jde_settings.receipts_none_said() if jde_settings.receipts_none(store) else "",
         "currencies": ", ".join(js.currencies),
         "po_closed_statuses": ", ".join(js.po_closed_statuses),
         "po_approval_statuses": ", ".join(js.po_approval_statuses),
@@ -177,22 +255,33 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
                 "province": p,
                 "shown": "—" if p == OUTSIDE_CANADA else p,
                 "name": province_label(p),
-                "tax_area": js.tax_map[p].tax_area,
+                "tax_area": fill.tax_map.get(p, js.tax_map[p].tax_area) if fill else js.tax_map[p].tax_area,
                 "code": js.tax_map[p].code,
             }
             for p in order
             if p in js.tax_map
         ],
         "tax_codes": TAX_CODES,
+        "tax_placeholders": placeholder_areas(js, fill),
+        "provinces_count": len(PROVINCES),
         # the areas of JD Edwards' tax areas as loaded that can be each setting below: offered, never set alone
-        "area_offers": jde_tax_areas.offered_areas(js),
+        # (each province's own first, never another's: the split the fill uses)
+        "area_offers": area_offers(js),
+        "offers_shown": jde_tax_areas.SHOWN,  # (the first few beside a box, the others counted: B-3370)
+        "fill": fill,  # "Use JD Edwards' tax areas": the boxes filled, not saved
+        "fill_query": "=".join(FILL_QUERY),
+        "gst_only_value": fill.gst_only if fill else js.gst_only_area,
         "use_rows": [
-            {"province": p, "name": province_label(p), "tax_area": js.pst_use_tax_areas.get(p, "")}
+            {
+                "province": p,
+                "name": province_label(p),
+                "tax_area": (fill.use if fill else js.pst_use_tax_areas).get(p, ""),
+            }
             for p in jde_settings.PST_PROVINCES
         ],
         # The meals' tax areas (D-372): Quebec's meals never go on one (two taxes on its area, J-04)
         "meals_rows": [
-            {"province": p, "name": province_label(p), "tax_area": js.meals_areas.get(p, "")}
+            {"province": p, "name": province_label(p), "tax_area": (fill.meals if fill else js.meals_areas).get(p, "")}
             for p in PROVINCES
             if p != "QC"
         ],
@@ -205,8 +294,8 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
         "terms_rows": [
             {"terms": k, "code": c} for k, c in (js.terms_codes or jde_settings.EXAMPLE_TERMS_CODES).items()
         ],
-        "checklist": minimd.render(CHECKLIST),
-        "worksheet_labels": {q.id: q.question for q in jde_worksheet.QUESTIONS},
+        "checklist": minimd.render(checklist(placeholder_areas(js, fill))),
+        "worksheet_labels": {**jde_worksheet.RETIRED, **{q.id: q.question for q in jde_worksheet.QUESTIONS}},
         "api": api_context(store),
         "gl_map_spec": GL_MAP,
         "worksheet_spec": JDE_WORKSHEET,
@@ -566,7 +655,8 @@ def _save_tax_map(request: Request, form: Any) -> JSONResponse:
         if province not in new.tax_map:
             continue
         if code not in TAX_CODES:
-            return refuse(f"The code for {province} must be V, C, B, E or blank.")
+            return refuse(f"The code for {province} must be V, C, B, E or blank (U, the use tax code, goes with a "
+                          "PST province's use tax area: PST not charged, on this card).")  # fmt: skip
         new.tax_map[province] = jde_settings.TaxArea(area[:10], code)
     # The PST use tax areas (code U, D-362): a PST province's area that holds its PST alone, or blank.
     uses = [str(p) for p in form.getlist("use_province")]
@@ -588,8 +678,11 @@ def _save_tax_map(request: Request, form: Any) -> JSONResponse:
                       strict=False))  # fmt: skip
     if chosen:
         new.company_tax = {code: choice for code, choice in chosen.items() if choice in (companies.ON, companies.OFF)}
+    elsewhere = named_elsewhere_said(jde_settings.load(store), new)
     changed = jde_settings.save(store, new, actor=reviewer())
-    return done(request, URL + "#tax-map", "Tax areas saved." if changed else "Nothing changed.")
+    if not changed:
+        return done(request, URL + "#tax-map", "Nothing changed.")
+    return done(request, URL + "#tax-map", "Tax areas saved.", *(flash_message(w, "warn") for w in elsewhere))
 
 
 @router.post("/settings/jde/us-tax")

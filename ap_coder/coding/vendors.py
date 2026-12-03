@@ -451,6 +451,9 @@ def vendor_findings(
 # "Tax ID" in JD Edwards' address book (B-1029; not "TAX" alone: another system's tax code), read as the GST/HST
 # number: free text, which may be a person's own number (``vendor_info.kept_tax_id``)
 TAX_ID = ("taxid", "taxidnumber", *jde_names("F0101", "AB", "TAX")[1:])
+# The titles of a GST/HST column that may hold a person's own number: nine digits alone with no person/corporation code
+# are kept as none under them (D-346); a title that names a business's number keeps them
+MAYBE_A_PERSONS = (*TAX_ID, "taxnumber")
 # JD Edwards' address book search type (UDC 01/ST), and the one of an employee: a person AP Coder never takes as a
 # supplier (D-349)
 SEARCH_TYPE = ("searchtype", "schtyp", *jde_names("F0101", "AB", "AT1"))
@@ -827,8 +830,9 @@ def master_rows(records: list[dict[str, Any]], columns: dict[str, str],
     employee's row, JD Edwards' search type E, is never taken, nor one of a search type of ``never``: D-349).
     ``hold``: JD Edwards' hold payment code as written (None: no such column), also when its column was picked as the
     status. A GST/HST column picked by hand (one the guess does not know: JD Edwards' free-text tax ID) gives only the
-    values shaped like a Canadian GST/HST number (B-2082); one titled as JD Edwards' Tax ID never a person's own
-    number, by the file's person/corporation code (``vendor_info.kept_tax_id``, D-346). ``search_type`` and
+    values shaped like a Canadian GST/HST number (B-2082); none keeps a person's own number, by the file's
+    person/corporation code, and one titled as JD Edwards' Tax ID (or "Tax Number") no nine digits alone with no code
+    (``vendor_info.kept_tax_id``, D-346, B-3195). ``search_type`` and
     ``inactive`` (JD Edwards' subledger inactive code I): what may hold a supplier JD Edwards has as inactive (D-352),
     each None when the file has no such column, which then says nothing of it (B-3098)."""
     from .vendor_info import IN_MASTER, kept_tax_id
@@ -836,8 +840,9 @@ def master_rows(records: list[dict[str, Any]], columns: dict[str, str],
     if "hold" not in columns and "status" in columns and _is_column_of(columns["status"], "hold"):
         columns = {**{k: v for k, v in columns.items() if k != "status"}, "hold": columns["status"]}
     free_text_gst = "gst" in columns and not _is_column_of(columns["gst"], "gst")
-    tax_id = "gst" in columns and _norm_header(columns["gst"]) in {_norm_header(name) for name in TAX_ID}
-    if tax_id and records:
+    # (any title: a person's code drops the number; one that may be a person's, nine digits alone too, B-3195)
+    tax_id = "gst" in columns and _norm_header(columns["gst"]) in {_norm_header(name) for name in MAYBE_A_PERSONS}
+    if "gst" in columns and records:
         code = "person_or_corporation"
         columns = {**columns, **match_columns(list(records[0]), {code: IN_MASTER[code]})}
     rows, left = [], never_taken(never)
@@ -860,13 +865,13 @@ def master_rows(records: list[dict[str, Any]], columns: dict[str, str],
         gst = get("gst")
         if free_text_gst and not _GST_HST_NUMBER.fullmatch(norm_tax_number(gst)):
             gst = ""
-        written = gst
-        if tax_id:
-            gst = kept_tax_id(gst, get("person_or_corporation"))
+        written, code = gst, get("person_or_corporation")
+        if tax_id or code:
+            gst = kept_tax_id(gst, code)
         row = {"vendor_name": name, "gst": gst, "status": ON_HOLD if on_hold else ACTIVE,
                "status_given": bool(status), "qst": get("qst"), "pst": get("pst"),
                "province": _province_or_blank(get("province")),
-               "dropped": dropped_digits([written] if tax_id and not gst else [])}  # fmt: skip
+               "dropped": dropped_digits([written] if written and not gst else [])}  # fmt: skip
         for field in ("erp_id", "terms", "default_gl", "hold"):  # None: not in this file, the vendor keeps its value
             row[field] = get(field) if field in columns else None
         row["search_type"] = get("search_type").upper() if "search_type" in columns else None

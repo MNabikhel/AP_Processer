@@ -228,3 +228,28 @@ def test_a_business_unit_named_do_not_use_is_not_in_the_lists_offered(store, ref
     # A business unit all of whose accounts are never offered is not offered either.
     store.set_setting("never_offered", f"{OTHER}.*.*")
     assert OTHER not in store.reference_data().line_cost_centers()
+
+
+def test_what_a_refresh_touched_is_read_without_holding_its_rows(tmp_path):
+    """A whole chart loaded by ``jde import``'s default mode (a refresh merged by account, B-3278) is staged a batch
+    at a time, then what it touched (``Within.staged``) was read with every staged row held at once: 300,000 rows
+    took some 60 MB. Its objects, pairs and business units are now each read in a pass of their own, holding only
+    them (B-3304)."""
+    import tracemalloc
+
+    from ap_coder.core.store import Store
+    from ap_coder.core.store.chart import Within
+
+    store = Store(tmp_path / "ap.db")
+    rows = (chart.ChartRow(f"{100000 + n // 40}", f"{5000 + n % 40}", "", "Made-up account", 7, "", "")
+            for n in range(120_000))  # fmt: skip
+    with store.session():
+        store.stage_chart([("big.csv", rows)])
+        with store._conn() as conn:
+            tracemalloc.start()
+            within = Within.staged(conn)
+            peak = tracemalloc.get_traced_memory()[1]
+            tracemalloc.stop()
+            conn.execute("DROP TABLE temp.chart_load")
+    assert (len(within.objects), len(within.pairs), len(within.units)) == (40, 40, 3_000)
+    assert peak < 2_000_000, peak

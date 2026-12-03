@@ -1,6 +1,8 @@
 """``python -m ap_coder.bench pilotday`` (D-275): the pilot tester's day on the made-up construction group, here a few
 invoices: the books and their files as the tester makes them, the day through the app, its scorecard and misses."""
 
+import datetime as dt
+
 from ap_coder.bench import jde_group, pilot_day
 
 
@@ -119,3 +121,94 @@ def test_a_pull_is_loaded_and_reported_where_the_platform_gives_no_peak_memory(t
     assert loaded == ["jde import, vouchers: 3 rows read, 3 loaded, 0 skipped"] and pull["peak_mb"] is None
     report = {"config": {"whole_set": 12}, "pull": pull}
     assert "peak memory not measured on this platform" in "\n".join(pilot_day._loaded_lines(report))
+
+
+def test_the_groups_workbook_on_its_own_tax_areas_has_them_and_the_simple_one_is_as_before():
+    """D-390: the group's workbook carries its own tax areas (made-up names, a VAT Expense column for the
+    meals areas' line 3), each supplier's and PO line's area named as there, BC's PO lines with code C; the simple
+    set-up's workbook is the one it always was."""
+    import io
+
+    import openpyxl
+
+    books = jde_group.construction_books(1)
+    assert jde_group.group_workbook_xlsx(books) == jde_group.group_workbook_xlsx(books, tax_setup="simple")
+    book = openpyxl.load_workbook(io.BytesIO(jde_group.group_workbook_xlsx(books, tax_setup="own")))
+    areas = [r for r in book["Tax areas"].iter_rows(values_only=True)]
+    assert areas[0][-1] == "VAT Expense 3" and areas[0][:2] == ("Tax Rate/Area", "Description")
+    by_area = {r[0]: r for r in areas[1:]}
+    assert {"ZGST", "ZBCGP", "ZBCUSE", "ZQCGQ", "ZONHNR", jde_group.US_AREA} <= set(by_area)
+    assert by_area["ZGSTNR"][-1] == "Y" and by_area["ZBCGP"][-1] is None and "AB-GST" not in by_area
+    suppliers = [r for r in book["Suppliers"].iter_rows(values_only=True)]
+    column = suppliers[0].index("Tax Rate/Area")
+    assert {r[column] for r in suppliers[1:]} <= {"ZGST", "ZBCGP", "ZONH", jde_group.US_AREA}
+
+
+def test_a_small_day_on_the_companys_own_tax_areas_is_keyed_on_them(tmp_path):
+    """D-390: the group's own F4008 loaded, the QST recoverable, Use JD Edwards' tax areas (D-387) and
+    the codes offered chosen; each voucher keyed on its province's own area, scored as on the simple set-up."""
+    counts = {"po": 1, "office": 2, "two_companies": 1}
+    report = pilot_day.run(tmp_path, counts=counts, scanned=0, tax_setup="own")
+    card, misses = report["scorecard"], report["misses"]
+    assert report["config"]["tax_setup"] == "own"
+    assert "Tax setup saved." in report["settings"] and any(
+        s.startswith("Tax areas saved. Codes chosen as offered: BC C, MB C, SK C.") for s in report["settings"]
+    ), report["settings"]
+    assert [card[category]["keying"] for category in counts] == [[1, 1], [2, 2], [1, 1]], misses  # (D-393 apart)
+    assert "On the company's own tax areas" in (tmp_path / "pilot_day.md").read_text(encoding="utf-8")
+
+
+def test_the_own_tax_areas_cases_are_keyed_as_worked_out_by_hand_on_the_sheet_and_in_the_batch_files(tmp_path):
+    """D-393: with --tax-setup own the day appends a case of each tax a company keying with its own areas meets, of
+    made-up suppliers and figures; each keying worked out by hand from J-04, J-07, J-08, J-31 to J-37, J-63 and T-01,
+    T-02, T-05, T-07, T-09, T-22, T-26, then checked on the keying sheet and in the batch files (F0411Z1's gross,
+    taxable, non-taxable and tax amounts and VLNRTA, F0911Z1's lines): the QST recovered on the GST and QST area; a
+    meal on the meals area, VLNRTA its half; the GST charged into BC with the PST owed (code B, the gross sent); nothing
+    charged into BC (code U on the use tax area); New Brunswick's 15% HST; Nova Scotia's either side of 1 April 2025;
+    Ontario's RST on a premium (no tax left on the pay item: code E, all non-taxable). A BC stay's MRDT, which the
+    reader without a chat model does not read, is typed in by the person; its 8% PST on the GST and 7% PST area is
+    held to key by hand (J-38, B-3302), which the person approves anyway saying so, as the review screen asks, and the
+    voucher is held from the keying sheet and the batch files as worked out (B-3323)."""
+    from decimal import Decimal as D
+
+    report = pilot_day.run(tmp_path, counts={"office": 1}, scanned=0, tax_setup="own")
+    own = report["own_keyed"]
+    # name: (code, area, gross, taxable, non-taxable, tax, VLNRTA, the G/L lines, the gross left blank in the files)
+    hand = {
+        "own_quebec": ("V", "ZQCGQ", "638.11", "555.00", "0", "83.11", None, [("2302403.5110", "555.00")], True),
+        "own_meals": ("V", "ZGSTNR", "193.20", "184.00", "0", "9.20", "4.60", [("2101000.7420", "188.60")], True),
+        "own_pst_self_assessed": ("B", "ZBCGP", "867.30", "826.00", "0", "99.12", None,
+                                  [("2202403.5110", "883.82")], False),
+        "own_pst_use_tax": ("U", "ZBCUSE", "336.00", "336.00", "0", "23.52", None, [("2202403.5410", "359.52")],
+                            False),
+        "own_hst_15": ("V", "ZNBH", "977.50", "850.00", "0", "127.50", None, [("2302404.5110", "850.00")], True),
+        "own_rate_before": ("V", "ZNSH", "1426.00", "1240.00", "0", "186.00", None, [("2302405.5410", "1240.00")],
+                            True),
+        "own_rate_after": ("V", "ZNSH", "1356.60", "1190.00", "0", "166.60", None, [("2302405.5410", "1190.00")],
+                           True),
+        "own_insurance": ("E", "ZONH", "2656.80", "0", "2656.80", "0", None, [("2301000.7510", "2656.80")], True),
+    }  # fmt: skip
+    for name, (code, area, gross, taxable, non_taxable, tax, nrta, lines, blank) in hand.items():
+        sheet, files = own[name]["sheet"], own[name]["batch"]
+        lines = [(account, D(amount)) for account, amount in lines]
+        assert (sheet["code"], sheet["area"], sheet["gross"], sheet["taxable"], sheet["tax"], sheet["lines"]) == (
+            code, area, D(gross), D(taxable), D(tax), lines), (name, sheet)  # fmt: skip
+        assert (files["code"], files["area"], files["gross"], files["taxable"], files["non_taxable"], files["tax"],
+                files["nrta"], files["lines"]) == (code, area, None if blank else D(gross), D(taxable), D(non_taxable),
+                                                   D(tax), nrta and D(nrta), lines), (name, files)  # fmt: skip
+    either_side = (own["own_rate_before"]["sheet"]["tax_date"], own["own_rate_after"]["sheet"]["tax_date"])
+    assert either_side == (dt.date(2025, 3, 27), dt.date(2025, 4, 3))  # (T-01: each its own side of it, J-63)
+    card, misses = report["scorecard"], report["misses"]
+    assert card["own_tax"]["keying"] == [9, 9] and card["own_tax"]["tax"] == [8, 9], misses
+    stay = [m for m in misses if m["invoice"] == "own_stay"]
+    assert [m["measure"] for m in stay] == ["tax"], stay  # (the MRDT, not read: typed in)
+    assert "ZBCGP" in own["own_stay"]["sheet"]["not_ready"] and "ZBCGP" in own["own_stay"]["batch"]["held"], own
+
+
+def test_the_scorecard_table_has_a_row_for_the_own_tax_areas_cases():
+    """B-3292: the report's table of the scorecard shows each category scored, the own tax set-up's cases
+    (own_tax, not one of the plan's categories) too, so its rows add up to the "all" row's invoices."""
+    card = {"office": {"company": [2, 2], "keying": [2, 2]}, "own_tax": {"company": [9, 9], "keying": [8, 9]},
+            "all": {"company": [11, 11], "keying": [10, 11]}}  # fmt: skip
+    lines = pilot_day.scorecard_lines(card)
+    assert lines[2:] == ["| office | 2 | 2/2 | 2/2 |", "| own_tax | 9 | 9/9 | 8/9 |", "| all | 11 | 11/11 | 10/11 |"]

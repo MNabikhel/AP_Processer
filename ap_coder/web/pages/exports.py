@@ -27,7 +27,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ap_coder.coding import companies
-from ap_coder.core import ui
+from ap_coder.core import import_lock, ui
 from ap_coder.core.reference_data import short_name
 from ap_coder.core.store import Store
 from ap_coder.core.store.invoices import TAX_ID_NOTE
@@ -41,14 +41,25 @@ from ap_coder.erp import (
     jde_keying,
     jde_post,
     jde_settings,
+    jde_tax_areas,
     jde_voucher,
     jde_zfiles,
     registers,
     stamp,
 )
 from ap_coder.erp.import_specs import ERP_REGISTER, VOUCHERS
-from ap_coder.ops.jde_loads import jde_vouchers, load_vouchers, named_vouchers
-from ap_coder.web import account_lines
+from ap_coder.ops import jde_dates
+from ap_coder.ops.jde_loads import (
+    MergedInPart,
+    changed_said,
+    jde_vouchers,
+    kept_dates,
+    load_vouchers,
+    merge_vouchers,
+    named_vouchers,
+    previewed,
+)
+from ap_coder.web import account_lines, errors
 from ap_coder.web.core import (
     by_currency,
     current_store,
@@ -196,6 +207,11 @@ def jde_file(store: Store, batch: int) -> tuple[bytes, str, str]:
     left_out = {**left_out, **jde_post.left_out_of_files(store, batch)}
     settings, lookup = jde_settings.load(store), store.vendor_ids()
     known = store.export_batch(batch) or {}
+    # A voucher match the keying sheet would hold is never written to the files either: its rows can't be keyed
+    # (the API refuses it too, ``jde_post``)
+    made = known.get("format") in JDE_FORMATS
+    for inv_id, why in jde_keying.match_problems(store, invoices, settings, lookup, made=made).items():
+        left_out[inv_id] = list(dict.fromkeys([*left_out.get(inv_id, []), *why]))
     created = known.get("created_at") or ""
     kept = [i for i in invoices if i["id"] not in left_out]
     return jde.build_zip(
@@ -230,14 +246,14 @@ def jde_check(store: Store, invoice_ids: list[int],
 
 def jde_problems(store: Store, invoices: list[dict[str, Any]], settings: jde_settings.JdeSettings,
                  files: bool) -> dict[int, list[str]]:  # fmt: skip
-    """{invoice: why it can't go to JD Edwards} of approved ``invoices`` (``jde.validate``'s); for the keying sheet
-    (``files`` False), with the PO-matched vouchers its "Not ready" sheet would hold (``jde_keying.match_held``):
-    what a new batch and Ready to export both check (B-3044)."""
+    """{invoice: why it can't go to JD Edwards} of approved ``invoices`` (``jde.validate``'s), with the PO-matched
+    vouchers held for their voucher match (``jde_keying.match_problems``: the keying sheet's own hold, a kept match JD
+    Edwards no longer offers), for the batch files and the keying sheet alike: what a new batch, Ready to export and
+    the dry run all check (B-3044)."""
     lookup = store.vendor_ids()
     problems = jde.validate(invoices, settings, lookup, jde.prior_records(store, invoices=invoices), files=files)
-    if not files:
-        for inv_id, why in jde_keying.match_held(store, invoices, settings, lookup).items():
-            problems.setdefault(inv_id, []).extend(why)
+    for inv_id, why in jde_keying.match_problems(store, invoices, settings, lookup).items():
+        problems.setdefault(inv_id, []).extend(why)
     return problems
 
 
@@ -254,7 +270,8 @@ def keying_file(store: Store, batch: int) -> tuple[bytes, str, str]:
                             on=dt.date.fromisoformat(created[:10]) if created else None, left_out=left_out,
                             fx_rates=store.fx_rates(), warned=tax_id_warnings(store, invoices),
                             bank_accounts={a["code"]: a for a in store.bank_accounts(active_only=True)},
-                            po_matches=jde_keying.po_matches(store, invoices, js.charge_account))  # fmt: skip
+                            po_matches=jde_keying.po_matches(store, invoices, js.charge_account),
+                            offered=jde_tax_areas.offered_by(store))  # fmt: skip
 
 
 def tax_id_warnings(store: Store, invoices: list[dict[str, Any]]) -> dict[int, list[str]]:
@@ -588,14 +605,13 @@ def _create_batch(request: Request, form: Any) -> JSONResponse:
 @one_connection
 def jde_dry_run(request: Request) -> Response:
     """What a JD Edwards batch of the invoices ready to export would load, row by row, and why any invoice is held
-    back. Nothing is exported and no batch is made."""
+    back (what Ready to export and a new batch hold: ``jde_problems``). Nothing is exported and no batch is made."""
     store = get_store(request)
     invoices = store.get_invoices([r["id"] for r in store.unexported_approved()])
-    prior = jde.prior_records(store, invoices=invoices)  # only what has their numbers (D-156)
     js = jde_settings.load(store)
-    report = jde.dry_run(invoices, js, store.vendor_ids(), prior=prior, batch="(next)", fx_rates=store.fx_rates(),
+    report = jde.dry_run(invoices, js, store.vendor_ids(), batch="(next)", fx_rates=store.fx_rates(),
                          po_matches=jde_keying.po_matches(store, invoices, js.charge_account) if js.po_matched
-                         else None)  # fmt: skip
+                         else None, problems=jde_problems(store, invoices, js, files=True))  # fmt: skip
     return download(jde.dry_run_text(report).encode("utf-8"), "ap_coder_jde_dry_run.txt", "text/plain; charset=utf-8")
 
 
@@ -736,10 +752,12 @@ def _keep_register(name: str, content: bytes) -> tuple[str, str]:
     columns = registers.voucher_columns(headers)
     if columns and not df.empty:
         used = list(dict.fromkeys(columns.values()))
+        read_as, dates = previewed(current_store(), df, jde_dates.ELSEWHERE_ANYWAY)  # (in its order of dates: B-3273)
+        said = " ".join([registers.vouchers_said(jde_vouchers(current_store(), read_as)[1]), *dates])
         read = {"name": name, "sheets": sheets, "sheet": df.attrs.get("sheet", sheets[0] if sheets else ""),
                 "headers": headers, "count": len(df), "head": df.head(PREVIEW_ROWS).values.tolist(),
                 "columns": columns, "items": df[used].values.tolist(),
-                "said": registers.vouchers_said(jde_vouchers(current_store(), df)[1])}  # fmt: skip
+                "said": said}  # fmt: skip
         kept = json.dumps(read, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         current_store().keep_ephemeral(READ_KIND, kept, READ_TTL, keep=4, token=token)
     return token, ""
@@ -762,8 +780,9 @@ def _register_view(store: Store, register: str, sheet: str) -> tuple[dict[str, A
         except SheetError as exc:
             return None, str(exc)
         reg = spec_sheet(register, upload, df, sheets, sheet, ERP_REGISTER, accept=REGISTER_JDE)
-        found = jde_vouchers(store, df)
-        reg["vouchers"] = registers.vouchers_said(found[1]) if found else ""
+        read_as, dates = previewed(store, df, jde_dates.ELSEWHERE_ANYWAY)  # (in the table's order of dates: B-3273)
+        found = jde_vouchers(store, read_as)
+        reg["vouchers"] = " ".join([registers.vouchers_said(found[1]), *dates]) if found else ""
         head = [reg["columns"], *df.head(import_specs.PREVIEW_ROWS).values.tolist()]
     reg["look"]["title"] = register_name(store)  # (the section's name, B-2473)
     if reg["vouchers"]:
@@ -788,21 +807,36 @@ async def register_import(request: Request) -> JSONResponse:
 
 
 def vouchers_left_said(left: int, whole: bool, read: dict[str, Any]) -> str:
-    """What a voucher list's load took off the list (``load_vouchers``), in the same words on both pages."""
+    """What a voucher list's load took off the list (``load_vouchers``) and the vouchers kept before whose gross it
+    changed (``changed_said``), in the same words on both pages."""
+    changed = changed_said(read.get("changed", []), read.get("changed_whole", []), read.get("whole_left", []))
     if left:
         return (f"{ui.plural(left, 'voucher')} an earlier list gave {'is' if left == 1 else 'are'} voided or no "
-                "longer in JD Edwards by this one: taken off the list.")  # fmt: skip
+                f"longer in JD Edwards by this one: taken off the list. {changed}").strip()  # fmt: skip
     if whole and not read["complete"]:
-        return "Nothing was taken off the list for the vouchers this file does not show: it may be cut short."
-    return ""
+        return ("Nothing was taken off the list for the vouchers this file does not show: it may be cut short. "
+                f"{changed}").strip()  # fmt: skip
+    return changed
 
 
-def _vouchers_import(request: Request, form: Any, token: str, rows: list[dict[str, Any]],
-                     read: dict[str, Any]) -> JSONResponse:  # fmt: skip
-    """JD Edwards' voucher list into the register (``load_vouchers``), saying what was read and what left it."""
-    store, said, whole = get_store(request), registers.vouchers_said(read), bool(form.get("whole"))
-    refusal, left = load_vouchers(store, rows, read, replace=bool(form.get("replace")), whole=whole,
-                                 actor=current_reviewer())  # fmt: skip
+def _vouchers_import(request: Request, form: Any, token: str, items: list[dict[str, Any]], columns: dict[str, str],
+                     dates: jde_dates.Dates) -> JSONResponse:  # fmt: skip
+    """JD Edwards' voucher list (``items``, in its ``columns``) into the register, saying what was read and what left
+    it, and how its dates were read (``dates``: kept for the table once loaded, B-3273): merged into the pay items kept
+    a part at a time (``merge_vouchers``, J-71, B-3448), unless it replaces them or is said to be whole (read and
+    written in one transaction, B-3351)."""
+    store, replace, whole = get_store(request), bool(form.get("replace")), bool(form.get("whole"))
+    if replace or whole:
+        with store.transaction():
+            rows, read = named_vouchers(store, items, columns)
+            refusal, left = load_vouchers(store, rows, read, replace=replace, whole=whole, actor=current_reviewer())
+    else:
+        try:
+            refusal, left, read = merge_vouchers(store, items, columns, actor=current_reviewer())
+        except MergedInPart as exc:  # (the parts before it kept: loaded again, it finishes)
+            errors.record(request, exc.__cause__)
+            return refuse(str(exc))
+    said = registers.vouchers_said(read)
     if refusal:
         return refuse(refusal)
     drop_upload(token)
@@ -810,12 +844,15 @@ def _vouchers_import(request: Request, form: Any, token: str, rows: list[dict[st
     text = f"{register_name(store)}: {ui.plural(store.erp_register_count(), 'invoice')} on the list now. {said}"
     if gone := vouchers_left_said(left, whole, read):
         text += f" {gone}"
+    text += "".join(f" {line}" for line in kept_dates(store, dates))
     if repeats := store.erp_register_repeats():
         text += f" {ui.plural(repeats, 'bill')} entered more than once in the ERP: see the duplicate payment audit."
     return done(request, "/exports#register", flash_message(text, "ok", icon="receipt_long"))
 
 
 @one_connection
+@import_lock.loading(store_of=lambda request, *_a, **_k: get_store(request),
+                     who_of=lambda *_a, **_k: current_reviewer())  # fmt: skip
 def _register_import(request: Request, form: Any) -> JSONResponse:
     store = get_store(request)
     token, sheet = str(form.get("file") or ""), str(form.get("sheet") or "")
@@ -824,7 +861,10 @@ def _register_import(request: Request, form: Any) -> JSONResponse:
             return refuse(refusal)
         used = list(dict.fromkeys(read["columns"].values()))
         items = [dict(zip(used, item, strict=True)) for item in read["items"]]
-        return _vouchers_import(request, form, token, *named_vouchers(store, items, read["columns"]))
+        dates = jde_dates.look_records(store, "vouchers", items)  # (in the voucher list's order of dates, or refused)
+        if dates.refused:
+            return refuse(dates.refused + jde_dates.ELSEWHERE_ANYWAY)
+        return _vouchers_import(request, form, token, jde_dates.normal_records(items, dates), read["columns"], dates)
     try:
         _upload, df, _sheets = read_upload(token, sheet or None, [ERP_REGISTER])
     except SheetError as exc:
@@ -833,8 +873,12 @@ def _register_import(request: Request, form: Any) -> JSONResponse:
         return refuse(refusal)
     if df.empty:
         return refuse(NO_ROWS)
-    if found := jde_vouchers(store, df):
-        return _vouchers_import(request, form, token, *found)
+    dates = jde_dates.look_frame(store, "vouchers", df)  # (JD Edwards' voucher list: in its order of dates)
+    frame = jde_dates.normal_frame(df, dates)
+    if columns := registers.voucher_columns(list(frame.columns)):  # (JD Edwards' voucher list, as ``jde_vouchers``)
+        if dates.refused:
+            return refuse(dates.refused + jde_dates.ELSEWHERE_ANYWAY)
+        return _vouchers_import(request, form, token, frame.to_dict("records"), columns, dates)
     chosen = picked_columns(form, registers.COLUMN_ALIASES, list(df.columns), {})
     if refusal := pick_refusal(ERP_REGISTER, chosen):
         return refuse(refusal)
@@ -858,7 +902,8 @@ def register_clear(request: Request) -> JSONResponse:
     store = get_store(request)
     if not store.erp_register_count():
         return message("The list is already empty.", "info")
-    store.clear_erp_register(actor=current_reviewer())
+    with import_lock.held(store.path, current_reviewer()):  # (JD Edwards' voucher list loads into it: D-399)
+        store.clear_erp_register(actor=current_reviewer())
     return done(request, "/exports#register", f"“{register_name(store)}” was cleared.")
 
 

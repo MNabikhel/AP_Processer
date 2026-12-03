@@ -479,7 +479,7 @@ launcher.
   database before the work (the database's `summary_id`, a summary topic's generation, an event count, a count of
   changes the triggers keep in `settings` as `changes/<kind>`, and what was asked). A change by any process, or by
   plain SQL, moves the stamp, and the next request works the answer out again; nothing is kept from inside a write
-  under way. The latest answer of each name is kept, 64 at most and within 112 MB (D-195). Kept so (sizes at
+  under way. The latest answer of each name is kept, 64 at most and within 88 MB (D-195). Kept so (sizes at
   100,000 invoices):
   * the vendor master's ERP IDs and its GST/HST numbers (`vendor_ids`, `master_by_tax_number`; `changes/vendors`,
     about 7 MB each), the vendors on hold (`held_vendors`; `changes/vendors`) and their approved numbers

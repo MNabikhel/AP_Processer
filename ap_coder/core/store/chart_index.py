@@ -24,6 +24,7 @@ import json
 import sqlite3
 import threading
 import weakref
+import zlib
 from collections import Counter, OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -49,6 +50,8 @@ from ..keys import company_code
 from . import dialect
 from ._base import _held_connections, _in_list
 
+HASH_KEY = "chart_hash"  # the chart's mark of its latest change (``chart.HASH_KEY``, which imports this module)
+OFFERED = "chart offered"  # what ``IndexedPairs._offered_once`` keeps in ``learned_whole`` (``Store.keep_learned``)
 ACCOUNTS_KEPT = 20_000  # the accounts asked lately, each kept with its description and posting edit code
 SEARCH_MOST = 50  # an Account box's search: the accounts it draws at most (more are found by typing more)
 
@@ -62,6 +65,24 @@ def _globbed(patterns: tuple[str, ...]) -> tuple[str, list[str]] | None:
     told = ("object", "object || '.' || subsidiary", "bu || '.' || object || '.' || subsidiary")
     return (" OR ".join(f"{told[min(p.count('.'), 2)]} GLOB ?" for p in patterns),
             [p.replace("[!", "[^") for p in patterns])  # fmt: skip
+
+
+def _setting(conn: sqlite3.Connection, key: str) -> str:
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
+    return str(row[0]) if row else ""
+
+
+def _offered_kept(conn: sqlite3.Connection, stamp: str) -> tuple[frozenset[str], tuple[str, ...]] | None:
+    """The chart's codes and business units offered as kept under ``stamp``; None when they are not (another stamp,
+    nothing kept, or what is kept can't be read)."""
+    try:
+        row = conn.execute("SELECT stamp, value FROM learned_whole WHERE what = ?", (OFFERED,)).fetchone()
+        if row is None or row[0] != stamp:
+            return None
+        kept = json.loads(zlib.decompress(row[1]).decode("utf-8"))
+        return frozenset(str(c) for c in kept["codes"]), tuple(str(u) for u in kept["units"])
+    except (sqlite3.Error, zlib.error, ValueError, TypeError, KeyError):
+        return None
 
 
 class _Own:
@@ -178,27 +199,40 @@ class IndexedPairs:
 
     def _offered_once(self) -> tuple[frozenset[str], tuple[str, ...]]:
         """(the GL codes offered on a business unit at least, the business units with an account offered), of one
-        pass over the accounts that may be posted to, holding the two sets alone."""
+        pass over the accounts that may be posted to, holding the two sets alone; kept in the database under the
+        chart's mark and its settings (``OFFERED``), so the next process reads them back (a chart of 1,000,000 rows:
+        4 s to work out)."""
         if self._offered is None:
-            patterns = self.settings.held_back
-            codes: set[str] = set()
-            units: set[str] = set()
-            sql = (f"SELECT bu, object, subsidiary, company FROM chart_accounts WHERE object != '' AND "
-                   f"{_in_list('posting_edit')}")  # fmt: skip
-            held: dict[tuple[str, str], bool] = {}
             with self._reader() as conn:
-                for bu, obj, sub, company in conn.execute(sql, (json.dumps(list(self.settings.postable_codes)),)):
-                    if (bu, company) not in held:
-                        held[(bu, company)] = self._unit_held(bu, company)
-                    if held[(bu, company)]:
-                        continue
-                    code = code_of(obj, sub)
-                    if patterns and _never_offered(patterns, bu, code):
-                        continue
-                    codes.add(code)
-                    units.add(bu)
-            self._offered = (frozenset(codes), tuple(sorted(units)))
+                stamp = json.dumps([_setting(conn, HASH_KEY), repr(self.settings)])
+                kept = _offered_kept(conn, stamp)
+            if kept is None:
+                kept = self._offered_read()
+                packed = zlib.compress(json.dumps({"codes": sorted(kept[0]), "units": kept[1]}).encode("utf-8"))
+                self._store.keep_learned({OFFERED: (stamp, packed)})
+            self._offered = kept
         return self._offered
+
+    def _offered_read(self) -> tuple[frozenset[str], tuple[str, ...]]:
+        """``_offered_once``'s two sets, worked out of the chart as it is."""
+        patterns = self.settings.held_back
+        codes: set[str] = set()
+        units: set[str] = set()
+        sql = (f"SELECT bu, object, subsidiary, company FROM chart_accounts WHERE object != '' AND "
+               f"{_in_list('posting_edit')}")  # fmt: skip
+        held: dict[tuple[str, str], bool] = {}
+        with self._reader() as conn:
+            for bu, obj, sub, company in conn.execute(sql, (json.dumps(list(self.settings.postable_codes)),)):
+                if (bu, company) not in held:
+                    held[(bu, company)] = self._unit_held(bu, company)
+                if held[(bu, company)]:
+                    continue
+                code = code_of(obj, sub)
+                if patterns and _never_offered(patterns, bu, code):
+                    continue
+                codes.add(code)
+                units.add(bu)
+        return frozenset(codes), tuple(sorted(units))
 
     # --- One account ------------------------------------------------------------------------------------------------
 

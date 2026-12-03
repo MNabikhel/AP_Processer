@@ -1,6 +1,7 @@
 """Backups: consistent copies, once a day automatically, and a restore that can be undone."""
 
 import os
+import re
 import shutil
 import sqlite3
 import time
@@ -1413,3 +1414,193 @@ def test_a_restore_ends_a_first_sign_in_under_way(tmp_path, ground_truth):
     token = store.start_first_sign_in()
     store.restore_state(backup, keep_accounts=True)
     assert not store.first_sign_in_open(token)
+
+
+def _held_by(store: Store, who: str):
+    """A load of JD Edwards' files holding the lock of one load at a time (D-399) on ``store``'s database in a thread of
+    its own until the event returned is set; its thread."""
+    import threading
+
+    from ap_coder.core import import_lock
+
+    taken, done = threading.Event(), threading.Event()
+
+    def load() -> None:
+        with import_lock.held(store.path, who):
+            taken.set()
+            done.wait(20)
+
+    thread = threading.Thread(target=load)
+    thread.start()
+    assert taken.wait(20)
+    return done, thread
+
+
+def test_a_restore_while_a_load_of_jd_edwards_files_runs_is_refused_in_the_locks_words(tmp_path, ground_truth):
+    """A backup restored while a load of JD Edwards' files ran between two of its parts: the load's next parts were
+    written into the database restored, a half load nothing said. A restore is now refused while a load holds the
+    lock, saying who loads and since when, nothing changed; once it has finished, the restore goes ahead (B-3432)."""
+    from ap_coder.core.store import backup_files
+
+    store = Store(tmp_path / "ap.db")
+    backup = store.backup_now("manual")
+    store.add_invoice(tmp_path / "a.pdf", ground_truth, {})
+    done, thread = _held_by(store, "Jane Doe (jde import)")
+    try:
+        with pytest.raises(backup_files.Busy, match=r"Jane Doe \(jde import\) has been loading JD Edwards' files"):
+            store.restore_state(backup)
+        assert len(store.list_invoices()) == 1 and len(store.list_backups()) == 1  # (no safety backup either)
+    finally:
+        done.set()
+        thread.join(20)
+    store.restore_state(backup)
+    assert store.list_invoices() == []
+
+
+def test_a_load_started_while_a_restore_runs_is_refused(tmp_path, monkeypatch):
+    """While a backup is being restored the restore holds the lock of one load at a time, so a load started meanwhile
+    is refused at once, saying a backup is being restored, and writes nothing (B-3432)."""
+    import threading
+
+    from ap_coder.core import import_lock
+
+    store = Store(tmp_path / "ap.db")
+    backup = store.backup_now("manual")
+    seen: list[str] = []
+
+    def load() -> None:
+        try:
+            with import_lock.held(store.path, "Sam Roe"):
+                seen.append("loaded")
+        except import_lock.Busy as exc:
+            seen.append(str(exc))
+
+    def meanwhile() -> None:
+        other = threading.Thread(target=load)
+        other.start()
+        other.join(20)
+
+    _while_restoring(store, backup, monkeypatch, meanwhile)
+    assert len(seen) == 1 and "restoring a backup" in seen[0] and "loaded" not in seen, seen
+
+
+def test_a_load_refused_while_a_restore_runs_is_told_a_backup_is_being_restored_by_whom_and_since_when(
+        tmp_path, monkeypatch):  # fmt: skip
+    """A load refused while a backup was being restored was told "<who> (restoring a backup) has been loading JD
+    Edwards' files since ...", and from the console the name carried two brackets in a row. It is now told that the
+    console (or the person) has been restoring a backup since then, to try again when it has finished (B-3452)."""
+    import threading
+
+    from ap_coder.core import import_lock
+    from ap_coder.core.store import backup_files
+
+    store = Store(tmp_path / "ap.db")
+    backup = store.backup_now("manual")
+    files, seen = backup_files.restore_files, []
+
+    def load() -> None:
+        try:
+            with import_lock.held(store.path, "Sam Roe (jde import)"):
+                seen.append("loaded")
+        except import_lock.Busy as exc:
+            seen.append(str(exc))
+
+    def copying(*args, **kwargs):
+        other = threading.Thread(target=load)
+        other.start()
+        other.join(20)
+        return files(*args, **kwargs)
+
+    monkeypatch.setattr(backup_files, "restore_files", copying)
+    store.restore_state(backup, actor="the console (backup restore)")
+    assert len(seen) == 1 and re.fullmatch(r"The console \(backup restore\) has been restoring a backup since "
+                                           r"\d\d:\d\d\. Try again when it has finished\.", seen[0]), seen  # fmt: skip
+
+
+def test_a_backup_made_while_a_load_runs_says_so_when_it_is_restored(tmp_path, ground_truth):
+    """A backup made while a load of JD Edwards' files runs holds the parts that load had written by then, not the
+    rest. It keeps who was loading and since when, and restoring it says so and asks for those files to be loaded
+    again; the database restored keeps no trace of it, so a later backup made with no load says nothing (B-3432)."""
+    store = Store(tmp_path / "ap.db")
+    store.add_invoice(tmp_path / "a.pdf", ground_truth, {})
+    done, thread = _held_by(store, "Jane Doe (jde import)")
+    try:
+        during = store.backup_now("manual")
+    finally:
+        done.set()
+        thread.join(20)
+    restored = store.restore_state(during)
+    assert "Jane Doe (jde import) was loading JD Edwards' files" in restored.loading, restored.loading
+    assert "load those files again" in restored.loading.lower()
+    assert len(store.list_invoices()) == 1
+    later = store.backup_now("manual")
+    assert store.restore_state(later).loading == ""
+
+
+def _marked(backup: Path) -> bool:
+    """Whether ``backup`` keeps the note of a load of JD Edwards' files under way when it was made (B-3432)."""
+    from ap_coder.core.store.backups import LOADING_KEY
+
+    with sqlite3.connect(backup) as conn:
+        return conn.execute("SELECT 1 FROM settings WHERE key = ?", (LOADING_KEY,)).fetchone() is not None
+
+
+def test_a_backup_is_made_unmarked_when_the_lock_file_of_one_load_at_a_time_cannot_be_opened(tmp_path, monkeypatch):
+    """The lock file beside the database can't be opened (a folder in its place) or can't be locked: a load is refused
+    then (``import_lock.Unlocked``), but a backup only asks whether a load is under way, so it is made, every kind of
+    it, with no note of a load, as nothing can tell one runs (B-3443)."""
+    from ap_coder.core import import_lock
+    from ap_coder.core.store import backup_files
+
+    store = Store(tmp_path / "ap.db")
+    import_lock.lock_path(store.path).mkdir()
+    made = [store.backup_to(tmp_path / "to.db"), store.backup_now("manual")]
+    assert backup_files.before_update(store, 1) == ""
+    made += [p for p in store.backup_dir().glob("*before-update*.db")]
+    monkeypatch.setattr(import_lock, "_try", lambda path: (_ for _ in ()).throw(
+        import_lock.Unlocked(path, OSError(5, "Input/output error"))))  # fmt: skip
+    made.append(store.backup_to(tmp_path / "refused.db"))
+    assert len(made) == 4 and all(p.exists() and not _marked(p) for p in made), made
+
+
+def test_a_backup_of_every_kind_made_while_a_load_holds_the_lock_is_not_held_up_and_is_marked(tmp_path):
+    """A load of JD Edwards' files holding the lock neither stops nor delays a backup (the daily one, Back up now, the
+    one before an update, a copy elsewhere): each is made at once and says the load was under way (B-3432, B-3443)."""
+    from ap_coder.core.store import backup_files
+
+    store = Store(tmp_path / "ap.db")
+    done, thread = _held_by(store, "Jane Doe (jde import)")
+    try:
+        started = time.monotonic()
+        made = [store.backup_to(tmp_path / "to.db"), store.backup_now("manual")]
+        assert backup_files.before_update(store, 1) == ""
+        made += [p for p in store.backup_dir().glob("*before-update*.db")]
+        assert time.monotonic() - started < 10
+    finally:
+        done.set()
+        thread.join(20)
+    assert len(made) == 3 and all(_marked(p) for p in made), made
+
+
+def test_a_restore_when_the_lock_file_cannot_be_opened_is_refused_in_the_words_of_a_restore(tmp_path, ground_truth):
+    """A lock file that can't be opened refuses a load (it cannot tell whether another runs), and so a restore too: a
+    load's next parts written into the database restored is the harm the lock keeps out. The refusal names the file
+    and says nothing was restored and to restore again, not that nothing was loaded; nothing is changed (B-3443)."""
+    from ap_coder.core import import_lock
+    from ap_coder.core.store import backup_files
+
+    store = Store(tmp_path / "ap.db")
+    backup = store.backup_now("manual")
+    store.add_invoice(tmp_path / "a.pdf", ground_truth, {})
+    lock = import_lock.lock_path(store.path)
+    lock.unlink(missing_ok=True)  # (left by the backup's look for a load: the file stays, D-399)
+    lock.mkdir()
+    with pytest.raises(backup_files.Busy) as refused:
+        store.restore_state(backup)
+    words = str(refused.value)
+    assert str(lock) in words and "Nothing was restored" in words and "restore again" in words, words
+    assert "load again" not in words and "Nothing was loaded" not in words, words
+    assert len(store.list_invoices()) == 1 and len(store.list_backups()) == 1
+    lock.rmdir()
+    store.restore_state(backup)
+    assert store.list_invoices() == []

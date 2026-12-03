@@ -20,8 +20,9 @@ import io
 import re
 import warnings
 from collections import Counter
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
@@ -30,6 +31,8 @@ from fastapi import UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import Response
 
+from ap_coder.core import chart_file
+from ap_coder.core.chart import ChartError
 from ap_coder.core.csvio import sniff_delimiter
 from ap_coder.erp import import_specs
 from ap_coder.erp.import_specs import ImportSpec
@@ -74,6 +77,18 @@ LONG_REPORTS = ("vouchers", "purchase_orders", "gl_lines", "supplier_master", "r
 # The most columns a sheet is read with (B-1499): a statement or a list has a few dozen, an ERP export a few hundred;
 # pandas takes about 2 KB and 40 microseconds a column, so 50 MB of short headers would take some 10 GB.
 MAX_COLUMNS = 500
+# An upload holding supplier bank accounts is kept on no page, not even until its load (D-353, ``bank_refusal``)
+BANK_KEPT = ("Nothing of {name} was kept: {why}, and AP Coder keeps no supplier bank accounts, not even until a "
+             "load. {todo}")  # fmt: skip
+BANK_COLUMNS_TODO = ("Take those columns out of the report and upload it again, or load the folder it is in with "
+                     "python -m ap_coder jde import FOLDER, which reads each file where it lies and never takes "
+                     "those columns.")  # fmt: skip
+BANK_NAMED_TODO = ("Upload the reports without it: python -m ap_coder jde import FOLDER leaves such a file where it "
+                   "lies, nothing of it read.")  # fmt: skip
+# What the two uploads that take no file of JD Edwards' data are for, said when one holds suppliers' (``receive_sheet``)
+OWN_BANKS_TAKES = ("The Bank accounts tab is for your company's own bank accounts, the ones its invoices are paid "
+                   "from: upload a list of those (the template has its columns).")  # fmt: skip
+STATEMENT_TAKES = "This page takes a supplier's statement of account: upload the statement itself."
 
 
 def too_wide(columns: int) -> str:
@@ -142,6 +157,87 @@ def drop_upload(token: str | None) -> None:
     current_store().drop_ephemeral(UPLOAD_KIND, token, any_of=True)
 
 
+def bank_refusal(name: str, content: bytes, takes: str = "") -> str:
+    """Why an upload is not kept, in plain words, when it holds supplier bank accounts (D-353); "" when it may be. A
+    file named for JD Edwards' bank accounts table (F0030 first, ``jde_import.bank_named``), or whose column titles,
+    on any of its first rows (of each sheet of a workbook), hold them (``import_specs.bank_columns``: a bank file, or
+    a supplier list widened with bank columns; never the company's own list of bank accounts). Only those first rows
+    are read, and of them only rows of titles (``title_rows``), never the data under a report's titles (B-3457).
+    The command line reads such a file where it lies instead, never keeping it (B-3407, B-3429). ``takes``: what an
+    upload that takes no file of JD Edwards' data is for (the company's own bank accounts, a supplier's statement,
+    said after the refusal): only suppliers' bank accounts by their columns refuse it (``import_specs.supplier_banks``,
+    B-3462), never its name (F0030 holds the company's own G/L bank accounts too: J-48)."""
+    from ap_coder.ops import jde_import
+
+    if not takes and jde_import.bank_named(name):
+        why = "its name says it is JD Edwards' bank accounts table (F0030)"
+        return BANK_KEPT.format(name=name, why=why, todo=BANK_NAMED_TODO)
+    look = import_specs.supplier_banks if takes else import_specs.bank_columns
+    for sheet, rows in _heads(name, content):
+        if held := next((columns for row in title_rows(rows) if (columns := look(row))), []):
+            titles = f"{', '.join(held[:-1])} and {held[-1]}" if len(held) > 1 else held[0]
+            what = f"its column{'s' if len(held) > 1 else ''} {titles}" + (f" on its sheet {sheet}" if sheet else "")
+            why = f"{what} hold{'' if len(held) > 1 else 's'} supplier bank accounts"
+            return BANK_KEPT.format(name=name, why=why, todo=takes or BANK_COLUMNS_TODO)
+    return ""
+
+
+def title_cells(row: Iterable[Any]) -> list[str]:
+    """The filled cells of a row that may be column titles: more than one, none of them a number (as a title line is
+    told from the names under it, ``_header_below_title``); [] for any other row (``title_rows``, the command
+    line's ``jde_import.bank_titles``)."""
+    filled = [cell for cell in (str(cell).strip() for cell in row) if cell]
+    return filled if len(filled) > 1 and not any(_NUMBER_LIKE.fullmatch(cell) for cell in filled) else []
+
+
+def title_rows(rows: list[list[str]]) -> Iterator[list[str]]:
+    """The rows of a sheet's first ones that may be its column titles: those with more than one cell filled, none of
+    them a number (as a title line is told from the names under it, ``_header_below_title``), down to the first that
+    a report's reader takes for its titles (``import_specs.workbook_report``, or any of ``SPECS`` whole, as
+    ``import_specs.header_row`` finds them), or in titles no reader knows, the first the row under it names no more
+    columns than (the page's reader's titles: a title line is passed only for a row naming more); never a row of data
+    under them, a cash account described "Bank Account" in a chart (B-3457), a cost center "Bank account
+    reconciliation" (B-3464)."""
+    filled = [[cell for cell in (str(cell).strip() for cell in row) if cell] for row in rows]
+    for n, row in enumerate(rows):
+        if not title_cells(row):
+            continue
+        yield row
+        if import_specs.workbook_report(row, rows[n + 1 :]) is not None or any(
+            (found := import_specs.check(spec, row)).ok and found.found for spec in import_specs.SPECS.values()
+        ):
+            return
+        if next((len(cells) for cells in filled[n + 1 :] if cells), 0) <= len(filled[n]):
+            return
+
+
+def _heads(name: str, content: bytes) -> list[tuple[str, list[list[str]]]]:
+    """The first rows of a CSV file (the sheet "") or of each sheet of a workbook (``chart_file.sheet_survey``: its
+    XML read, no sheet counted), where column titles are looked for under title lines (``HEADER_ROWS`` and
+    ``_TITLE_LINES``); none of a workbook that cannot be read (its reader says why) or of an older Excel file."""
+    most = HEADER_ROWS + _TITLE_LINES
+    if name.lower().endswith(".xlsx"):
+        heads: list[tuple[str, list[list[str]]]] = []
+        try:  # (read in the sheets' XML as the page's survey reads them, never the workbook opened whole: D-271)
+            chart_file.sheet_survey(content, lambda title, rows: heads.append((title, rows)), name, most)
+        except ChartError:
+            return []
+        return heads
+    if name.lower().endswith(".xls"):
+        return []
+    head = content[: 64 * 1024]
+    for encoding in _encodings(head):
+        try:
+            text = head.decode(encoding) if len(head) == len(content) else head.decode(encoding, errors="ignore")
+            break
+        except UnicodeDecodeError:
+            continue
+    else:
+        text = head.decode("cp1252", errors="replace")
+    lines = [line for line in text.lstrip("\ufeff").splitlines() if line.strip()][:most]
+    return [("", [[cell.strip().strip('"') for cell in re.split(r"[,;\t|]", line)] for line in lines])]
+
+
 async def read_capped(file: UploadFile) -> bytes | None:
     """An uploaded spreadsheet's bytes, or None when it is larger than ``_MAX_BYTES`` (never more than that read)."""
     content = await file.read(_MAX_BYTES + 1)
@@ -149,19 +245,25 @@ async def read_capped(file: UploadFile) -> bytes | None:
 
 
 async def receive_sheet(file: UploadFile, accept: Iterable[str] | None = (),
-                        keep: Callable[[str, bytes], tuple[str, str]] | None = None) -> tuple[str, str]:  # fmt: skip
+                        keep: Callable[[str, bytes], tuple[str, str]] | None = None,
+                        banks: str = "") -> tuple[str, str]:  # fmt: skip
     """(token, "") for an uploaded spreadsheet that can be read, else ("", the problem in plain words). The sheet is
     read and kept on a threadpool thread: a 50 MB workbook never holds up the dashboard's other requests. JD Edwards'
     Transaction Journal is refused, naming its card; so is any other of JD Edwards' reports (``jde_refusal``), but
     those of ``accept`` with every column they need. ``accept`` None: the caller judges JD Edwards' reports itself
     (the JD Edwards files page). ``keep``: what keeps the file read, (token, "") or ("", why not), instead of the
-    upload kept as it came (JD Edwards files' voucher list, kept as read: B-2441)."""
+    upload kept as it came (JD Edwards files' voucher list, kept as read: B-2441). A file holding supplier bank
+    accounts is refused, nothing of it kept (``bank_refusal``); ``banks``: what an upload that takes no file of JD
+    Edwards' data is for (the company's own bank accounts, ``OWN_BANKS_TAKES``; a supplier's statement,
+    ``STATEMENT_TAKES``), refused only for suppliers' bank accounts by their columns (B-3462)."""
     name = file.filename or "upload.csv"
     if not name.lower().endswith((*SHEET_TYPES, ".txt")):
         return "", NOT_A_SHEET
     content = await read_capped(file)
     if content is None:
         return "", TOO_BIG
+    if refusal := await run_in_threadpool(bank_refusal, Path(name).name, content, banks):
+        return "", refusal
     if not name.lower().endswith((".xlsx", ".xls")) and looks_like_journal(content):
         return "", import_specs.elsewhere("journal")
     if not name.lower().endswith(SHEET_TYPES):

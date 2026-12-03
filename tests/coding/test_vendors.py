@@ -707,6 +707,25 @@ def test_a_persons_tax_id_read_as_the_gst_number_of_a_vendor_list_is_never_kept(
     assert master_rows(plain, master_columns(list(plain[0])))[0]["gst"] == "987654321"
 
 
+@pytest.mark.parametrize("title", ["Tax Number", "Business Number", "GST/HST Number", "BN", "Tax ID"])
+def test_a_persons_tax_number_is_never_kept_whatever_the_columns_title(title):
+    """A supplier whose person/corporation code is a person's keeps no tax number, whatever the title of the column
+    it is read from; nine digits alone with no code are kept as none under a title that may be a person's ("Tax
+    Number", as "Tax ID"), and a business's GST/HST number is kept as written (B-3195)."""
+    from ap_coder.coding.vendors import master_columns, master_rows
+
+    records = [
+        {"Alpha Name": "LEE, AL", "Address Number": "5201", title: "246 813 579RT0001", "Person/Corporation Code": "P"},
+        {"Alpha Name": "BIRCH CO", "Address Number": "5202", title: "246813579RT0001", "Person/Corporation Code": "C"},
+        {"Alpha Name": "FIR CO", "Address Number": "5203", title: "135792468RT0002", "Person/Corporation Code": ""},
+        {"Alpha Name": "KIM, AL", "Address Number": "5204", title: "135 792 468", "Person/Corporation Code": ""},
+    ]  # fmt: skip
+    rows = master_rows(records, master_columns(list(records[0])))
+    nine = "" if title in ("Tax Number", "Tax ID") else "135 792 468"
+    assert [row["gst"] for row in rows] == ["", "246813579RT0001", "135792468RT0002", nine]
+    assert rows[0]["dropped"]
+
+
 def test_an_employee_of_the_supplier_master_is_never_taken():
     """D-349: JD Edwards' address book search type E is an employee, whom AP Coder never takes as a supplier, whatever
     the file's other search types (suppliers V and a company's own types: here the made-up Q9 and ZZ)."""

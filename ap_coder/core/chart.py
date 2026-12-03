@@ -278,6 +278,8 @@ BU_ALIASES: dict[str, tuple[str, ...]] = {
     "type": ("BU Ty", "BU Type", "Business Unit Type", *jde_names("F0006", "MC", "STYL")),
     # (its posting edit code, blank when it takes postings, read as its status: ``ACTIVE`` has blank and K)
     "status": ("Job Sts", "Job Status", "Status", "Posting Edit - Business Unit", *jde_names("F0006", "MC", "PECC")),
+    # (the tax rate/area JD Edwards' voucher entry offers before the supplier's: J-74)
+    "tax_area": ("Tax Rate/Area", "Tax Area", *jde_names("F0006", "MC", "TXA1")),
 }
 CHART_NEEDS = ("business_unit", "object")  # the columns a chart cannot be read without
 BU_NEEDS = ("code",)
@@ -357,6 +359,7 @@ class BuRow:
     company: str = ""
     type: str = ""
     status: str = ""
+    tax_area: str = ""  # the tax rate/area voucher entry offers a voucher on it (F0006 TXA1, J-74); "": none
 
 
 EXAMPLES = 5  # the rows of the file named for each reason rows were left out
@@ -583,6 +586,32 @@ def iter_chart_rows(records: Iterable[Mapping[str, Any]], out: Rows, columns: Ma
     count.end()
 
 
+class RowOrder:
+    """The business units whose chart rows, as they are given (a file's, or a pull's parts in turn), are not in the
+    order of their object and subsidiary (text order, as the store reads them: ``Store``'s ``_titles_above``) or come
+    in more than one run (``unordered``). ``iter_chart_rows`` gives a row the title account above it in its file; of
+    such a business unit that may be a title account that only came before it (a report writer's pull has no order of
+    its own), so its rows take their titles from the store's pass in that order instead (B-3433). A business unit in
+    order is never named: it keeps its rows' titles as read. Only rows read from a file are seen (``ChartRow.line``):
+    rows given with their category (a chart copied from another database) keep it."""
+
+    def __init__(self) -> None:
+        self.unordered: set[str] = set()
+        self._ended: set[str] = set()
+        self._last: tuple[str, str, str] | None = None
+
+    def see(self, bu: str, obj: str, subsidiary: str) -> None:
+        last = self._last
+        if last is None or last[0] != bu:
+            if last is not None:
+                self._ended.add(last[0])
+            if bu in self._ended:
+                self.unordered.add(bu)
+        elif (obj, subsidiary) < last[1:]:
+            self.unordered.add(bu)
+        self._last = (bu, obj, subsidiary)
+
+
 def bu_rows(records: Iterable[Mapping[str, Any]], columns: Mapping[str, str] | None = None,
             header_row: int = 1) -> Rows:  # fmt: skip
     """The business unit master's export as clean rows (``BU_ALIASES``): the business unit without its padding, its
@@ -610,7 +639,8 @@ def bu_rows(records: Iterable[Mapping[str, Any]], columns: Mapping[str, str] | N
             continue
         seen.add(code)
         out.rows.append(BuRow(code, _words(cell.get("name")), _code(cell.get("company"))[:BU_MOST],
-                              _code(cell.get("type"))[:BU_MOST], _code(cell.get("status"))[:BU_MOST]))  # fmt: skip
+                              _code(cell.get("type"))[:BU_MOST], _code(cell.get("status"))[:BU_MOST],
+                              _code(cell.get("tax_area"))[:BU_MOST]))  # fmt: skip
     count.end()
     return out
 

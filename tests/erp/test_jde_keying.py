@@ -10,7 +10,17 @@ import openpyxl
 
 from ap_coder.coding.tax import TaxTreatment
 from ap_coder.core.memory import vendor_key
-from ap_coder.erp import exports, jde, jde_formats, jde_keying, jde_prototype, jde_review, jde_settings, jde_zfiles
+from ap_coder.erp import (
+    exports,
+    jde,
+    jde_formats,
+    jde_keying,
+    jde_prototype,
+    jde_review,
+    jde_settings,
+    jde_tax_areas,
+    jde_zfiles,
+)
 from tests.conftest import copy_database
 from tests.erp.test_jde import _setup
 from tests.erp.test_jde_gl_mode import coded, doc, line, tl
@@ -908,9 +918,9 @@ def test_a_tax_area_of_another_province_than_the_tax_charged_is_held_at_its_rate
     """B-2345: the tax area follows the ship-to, while the tax charged can be another province's: an Alberta supplier
     charging the GST only on goods shipped to Ontario went to ONHST with 5% tax (and an Ontario supplier's HST on a
     supply in Alberta to the GST-only area) with nothing said, where JD Edwards works the tax out at the area's rate.
-    Each is another tax area's rate (CDNGST's 5%, ONHST's 13%), so each is held (JDE_TAX_RATE, D-371, which replaces
-    B-2345's "said, not held" for this case). With no area of that rate in Settings it is a warning on the review
-    screen and a note on the voucher, the voucher still ready."""
+    Each is held (JDE_TAX_RATE, D-371, which replaces B-2345's "said, not held" for this case): ONHST's 13% is another
+    tax area's rate; the GST's 5% in Ontario is the HST's federal part alone (B-3196, T-25), held to key by hand, with
+    or without an area of that rate in Settings."""
     from ap_coder.ops.help import CHECKS
 
     js = jde_prototype.prototype_settings(jde_settings.JdeSettings(company="00210"))
@@ -920,21 +930,18 @@ def test_a_tax_area_of_another_province_than_the_tax_charged_is_held_at_its_rate
                     prov="ON", ship_to_province="AB", vendor_name="Prairie Office Supply Ltd."), inv_id=2)  # fmt: skip
     ready, held = jde_keying.vouchers([gst, hst], js, lookup)
     assert ready == [] and [h.why[0][:58] for h in held] == [
-        "the tax charged is 5% (50.00 on 1,000.00): that is CDNGST'",
+        "the tax charged is 5% (50.00 on 1,000.00), the GST's rate:",
         "the tax charged is 13% (130.00 on 1,000.00): that is ONHST",
     ]
-    for inv in (gst, hst):
+    for inv, code in ((gst, "TAX_RATE_BY_HAND"), (hst, "JDE_TAX_RATE")):
         found = [(sev, code) for sev, code, _m, _l in jde_review.voucher_findings(inv["final_output"], js, "40417")]
-        assert found == [("error", "JDE_TAX_RATE")]
+        assert found == [("error", code)]
     for province in [p for p, row in js.tax_map.items() if row.tax_area == "CDNGST"]:
         js.tax_map[province] = jde_settings.TaxArea("", "V")  # (no GST area left but Ontario's own)
     js.tax_map["ON"] = jde_settings.TaxArea("ONHST", "V")
-    (said,), held = jde_keying.vouchers([gst], js, lookup)
-    assert held == [] and (said.tax_area, said.tax) == ("ONHST", 50.0)
-    assert said.notes[-1].startswith("Tax area ONHST is for a supply in ON, where HST is charged, but this invoice "
-                                     "charges GST (50.00)")  # fmt: skip
-    found = [(sev, code) for sev, code, _m, _l in jde_review.voucher_findings(gst["final_output"], js, "40417")]
-    assert found == [("warning", "JDE_TAX_AREA_MISMATCH")]
+    ready, held = jde_keying.vouchers([gst], js, lookup)
+    assert ready == [] and held[0].why[0].startswith("the tax charged is 5% (50.00 on 1,000.00), the GST's rate: in "
+                                                      "ON, where the HST is 13% (ONHST)")  # fmt: skip
     assert {"JDE_TAX_AREA_MISMATCH", "JDE_TAX_RATE"} <= set(CHECKS)
     js = jde_prototype.prototype_settings(jde_settings.JdeSettings(company="00210"))
     (plain,) = jde_keying.vouchers([one_line()], js, lookup)[0]  # Alberta's GST on a supply in Alberta: nothing said
@@ -1901,3 +1908,452 @@ def test_a_credits_check_line_and_pst_notes_say_its_amounts_as_a_credits():
     invoice = keyed(bc_gst_only((1500.0, 900.0)), company())  # (an invoice: as before)
     assert jde_keying._check(invoice) == "2,568.00 + 120.00 - 168.00 = 2,520.00: balanced"
     assert any(n.startswith("Code B: JD Edwards accrues 168.00 BC PST (self-assessed)") for n in invoice.notes)
+
+
+def test_a_kept_voucher_match_on_an_order_closed_or_a_line_gone_since_approval_is_held_from_a_new_batch(store):
+    """B-3181: an invoice approved with its Voucher Match rows kept (D-284) was keyed, put in a new batch, as ready
+    after a newer pull of the purchase orders closed its order, or left out the line it matches (closed or cancelled
+    in JD Edwards since): JD Edwards' Voucher Match offers none of those lines, so the voucher was refused at keying.
+    Ready to export and a new batch, of either format, now hold it with why, as an invoice matched afresh is held
+    (PO_CLOSED); a batch made already still keys its kept rows (its own vouchers close the order)."""
+    from ap_coder.coding import po
+    from ap_coder.core.schema import VOUCHER_MATCH, InvoiceCoding
+    from ap_coder.web.pages.exports import jde_problems
+    from tests.erp import test_e1_readiness as readiness
+
+    order = [(1, "Hex nuts", 40, 12.35), (2, "Washers", 25, 3.20)]
+
+    def load(*numbers):
+        store.import_purchase_orders([
+            {"po_number": "4500052", "vendor_name": "Acme Ltd", "supplier_number": "10023", "order_type": "ZB",
+             "order_company": "00001", "line_number": n, "erp_line": f"{n}.000", "description": desc, "quantity": qty,
+             "unit_price": price, "amount": round(qty * price, 2), "open_quantity": qty, "uom": "EA",
+             "gl_code": "6010", "cost_center": "HQ", "status": "open", "tax_flag": "Y", "tax_code": "V",
+             "tax_area": "ZGST", "currency": "CAD"} for n, desc, qty, price in order if n in numbers])  # fmt: skip
+
+    load(1, 2)
+    nuts = {**line(1, 494.0, "6010", ["GST"], desc="Hex nuts"), "quantity": 40, "unit_price": 12.35}
+    inv = readiness.invoice([nuts], [tl("GST", "", 0.05, 494.0, 24.70)], po_number="4500052")
+    final = inv["final_output"]
+    coding = InvoiceCoding.model_validate({k: x for k, x in final.items() if k != "gl_distribution"})
+    matched = po.voucher_match(po.match_invoice(coding, store, 1), "4500052")
+    final[VOUCHER_MATCH] = po.kept_match(matched)  # (approved: its rows kept)
+    js = readiness.company(po_matched=True, an8_overrides={vendor_key("Acme Ltd"): "10023"})
+
+    def held() -> dict[bool, list[str]]:
+        return {files: [why for why in jde_problems(store, [inv], js, files).get(1, []) if "Voucher Match" in why]
+                for files in (True, False)}  # fmt: skip
+
+    assert held() == {True: [], False: []}
+    (key,) = [o["po_key"] for o in store.orders_numbered(po.po_key("4500052"))]
+    store.set_po_status(key, po.CLOSED)  # (a Load all that no longer has it closes it: D-344)
+    closed = (
+        "PO 4500052 is closed in the purchase orders loaded, so JD Edwards' Voucher Match offers none of its "
+        "lines: ask the buyer whether it should be reopened, or whether the invoice bills another PO"
+    )
+    assert held() == {True: [closed], False: [closed]}
+    matches = jde_keying.po_matches(store, [inv], js.charge_account)
+    (v,), not_ready = jde_keying.vouchers([inv], js, lambda _: "10023", po_matches=matches)
+    assert not_ready == [] and [(m.line, m.amount) for m in v.matches] == [("1.000", 494.0)]  # (a batch made: as kept)
+
+    load(2)  # (open again, its line 1.000 closed or cancelled since: left out of the load)
+    gone = ("PO 4500052 line 1.000 is no longer open in the purchase orders loaded (closed or cancelled in JD Edwards "
+            "since the invoice was approved), so JD Edwards' Voucher Match doesn't offer it: ask the buyer, or "
+            "reopen the invoice to match it again")  # fmt: skip
+    assert held() == {True: [gone], False: [gone]}
+    load(1, 2)
+    assert held() == {True: [], False: []}
+
+
+def test_a_kept_voucher_match_whose_po_line_holds_back_another_retainage_since_approval_is_held_from_a_new_batch(store):
+    """B-3188: a kept voucher match (D-284) keys each row's retainage percent as it was at approval; a newer pull
+    giving its PO line another percent (or one where it had none) left it ready, so the voucher retained what the line
+    held back then and JD Edwards' Voucher Match another amount (with none kept: the holdback paid). Ready to export
+    and a new batch now hold it with why, as they do an order whose retainage flag Y has no percent loaded; the same
+    percent goes as before."""
+    from ap_coder.coding import po
+    from ap_coder.core.schema import VOUCHER_MATCH, InvoiceCoding
+    from ap_coder.web.pages.exports import jde_problems
+    from tests.erp import test_e1_readiness as readiness
+
+    def load(flag: str = "", percent: float | None = None) -> None:
+        store.import_purchase_orders([
+            {"po_number": "4500061", "vendor_name": "Acme Ltd", "supplier_number": "10023", "order_type": "ZB",
+             "order_company": "00001", "line_number": 1, "erp_line": "1.000", "description": "Rebar", "quantity": 16,
+             "unit_price": 52.75, "amount": 844.0, "open_quantity": 16, "uom": "EA", "gl_code": "6010",
+             "cost_center": "HQ", "status": "open", "tax_flag": "Y", "tax_code": "V", "tax_area": "ZGST",
+             "currency": "CAD", "retainage_flag": flag, "retainage": percent}])  # fmt: skip
+
+    rebar = {**line(1, 844.0, "6010", ["GST"], desc="Rebar"), "quantity": 16, "unit_price": 52.75}
+    js = readiness.company(po_matched=True, an8_overrides={vendor_key("Acme Ltd"): "10023"})
+
+    def approved() -> dict:
+        inv = readiness.invoice([rebar], [tl("GST", "", 0.05, 844.0, 42.20)], po_number="4500061")
+        final = inv["final_output"]
+        coding = InvoiceCoding.model_validate({k: x for k, x in final.items() if k != "gl_distribution"})
+        final[VOUCHER_MATCH] = po.kept_match(po.voucher_match(po.match_invoice(coding, store, 1), "4500061"))
+        return inv
+
+    def held(inv: dict) -> dict[bool, list[str]]:
+        return {files: [why for why in jde_problems(store, [inv], js, files).get(1, []) if why.startswith("PO 4500061")]
+                for files in (True, False)}  # fmt: skip
+
+    load()
+    inv = approved()  # (approved with no retainage on its line)
+    assert held(inv) == {True: [], False: []}
+    load("Y", 10.0)  # (a newer pull: the line now holds back 10%)
+    other = ("PO 4500061 line 1.000 holds back 10% retainage in the purchase orders loaded, none when the invoice was "
+             "approved, so JD Edwards' Voucher Match would retain another amount: reopen the invoice to match it "
+             "again, or key it by hand")  # fmt: skip
+    assert held(inv) == {True: [other], False: [other]}
+    load("Y")  # (its flag Y with no percent loaded: PO_RETAINAGE_UNKNOWN's)
+    unknown = po.retainage_unknown(store.purchase_order(store.orders_numbered(po.po_key("4500061"))[0]["po_key"]))
+    assert unknown and held(inv) == {True: [unknown], False: [unknown]}
+    load("Y", 10.0)
+    kept_ten = approved()  # (approved with its 10% kept: the same percent loaded goes as before)
+    assert held(kept_ten) == {True: [], False: []}
+    load("Y", 5.0)
+    assert held(kept_ten)[True] == [other.replace("10%", "5%").replace("none when", "not 10% as when")]
+
+
+# --- What holds a PO-matched voucher: the same for Ready to export, a new batch, the dry run and the API -------------
+
+
+def acme_order(store, number: str, lines, status: str = "open") -> None:
+    """Made-up order ``number`` of supplier 10023 (Acme Ltd), one row a (line, description, quantity, unit price,
+    open quantity) of ``lines``, its lines taxed Y on area ZGST, as the purchase orders loaded give them."""
+    store.import_purchase_orders([
+        {"po_number": number, "vendor_name": "Acme Ltd", "supplier_number": "10023", "order_type": "ZB",
+         "order_company": "00001", "line_number": n, "erp_line": f"{n}.000", "description": desc, "quantity": qty,
+         "unit_price": price, "amount": round(qty * price, 2), "open_quantity": opened, "uom": "EA",
+         "gl_code": "6010", "cost_center": "HQ", "status": status, "tax_flag": "Y", "tax_code": "V",
+         "tax_area": "ZGST", "currency": "CAD"} for n, desc, qty, price, opened in lines])  # fmt: skip
+
+
+def approved_on_po(store, tmp_path, number: str, items: list[dict], taxes: list[dict], invoice_number: str) -> int:
+    """An invoice of Acme Ltd quoting PO ``number``, approved as the review screen approves it: its voucher match kept
+    with it when nothing holds it (D-284)."""
+    from ap_coder.coding import po
+    from ap_coder.core.schema import VOUCHER_MATCH, InvoiceCoding
+    from tests.erp import test_e1_readiness as readiness
+
+    final = readiness.invoice(items, taxes, po_number=number, invoice_number=invoice_number)["final_output"]
+    coding = InvoiceCoding.model_validate({k: x for k, x in final.items() if k != "gl_distribution"})
+    kept = po.kept_match(po.voucher_match(po.match_invoice(coding, store, None), number))
+    if kept is not None:
+        final[VOUCHER_MATCH] = kept
+    inv_id = store.add_invoice(tmp_path / f"{invoice_number}.pdf", final, {})
+    store.approve_invoice(inv_id, final, "Jane")
+    return inv_id
+
+
+def acme_settings(store, **kw) -> jde_settings.JdeSettings:
+    """PO-matched vouchers on, Acme Ltd supplier 10023, saved as Settings → JD Edwards E1 keeps them."""
+    from tests.erp import test_e1_readiness as readiness
+
+    js = readiness.company(po_matched=True, an8_overrides={vendor_key("Acme Ltd"): "10023"}, **kw)
+    jde_settings.save(store, js)
+    return jde_settings.load(store)
+
+
+def test_the_exports_pages_dry_run_holds_a_kept_voucher_match_on_an_order_closed_since_approval(store, tmp_path):
+    """B-3222: the Exports page's dry run, sent to the JD Edwards team with a first batch, said it would load a
+    voucher whose voucher match kept at approval is on an order closed since (B-3181): Ready to export and a new batch
+    held it, the dry run listed it as loading, with its match row counted. It now holds what they hold, with the same
+    reason."""
+    from ap_coder.coding import po
+    from ap_coder.web.pages import exports as exports_page
+    from tests.webclient import client_for
+
+    acme_settings(store)
+    acme_order(store, "4500083", [(1, "Anchor bolts", 60, 4.85, 60)])
+    bolts = {**line(1, 291.0, "6010", ["GST"], desc="Anchor bolts"), "quantity": 60, "unit_price": 4.85}
+    inv_id = approved_on_po(store, tmp_path, "4500083", [bolts], [tl("GST", "", 0.05, 291.0, 14.55)], "AB-3307")
+    client = client_for(store)
+    assert f"WILL LOAD  AP Coder #{inv_id}" in client.get("/exports/jde/dry-run.txt").text
+
+    (key,) = [o["po_key"] for o in store.orders_numbered(po.po_key("4500083"))]
+    store.set_po_status(key, po.CLOSED)
+    (why,) = exports_page.jde_problems(store, store.get_invoices([inv_id]), jde_settings.load(store), True)[inv_id]
+    assert why.startswith("PO 4500083 is closed in the purchase orders loaded")
+    text = client.get("/exports/jde/dry-run.txt").text
+    assert "Will load: 0 voucher(s)" in text and "Held back: 1." in text and "F0411Z1T" not in text
+    assert f"HELD BACK  AP Coder #{inv_id}" in text and f"  - {why}" in text
+
+
+def test_a_voucher_match_the_keying_sheet_holds_is_held_from_the_batch_files_and_the_api_too(store, tmp_path):
+    """B-3223: the keying sheet's own Voucher Match hold (a line on no PO line, a tax its PO line's area does not
+    hold...) was applied to the sheet's ready list only: Ready to export for the batch files listed such a voucher as
+    ready, a new batch of the files took it and wrote its rows to F0411Z1 and F0411Z1T, and the API sent them. One
+    function (``jde_keying.match_problems``) now decides it for Ready to export, a new batch of either format, the
+    Exports page's dry run, the files of a batch made before (left out, said in its README and dry run) and the API
+    (refused), with the same reason in each place."""
+    import zipfile
+
+    from ap_coder.erp import jde_post
+    from ap_coder.web.pages import exports as exports_page
+    from tests.webclient import client_for
+
+    js = acme_settings(store)
+    acme_order(store, "4500091", [(1, "Crushed gravel", 12, 38.50, 12)])
+    acme_order(store, "4500092", [(1, "Sand", 8, 21.25, 8)])
+    gravel = {**line(1, 462.0, "6010", ["GST"], desc="Crushed gravel"), "quantity": 12, "unit_price": 38.50}
+    haul = line(2, 75.0, "6010", ["GST"], desc="Haulage")
+    held_id = approved_on_po(store, tmp_path, "4500091", [gravel, haul], [tl("GST", "", 0.05, 537.0, 26.85)],
+                             "GR-5521")  # fmt: skip
+    sand = {**line(1, 170.0, "6010", ["GST"], desc="Sand"), "quantity": 8, "unit_price": 21.25}
+    ready_id = approved_on_po(store, tmp_path, "4500092", [sand], [tl("GST", "", 0.05, 170.0, 8.50)], "SD-1180")
+    why = ("line 2 “Haulage” matches no line of PO 4500091 (none is guessed): correct the line or the PO number, or "
+           "match it in JD Edwards by hand")  # fmt: skip
+    invoices = store.get_invoices([held_id, ready_id])
+    for files in (True, False):  # Ready to export and a new batch, the batch files' and the keying sheet's
+        assert exports_page.jde_problems(store, invoices, js, files) == {held_id: [why]}
+    dry = client_for(store).get("/exports/jde/dry-run.txt").text
+    assert f"HELD BACK  AP Coder #{held_id}" in dry and f"  - {why}" in dry and "F0411Z1T.csv 1" in dry
+
+    batch = store.create_export_batch([held_id, ready_id], jde_settings.FORMAT)  # (made before the hold was applied)
+    data, _name, _kind = exports_page.jde_file(store, batch)
+    with zipfile.ZipFile(io.BytesIO(data)) as zf:
+        matched = list(csv.DictReader(io.StringIO(zf.read("F0411Z1T.csv").decode("utf-8-sig"))))
+        headers = list(csv.DictReader(io.StringIO(zf.read("F0411Z1.csv").decode("utf-8-sig"))))
+        assert why in zf.read("README.txt").decode() and why in zf.read("DRY_RUN.txt").decode()
+    assert [r["DOCO"] for r in matched] == ["4500092"] and [r["VLVINV"] for r in headers] == ["SD-1180"]
+    found, problems, _invoices = jde_post.payloads(store, batch)
+    assert list(found) == [ready_id] and problems[held_id] == [why]
+    _ready, not_ready = jde_keying.vouchers(invoices, js, store.vendor_ids(),
+                                            po_matches=jde_keying.po_matches(store, invoices))  # fmt: skip
+    assert [(h.invoice_id, h.why) for h in not_ready] == [(held_id, [why])]  # (the sheet: as before)
+
+
+def fence_posts(store, opened: float, received: float | None = None) -> None:
+    """Made-up order 4500101: 30 fence posts at 14.20, ``opened`` of them open and ``received`` received."""
+    store.import_purchase_orders([
+        {"po_number": "4500101", "vendor_name": "Acme Ltd", "supplier_number": "10023", "order_type": "ZB",
+         "order_company": "00001", "line_number": 1, "erp_line": "1.000", "description": "Fence posts", "quantity": 30,
+         "unit_price": 14.20, "amount": 426.0, "open_quantity": opened, "received_quantity": received, "uom": "EA",
+         "gl_code": "6010", "cost_center": "HQ", "status": "open", "tax_flag": "Y", "tax_code": "V",
+         "tax_area": "ZGST", "currency": "CAD"}])  # fmt: skip
+
+
+def twenty_posts(store, tmp_path) -> int:
+    posts = {**line(1, 284.0, "6010", ["GST"], desc="Fence posts"), "quantity": 20, "unit_price": 14.20}
+    return approved_on_po(store, tmp_path, "4500101", [posts], [tl("GST", "", 0.05, 284.0, 14.20)], "FP-2207")
+
+
+def test_matched_to_receipts_a_quantity_beyond_what_its_po_line_received_is_warned_of_on_the_keying_sheet(
+    store, tmp_path
+):
+    """B-3226: with Settings → JD Edwards E1 matching to receipts (3-way), the keying sheet keyed 20 posts on a line
+    that had received 18 with nothing said under the voucher (only PO_NOT_RECEIVED before approval): JD Edwards' 3-way
+    Voucher Match matches the receipt records (J-70). It is now a warning on the sheet, as a quantity over what is
+    open is (B-2647); received in full, nothing is said; matched to PO lines (2-way), what was received is not read."""
+    jde_settings.show(store)
+    js = acme_settings(store, po_match_to=jde_settings.MATCH_RECEIPTS)
+    fence_posts(store, 30, 18)
+    invoices = store.get_invoices([twenty_posts(store, tmp_path)])
+
+    def warned(settings) -> list[str]:
+        (v,), not_ready = jde_keying.vouchers(invoices, settings, store.vendor_ids(),
+                                              po_matches=jde_keying.po_matches(store, invoices))  # fmt: skip
+        assert not_ready == []
+        return [w for w in v.warnings if w.startswith("Order 4500101")]
+
+    assert warned(js) == ["Order 4500101 line 1.000: 20 matched, but only 18 received in the purchase orders loaded: "
+                          "matched to receipts, JD Edwards' Voucher Match matches no more than was received. Key the "
+                          "18 received, or wait for the rest to be received."]  # fmt: skip
+    fence_posts(store, 30, 20)
+    assert warned(js) == []
+    fence_posts(store, 30, 18)
+    assert warned(acme_settings(store)) == []
+
+
+def test_a_kept_voucher_match_on_a_po_line_vouchered_in_part_since_approval_is_held_from_a_new_batch(store, tmp_path):
+    """B-3226: a voucher match kept at approval (D-284), matched to PO lines (2-way), keyed 20 posts after a newer
+    pull of the purchase orders had 12 left open on the line (another voucher on it since): JD Edwards' Voucher Match
+    matches no more than is open (J-70), and the sheet still said 20 of the 30 open. Ready to export and a new batch of
+    either format now hold it with why, as a line closed since approval is (B-3181); a batch made already keys its
+    kept rows as before. Matched to receipts (3-way) a receipt lowers what is open too, so it is not held for it."""
+    from ap_coder.web.pages.exports import jde_problems
+
+    js = acme_settings(store)
+    fence_posts(store, 30)
+    inv_id = twenty_posts(store, tmp_path)
+    invoices = store.get_invoices([inv_id])
+
+    def held(settings) -> dict[bool, list[str]]:
+        return {files: jde_problems(store, invoices, settings, files).get(inv_id, []) for files in (True, False)}
+
+    assert held(js) == {True: [], False: []}
+    fence_posts(store, 12)
+    less = ("PO 4500101 line 1.000 has 12 open in the purchase orders loaded, less than the 20 matched when the "
+            "invoice was approved (vouchered in part since), so JD Edwards' Voucher Match matches no more than is "
+            "open: reopen the invoice to match it again, or key it by hand")  # fmt: skip
+    assert held(js) == {True: [less], False: [less]}
+    (v,), _ = jde_keying.vouchers(invoices, js, store.vendor_ids(), po_matches=jde_keying.po_matches(store, invoices))
+    assert [(m.line, m.quantity) for m in v.matches] == [("1.000", 20.0)]  # (a batch made: as kept)
+    fence_posts(store, 20)
+    assert held(js) == {True: [], False: []}
+    fence_posts(store, 12, 30)
+    jde_settings.show(store)
+    assert held(acme_settings(store, po_match_to=jde_settings.MATCH_RECEIPTS)) == {True: [], False: []}
+
+
+# --- The supplier's own tax area in JD Edwards (F0401, J-74) ----------------------------------------------------------
+
+
+def test_a_supplier_whose_own_tax_area_differs_from_the_one_keyed_is_said_on_its_block_and_not_held():
+    """D-388, J-74: Standard Voucher Entry offers the supplier master's tax rate/area (unless the business unit has
+    one) and always its explanation code; AP Coder keys the area of the invoice's province from the tax map. When the
+    supplier's own area differs, its block says so, a note only; nothing is said when they agree or it has none."""
+    js = settings()
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+    own = {"40417": "ZBCGP", "5512": "", "600233": "zonh "}
+
+    def keyed(invoices, areas):
+        offered = None if areas is None else jde_tax_areas.Offered(lambda an8: (areas(an8), ""))
+        ready, held = jde_keying.vouchers(invoices, js, lookup, on=ON_DAY, offered=offered)
+        assert held == []
+        return {v.invoice_id: [n for n in v.notes if n.startswith("JD Edwards will offer")] for v in ready}
+
+    js.tax_map["ON"] = jde_settings.TaxArea("ZONH", "V")
+    said = keyed([one_line(), split(), quebec()], lambda an8: own.get(an8, ""))
+    assert said == {1: ["JD Edwards will offer tax area ZBCGP (this supplier's, unless the business unit has one); "
+                        "the tax map gives ZGST for AB: key what is below."],
+                    2: [], 3: []}  # fmt: skip
+    assert keyed([one_line()], None) == {1: []}  # (no supplier master loaded: nothing said)
+    ws = workbook([one_line()], js, offered=jde_tax_areas.Offered(lambda an8: (own.get(an8, ""), "")))["Keying sheet"]
+    assert any("JD Edwards will offer tax area ZBCGP" in n for n in said_notes(blocks(ws)[0]))
+
+
+def test_the_note_names_the_business_units_area_or_the_suppliers_and_the_suppliers_code_only_when_they_differ():
+    """J-74: Voucher Entry offers the business unit's tax area when it has one, else the supplier's, and always the
+    supplier's explanation code. The keying sheet's note names what it will offer, whose each is, when either differs
+    from what is keyed (the header business unit, Settings', is the voucher's); nothing when both agree. No hold
+    (D-395)."""
+    js = settings(header_bu="4100")
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+    suppliers = {"40417": ("ZBCGP", "C")}
+
+    def note(units, own=suppliers, known=True):
+        offered = jde_tax_areas.Offered(lambda an8: own.get(an8, ("", "")), lambda bu: units.get(bu, ""), known)
+        (v,), held = jde_keying.vouchers([one_line()], js, lookup, on=ON_DAY, offered=offered)
+        assert held == []
+        return [n for n in v.notes if n.startswith("JD Edwards will offer")]
+
+    assert note({}) == ["JD Edwards will offer tax area ZBCGP (this supplier's) and tax explanation code C (this "
+                        "supplier's); the tax map gives ZGST and code V for AB: key what is below."]  # fmt: skip
+    assert note({"4100": "ZGST"}) == ["JD Edwards will offer tax explanation code C (this supplier's); the tax map "
+                                      "gives code V for AB: key what is below."]  # fmt: skip
+    assert note({"4100": "ZNSH"}, {"40417": ("ZGST", "V")}) == [
+        "JD Edwards will offer tax area ZNSH (business unit 4100's); the tax map gives ZGST for AB: key what is below."
+    ]
+    assert note({"4100": "zgst "}, {"40417": ("ZBCGP", "v")}) == []  # (the unit's area and the code agree)
+    assert note({}, {}) == []  # (the supplier not in the supplier master)
+    # No business unit's area loaded (the units' file without its Tax Rate/Area column): whether the keyed unit has
+    # one is not known, so the supplier's is not said to be what JD Edwards will offer for sure (B-3315).
+    assert note({}, known=False) == [
+        "JD Edwards will offer tax area ZBCGP (this supplier's, unless the business unit has one) and tax explanation "
+        "code C (this supplier's); the tax map gives ZGST and code V for AB: key what is below."]  # fmt: skip
+
+
+def test_the_note_does_not_say_the_suppliers_area_is_offered_for_sure_when_no_units_area_was_loaded(tmp_path):
+    """Business units loaded from a file without the Tax Rate/Area column (F0006 TXA1, J-74) say nothing of the units'
+    areas: the keying sheet's note names the supplier's area "unless the business unit has one"; once a units file
+    with the column gives the keyed unit none, the supplier's is the one offered (B-3315)."""
+    from ap_coder.core.store import Store
+    from ap_coder.ops import chart_cmd
+
+    store = Store(tmp_path / "ap.db")
+    js = settings(header_bu="4100")
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+
+    def units(*rows):
+        book = openpyxl.Workbook()
+        for row in rows:
+            book.active.append(row)
+        out = io.BytesIO()
+        book.save(out)
+        chart_cmd.import_files(store, units_source=out.getvalue())
+
+    def note():
+        own = jde_tax_areas.offered_by(store)
+        offered = jde_tax_areas.Offered(lambda an8: ("ZBCGP", "V"), own.unit, own.units_known)
+        (v,), _held = jde_keying.vouchers([one_line()], js, lookup, on=ON_DAY, offered=offered)
+        return [n for n in v.notes if n.startswith("JD Edwards will offer")]
+
+    units(["Business Unit", "Description", "Co"], ["4100", "Made-up yard", "00001"])
+    assert note() == ["JD Edwards will offer tax area ZBCGP (this supplier's, unless the business unit has one); the "
+                      "tax map gives ZGST for AB: key what is below."]  # fmt: skip
+    units(["Business Unit", "Description", "Co", "Tax Rate/Area"], ["4100", "Made-up yard", "00001", ""],
+          ["4200", "Made-up shop", "00001", "ZNSH"])  # fmt: skip
+    assert note() == ["JD Edwards will offer tax area ZBCGP (this supplier's); the tax map gives ZGST for AB: key what "
+                      "is below."]  # fmt: skip
+
+
+def said_notes(block):
+    return said(block, "Note")
+
+
+def test_the_exports_page_keying_sheet_reads_each_suppliers_own_tax_area_from_the_supplier_master(tmp_path):
+    """D-388, J-74: the Exports page's keying sheet takes each supplier's own tax area from the supplier master as
+    loaded (the vendor information kept, F0401 TXA2)."""
+    from ap_coder.coding import vendor_info
+    from ap_coder.core.store import Store
+    from ap_coder.web.pages.exports import keying_file
+
+    store = Store(tmp_path / "ap.db")
+    js = settings()
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+    jde_settings.save(store, js)
+    where = vendor_info.positions(["Internal Supplier Number", "Company Name", "Tax Rate/Area"])
+    listed, _left = vendor_info.rows_of([("40417", "Prairie Office Supply Ltd.", "ZBCGP")], where)
+    store.import_vendor_info(vendor_info.master_rows(listed), listed)
+    final = one_line()["final_output"]
+    invoice_id = store.add_invoice(tmp_path / "pos.pdf", final, {})
+    store.approve_invoice(invoice_id, final, "Pat Tester")
+    batch = store.create_export_batch([invoice_id], jde_keying.FORMAT, actor="Pat Tester")
+    rows = list(openpyxl.load_workbook(io.BytesIO(keying_file(store, batch)[0]))["Keying sheet"].iter_rows(
+        values_only=True))  # fmt: skip
+    assert any(str(r[1] or "").startswith("JD Edwards will offer tax area ZBCGP (this supplier's") for r in rows)
+
+
+def test_the_business_units_area_and_the_suppliers_code_are_kept_shown_and_named_on_the_keying_sheet(tmp_path):
+    """J-74: the business unit master's tax rate/area (F0006 TXA1) and the supplier master's tax explanation code
+    (F0401 EXR2) are kept with the units and the suppliers, shown on What is loaded, and the Exports page's keying
+    sheet names what JD Edwards will offer from them when it is not what is keyed (D-395)."""
+    import pandas as pd
+
+    from ap_coder.core.store import Store
+    from ap_coder.ops import chart_cmd
+    from ap_coder.ops.jde_loads import load_supplier_master
+    from ap_coder.web.pages.exports import keying_file
+
+    store = Store(tmp_path / "ap.db")
+    js = settings(header_bu="4100")
+    js.tax_map["AB"] = jde_settings.TaxArea("ZGST", "V")
+    jde_settings.save(store, js)
+    book = openpyxl.Workbook()
+    for row in (["Business Unit", "Description", "Co", "Tax Rate/Area"], ["4100", "Calgary yard", "00001", "znsh"],
+                ["4200", "Red Deer yard", "00001", ""]):  # fmt: skip
+        book.active.append(row)
+    units = io.BytesIO()
+    book.save(units)
+    chart_cmd.import_files(store, units_source=units.getvalue())
+    assert store.unit_tax_areas() == {"4100": "ZNSH"}
+    master = pd.DataFrame([["40417", "Prairie Office Supply Ltd.", "", "N30", "ZBCGP", "c"]],
+                          columns=["Address Number", "Alpha Name", "Hold Payment Code", "Payment Terms - A/P",
+                                   "Tax Rate/Area", "Tax Expl"])  # fmt: skip
+    load_supplier_master(store, master)
+    info = store.vendor_info("40417") or {}
+    assert (info["tax_area"], info["tax_code"]) == ("ZBCGP", "C")
+    (unit,) = store.loaded_page("units", q="4100")["rows"]
+    (supplier,) = store.loaded_page("suppliers", q="40417")["rows"]
+    assert unit["tax_area"] == "ZNSH" and (supplier["tax_area"], supplier["tax_code"]) == ("ZBCGP", "C")
+    final = one_line()["final_output"]
+    invoice_id = store.add_invoice(tmp_path / "pos.pdf", final, {})
+    store.approve_invoice(invoice_id, final, "Pat Tester")
+    batch = store.create_export_batch([invoice_id], jde_keying.FORMAT, actor="Pat Tester")
+    ws = openpyxl.load_workbook(io.BytesIO(keying_file(store, batch)[0]))["Keying sheet"]
+    note = ("JD Edwards will offer tax area ZNSH (business unit 4100's) and tax explanation code C (this supplier's); "
+            "the tax map gives ZGST and code V for AB: key what is below.")  # fmt: skip
+    assert note in said_notes(blocks(ws)[0]), said_notes(blocks(ws)[0])

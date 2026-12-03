@@ -379,7 +379,8 @@ def test_past_coding_and_po_lines_kept_before_subledgers_were_read_have_none(tmp
     db = Store(tmp_path / "old" / "ap_coder.db").path
     with closing(sqlite3.connect(db)) as conn, conn:
         for table, column in (*_SUBLEDGER_COLUMNS, *_RETAINAGE_COLUMNS, ("journal_lines", "subledger"),
-                              ("journal_lines", "subledger_type"), ("journal_lines", "units")):  # fmt: skip
+                              ("journal_lines", "subledger_type"), ("journal_lines", "units"),
+                              ("journal_lines", "line_number"), ("journal_lines", "line_ext")):  # fmt: skip
             conn.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
         conn.execute("INSERT INTO purchase_orders (po_key, po_number, updated_at) VALUES ('83', 'PO-83', '2026-11')")
         conn.execute("INSERT INTO po_lines (po_key, line_number, description, quantity, unit_price, amount) VALUES "
@@ -506,7 +507,7 @@ def test_suppliers_kept_before_their_search_type_offset_class_and_payment_instru
     subledger inactive code were read is kept with none (''); the database is then a new one."""
     db = Store(tmp_path / "old" / "ap_coder.db").path
     with closing(sqlite3.connect(db)) as conn, conn:
-        for column in ("search_type", "gl_class", "pay_instrument", "subledger_inactive"):
+        for column in ("search_type", "gl_class", "pay_instrument", "subledger_inactive", "tax_code"):  # (D-395 after)
             conn.execute(f"ALTER TABLE vendor_info DROP COLUMN {column}")
         conn.execute("INSERT INTO vendor_info (erp_id, tax_id, updated_at) VALUES ('41001', '123456789RT0001', "
                      "'2026-11')")  # fmt: skip
@@ -535,3 +536,25 @@ def test_an_older_database_gets_the_receipts_and_keeps_the_version_the_release_b
         ("", "1.000"): (5.0, 50.0)
     }
     assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
+
+
+def test_units_and_suppliers_kept_before_their_offered_tax_was_read_have_none_and_an_older_build_still_writes(tmp_path):
+    """J-74: a business unit's tax rate/area (F0006 TXA1) and a supplier's tax explanation code (F0401 EXR2), added with
+    no version of their own: a database made before them gains them, '' for the rows kept, and is then a new one; an
+    older build, writing its own columns only, still writes a unit and a supplier (the new columns take '', D-395)."""
+    db = Store(tmp_path / "old" / "ap_coder.db").path
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("ALTER TABLE business_units DROP COLUMN tax_area")
+        conn.execute("ALTER TABLE vendor_info DROP COLUMN tax_code")
+        conn.execute("INSERT INTO business_units (code, name, company, type, status) VALUES ('4100', 'Yard', '00001', "
+                     "'JB', '')")  # fmt: skip
+        conn.execute("INSERT INTO vendor_info (erp_id, tax_area, updated_at) VALUES ('40417', 'ZGST', '2026-11')")
+    store = Store(db)
+    assert store.business_units()[0].tax_area == "" and store.vendor_info("40417")["tax_code"] == ""
+    assert shape(db) == shape(Store(tmp_path / "new" / "ap_coder.db").path)
+    with closing(sqlite3.connect(db)) as conn, conn:  # (as an older build writes them)
+        conn.execute("INSERT INTO business_units (code, name, company, type, status) VALUES ('4200', 'Shop', '00001', "
+                     "'JB', '')")  # fmt: skip
+        conn.execute("INSERT INTO vendor_info (erp_id, tax_area, updated_at) VALUES ('20001', 'ZONH', '2026-11')")
+    assert [u.tax_area for u in store.business_units()] == ["", ""] and store.unit_tax_areas() == {}
+    assert store.vendor_info("20001")["tax_code"] == ""

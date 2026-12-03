@@ -48,22 +48,38 @@ give the same bytes.
 
 * ``pull_csvs``: the same reports as a pull of JD Edwards' tables writes them, CSV files named by their table, each of
   at most 10,000 rows (``PULL_PART_ROWS``): a longer report in parts (``F0911_00210_P01.csv``, ``..._P02.csv``), for
-  ``python -m ap_coder jde import`` (``ops/jde_import``).
+  ``python -m ap_coder jde import`` (``ops/jde_import``). With ``display`` (and ``master_workbook_xlsx``'s), every cell
+  is text as a report writer displays it (``DISPLAY_DECIMALS``): amounts with 2 decimals and no leading zero under 1
+  (``.00``, ``-86.40``), a PO line ``1.000`` (``.999``), a G/L line ``1.0``, quantities ``.0000``, dates
+  ``MM/DD/YYYY`` and empty when unset, the pay item ``001``, and the G/L lines' line extension, blank.
 
-    python -m ap_coder.bench.jde_exports OUT [--seed 1] [--size small|year] [--pull [--part-rows N]]"""
+* ``volume_pull``: a group's year of every table at a large group's size (``jde_company.VOLUME``: 2,000,000 G/L
+  lines, about 256,000 pay items, a chart of 1,000,000 rows; remarks from 3,000 phrases, 2% debit memos, 1% voids),
+  streamed into a pull's CSV parts; ``volume_refresh``: a refresh of it, only the rows changed since, a document's
+  rows in two files.
+
+* ``GL_SHAPES``: the G/L lines as every test ran them first (each voucher's tax lines under its own type), or as JD
+  Edwards posts them (its distribution lines alone, the payable and tax lines as automatic entries, AE, left out of the
+  pull or in it: ``posted_lines``), for ``pull_rows``, ``volume_pull`` and ``jde_group``'s books alike.
+
+    python -m ap_coder.bench.jde_exports OUT [--seed 1] [--size small|year] [--pull [--part-rows N] [--display]]
+    python -m ap_coder.bench.jde_exports OUT --size volume [--share 0.01] [--refresh 0.01|100 [--together]]
+    ... [--gl-shape made-up|posted|posted+ae]"""
 
 from __future__ import annotations
 
 import argparse
 import csv
 import datetime as dt
+import functools
 import io
+import itertools
 import random
 import re
 import zipfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -71,8 +87,20 @@ from openpyxl import Workbook
 from openpyxl.cell import WriteOnlyCell
 from openpyxl.styles import Font
 
-from ..core.chart import join_account, split_account
-from .jde_company import OVERHEAD_CLASS, Account, BusinessUnit, Supplier, Truth, Voucher, build, money
+from ..core.chart import join_account, split_account, split_code
+from .jde_company import (
+    GST_RATE,
+    OVERHEAD_CLASS,
+    VOLUME,
+    Account,
+    BusinessUnit,
+    Supplier,
+    Truth,
+    Volume,
+    Voucher,
+    build,
+    money,
+)
 
 BLANK = " "  # an empty text field of a grid's export
 DATE_FORMAT, THOUSANDS = "MM/dd/yyyy", "#,##0.00"
@@ -206,7 +234,7 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
               ("GMDL01", "Account Description"), ("GMLDA", "L D"), ("GMPEC", "P E"), ("GMAID", "Account ID"),
               ("GMCRCD", "Currency Code"), ("GMFMOD", "Model/Consolidated")),
     "units": (("MCMCU", "Job Number"), ("MCDL01", "Job Name"), ("MCCO", "Co"), ("MCSTYL", "BU Ty"),
-              ("MCPECC", "Job Sts"), ("MCLDM", "LOD"), ("MCADDS", "State")),
+              ("MCPECC", "Job Sts"), ("MCLDM", "LOD"), ("MCADDS", "State"), ("MCTXA1", "Tax Rate/Area")),
     "supplier_master": (("ABAN8", "Address Number"), ("ABALPH", "Alpha Name"), ("ABTAX", "Tax ID"),
                         ("ABTX2", "Additional Tax ID"), ("ABAT1", "Sch Typ"), ("A6HDPY", "Hold Payment Code"),
                         ("A6CRRP", "Cur Cod"), ("A6TRAP", "Payment Terms - A/P"), ("A6TXA2", "Tax Rate/Area"),
@@ -224,7 +252,8 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
                  ("RPPKCO", "Doc Co (PO)"), ("RPMCU", "Business Unit"), ("RPDCTA", "Adjust Doc Type"),
                  ("RPVOD", "Void Flag")),
     "gl_lines": (("GLDOC", "Document Number"), ("GLDCT", "Doc Type"), ("GLKCO", "Doc Co"), ("GLDGJ", "G/L Date"),
-                 ("GLJELN", "Line Number"), ("GLANI", "Account Number"), ("GMDL01", "Account Description"),
+                 ("GLJELN", "Line Number"), ("GLEXTL", "Line Extension"), ("GLANI", "Account Number"),
+                 ("GMDL01", "Account Description"),
                  ("GLAA", "Amount"), ("GLEXA", "Explanation"), ("GLEXR", "Remark"), ("GLAN8", "Supplier Number"),
                  ("ABALPH", "Supplier Name"), ("GLVINV", "Invoice Number"), ("GLPO", "Purchase Order"),
                  ("GLCRCD", "Curr Code"), ("GLSBL", "Subledger"), ("GLSBLT", "Sub Type"), ("GLU", "Units"),
@@ -250,7 +279,8 @@ BUILD_SHEET: dict[str, tuple[tuple[str, str], ...]] = {
     "tax_areas": (("TATXA1", "Tax Rate/Area"), ("TATAXA", "Description"),
                   *((f"TATA{n}", f"Tax Authority {n}") for n in range(1, 6)),
                   *((f"TATXR{n}", f"Tax Rate {n}") for n in range(1, 6)),
-                  ("TAEFTJ", "Effective Date"), ("TAEFDJ", "Expired Date")),
+                  ("TAEFTJ", "Effective Date"), ("TAEFDJ", "Expired Date"),
+                  *((f"TATT{n}", f"VAT Expense {n}") for n in range(1, 6))),
     "companies": (("CCCO", "Company"), ("CCNAME", "Company Name"), ("CCCRCD", "Currency Code"), ("ALCTR", "Country"),
                   ("CCDTPN", "Date Pattern"), ("CCDFYJ", "Fiscal Year Begins")),
     # F43121's key (J-29) whole, what was received and is open, by quantity and amount (J-54), and when
@@ -276,6 +306,7 @@ DD_TITLES: dict[str, str] = {
     "GMCRCD": "Currency Code - From", "GMFMOD": "Model Accounts and Consolidation Flag",
     "MCMCU": "Business Unit", "MCDL01": "Description", "MCCO": "Company", "MCSTYL": "Business Unit Type",
     "MCPECC": "Posting Edit - Business Unit", "MCLDM": "Level of Detail - Bus Unit", "MCADDS": "State",
+    "MCTXA1": "Tax Rate/Area",
     "ABAN8": "Address Book Number", "ABALPH": "Name - Alpha", "ABTAX": "Tax ID",
     "ABTX2": "Tax ID - Additional Individual", "ABAT1": "Search Type", "A6HDPY": "Hold Payment Code",
     "A6CRRP": "Currency Code - A/P", "A6TRAP": "Payment Terms - A/P", "A6TXA2": "Tax Rate/Area 2",
@@ -293,6 +324,7 @@ DD_TITLES: dict[str, str] = {
     "RPDCTA": "Document Type - Adjusting", "RPVOD": "Void Flag",
     "GLDOC": "Document (Voucher, Invoice, etc.)", "GLDCT": "Document Type", "GLKCO": "Document Company",
     "GLDGJ": "Date - For G/L (and Voucher) - Julian", "GLJELN": "Journal Entry Line Number",
+    "GLEXTL": "Line Extension Code",
     "GLANI": "Account Number - Input (Mode Unknown)", "GLAA": "Amount", "GLEXA": "Name - Alpha Explanation",
     "GLEXR": "Name - Remark Explanation", "GLAN8": "Address Book Number", "GLVINV": "Supplier Invoice Number",
     "GLPO": "Purchase Order", "GLCRCD": "Currency Code - From", "GLSBL": "Subledger - G/L",
@@ -328,8 +360,19 @@ DD_TITLES: dict[str, str] = {
     "KGITEM": "Item Number", "KGCO": "Company", "KGMCU": "Business Unit", "KGOBJ": "Object Account",
     "KGSUB": "Subsidiary", "KGDL01": "Description", "KGSEQN": "Sequence Number",
 }  # fmt: skip
-# (F0008's D01J to D14J: their data dictionary titles are not known here, so they have none: ``NO_DD_TITLE``)
-NO_DD_TITLE = tuple(f"CDD{n:02d}J" for n in range(1, 15))
+# What the build sheet asks each report's query to pull, in plain words, where its rows are not the whole table. The
+# G/L lines: the coding of the vouchers alone (J-90: the post's automatic entries are the payable and tax lines it
+# adds, nothing to learn from), each row with F0911's key within its document (J-29).
+BUILD_SHEET_FILTERS = {
+    "gl_lines": ("G/L lines (F0911): only the vouchers' own document types (those your vouchers and debit memos are "
+                 "entered under, as in the supplier ledger), posted (Posted Code P), in the actual amounts' ledger "
+                 "(Ledger Type AA). Leave out JD Edwards' automatic entries (document type AE: the payable and tax "
+                 "lines the post adds; AP Coder leaves them out if they come). Each row with its line number and "
+                 "line extension (JELN, EXTL)."),
+}  # fmt: skip
+# (F0008's D01J to D14J and F4008's TT1 to TT5: their data dictionary titles are not known here, so they have none:
+# ``NO_DD_TITLE``)
+NO_DD_TITLE = (*(f"CDD{n:02d}J" for n in range(1, 15)), *(f"TATT{n}" for n in range(1, 6)))
 # The order types report 6 (the open PO lines, F4311) is queried for: JD Edwards' own purchase orders (OP) and, for
 # their progress billings with retainage, subcontracts (OS, D-273; the pilot tester's query had OP alone). A company's
 # own order types that invoices bill (UDC 00/DT) are added to its own query: the reader takes every order type.
@@ -347,6 +390,34 @@ TERMS_TABLE = (("N", "Net 30", ".02", 0, 30), ("F", "Net 45", "0", 0, 45), ("T",
 TAX_AREA_ROWS = (("AB-GST", "Alberta GST", (5,)), ("BC-GSTPST", "British Columbia GST and PST", (5, 7)),
                  ("ON-HST", "Ontario HST", (13,)), ("QC-GSTQST", "Quebec GST and QST", (5, 9.975)),
                  ("CDNGST", "GST only", (5,)))  # fmt: skip
+# A company's own tax areas (F4008), made up, as one that keys with its own areas and explanation codes has them
+# (``pilotday --tax-setup own``): an area a province (its PST provinces' holding the GST and the PST, keyed with code C,
+# J-31), a GST-only area, a BC PST use tax area (code U, J-35), meals areas keeping half the GST or HST in the expense
+# (a VAT Expense line 3, J-04), Quebec's holding the GST and the QST: (area, description, rates, effective, expired,
+# the line marked VAT Expense or 0). Each at the law's rates of its dates (T-01, T-02).
+OWN_TAX_AREA_ROWS = (
+    ("ZGST", "GST only", (5,), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 0),
+    ("ZGSTNR", "GST meals half not recoverable", (5, 0, 50), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 3),
+    ("ZONH", "Ontario HST", (13,), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 0),
+    ("ZONHNR", "Ontario HST meals", (13, 0, 50), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 3),
+    ("ZNBH", "New Brunswick HST", (15,), dt.date(2016, 7, 1), dt.date(2040, 12, 31), 0),
+    ("ZNSH", "Nova Scotia HST", (15,), dt.date(2013, 4, 1), dt.date(2025, 3, 31), 0),
+    ("ZNSH", "Nova Scotia HST", (14,), dt.date(2025, 4, 1), dt.date(2040, 12, 31), 0),
+    ("ZBCGP", "British Columbia GST and PST", (5, 7), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 0),
+    ("ZBCUSE", "British Columbia PST use tax", (7,), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 0),
+    ("ZMBGP", "Manitoba GST and RST", (5, 7), dt.date(2019, 7, 1), dt.date(2040, 12, 31), 0),
+    ("ZSKGP", "Saskatchewan GST and PST", (5, 6), dt.date(2017, 3, 23), dt.date(2040, 12, 31), 0),
+    ("ZQCGQ", "Quebec GST and QST", (5, 9.975), dt.date(2013, 4, 1), dt.date(2040, 12, 31), 0),
+)
+OWN_VAT_EXPENSE = ("TATT3", "VAT Expense 3")  # the column the own areas' sheet adds (``TAX_AREA_ALIASES``)
+
+
+def own_tax_area_records() -> list[dict[str, Any]]:
+    """``OWN_TAX_AREA_ROWS`` as F4008's records by JD Edwards' field names, the VAT Expense column with them."""
+    return [{"TATXA1": area, "TATAXA": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
+             **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFTJ": _date(start),
+             "TAEFDJ": _date(end), OWN_VAT_EXPENSE[0]: "Y" if expense else None}
+            for area, words, rates, start, end, expense in OWN_TAX_AREA_ROWS]  # fmt: skip
 
 
 # --- cells ---------------------------------------------------------------------------------------
@@ -1010,26 +1081,73 @@ def _master_ledger(truth: Truth, half: int) -> list[list[Any]]:
     return _rows_of("vouchers", records)
 
 
-def _master_gl_lines(truth: Truth, half: int) -> list[list[Any]]:
+# How a pull's G/L lines are shaped (``pull_rows``' ``gl_shape``, ``volume_pull``'s, ``jde_group.GroupBooks``'):
+# GL_MADE_UP, each voucher's coding lines and tax lines under its own document type and no payable line, the shape
+# every test and the rehearsal ran first; or as JD Edwards posts a voucher (J-90): its distribution lines alone under
+# its own type, a tax-account line keyed by hand among them on one taxed voucher in HAND_KEYED_EVERY, and the payable
+# and tax lines the post adds as automatic entries (document type AE, the voucher's company and number, their own
+# line numbers from 1), left out of the pull (GL_POSTED) or in it (GL_POSTED_AE).
+GL_MADE_UP, GL_POSTED, GL_POSTED_AE = "made-up", "posted", "posted+ae"
+GL_SHAPES = (GL_MADE_UP, GL_POSTED, GL_POSTED_AE)
+HAND_KEYED_EVERY = 300
+
+
+def posted_lines(records: list[dict[str, Any]], payable: list[dict[str, Any]], tax_objects: Iterable[str],
+                 shape: str = GL_MADE_UP, hand_keyed: bool = False) -> list[dict[str, Any]]:  # fmt: skip
+    """A voucher's G/L records as ``shape`` has them (``GL_SHAPES``): ``records``, its coding and tax lines in the
+    made-up shape (its tax lines told by their object, ``tax_objects``), and ``payable``, the payable lines the post
+    adds (records of the voucher's own, numbered after them). ``hand_keyed``: its tax lines keyed by hand among its
+    distribution lines, the post adding none."""
+    if shape == GL_MADE_UP or not records:
+        return records
+    taxes = set(tax_objects)
+
+    def taxed(record: dict[str, Any]) -> bool:
+        return split_code(split_account(str(record["GLANI"]))[1])[0] in taxes
+
+    def number(n: int) -> Any:
+        return f"{n}.0" if isinstance(records[0]["GLJELN"], str) else float(n)
+
+    own = [r for r in records if hand_keyed or not taxed(r)]
+    out = [{**r, "GLJELN": number(n)} for n, r in enumerate(own, 1)]
+    if shape == GL_POSTED_AE:
+        entries = [*payable, *(r for r in records if not hand_keyed and taxed(r))]
+        out += [{**r, "GLDCT": AUTOMATIC_TYPE, "GLJELN": number(n), "GLEXR": "", "GLSBL": None, "GLSBLT": None,
+                 "GLU": None} for n, r in enumerate(entries, 1)]  # fmt: skip
+    return out
+
+
+AUTOMATIC_TYPE = "AE"  # the document type of the post's automatic entries (J-90)
+
+
+def _master_gl_lines(truth: Truth, half: int, shape: str = GL_MADE_UP) -> list[list[Any]]:
     """The vouchers' G/L lines of a half year, one signed amount each, the account as business unit.object.subsidiary:
-    the coding lines and the GST lines, without the payable lines (left out, as the build sheet asks)."""
+    the coding lines and the GST lines, without the payable lines (left out, as the build sheet asks); or as JD
+    Edwards posts them (``shape``: ``posted_lines``)."""
     company, records = truth.company, []
     payables = {company.payable_object, company.intercompany_object}
+    taxed = 0
     for v in truth.vouchers:
+        hand_keyed = bool(v.tax) and taxed % HAND_KEYED_EVERY == 0
+        taxed += bool(v.tax)
         if (v.gl_date.month > 6) + 1 != half:
             continue
         supplier = truth.supplier(v.supplier)
         number = 0
+        lines, payable = [], []
         for account, description, debit, credit, remark, named in _journal_lines(truth, v):
+            record = {"GLDOC": v.document, "GLDCT": "PV", "GLKCO": company.number, "GLDGJ": _date(v.gl_date),
+                      "GLJELN": float(number + 1), "GLANI": account, "GMDL01": description,
+                      "GLAA": float((debit or 0) - (credit or 0)), "GLEXA": supplier.name, "GLEXR": remark,
+                      "GLAN8": supplier.number if named else None, "ABALPH": supplier.name if named else None,
+                      "GLVINV": v.invoice_number, "GLPO": v.purchase_order or None,
+                      "GLCRCD": v.currency, "GLLT": "AA"}  # fmt: skip
             if split_account(account)[1].partition(".")[0] in payables:
+                payable.append(record)
                 continue
             number += 1
-            records.append({"GLDOC": v.document, "GLDCT": "PV", "GLKCO": company.number, "GLDGJ": _date(v.gl_date),
-                            "GLJELN": float(number), "GLANI": account, "GMDL01": description,
-                            "GLAA": float((debit or 0) - (credit or 0)), "GLEXA": supplier.name, "GLEXR": remark,
-                            "GLAN8": supplier.number if named else None, "ABALPH": supplier.name if named else None,
-                            "GLVINV": v.invoice_number, "GLPO": v.purchase_order or None,
-                            "GLCRCD": v.currency, "GLLT": "AA"})  # fmt: skip
+            lines.append(record)
+        records += posted_lines(lines, payable, (company.gst_object,), shape, hand_keyed)
     return _rows_of("gl_lines", records)
 
 
@@ -1106,11 +1224,11 @@ def po_lines_report_xlsx(lines: Iterable[OpenPoLine]) -> bytes:
 
 
 def master_workbook_xlsx(truth: Truth, lines: Iterable[OpenPoLine] | None = None,
-                         companies: Iterable[dict[str, str]] = ()) -> bytes:  # fmt: skip
+                         companies: Iterable[dict[str, str]] = (), display: bool = False) -> bytes:  # fmt: skip
     """Every report of the build sheet in one workbook, a sheet each (``MASTER_SHEETS``), titled as the build sheet
     says; the open PO lines ``lines`` (``open_po_lines`` when None); with ``companies`` (report 9's rows: CCCO,
     CCNAME, CCCRCD, ALCTR; ``jde_group``), a sheet "Companies" first. The chart's header is under a title row; a last
-    sheet of notes is no report."""
+    sheet of notes is no report. With ``display``, every cell is text as a report writer displays it (``report``)."""
     lines = open_po_lines(truth) if lines is None else lines
     terms = [{"PNPTC": code, "PNPTD": words, "PNDCP": pct, "PNDCD": days, "PNNDTP": net}
              for code, words, pct, days, net in TERMS_TABLE]  # fmt: skip
@@ -1122,12 +1240,13 @@ def master_workbook_xlsx(truth: Truth, lines: Iterable[OpenPoLine] | None = None
             "tax_areas": _rows_of("tax_areas", areas)}  # fmt: skip
     halves = {"Ledger Jan-Jun": _master_ledger(truth, 1), "Ledger Jul-Dec": _master_ledger(truth, 2),
               "GL lines H1": _master_gl_lines(truth, 1), "GL lines H2": _master_gl_lines(truth, 2)}  # fmt: skip
-    sheets = [(title, _titles(key), halves.get(title) or rows[key],
+    sheets = [(title, *report(key, halves.get(title) or rows[key], display),
                [f"{truth.company.name}: account master (F0901)"] if key == "chart" else None)
               for title, key in MASTER_SHEETS]  # fmt: skip
     if companies:
-        sheets.insert(0, ("Companies", _titles("companies"), _rows_of("companies", companies), None))
-    sheets.append(("Notes", ["Note"], [["Queried in ReportsNow from the build sheet."]], None))
+        sheets.insert(0, ("Companies", *report("companies", _rows_of("companies", companies), display), None))
+    notes = [["Queried in ReportsNow from the build sheet."], *([words] for words in BUILD_SHEET_FILTERS.values())]
+    sheets.append(("Notes", ["Note"], notes, None))
     return _book(sheets)
 
 
@@ -1138,6 +1257,46 @@ PULL_TABLES = {"companies": "F0010", "chart": "F0901", "units": "F0006", "paymen
                "purchase_orders": "F4311", "receivers": "F43121", "aai": "F0012",
                "fiscal": "F0008"}  # fmt: skip
 PULL_PART_ROWS = 10_000  # the rows of one CSV file of a pull at most: a table of more comes in parts
+
+
+# A report writer's display format (``display``): each field's decimals, a leading minus and no leading zero under 1
+# ('.00', '-86.40', '.999'), a date month first ('MM/DD/YYYY') and empty when unset, the pay item '001'.
+DISPLAY_DECIMALS = {
+    **dict.fromkeys(("RPAG", "RPAAP", "RPACR", "GLAA", "PDAEXP", "PDAOPN", "PDFEA", "PDFAP", "PRAREC", "PRAOPN"), 2),
+    **dict.fromkeys((f"TATXR{n}" for n in range(1, 6)), 3), "PDLNID": 3, "PRLNID": 3, "GLJELN": 1,
+    **dict.fromkeys(("PDUORG", "PDUOPN", "PDUREC", "PRUREC", "PRUOPN", "GLU", "PDPRRC", "PRPRRC", "PDFRRC"), 4),
+}  # fmt: skip
+ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")  # a date as a volume record writes it
+# (columns a report writer's display format adds to a report: none now, the G/L lines' line extension, F0911's EXTL,
+# being the build sheet's own, blank on an ordinary line)
+DISPLAY_MORE: dict[str, tuple[tuple[str, str], ...]] = {}
+
+
+def _display_cell(name: str, value: Any) -> str:
+    """A cell of field ``name`` as a report writer displays it (``DISPLAY_DECIMALS``)."""
+    value = value[0] if isinstance(value, tuple) else value
+    if value is None or value == "":
+        return ""
+    if isinstance(value, dt.datetime | dt.date):
+        return value.strftime("%m/%d/%Y")
+    if name == "RPSFX":
+        return f"{int(value):03d}"
+    places = DISPLAY_DECIMALS.get(name)
+    if places is None:
+        return str(int(value)) if isinstance(value, float) and value.is_integer() else str(value)
+    shown = f"{Decimal(str(value)):.{places}f}"
+    return re.sub(r"^(-?)0\.", r"\1.", shown)
+
+
+def report(key: str, rows: Iterable[list[Any]], display: bool = False) -> tuple[list[str], list[list[Any]]]:
+    """Report ``key``'s column titles and rows, as they are (a cell its value, or (value, number format)) or, with
+    ``display``, every cell a report writer's text (``_display_cell``) and the columns it adds (``DISPLAY_MORE``)."""
+    if not display:
+        return _titles(key), list(rows)
+    fields = [*BUILD_SHEET[key], *DISPLAY_MORE.get(key, ())]
+    titles = [title for _field, title in fields]
+    return titles, [[_display_cell(name, cell) for (name, _t), cell in itertools.zip_longest(fields, row)]
+                    for row in rows]  # fmt: skip
 
 
 def _csv_cell(value: Any) -> str:
@@ -1153,16 +1312,16 @@ def _csv_cell(value: Any) -> str:
     return str(value)
 
 
-def pull_rows(truth: Truth, lines: Iterable[OpenPoLine] | None = None,
-              companies: Iterable[dict[str, str]] = ()) -> dict[str, list[list[Any]]]:  # fmt: skip
+def pull_rows(truth: Truth, lines: Iterable[OpenPoLine] | None = None, companies: Iterable[dict[str, str]] = (),
+              gl_shape: str = GL_MADE_UP) -> dict[str, list[list[Any]]]:  # fmt: skip
     """{report: its rows} of every report of the build sheet, as ``master_workbook_xlsx`` writes them (the ledger and
-    the G/L lines of the whole year, each voucher's rows together), the receipts of the open PO lines, the AAIs and the
-    fiscal date pattern; the companies only when given."""
+    the G/L lines of the whole year, each voucher's rows together, as ``gl_shape`` has them: ``GL_SHAPES``), the
+    receipts of the open PO lines, the AAIs and the fiscal date pattern; the companies only when given."""
     lines = list(open_po_lines(truth) if lines is None else lines)
     workbook = {"chart": _master_chart(truth), "units": _master_units(truth),
                 "supplier_master": _master_suppliers(truth),
                 "vouchers": _master_ledger(truth, 1) + _master_ledger(truth, 2),
-                "gl_lines": _master_gl_lines(truth, 1) + _master_gl_lines(truth, 2),
+                "gl_lines": _master_gl_lines(truth, 1, gl_shape) + _master_gl_lines(truth, 2, gl_shape),
                 "purchase_orders": _master_po_lines(lines), "receivers": _master_receivers(lines),
                 "aai": _master_aais(truth), "fiscal": _master_fiscal(truth),
                 "payment_terms": _rows_of("payment_terms", [
@@ -1178,17 +1337,18 @@ def pull_rows(truth: Truth, lines: Iterable[OpenPoLine] | None = None,
 
 
 def write_pull(folder: str | Path, key: str, rows: list[list[Any]], company: str,
-               part_rows: int = PULL_PART_ROWS) -> list[Path]:  # fmt: skip
+               part_rows: int = PULL_PART_ROWS, display: bool = False) -> list[Path]:  # fmt: skip
     """One report's rows (``key`` of ``BUILD_SHEET``) as a pull writes them: CSV files (UTF-8 with its mark, CRLF) of
     at most ``part_rows`` rows each, the column titles on each, named ``<table>_<company>_P01.csv``,
-    ``..._P02.csv``; a part cut wherever the rows reach the count, a voucher's rows split across two parts too.
-    Returns the files written."""
+    ``..._P02.csv``; a part cut wherever the rows reach the count, a voucher's rows split across two parts too. With
+    ``display``, every cell as a report writer displays it (``report``). Returns the files written."""
     out, written = Path(folder), []
     out.mkdir(parents=True, exist_ok=True)
+    titles, rows = report(key, rows, display)
     for n, start in enumerate(range(0, max(len(rows), 1), part_rows), 1):
         text = io.StringIO()
         writer = csv.writer(text, lineterminator="\r\n")
-        writer.writerow(_titles(key))
+        writer.writerow(titles)
         writer.writerows([_csv_cell(cell) for cell in row] for row in rows[start : start + part_rows])
         path = out / f"{PULL_TABLES[key]}_{company}_P{n:02d}.csv"
         path.write_bytes(text.getvalue().encode("utf-8-sig"))
@@ -1197,12 +1357,399 @@ def write_pull(folder: str | Path, key: str, rows: list[list[Any]], company: str
 
 
 def pull_csvs(folder: str | Path, truth: Truth, part_rows: int = PULL_PART_ROWS,
-              lines: Iterable[OpenPoLine] | None = None,
-              companies: Iterable[dict[str, str]] = ()) -> dict[str, list[Path]]:  # fmt: skip
-    """Every report of the build sheet (``pull_rows``) as a pull of JD Edwards' tables writes it, in ``folder``: a
-    report in CSV files of at most ``part_rows`` rows (``write_pull``). Returns {report: its files}."""
-    return {key: write_pull(folder, key, rows, truth.company.number, part_rows)
-            for key, rows in pull_rows(truth, lines, companies).items()}  # fmt: skip
+              lines: Iterable[OpenPoLine] | None = None, companies: Iterable[dict[str, str]] = (),
+              display: bool = False, gl_shape: str = GL_MADE_UP) -> dict[str, list[Path]]:  # fmt: skip
+    """Every report of the build sheet (``pull_rows``, its G/L lines as ``gl_shape`` has them) as a pull of JD
+    Edwards' tables writes it, in ``folder``: a report in CSV files of at most ``part_rows`` rows (``write_pull``; with
+    ``display``, as a report writer displays each cell). Returns {report: its files}."""
+    return {key: write_pull(folder, key, rows, truth.company.number, part_rows, display)
+            for key, rows in pull_rows(truth, lines, companies, gl_shape).items()}  # fmt: skip
+
+
+# --- A group's year at a large group's size (``jde_company.Volume``) -----------------------------------------------
+# Too many rows to hold: each table is drawn and written a row at a time into its CSV parts (``_Parts``), each voucher
+# from its own seed (``_volume_voucher``), so a refresh draws the same voucher again and changes some of its rows.
+
+VOLUME_OBJECTS = ("2110", "2420", *(str(5000 + 10 * k) for k in range(1, 39)))  # the payable, the GST, 38 costs
+VOLUME_PER_UNIT = 1 + 2 * len(VOLUME_OBJECTS)  # a business unit's rows of the chart: its title, each object twice
+VOLUME_YEAR = 2025
+# A remark is a task and a thing (and one in four a lot number): 3,000 phrases, 30,000 forms, as varied as AP's own
+VOLUME_TASKS = ("Supply", "Deliver", "Rent", "Repair", "Install", "Haul", "Test", "Service", "Clean", "Inspect",
+                "Replace", "Pump", "Cut", "Weld", "Paint", "Seal", "Grade", "Pour", "Survey", "Remove", "Store",
+                "Move", "Mark", "Flag", "Patch", "Fit", "Load", "Wash", "Mount", "Wire", "Tune", "Drain", "Coat",
+                "Sand", "Frame", "Lay", "Trim", "Fix", "Hire", "Buy", "Order", "Return", "Rebuild", "Check", "Fill",
+                "Set", "Hang", "Strip", "Bore", "Lift")  # fmt: skip
+VOLUME_ITEMS = ("rebar", "lumber", "gravel", "sand", "concrete", "pipe", "valves", "fittings", "cable", "conduit",
+                "lights", "fencing", "barriers", "signs", "cones", "pumps", "hoses", "filters", "tires", "batteries",
+                "diesel", "propane", "oil", "grease", "gloves", "vests", "helmets", "boots", "ladders", "scaffold",
+                "forms", "anchors", "bolts", "nails", "screws", "drywall", "paint", "sealant", "membrane", "culverts",
+                "manholes", "grates", "asphalt", "topsoil", "sod", "trees", "heaters", "fans", "generator", "loader",
+                "excavator", "crane", "trailer", "truck", "skid steer", "compactor", "welder", "radios", "laptops",
+                "toner")  # fmt: skip
+VOLUME_PHRASES = len(VOLUME_TASKS) * len(VOLUME_ITEMS)
+VOLUME_CREDITS = 0.02  # the vouchers that are debit memos (PD, J-12): every amount negative
+VOLUME_VOIDS = 0.01  # the vouchers voided (J-11, J-27): their pay items flagged, their G/L lines reversed later
+VOLUME_WORDS = ("NORTHGATE", "BRAMBLE", "COPPERLINE", "STILLWATER", "IRONWOOD", "LARKSPUR", "FERNHILL", "GALEWAY")
+_ORDER_BASE, _DOCUMENT_BASE, _RECEIPT_BASE = 500_000, 1_000_000, 8_000_000
+
+
+class _Parts:
+    """One table written as a pull's CSV parts (``<table>_<label>_P01.csv`` on, UTF-8 with its mark, CRLF, the build
+    sheet's titles on each), ``part_rows`` rows a part at most, a record ({field: text}) at a time; with ``display``,
+    each cell as a report writer displays it (``_display_cell``: its date, written YYYY-MM-DD, month first)."""
+
+    def __init__(self, folder: Path, key: str, label: str, part_rows: int, display: bool = False) -> None:
+        self.folder, self.key, self.label, self.part_rows, self.display = folder, key, label, part_rows, display
+        self.fields = [name for name, _title in BUILD_SHEET[key]]
+        self.files: list[Path] = []
+        self.rows = 0
+        self._out: Any = None
+        self._writer: Any = None
+
+    def write(self, record: dict[str, Any]) -> None:
+        if self.rows % self.part_rows == 0:
+            self.close()
+            path = self.folder / f"{PULL_TABLES[self.key]}_{self.label}_P{len(self.files) + 1:02d}.csv"
+            self._out = path.open("w", encoding="utf-8-sig", newline="")
+            self._writer = csv.writer(self._out, lineterminator="\r\n")
+            self._writer.writerow(_titles(self.key))
+            self.files.append(path)
+        if self.display:
+            self._writer.writerow([_display_cell(name, _volume_value(record.get(name))) for name in self.fields])
+        else:
+            self._writer.writerow([_csv_cell(record.get(name)) for name in self.fields])
+        self.rows += 1
+
+    def close(self) -> None:
+        if self._out is not None:
+            self._out.close()
+            self._out = None
+
+
+def _volume_value(value: Any) -> Any:
+    """A volume record's cell as ``_display_cell`` takes it: a date written YYYY-MM-DD as the date it is."""
+    if isinstance(value, str) and ISO_DAY.fullmatch(value):
+        return dt.date.fromisoformat(value)
+    return value
+
+
+def _cents(amount: Decimal) -> str:
+    return f"{amount:.2f}"
+
+
+@functools.lru_cache(maxsize=16)
+def _volume_units(volume: Volume, company: str) -> tuple[str, ...]:
+    """A company's business units: its number's last three digits and five more ("21000001")."""
+    each = max(1, volume.chart_rows // (len(volume.companies) * VOLUME_PER_UNIT))
+    return tuple(f"{company[-3:]}{k:05d}" for k in range(1, each + 1))
+
+
+def _volume_currency(volume: Volume, company: str) -> str:
+    return "USD" if company == volume.companies[-1] else "CAD"
+
+
+def _volume_supplier(k: int) -> dict[str, Any]:
+    us = k % 10 == 9
+    return {"ABAN8": str(100_000 + k), "ABALPH": f"{VOLUME_WORDS[k % len(VOLUME_WORDS)]} SUPPLY {k:05d} LTD",
+            "ABTAX": "" if us else f"{100_000_000 + k * 7:09d}RT0001", "ABAT1": "V", "A6CRRP": "USD" if us else "CAD",
+            "A6TRAP": "N", "A6TXA2": "" if us else "AB-GST", "A6EXR2": "E" if us else "V",
+            "ALADD1": f"{100 + k % 900} {VOLUME_WORDS[k % 7]} ROAD", "ALCTY1": "Seattle" if us else "Calgary",
+            "ALADDS": "WA" if us else "AB", "ALADDZ": "98101" if us else "T2E 7H1", "ALCTR": "US" if us else "CA",
+            "EAEMAL": f"ap{k}@example.com", "ABTAXC": "C"}  # fmt: skip
+
+
+def _volume_order(volume: Volume, order: int) -> tuple[str, int]:
+    """An order's company and supplier number."""
+    return volume.companies[order % len(volume.companies)], 100_000 + (order * 7919) % volume.suppliers
+
+
+def _volume_voucher(volume: Volume, seed: int, i: int,
+                    shape: str = GL_MADE_UP) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:  # fmt: skip
+    """Voucher ``i`` of the year: its pay items' rows (the voucher list) and its G/L lines (the payable lines left
+    out, as the build sheet asks; or as JD Edwards posts them, ``shape``: ``posted_lines``), drawn from its own seed:
+    the same every time."""
+    rng = random.Random(seed * 1_000_003 + i)
+    kind = random.Random(seed * 1_000_003 - i - 1).random()  # (a credit, a void or a plain voucher)
+    sign = Decimal(-1) if kind < VOLUME_CREDITS else Decimal(1)
+    voided = VOLUME_CREDITS <= kind < VOLUME_CREDITS + VOLUME_VOIDS
+    orders = volume.po_lines // 5
+    if orders and rng.random() < 0.06:
+        order = rng.randrange(orders)
+        company, supplier = _volume_order(volume, order)
+        po = str(_ORDER_BASE + order)
+    else:
+        k = rng.randrange(volume.suppliers)
+        company, supplier, po = volume.companies[k % len(volume.companies)], 100_000 + k, ""
+    name = f"{VOLUME_WORDS[(supplier - 100_000) % len(VOLUME_WORDS)]} SUPPLY {supplier - 100_000:05d} LTD"
+    units, currency = _volume_units(volume, company), _volume_currency(volume, company)
+    document, gl = str(_DOCUMENT_BASE + i), dt.date(VOLUME_YEAR, 1, 1) + dt.timedelta(days=i * 365 // volume.vouchers)
+    invoice, invoice_date = f"V{i:07d}", gl - dt.timedelta(days=rng.randrange(1, 20))
+    count = 1 + int(rng.random() * (2 * volume.gl_lines / volume.vouchers - 1))
+    taxed = currency == "CAD" and count > 1 and rng.random() < 0.7
+    head = {"GLDOC": document, "GLDCT": "PD" if sign < 0 else "PV", "GLKCO": company, "GLDGJ": gl.isoformat(),
+            "GLEXA": name, "GLAN8": str(supplier), "ABALPH": name, "GLVINV": invoice, "GLPO": po, "GLCRCD": currency,
+            "GLLT": "AA"}  # fmt: skip
+    lines, net = [], Decimal(0)
+    k, costs = supplier - 100_000, len(VOLUME_OBJECTS) - 2
+    for n in range(1, count - taxed + 1):
+        # (a supplier's lines go mostly to its own three business units and three accounts, one in ten elsewhere)
+        home = rng.random() < 0.9
+        unit = units[(k * 7 + rng.randrange(3) * 131) % len(units)] if home else units[rng.randrange(len(units))]
+        obj = VOLUME_OBJECTS[2 + ((k * 5 + rng.randrange(3) * 11) % costs if home else rng.randrange(costs))]
+        amount = sign * Decimal(rng.randrange(500, 250_000)) / 100
+        net += amount
+        remark = _volume_remark(k, rng)
+        lines.append({**head, "GLJELN": f"{n}.0", "GLANI": f"{unit}.{obj}", "GMDL01": f"Cost {obj}",
+                      "GLAA": _cents(amount), "GLEXR": f"{remark} {unit}"[:30] if n % 3 else remark})  # fmt: skip
+    tax = money(net * GST_RATE) if taxed else Decimal(0)
+    if taxed:
+        lines.append({**head, "GLJELN": f"{count}.0", "GLANI": f"{units[0]}.2420", "GMDL01": "GST paid",
+                      "GLAA": _cents(tax), "GLEXR": "GST"})  # fmt: skip
+    payable = [{**head, "GLJELN": "", "GLANI": f"{units[0]}.2110", "GMDL01": "Accounts payable - trade",
+                "GLAA": _cents(-(net + tax)), "GLEXR": ""}]  # fmt: skip
+    lines = posted_lines(lines, payable, ("2420",), shape, taxed and i % HAND_KEYED_EVERY == 0)
+    if voided:  # (marked V and reversed on a later G/L date of the year, the same document and lines; the year's last
+        # day's on the next: a row F0911 holds once by its key, J-29)
+        later = max(min(gl + dt.timedelta(days=20), dt.date(VOLUME_YEAR, 12, 31)), gl + dt.timedelta(days=1))
+        later = later.isoformat()
+        lines = [{**line, "GLRE": "V"} for line in lines]
+        lines += [{**line, "GLDGJ": later, "GLAA": _cents(-Decimal(line["GLAA"]))} for line in lines]
+    gross = net + tax
+    items = 2 + rng.randrange(3) if rng.random() < volume.several else 1
+    share = (gross / items).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+    paid = gl < dt.date(VOLUME_YEAR, 11, 15) or voided
+    pay = []
+    for n in range(1, items + 1):
+        amount = share if n < items else gross - share * (items - 1)
+        pay.append({"RPDOC": document, "RPDCT": head["GLDCT"], "RPKCO": company, "RPSFX": f"{n:03d}", "RPSFXE": "0",
+                    "RPAN8": str(supplier), "RPALPH": name, "RPVINV": invoice, "RPDIVJ": invoice_date.isoformat(),
+                    "RPDGJ": gl.isoformat(), "RPDDJ": (invoice_date + dt.timedelta(days=30 * n)).isoformat(),
+                    "RPAG": _cents(amount), "RPAAP": "0.00" if paid else _cents(amount), "RPACR": "0.00",
+                    "RPCRCD": currency, "RPICU": str(70_000 + i // 200), "RPPST": "P" if paid else "A", "RPPO": po,
+                    "RPPDCT": "OP" if po else "", "RPPKCO": company if po else "",
+                    "RPMCU": units[0].rjust(12), "RPVOD": "V" if voided else ""})  # fmt: skip
+    return pay, lines
+
+
+def _volume_remark(supplier: int, rng: random.Random) -> str:
+    """A remark of a supplier's line: mostly one of its own six phrases, one in ten any phrase, one in four with a lot
+    number."""
+    if rng.random() < 0.9:
+        phrase = (supplier * 17 + rng.randrange(6) * 7) % VOLUME_PHRASES
+    else:
+        phrase = rng.randrange(VOLUME_PHRASES)
+    task, item = VOLUME_TASKS[phrase % len(VOLUME_TASKS)], VOLUME_ITEMS[phrase // len(VOLUME_TASKS)]
+    lot = rng.randrange(1, 40)
+    return f"{task} {item}" + (f" lot {lot}" if lot % 4 == 0 else "")
+
+
+def _volume_po_lines(volume: Volume, order: int) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """An order's five lines (the open PO lines' rows), each with its receipt's row (received in full, open to
+    voucher)."""
+    company, supplier = _volume_order(volume, order)
+    units, currency = _volume_units(volume, company), _volume_currency(volume, company)
+    day = dt.date(VOLUME_YEAR, 1, 1) + dt.timedelta(days=order * 330 // max(1, volume.po_lines // 5))
+    out = []
+    for line in range(1, 6):
+        unit, obj = units[(order * 31 + line) % len(units)], VOLUME_OBJECTS[2 + (order + line) % 38]
+        quantity, cost = Decimal(5 * line), Decimal(1_000 + (order * 37 + line * 101) % 40_000) / 100
+        amount = money(quantity * cost)
+        key = {"PDDOCO": str(_ORDER_BASE + order), "PDDCTO": "OP", "PDKCOO": company, "PDSFXO": "000",
+               "PDLNID": f"{line}.000"}  # fmt: skip
+        po_line = {**key, "PDAN8": str(supplier), "PDDSC1": f"Material {line} for job {unit}", "PDLNTY": "J",
+                   "PDUOM": "EA", "PDUORG": f"{quantity:.4f}", "PDUOPN": f"{quantity:.4f}", "PDUREC": f"{quantity:.4f}",
+                   "PDPRRC": f"{cost:.4f}", "PDAEXP": _cents(amount), "PDAOPN": _cents(amount),
+                   "PDANI": f"{unit}.{obj}", "PDOMCU": unit.rjust(12), "PDOBJ": obj, "PDTX": "Y",
+                   "PDEXR1": "V" if currency == "CAD" else "E", "PDTXA1": "AB-GST" if currency == "CAD" else "",
+                   "PDLTTR": "400", "PDNXTR": "510", "PDCRCD": currency, "PDTRDJ": day.isoformat()}  # fmt: skip
+        receipt = {"PRMATC": "1", "PRDOCO": key["PDDOCO"], "PRDCTO": "OP", "PRKCOO": company, "PRSFXO": "000",
+                   "PRLNID": f"{line}.000", "PRNLIN": "1", "PRDOC": str(_RECEIPT_BASE + order * 5 + line),
+                   "PRDCT": "OV", "PRKCO": company, "PRUREC": f"{quantity:.4f}", "PRAREC": _cents(amount),
+                   "PRUOPN": f"{quantity:.4f}", "PRAOPN": _cents(amount),
+                   "PRRCDJ": (day + dt.timedelta(days=7)).isoformat(), "PRPRRC": f"{cost:.4f}",
+                   "PRCRCD": currency}  # fmt: skip
+        out.append((po_line, receipt))
+    return out
+
+
+def _volume_chart(volume: Volume) -> Iterator[tuple[str, dict[str, Any]]]:
+    """The chart's rows and the business units' rows, ("chart" or "units", its record), a unit's row before its
+    accounts, one at a time."""
+    n = 0
+    for company in volume.companies:
+        currency = _volume_currency(volume, company)
+        for unit in _volume_units(volume, company):
+            yield "units", {"MCMCU": unit.rjust(12), "MCDL01": f"Job {unit}", "MCCO": company, "MCSTYL": "JB",
+                            "MCLDM": "4", "MCADDS": "AB"}  # fmt: skip
+            accounts = [("", "", f"Job {unit}", "3", "N")] + [
+                (obj, sub, f"Cost {obj}{' labour' if sub else ''}", "8" if sub else "7", "")
+                for obj in VOLUME_OBJECTS for sub in ("", "0100")]  # fmt: skip
+            for obj, sub, words, level, edit in accounts:
+                n += 1
+                yield "chart", {"GMCO": company, "GMMCU": unit.rjust(12), "GMOBJ": obj, "GMSUB": sub,
+                                "GMDL01": words, "GMLDA": level, "GMPEC": edit, "GMAID": f"{n:08d}",
+                                "GMCRCD": currency}  # fmt: skip
+
+
+def _volume_small(volume: Volume, folder: Path, part_rows: int, display: bool = False) -> dict[str, int]:
+    """The small tables whole (``_volume_setup``)."""
+    tables = _volume_setup(volume)
+    for key, records in tables.items():
+        rows = [[_volume_value(r.get(name)) for name, _t in BUILD_SHEET[key]] for r in records]
+        write_pull(folder, key, rows, "GROUP", part_rows, display)
+    return {key: len(records) for key, records in tables.items()}
+
+
+def _volume_setup_refresh(volume: Volume, two: Any) -> None:
+    """The small tables' changed rows of ``volume_refresh`` (J-95): a tax area's rate changed from a date to come (a
+    new dated row of ON-HST beside its row in force), the GST-only area's description changed, a payment term's
+    description changed and a new AAI (the first company's retainage payable). None changes a voucher of the year."""
+    tables = _volume_setup(volume)
+    area = next(r for r in tables["tax_areas"] if r["TATXA1"] == "ON-HST")
+    gst = next(r for r in tables["tax_areas"] if r["TATXA1"] == "CDNGST")
+    two("tax_areas", [(0, {**area, "TATXR1": 14, "TAEFTJ": "2041-01-01", "TAEFDJ": "2045-12-31"}),
+                      (1, {**gst, "TATAXA": "GST only, renamed"})])  # fmt: skip
+    term = tables["payment_terms"][1]
+    two("payment_terms", [(1, {**term, "PNPTD": f"{term['PNPTD']} days"})])
+    first = tables["aai"][0]
+    two("aai", [(0, {**first, "KGITEM": "PCRETN", "KGOBJ": "2115", "KGDL01": "Retainage payable", "KGSEQN": 3})])
+
+
+def _volume_setup(volume: Volume) -> dict[str, list[dict[str, Any]]]:
+    """The small tables whole: the companies, the payment terms, the tax areas, each company's AAIs (the payable and
+    the GST on its first business unit) and the regular fiscal date pattern of the year."""
+    begins = dt.date(VOLUME_YEAR, 1, 1)
+    ends = [dt.date(VOLUME_YEAR + m // 12, m % 12 + 1, 1) - dt.timedelta(days=1) for m in range(1, 13)]
+    return {
+        "companies": [{"CCCO": c, "CCNAME": f"Volume Company {c}", "CCCRCD": _volume_currency(volume, c),
+                       "ALCTR": "US" if _volume_currency(volume, c) == "USD" else "CA", "CCDTPN": "R",
+                       "CCDFYJ": begins.isoformat()} for c in volume.companies],
+        "payment_terms": [{"PNPTC": code, "PNPTD": words, "PNDCP": pct, "PNDCD": days, "PNNDTP": net}
+                          for code, words, pct, days, net in TERMS_TABLE],
+        "tax_areas": [{"TATXA1": area, "TATAXA": words, **{f"TATA{n}": 9000 + n for n, _r in enumerate(rates, 1)},
+                       **{f"TATXR{n}": rate for n, rate in enumerate(rates, 1)}, "TAEFTJ": "2013-04-01",
+                       "TAEFDJ": "2040-12-31"} for area, words, rates in TAX_AREA_ROWS],
+        "aai": [{"KGITEM": item, "KGCO": c, "KGMCU": _volume_units(volume, c)[0].rjust(12), "KGOBJ": obj,
+                 "KGDL01": words, "KGSEQN": n} for c in volume.companies
+                for n, (item, obj, words) in enumerate((("PC", "2110", "Accounts payable - trade"),
+                                                        ("PT", "2420", "GST paid")), 1)],
+        "fiscal": [{"CDDTPN": "R", "CDDFYJ": begins.isoformat(),
+                    **{f"CDD{n:02d}J": day.isoformat() for n, day in enumerate(ends, 1)}}],
+    }  # fmt: skip
+
+
+def volume_pull(folder: str | Path, volume: Volume = VOLUME, seed: int = 1, part_rows: int = PULL_PART_ROWS,
+                gl_shape: str = GL_MADE_UP, display: bool = False) -> dict[str, int]:  # fmt: skip
+    """A group's year of every table at ``volume``'s size as a pull writes it into ``folder``: CSV parts of at most
+    ``part_rows`` rows, each document's rows together and in the order of their documents, the G/L lines as
+    ``gl_shape`` has them (``GL_SHAPES``), streamed (its memory the same whatever the size); with ``display``, each
+    cell as a report writer displays it. {report: its rows}."""
+    out = Path(folder)
+    out.mkdir(parents=True, exist_ok=True)
+    keys = ("chart", "units", "supplier_master", "vouchers", "gl_lines", "purchase_orders", "receivers")
+    tables = {key: _Parts(out, key, "GROUP", part_rows, display) for key in keys}
+    for key, record in _volume_chart(volume):
+        tables[key].write(record)
+    for k in range(volume.suppliers):
+        tables["supplier_master"].write(_volume_supplier(k))
+    for i in range(volume.vouchers):
+        pay, lines = _volume_voucher(volume, seed, i, gl_shape)
+        for record in pay:
+            tables["vouchers"].write(record)
+        for record in lines:
+            tables["gl_lines"].write(record)
+    for order in range(volume.po_lines // 5):
+        for po_line, receipt in _volume_po_lines(volume, order):
+            tables["purchase_orders"].write(po_line)
+            tables["receivers"].write(receipt)
+    for parts in tables.values():
+        parts.close()
+    return {**{key: parts.rows for key, parts in tables.items()}, **_volume_small(volume, out, part_rows, display)}
+
+
+def _picked(rng: random.Random, count: int, wanted: int) -> list[int]:
+    return sorted(rng.sample(range(count), min(count, max(1, wanted))))
+
+
+def volume_refresh(folder: str | Path, volume: Volume = VOLUME, seed: int = 1, share: float = 0.01,
+                   rows: int | None = None, apart: bool = True, masters: bool = False,
+                   part_rows: int = PULL_PART_ROWS, gl_shape: str = GL_MADE_UP,
+                   display: bool = False) -> dict[str, int]:  # fmt: skip
+    """A refresh of ``volume_pull``'s tables: only the rows changed since, ``share`` of each table's rows (or about
+    ``rows`` of each), as two files a table (``<table>_H1_P01.csv``, ``<table>_H2_P01.csv``: the changes of two
+    periods). The voucher list's changed pay items are paid, the G/L lines' remarks changed, the suppliers' streets,
+    the receipts vouchered in full; with ``masters`` the chart's descriptions, the business units' names and the
+    open PO lines' quantities to receive too. A voucher on several pay items and a document of several lines has
+    only some of its rows changed; with ``apart`` one in three of those has its rows split between the two files
+    (its first row in the first, the rest in the second), as a later period's change lands in another file.
+    The small tables' rows changed too with ``masters`` (``_volume_setup_refresh``). With ``display``, each cell as a
+    report writer displays it. {report: its rows}."""
+    out, rng = Path(folder), random.Random(f"volume-refresh:{seed}:{share}:{rows}")
+    out.mkdir(parents=True, exist_ok=True)
+    written: dict[str, int] = {}
+
+    def two(key: str, records: list[tuple[int, dict[str, Any]]]) -> None:
+        halves = [_Parts(out, key, label, part_rows, display) for label in ("H1", "H2")]
+        for half, record in records:
+            halves[half].write(record)
+        for parts in halves:
+            parts.close()
+        written[key] = sum(parts.rows for parts in halves)
+
+    pay_rows = int(volume.vouchers * (1 + 2 * volume.several))
+    each = max(1.0, volume.gl_lines / volume.vouchers / 2)  # (a document's G/L lines changed: about half of them)
+    for key, wanted in (("vouchers", (rows or pay_rows * share) / 1.1),
+                        ("gl_lines", (rows or volume.gl_lines * share) / each)):  # fmt: skip
+        two(key, _volume_changed(volume, seed, _picked(rng, volume.vouchers, int(wanted)), key, apart, gl_shape))
+    sup = _picked(rng, volume.suppliers, rows or int(volume.suppliers * share))
+    two("supplier_master", [(int(n >= len(sup) // 2), {**_volume_supplier(k), "ALADD1": f"{k % 97} NEW STREET"})
+                            for n, k in enumerate(sup)])  # fmt: skip
+    orders = _picked(rng, volume.po_lines // 5, (rows or int(volume.po_lines * share)) // 5)
+    lines_of = [(n, _volume_po_lines(volume, o)) for n, o in enumerate(orders)]
+    two("receivers", [(int(n >= len(orders) // 2), {**r, "PRUOPN": "0.0000", "PRAOPN": "0.00"})
+                      for n, found in lines_of for _p, r in found])  # fmt: skip
+    if masters:
+        two("purchase_orders", [(int(n >= len(orders) // 2), {**p, "PDUOPN": "0.0000", "PDAOPN": "0.00"})
+                                for n, found in lines_of for p, _r in found])  # fmt: skip
+        _volume_chart_refresh(volume, rng, rows, share, two)
+        _volume_setup_refresh(volume, two)
+    return written
+
+
+def _volume_changed(volume: Volume, seed: int, vouchers: list[int], key: str, apart: bool,
+                    shape: str = GL_MADE_UP) -> list[tuple[int, dict[str, Any]]]:  # fmt: skip
+    """The changed rows of ``vouchers`` in one table of ``volume_refresh``, each (its file: 0 or 1, its record): a
+    voucher's pay items paid (all of them, or all but the first), a document's G/L lines (about half) with their
+    remarks changed; the first half of the documents in the first file, the rest in the second, and with ``apart`` one
+    in three of the first half with its rows after the first in the second file."""
+    out = []
+    for n, i in enumerate(vouchers):
+        pay, lines = _volume_voucher(volume, seed, i, shape)
+        half = int(n >= len(vouchers) // 2)
+        split = apart and n % 3 == 0 and not half
+        if key == "vouchers":
+            changed = [{**r, "RPPST": "P", "RPAAP": "0.00"} for r in (pay[1:] if len(pay) > 1 and n % 2 else pay)]
+        else:
+            changed = [{**r, "GLEXR": f"{r['GLEXR'][:24]} again"} for r in lines[: max(1, len(lines) // 2)]]
+        out += [(1 if split and k else half, record) for k, record in enumerate(changed)]
+    return out
+
+
+def _volume_chart_refresh(volume: Volume, rng: random.Random, rows: int | None, share: float, two: Any) -> None:
+    """The chart's and the business units' changed rows of ``volume_refresh``: their descriptions and names, picked
+    by their place in the table and kept as the table streams past."""
+    units = len(volume.companies) * len(_volume_units(volume, volume.companies[0]))
+    counts = {"chart": units * VOLUME_PER_UNIT, "units": units}
+    picked = {key: set(_picked(rng, count, rows or max(1, int(count * share)))) for key, count in counts.items()}
+    found: dict[str, list[dict[str, Any]]] = {"chart": [], "units": []}
+    seen = {"chart": 0, "units": 0}
+    for key, record in _volume_chart(volume):
+        if seen[key] in picked[key]:
+            words = "GMDL01" if key == "chart" else "MCDL01"
+            found[key].append({**record, words: f"{record[words]} renamed"[:30]})
+        seen[key] += 1
+    for key, records in found.items():
+        two(key, [(int(n >= len(records) // 2), record) for n, record in enumerate(records)])
 
 
 def write_all(folder: str | Path, seed: int = 1, size: str = "small", year: int = 2024) -> Truth:
@@ -1229,13 +1776,40 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Write a made-up company's JD Edwards exports into a folder.")
     parser.add_argument("out", help="the folder to write into")
     parser.add_argument("--seed", type=int, default=1)
-    parser.add_argument("--size", choices=("small", "year"), default="small")
+    parser.add_argument("--size", choices=("small", "year", "volume"), default="small", help="volume: a group's year "
+                        "at a large group's size (jde_company.VOLUME), always as a pull, streamed")  # fmt: skip
+    parser.add_argument("--share", type=float, default=1.0, help="--size volume: the share of its size to write")
+    parser.add_argument("--refresh", type=float, default=None, help="--size volume: write a refresh of only the "
+                        "rows changed since instead: a share of each table (0.01), or as many rows (100)")  # fmt: skip
+    parser.add_argument("--together", action="store_true", help="--refresh: each document's rows in one file")
+    parser.add_argument("--masters", action="store_true", help="--refresh: the chart, the business units, the open "
+                        "PO lines, the tax areas, the payment terms and the AAIs changed too")  # fmt: skip
     parser.add_argument("--pull", action="store_true", help="write every report of the build sheet as a pull's CSV "
                         "parts instead (for python -m ap_coder jde import)")  # fmt: skip
-    parser.add_argument("--part-rows", type=int, default=PULL_PART_ROWS, help="--pull: the rows of a CSV file at most")
+    parser.add_argument("--part-rows", type=int, default=PULL_PART_ROWS, help="--pull, --size volume: the rows of a "
+                        "CSV file at most")  # fmt: skip
+    parser.add_argument("--display", action="store_true", help="--pull, --size volume: every cell as a report writer "
+                        "displays it (each field's decimals: amounts 2, tax rates and PO line numbers 3, quantities 4, "
+                        "unit costs 4, G/L line numbers 1; no leading zero under 1; dates month first)")  # fmt: skip
+    parser.add_argument("--gl-shape", choices=GL_SHAPES, default=GL_MADE_UP, help="--pull, --size volume: the G/L "
+                        "lines' shape: made-up (default: each voucher's tax lines under its own type); posted (as JD "
+                        "Edwards posts them: the distribution lines alone, the post's automatic entries left out); "
+                        "posted+ae (the automatic entries, document type AE, in the pull)")  # fmt: skip
     args = parser.parse_args(argv)
+    if args.size == "volume":
+        volume = VOLUME.scaled(args.share) if args.share != 1 else VOLUME
+        if args.refresh is None:
+            counts = volume_pull(args.out, volume, args.seed, args.part_rows, args.gl_shape, args.display)
+        else:
+            many = args.refresh >= 1
+            counts = volume_refresh(args.out, volume, args.seed, 0.0 if many else args.refresh,
+                                    int(args.refresh) if many else None, not args.together, args.masters,
+                                    args.part_rows, args.gl_shape, args.display)  # fmt: skip
+        print(", ".join(f"{key} {rows:,}" for key, rows in counts.items()) + f" rows written to {args.out}")
+        return 0
     if args.pull:
-        written = pull_csvs(args.out, build(args.seed, args.size), args.part_rows)
+        written = pull_csvs(args.out, build(args.seed, args.size), args.part_rows, display=args.display,
+                            gl_shape=args.gl_shape)  # fmt: skip
         print(f"{sum(len(paths) for paths in written.values())} CSV files of {len(written)} reports written to "
               f"{args.out}")  # fmt: skip
         return 0

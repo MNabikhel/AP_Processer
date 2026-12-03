@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from typing import Any
@@ -13,8 +14,18 @@ _SPELLED = str.maketrans({"œ": "oe", "Œ": "OE", "æ": "ae", "Æ": "AE", "ß": 
 def header_key(value: Any) -> str:
     """A column header as a plain key: accents folded, then only letters and digits, lower case ("Numéro de
     facture" -> "numerodefacture", "Reçu" -> "recu", "N° TPS" -> "notps"). Without the folding, an accented letter
-    was dropped ("Reçu" -> "rcu") and a French header never matched its alias (B-657)."""
-    text = unicodedata.normalize("NFKD", str(value or "").translate(_SPELLED))
+    was dropped ("Reçu" -> "rcu") and a French header never matched its alias (B-657). Each text folded once a
+    process, the latest ``KEYS_KEPT`` kept: ``match_columns`` asks every alias of every field again for each file
+    and row it looks at (a pull's 380 parts were 2,600,000 headers folded)."""
+    return _folded(str(value or ""))
+
+
+KEYS_KEPT = 16_384
+
+
+@functools.lru_cache(maxsize=KEYS_KEPT)
+def _folded(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.translate(_SPELLED))
     text = "".join(c for c in text if not unicodedata.combining(c)).lower()
     return re.sub(r"[^a-z0-9]", "", text)
 

@@ -217,12 +217,21 @@ def _text(value: Any) -> str:
 
 def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
                       base_of: Callable[[str], str] | None = None,
-                      statuses: Statuses = STATUSES) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
+                      statuses: Statuses = STATUSES,
+                      pull: bool = False,
+                      raw: dict[str, bool] | None = None) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Turn spreadsheet rows into PO line dicts using ``map_columns`` output. Returns (rows, skipped). ``base_of``: the
     base currency of an order company, for a row whose file gives none (JD Edwards' companies, PO-LIN-30);
-    ``statuses``: what JD Edwards' line statuses say (Settings → JD Edwards E1's)."""
+    ``statuses``: what JD Edwards' line statuses say (Settings → JD Edwards E1's); ``pull``: JD Edwards' own lines
+    (F4311), whose line numbers may be written without their decimal point (``raw_lines``): of ``records``, or as
+    ``raw`` says, told of a whole pull read a part at a time ({"line_number", "erp_line": ``raw_lines``})."""
     rows: list[dict[str, Any]] = []
     skipped = 0
+    # (a column of line numbers each a whole number of 1000 or more is written without its decimal point: J-69,
+    # B-3227, B-3256)
+    if raw is None:
+        raw = {f: raw_lines(rec.get(columns[f]) for rec in records) for f in ("line_number", "erp_line")
+               if pull and columns.get(f)}  # fmt: skip
     for rec in records:
 
         def get(target: str, rec: dict[str, Any] = rec) -> Any:
@@ -265,6 +274,8 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
         if amount is None:
             amount = round(qty * price, 2)
         line = parse_amount(get("line_number"))
+        if line is not None and raw.get("line_number"):
+            line /= 10**LINE_DECIMALS
         vendor, supplier = _text(get("vendor_name")), _text(get("supplier_number"))
         if vendor.isdigit() and not supplier:  # JD Edwards' "Supplier" column: its address number, not a name
             vendor, supplier = "", vendor
@@ -284,11 +295,16 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
                 "supplier_number": supplier,
                 "order_type": _text(get("order_type")).upper(),
                 "order_company": company.zfill(5) if company.isdigit() else company,
-                "line_number": int(line) if line is not None else None,
+                # (never negative in JD Edwards: one such is none, as 'x' is; B-3509)
+                "line_number": int(line) if line is not None and line > 0 else None,
                 # JD Edwards' own line number as its screens show it ("12.000"; a split line "12.500"), for the
                 # voucher match: AP Coder's ``line_number`` is a whole number. The sync gives it apart (``erp_line``:
                 # its ``line_number`` is already AP Coder's).
-                "erp_line": _erp_line(get("erp_line") if columns.get("erp_line") else get("line_number")),
+                "erp_line": _erp_line(
+                    get("erp_line") if columns.get("erp_line") else get("line_number"),
+                    raw.get("erp_line" if columns.get("erp_line") else "line_number", False),
+                ),
+                **({"raw_lines": True} if any(raw.values()) else {}),
                 "order_suffix": order_suffix(get("order_suffix")),
                 "description": description,
                 "quantity": qty,
@@ -331,6 +347,27 @@ def retainage_percent(value: Any) -> float | None:
     if number is None or not math.isfinite(number) or number <= 0 or number > 100:
         return None
     return round(number * 100 if number < 1 else number, 4)
+
+
+def retainage_over(records: Iterable[dict[str, Any]], columns: dict[str, str]) -> list[str]:
+    """The order of each line of ``records`` whose retainage percent is above 100 (``retainage_unread``)."""
+    column = columns.get("retainage")
+    return [_text(rec.get(columns.get("po_number", ""))) for rec in records if column
+            and (n := parse_amount(_text(rec.get(column)).replace("%", ""))) is not None and n > 100]  # fmt: skip
+
+
+def retainage_unread(records: Iterable[dict[str, Any]], columns: dict[str, str],
+                     orders: list[str] | None = None) -> list[str]:  # fmt: skip
+    """What a PO file says of retainage percents above 100, which no percent is (written without their decimal point,
+    J-67, as a pull straight from the tables writes them): not read (``retainage_percent``), said with their orders
+    (B-3235); [] when there is none. ``orders``: those lines' orders, told already (``retainage_over``)."""
+    orders = retainage_over(records, columns) if orders is None else orders
+    if not orders:
+        return []
+    return [f"{len(orders):,} line{'s' if len(orders) > 1 else ''} with a retainage percent above 100, which no "
+            f"percent is (order {', '.join(dict.fromkeys(orders))}): not read, as if written without its decimal "
+            "point. An order whose retainage flag is Y is held for a person; export the percent as JD Edwards shows "
+            "it and load the file again."]  # fmt: skip
 
 
 def is_subcontract(po: dict[str, Any], types: Collection[str] = (SUBCONTRACT,)) -> bool:
@@ -389,10 +426,64 @@ def order_suffix(value: Any) -> str:
     return "" if text.strip("0") == "" else text.upper()
 
 
-def _erp_line(value: Any) -> str:
-    """A line number as JD Edwards shows it, three decimals ("12" and 12.0 are "12.000"); "" for none."""
+def _erp_line(value: Any, raw: bool = False) -> str:
+    """A line number as JD Edwards shows it, three decimals ("12" and 12.0 are "12.000"); "" for none. ``raw``: written
+    as F4311 keeps it, without its decimal point (12000 is "12.000", J-69)."""
     number = parse_amount(value)
+    if number is not None and raw:
+        number /= 10**LINE_DECIMALS
     return f"{number:.3f}" if number is not None and math.isfinite(number) and number > 0 else ""
+
+
+# A pull straight from the tables writes a line number (LNID) as the table keeps it, without its decimal point: 1000
+# for line 1.000, 1010 for a line split off it, 1.010 (J-67, J-69). A file whose every line number is a whole
+# number of 1000 or more is read so, and said; an order that truly has a line 1000 beside a line 1 (as a formatted
+# file of an order of a thousand lines has) is read as written.
+LINE_DECIMALS = 3
+RAW_LINES = ("The line numbers of this file are all whole numbers of 1000 or more (1000, 1010, 2000…): they are "
+             "written as JD Edwards' table keeps them, without their decimal point, as a pull straight from the tables "
+             "writes them, and were read as JD Edwards shows them (1000 as line 1.000), the line to key in Voucher "
+             "Match.")  # fmt: skip
+
+
+def raw_lines(values: Iterable[Any]) -> bool:
+    """Whether a file's line numbers (a column's) are written without their decimal point (``RAW_LINES``): every one
+    given is one (``raw_line``)."""
+    told = RawLines()
+    for value in values:
+        told.add(value)
+    return bool(told)
+
+
+class RawLines:
+    """``raw_lines`` of a column told a value at a time (``add``), for a pull read a row at a time: true when a
+    number was given and every one given is one."""
+
+    def __init__(self) -> None:
+        self.given, self.raw = False, True
+
+    def add(self, value: Any) -> None:
+        if (n := parse_amount(t := _text(value))) is not None and math.isfinite(n) and n:
+            self.given = True
+            self.raw = self.raw and raw_line(t)
+
+    def __bool__(self) -> bool:
+        return self.given and self.raw
+
+
+def raw_line(text: str) -> bool:
+    """Whether a line number as written (``text``) may be without its decimal point: a whole number of at least 1000
+    (line 1.000 and on, a split line 1.010 too, B-3256) written with no decimal point, as a table's value never has
+    one ("1000.000" is line 1000.000 as JD Edwards shows it, B-3276); a file holding a line below is formatted
+    (``raw_lines``)."""
+    number = parse_amount(text)
+    return number is not None and "." not in text and number >= 10**LINE_DECIMALS and number == int(number)
+
+
+def lines_said(rows: Iterable[dict[str, Any]]) -> list[str]:
+    """What rows read (``rows_from_records``', or the receipts') say of line numbers written without their decimal
+    point: ``RAW_LINES`` when they were, else []."""
+    return [RAW_LINES] if any(row.get("raw_lines") for row in rows) else []
 
 
 def _closed(get: Callable[[str], Any], statuses: Statuses = STATUSES) -> bool:
@@ -1065,6 +1156,14 @@ def _receipts_checked(store: Store) -> bool:
     return receipts_checked(store)
 
 
+def _to_receipts(store: Store) -> bool:
+    """Whether Settings → JD Edwards E1 has JD Edwards' Voucher Match match to receipts (3-way, D-281), as the keying
+    sheet keys it, whatever is checked before approval."""
+    from ..erp.jde_settings import MATCH_RECEIPTS, SETTING_KEY, JdeSettings
+
+    return JdeSettings.from_json(store.get_setting(SETTING_KEY)).po_match_to == MATCH_RECEIPTS
+
+
 def _left_to_expense(
     result: PoMatch,
     po: dict[str, Any],
@@ -1280,7 +1379,7 @@ def unprinted_quantity(amount: float, unit_cost: float) -> tuple[float, str]:
 
 @dataclass(frozen=True)
 class MatchRow:
-    """One row of JD Edwards' voucher match (P0411, Voucher Match): an invoice line and the open PO line it bills."""
+    """One row of JD Edwards' voucher match (P4314, Voucher Match): an invoice line and the open PO line it bills."""
 
     invoice_line: int
     description: str  # the invoice line's
@@ -1319,6 +1418,9 @@ class VoucherMatch:
     # Of ``held``, what the PO match's own checks say already (a PO not in the list or of several orders, in another
     # currency, a line on no PO line): not said again before approval (``jde_review.match_findings``, B-2667)
     said: list[str] = field(default_factory=list)
+    # Matched to receipts (3-way): the quantity each PO line of the rows received, by (order number, type, company,
+    # line), as the purchase orders loaded say now (``received_now``); never kept with the invoice
+    received: dict[tuple[str, str, str, str], float] = field(default_factory=dict)
 
 
 def voucher_match(match: PoMatch | None, number: str, charge_account: str = "") -> VoucherMatch:
@@ -1340,9 +1442,7 @@ def voucher_match(match: PoMatch | None, number: str, charge_account: str = "") 
         out.said = list(out.held) if match is not None else []  # (PO_UNKNOWN; with no POs loaded, no PO check)
         return out
     if match.po.get("status") == CLOSED:  # (none of its lines matched: gate PO-LIN-27)
-        out.held.append(f"{label} is closed in the purchase orders loaded, so JD Edwards' Voucher Match offers none of "
-                        "its lines: ask the buyer whether it should be reopened, or whether the invoice bills another "
-                        "PO")  # fmt: skip
+        out.held.append(_closed_said(label))
         out.said.append(out.held[-1])  # (PO_CLOSED)
         return out
     if match.currencies:
@@ -1384,6 +1484,14 @@ def voucher_match(match: PoMatch | None, number: str, charge_account: str = "") 
                 billed_before=round(before, 2), quantity_from=m.quantity_from, unit_cost=m.po_unit_price,
                 order_suffix=m.po_order_suffix))  # fmt: skip
     return out
+
+
+def _closed_said(label: str) -> str:
+    """Why a closed order's voucher match is held (PO_CLOSED)."""
+    return (
+        f"{label} is closed in the purchase orders loaded, so JD Edwards' Voucher Match offers none of its lines: "
+        "ask the buyer whether it should be reopened, or whether the invoice bills another PO"
+    )
 
 
 def kept_match(matched: VoucherMatch) -> dict[str, Any] | None:
@@ -1434,6 +1542,98 @@ def kept_as_loaded(matched: VoucherMatch, store: Store) -> VoucherMatch:
                           account=row.account or join_account(pl.get("cost_center"), pl.get("gl_code")))  # fmt: skip
         rows.append(row)
     return replace(matched, rows=rows)
+
+
+def received_now(matched: VoucherMatch, store: Store) -> dict[tuple[str, str, str, str], float]:
+    """What each PO line a voucher match's rows bill received, as a quantity (``received_of``: JD Edwards' receipts
+    when loaded, else the PO file's), by (order number, type, company, line); {} unless Settings → JD Edwards E1
+    matches to receipts (3-way, ``_to_receipts``). A dollar line, received by amount, and a line the purchase orders
+    loaded don't have are left out."""
+    if not _to_receipts(store):
+        return {}
+    out: dict[tuple[str, str, str, str], float] = {}
+    orders: dict[tuple[str, str, str], dict[str, Any] | None] = {}
+    for row in matched.rows:
+        order = (row.order_number, row.order_type, row.order_company)
+        if not row.on_po or not row.line:
+            continue
+        if order not in orders:
+            heads = [o for o in store.orders_numbered(po_key(row.order_number))
+                     if ((o.get("order_type") or ""), (o.get("order_company") or "")) == order[1:]]  # fmt: skip
+            orders[order] = store.purchase_order(heads[0]["po_key"]) if len(heads) == 1 else None
+        po = orders[order]
+        pl = next((pl for pl in (po or {}).get("lines") or []
+                   if ((pl.get("order_suffix") or ""), str(pl.get("erp_line") or "")) == (row.order_suffix, row.line)),
+                  None)  # fmt: skip
+        if po is None or pl is None:
+            continue
+        quantity, _amount = received_of(pl, store.receipts_of(po), own_currency(store, po))
+        if quantity is not None:
+            out[(*order, row.line)] = float(quantity)
+    return out
+
+
+def kept_not_offered(matched: VoucherMatch, store: Store) -> list[str]:
+    """Why JD Edwards' Voucher Match no longer offers what a kept voucher match (``kept_voucher_match``) matches, as the
+    purchase orders loaded now have it: its order closed (PO_CLOSED's reason), a PO line it matches no longer on its
+    open order (closed or cancelled since its approval: left out at the load, D-344), its order's retainage flag Y with
+    no percent loaded (PO_RETAINAGE_UNKNOWN's), a PO line holding back another retainage percent than its rows kept
+    (they retain the kept one, Voucher Match the line's), and, matched to PO lines (2-way), a PO line with less open
+    than its rows match, vouchered in part since (J-70: a line's open quantity is less what was vouchered, and what
+    was received: matched to receipts, a receipt lowers it too, so not then). [] when it still does, or when its
+    order isn't loaded."""
+    two_way = not _to_receipts(store)
+    orders: dict[tuple[str, str, str], list[MatchRow]] = {}
+    for row in matched.rows:
+        if row.on_po:
+            orders.setdefault((row.order_number, row.order_type, row.order_company), []).append(row)
+    out: list[str] = []
+    for (number, kind, company), rows in orders.items():
+        heads = [o for o in store.orders_numbered(po_key(number))
+                 if ((o.get("order_type") or ""), (o.get("order_company") or "")) == (kind, company)]  # fmt: skip
+        po = store.purchase_order(heads[0]["po_key"]) if len(heads) == 1 else None
+        if po is None:
+            continue
+        label = po_label(number)
+        if po.get("status") == CLOSED:
+            out.append(_closed_said(label))
+            continue
+        if unknown := retainage_unknown(po):
+            out.append(unknown)
+        lines = {(pl.get("order_suffix") or "", str(pl.get("erp_line") or "")): pl for pl in po.get("lines") or []}
+        kept: dict[tuple[str, str], list[MatchRow]] = {}  # (the rows matching a quantity on each PO line)
+        for row in rows:
+            if two_way and row.line and not row.no_quantity and (row.quantity or 0) > 0:
+                kept.setdefault((row.order_suffix, row.line), []).append(row)
+        for (suffix, line), on_line in kept.items():
+            now = (lines.get((suffix, line)) or {}).get("open_quantity")
+            quantity = sum(r.quantity or 0.0 for r in on_line)
+            then = min(quantity, *(r.open_quantity for r in on_line if r.open_quantity is not None))
+            if now is not None and now < then - 1e-6:  # (less open than at approval and than it matches)
+                out.append(f"{label} line {line} has {_qty(now)} open in the purchase orders loaded, less than the "
+                           f"{_qty(quantity)} matched when the invoice was approved (vouchered in part since), so JD "
+                           "Edwards' Voucher Match matches no more than is open: reopen the invoice to match it "
+                           "again, or key it by hand")  # fmt: skip
+        for row in rows:
+            pl = lines.get((row.order_suffix, row.line))
+            if pl is not None and abs(float(pl.get("retainage") or 0) - float(row.retainage or 0)) > 0.0005:
+                # (its rows retain the percent kept: JD Edwards' Voucher Match the line's now)
+                now = f"{float(pl['retainage']):g}% retainage" if pl.get("retainage") else "no retainage"
+                then = f"not {float(row.retainage):g}% as" if row.retainage else "none"
+                out.append(f"{label} line {row.line} holds back {now} in the purchase orders loaded, {then} when the "
+                           "invoice was approved, so JD Edwards' Voucher "
+                           "Match would retain another amount: reopen the invoice to match it again, or key it by "
+                           "hand")  # fmt: skip
+            # (a row kept before order suffixes were read has none: any suffix's line of its number is it)
+            if (
+                row.line
+                and (row.order_suffix, row.line) not in lines
+                and (row.order_suffix or all(line != row.line for _suffix, line in lines))
+            ):
+                out.append(f"{label} line {row.line} is no longer open in the purchase orders loaded (closed or "
+                           "cancelled in JD Edwards since the invoice was approved), so JD Edwards' Voucher Match "
+                           "doesn't offer it: ask the buyer, or reopen the invoice to match it again")  # fmt: skip
+    return list(dict.fromkeys(out))
 
 
 def billed_by_line(

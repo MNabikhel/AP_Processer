@@ -465,6 +465,129 @@ def test_a_supplier_on_payment_hold_does_not_hold_the_one_in_use_of_the_same_nam
     assert store.find_vendor("Summit Pest Control")["erp_hold"] == "Y" and len(store.master_vendors()) == 1
 
 
+def test_a_held_supplier_loaded_in_an_earlier_part_gives_the_name_to_the_one_in_use(tmp_path):
+    """A supplier master loaded in parts (each a call by supplier number): the held one of two by one name came in
+    an earlier part. The one in use, in a later part, still takes the name; the held one keeps its hold under its
+    number, as when the file is loaded whole. Before, the held one already there did not count as held (B-3180)."""
+    held = {"vendor_name": "RIDGEWAY FASTENERS", "erp_id": "10023", "hold": "Y"}
+    live = {"vendor_name": "RIDGEWAY FASTENERS", "erp_id": "20001", "hold": "N"}
+    store = Store(tmp_path / "parts.db")
+    store.import_vendor_master([dict(held)], by_erp_id=True)
+    store.import_vendor_master([dict(live)], by_erp_id=True)
+    found = store.find_vendor("Ridgeway Fasteners")
+    assert (found["erp_id"], found["erp_hold"]) == ("20001", "")
+    assert master_vendor_id(store.vendor_ids(), "Ridgeway Fasteners") == "20001"
+    assert store.get_vendor("ridgeway fasteners #10023")["erp_hold"] == "Y"
+    for parts in ([held], [live], [held, live]):  # loaded again, in parts or whole: nothing moves
+        for row in parts:
+            store.import_vendor_master([dict(row)], by_erp_id=True)
+        assert store.find_vendor("Ridgeway Fasteners")["erp_id"] == "20001" and len(store.master_vendors()) == 2
+    assert store.get_vendor("ridgeway fasteners #10023")["erp_hold"] == "Y"
+
+
+def test_a_supplier_taking_the_name_from_a_held_one_never_takes_its_hold(tmp_path):
+    """A list with no hold column (the vendor information list, the AIS sync's rows) brings a new supplier number by
+    the name of one JD Edwards holds: the name goes to the new one, the held one keeps its hold under its number, and
+    the new one is not held for the other's hold (B-3202)."""
+    store = Store(tmp_path / "hold.db")
+    store.import_vendor_master([{"vendor_name": "HOLLIS VALVE WORKS", "erp_id": "10023", "hold": "Y"}], by_erp_id=True)
+    store.import_vendor_master([{"vendor_name": "HOLLIS VALVE WORKS", "erp_id": "20001", "hold": None}],
+                               by_erp_id=True)  # fmt: skip
+    found = store.find_vendor("Hollis Valve Works")
+    assert (found["erp_id"], found["erp_hold"]) == ("20001", "")
+    assert store.get_vendor("hollis valve works #10023")["erp_hold"] == "Y"
+
+
+def test_a_supplier_stopped_after_it_was_loaded_gives_its_name_to_the_one_in_use(tmp_path):
+    """A supplier replaced in JD Edwards after AP Coder first loaded it: the old number put on payment hold (or its
+    name marked), a new number of the same name set up. The new one is the vendor of the name, as a fresh database
+    loading the same list says, whatever parts the list came in; and when the hold moves back to the other number,
+    the name moves back with it. What AP set on the name stays with the name (B-3221)."""
+    old = {"vendor_name": "BRAMBLE OFFICE SUPPLY", "erp_id": "10023", "hold": "N"}
+    new = {"vendor_name": "BRAMBLE OFFICE SUPPLY", "erp_id": "20001", "hold": "N"}
+    held, marked = {**old, "hold": "Y"}, {**old, "vendor_name": "BRAMBLE OFFICE SUPPLY DO NOT USE"}
+
+    def kept(store):
+        return {v["vendor_key"]: (v["erp_id"], v["erp_hold"]) for v in store.master_vendors()}
+
+    def load(name, *pulls):  # each pull a list of parts, each part a call (the load's chunks)
+        store = Store(tmp_path / f"{name}.db")
+        for pull in pulls:
+            for part in pull:
+                store.import_vendor_master([dict(r) for r in part], by_erp_id=True)
+        return store
+
+    for stopped in (held, marked):
+        fresh = load(f"fresh-{stopped['vendor_name']}", [[stopped, new]])
+        assert master_vendor_id(fresh.vendor_ids(), "Bramble Office Supply") == "20001"
+        for n, second in enumerate(([[stopped, new]], [[stopped], [new]], [[new], [stopped]])):
+            store = load(f"steps-{n}-{stopped['vendor_name']}", [[old]], second)
+            assert master_vendor_id(store.vendor_ids(), "Bramble Office Supply") == "20001", (stopped, n)
+            assert store.find_vendor("Bramble Office Supply")["erp_id"] == "20001"
+            assert kept(store) == kept(fresh) and len(store.master_vendors()) == 2
+    # the reverse: the hold moves from one number to the other between two pulls; the name goes to the one in use,
+    # and no number is kept under two vendors
+    one, other = [[held, new]], [[old, {**new, "hold": "Y"}]]
+    fresh = load("fresh-back", other)
+    for n, second in enumerate((other, [other[0][:1], other[0][1:]], [other[0][1:], other[0][:1]])):
+        store = load(f"back-{n}", one, second)
+        assert master_vendor_id(store.vendor_ids(), "Bramble Office Supply") == "10023", n
+        assert kept(store) == kept(fresh) == {"bramble office supply": ("10023", ""),
+                                              "bramble office supply #20001": ("20001", "Y")}  # fmt: skip
+
+
+def test_a_list_with_no_hold_column_never_counts_as_saying_a_held_supplier_is_in_use(tmp_path):
+    """A supplier put on payment hold after AP Coder first loaded it, then a list with no hold column (the vendor
+    information list, the JD Edwards sync) naming it and a new number of the same name: the list cannot say the held
+    one is in use, so its kept hold stands (B-3098's rule) and the new number takes the name, as the supplier master
+    would say, whatever the list's row order. Before, every number such a list named counted as in use and the name
+    stayed with the held one until the next supplier master load (B-3254)."""
+    from ap_coder.coding import vendor_info
+
+    old = {"vendor_name": "PINECREST PAPER CO", "erp_id": "10023", "hold": "N"}
+    new = {**old, "erp_id": "20001"}
+    held = {**old, "hold": "Y"}
+
+    def kept(store):
+        return {v["vendor_key"]: (v["erp_id"], v["erp_hold"]) for v in store.master_vendors()}
+
+    fresh = Store(tmp_path / "fresh.db")
+    fresh.import_vendor_master([dict(held), dict(new)], by_erp_id=True)
+    listed = [{"vendor_name": r["vendor_name"], "erp_id": r["erp_id"], "gst": ""} for r in (old, new)]
+    for n, rows in enumerate((listed, listed[::-1])):
+        store = Store(tmp_path / f"list{n}.db")
+        store.import_vendor_master([dict(old)], by_erp_id=True)
+        store.import_vendor_master([dict(held)], by_erp_id=True)
+        store.import_vendor_info(vendor_info.master_rows(rows), rows)
+        assert master_vendor_id(store.vendor_ids(), "Pinecrest Paper Co") == "20001", n
+        assert kept(store) == kept(fresh) == {"pinecrest paper": ("20001", ""),
+                                              "pinecrest paper #10023": ("10023", "Y")}, n  # fmt: skip
+    # the held number alone in such a list keeps its hold and the name
+    store = Store(tmp_path / "alone.db")
+    store.import_vendor_master([dict(held)], by_erp_id=True)
+    store.import_vendor_info(vendor_info.master_rows(listed[:1]), listed[:1])
+    assert kept(store) == {"pinecrest paper": ("10023", "Y")}
+    # so for one held as inactive by its search type (a list with no search type can't say it is active)
+    from ap_coder.core.store.vendor_master import RETIRED_TYPES_SETTING
+
+    def inactive(store):
+        return {v["vendor_key"]: (v["erp_id"], v["status"]) for v in store.master_vendors()}
+
+    typed = [{"vendor_name": "PINECREST PAPER CO", "erp_id": n, "search_type": t} for n, t in
+             (("10023", "V"), ("10023", "ZR"), ("20001", "V"))]  # fmt: skip
+    fresh = Store(tmp_path / "fresh-typed.db")
+    fresh.set_setting(RETIRED_TYPES_SETTING, "ZR")
+    fresh.import_vendor_master([dict(r) for r in typed[1:]], by_erp_id=True)
+    for n, rows in enumerate((listed, listed[::-1])):
+        store = Store(tmp_path / f"typed{n}.db")
+        store.set_setting(RETIRED_TYPES_SETTING, "ZR")
+        for row in typed[:2]:
+            store.import_vendor_master([dict(row)], by_erp_id=True)
+        store.import_vendor_info(vendor_info.master_rows(rows), rows)
+        assert inactive(store) == inactive(fresh) == {"pinecrest paper": ("20001", "active"),
+                                                      "pinecrest paper #10023": ("10023", "on_hold")}, n  # fmt: skip
+
+
 # --- People as suppliers: "LAST, FIRST M." ------------------------------------------------------------------------
 
 
@@ -937,3 +1060,20 @@ def test_a_persons_tax_number_kept_by_an_earlier_build_is_cleared_when_a_load_dr
     grid = [{"Address Number": "41001", "Alpha Name": "DOE, JANE", "Tax ID": "046454286"}]
     store.import_vendor_master(master_rows(grid, master_columns(list(grid[0]))), by_erp_id=True)
     assert _by_id(store)["41001"]["expected_gst"] == ""
+
+
+def test_a_load_that_lifts_a_hold_lifts_it_whatever_number_of_the_name_comes_first(tmp_path):
+    """A supplier held in JD Edwards when first loaded, then a supplier master that lifts its hold and lists another
+    number of the same name before it: the file's own hold column decides for each number, so the hold is lifted
+    whichever row comes first, and the two numbers are not said to be one supplier set up twice. Before, a held
+    number listed after the other kept the hold it was loaded with (B-3275)."""
+    held = {"vendor_name": "LARCHMONT FILTER CO", "erp_id": "10023", "hold": "Y"}
+    lifted, other = {**held, "hold": "N"}, {**held, "erp_id": "20001", "hold": "N"}
+    kept = {}
+    for n, rows in enumerate(([lifted, other], [other, lifted])):
+        store = Store(tmp_path / f"order{n}.db")
+        store.import_vendor_master([dict(held)], by_erp_id=True)
+        result = store.import_vendor_master([dict(r) for r in rows], by_erp_id=True)
+        kept[n] = {v["vendor_key"]: (v["erp_id"], v["erp_hold"]) for v in store.master_vendors()}
+        assert not result["duplicates"], (n, result["duplicates"])
+    assert kept[0] == kept[1] == {"larchmont filter": ("10023", ""), "larchmont filter #20001": ("20001", "")}

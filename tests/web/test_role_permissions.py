@@ -29,9 +29,10 @@ PANEL = {"/admin", "/admin/sign-in", "/admin/users/{user_id:int}", "/admin/users
          "/admin/roles/{key}/delete"}  # fmt: skip  # the Admin panel's own routes, made since (D-249, D-250)
 # Excel twins of a CSV of before, a workbook to read (B-2633): each allowed to whoever the CSV is.
 TWINS = {"/month-end/accruals.xlsx", "/statements/reconciliation.xlsx", "/jde-files/loaded/{what}.xlsx"}
-# JD Edwards files' new cards and the workbook of all its reports (D-266): each allowed to whoever loads the chart.
+# JD Edwards files' new cards and the workbook of all its reports (D-266), and how their dates that read two ways are
+# read (B-3273): each allowed to whoever loads the chart.
 LOADS = {"/jde-files/workbook/upload", "/jde-files/workbook/load", "/jde-files/{card}/upload-table",
-         "/jde-files/{card}/load-table"}  # fmt: skip
+         "/jde-files/{card}/load-table", "/jde-files/dates"}  # fmt: skip
 # Settings → JD Edwards E1's cards of the accounts AP posts to (D-268, D-269) and of the US sales and use tax (D-312):
 # an Admin's, as the rest of the tab; Report a problem's Open the logs folder, as Data & backups' Open folder; GL
 # accounts & tax's election lists (T-16), as its tax setup.

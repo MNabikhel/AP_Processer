@@ -98,8 +98,9 @@ def test_a_register_made_before_the_document_and_batch_were_kept_gets_them(tmp_p
     store = Store(path)
     listed = {**_voucher("08801-PV-700101", number="B-1"), "document": "700101", "batch": "5550001", "currency": "CAD"}
     assert store.import_erp_vouchers([listed]) == 2
+    # (kept under its company as JD Edwards keeps it, five characters, as the data is opened: B-3211, J-29, B-3268)
     assert store.erp_vouchers_of("Acme Ltd", "A-1", 10.0) == [
-        {"erp_key": "1-PV-1-001", "document": "", "batch": "", "currency": "", "invoice_date": "2026-10-01",
+        {"erp_key": "00001-PV-1-001", "document": "", "batch": "", "currency": "", "invoice_date": "2026-10-01",
          "total": 10.0}
     ]  # fmt: skip
     store.import_jde_vouchers([_voucher("08801-PV-700101", number="B-1")], seen=2)
@@ -128,3 +129,23 @@ def test_clearing_the_register_by_company_takes_off_only_those_companies_voucher
     assert bills == {"F-1": [], "A-1": ["00211"]}
     store.clear_erp_register("ap")
     assert store.erp_register_count() == 0
+
+
+def test_a_vouchers_pay_items_kept_go_when_an_older_version_writes_over_it_after_a_rollback(tmp_path):
+    """A voucher list with F0411's whole key keeps each voucher's rows with it (``items``), read back by key for the
+    next pull to be merged into. An older AP Coder opening the same data after a rollback writes a voucher's gross
+    and ``seen`` and leaves its rows as they were: at the next opening by this one those rows are forgotten, so the
+    next pull takes the voucher whole, as the older one did, and never merges into rows that no longer add up to
+    it (B-3257). One kept without rows is read back with none (B-3416)."""
+    path = tmp_path / "ap.db"
+    rows = [{"pay_item": "001", "pay_ext": "0", "gross": "30.00"}, {"pay_item": "002", "pay_ext": "0", "gross": "4.40"}]
+    store = Store(path)
+    store.import_erp_vouchers([{**_voucher("00001-ZP-7601", total=34.40), "items": rows},
+                               _voucher("00001-ZP-7602", number="A-2", total=5.0)])  # fmt: skip
+    assert store.erp_pay_items(["00001-ZP-7601", "00001-ZP-7602"]) == {"00001-ZP-7601": rows, "00001-ZP-7602": []}
+    Store(path)  # (opened again by this version: kept)
+    assert store.erp_pay_items(["00001-ZP-7601"]) == {"00001-ZP-7601": rows}
+    with sqlite3.connect(path) as conn:  # as an older AP Coder writes a voucher of a list it loads (its columns only)
+        conn.execute("UPDATE erp_vouchers SET total = 30.0, seen = seen + 1 WHERE erp_key = '00001-ZP-7601'")
+    again = Store(path)
+    assert again.erp_pay_items(["00001-ZP-7601"]) == {"00001-ZP-7601": []}

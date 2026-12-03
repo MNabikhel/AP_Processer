@@ -305,7 +305,9 @@ def _each_tax_line(check: _TaxCheck) -> None:
     for tl in check.tax_lines:
         _tax_line_amount(check, tl, places)
         if tl.tax_type == "OTHER":
-            if not _bc_mrdt(check, tl):  # (BC's own tax on accommodation: kept in the expense, nothing to say)
+            # (BC's own tax on accommodation, or a lodging tax of ``lodging_taxes``: kept in the expense, nothing to
+            # say)
+            if not _bc_mrdt(check, tl) and lodging_tax(check.coding, check.prov, tl) is None:
                 check.foreign += tl.tax_amount if not nil(tl.tax_amount) else 0.0  # said once, below (B-814)
             continue
         if nil(tl.tax_amount):
@@ -315,16 +317,21 @@ def _each_tax_line(check: _TaxCheck) -> None:
         _tax_line_rate(check, tl)
 
 
-def tax_line_ways(coding: Any, tl: Any, places: int) -> list[float]:
+def tax_line_ways(coding: Any, tl: Any, places: int, prov: str | None = None) -> list[float]:
     """The ways a tax line's tax is worked out: once on its taxable amount, and line by line, each line rounded
     (``money.tax_right`` holds the tax to them): on the lines marked with its tax when it is the only line of its
     tax that charges something (a line of 0.00 charges nothing, B-2485), else on its own lines
-    (``_line_by_line_on_its_lines``, B-2484)."""
+    (``_line_by_line_on_its_lines``, B-2484). The GST on a BC stay whose provincial taxes are in its base: also on
+    its lines and those taxes, and a GST, HST or QST on a stay whose lodging tax is in its base, likewise
+    (``stay_taxes_in_base``; ``prov``: the place of supply, else worked out)."""
     ways = [times(tl.taxable_amount, tl.rate, places)]
     flagged = [li for li in coding.line_items if tl.tax_type in li.taxes_applied]
     if sum(1 for t in coding.tax_lines if t.tax_type == tl.tax_type and on_its_lines(t, places)) == 1:
         if flagged:
             ways.append(add_up((times(li.amount, tl.rate, places) for li in flagged), places))
+        kept = stay_taxes_in_base(coding, place_of_supply(coding) if prov is None else prov, tl.tax_type)
+        if flagged and kept:
+            ways.append(times(add_up(li.amount for li in flagged) + kept, tl.rate, places))
     elif (by_line := _line_by_line_on_its_lines(flagged, tl, places)) is not None:
         ways.append(by_line)
     return ways
@@ -360,7 +367,7 @@ def _tax_line_amount(check: _TaxCheck, tl: Any, places: int) -> None:
     unit = 10.0**-places
     rounding = tax_band(unit, check.n_items)
     label = f"{tl.tax_type}{' ' + tl.province if tl.province else ''}"
-    ways = tax_line_ways(coding, tl, places)
+    ways = tax_line_ways(coding, tl, places, check.prov)
     expected = ways[0]
     # A tax printed at 0.00 is nothing charged (LINE_TAX_NOT_CHARGED and the self-assessment say what follows).
     if nil(tl.tax_amount) or tax_right(tl.tax_amount, ways, places):
@@ -403,12 +410,24 @@ def _tax_line_rate(check: _TaxCheck, tl: Any) -> None:
     else:
         official = check.setup.rates.rate_for(tl.tax_type, rate_province, check.on)
         if official is None:
-            if not (tl.tax_type == "HST" and _gst_under_hst(check)):  # (said once, by the regime's check)
+            premium = _premium_tax(check, tl)
+            if premium and rate_province == "QC":  # (read as the QST, most likely: ``quebec_premium_tax``)
+                check.add(INFO, "QC_PREMIUM_TAX",
+                          f"{tl.tax_amount:,.2f} at {pct(tl.rate)} is Quebec's tax on insurance premiums, not the "
+                          "QST (insurance is exempt from it): kept in the expense, never claimed as an input tax "
+                          "refund")  # fmt: skip
+            elif not premium and _premium_shape(check, tl):  # the premium tax's rate, its words not insurance's
+                where = PROVINCE_NAMES.get(rate_province, rate_province)
+                check.add(WARNING, "TAX_PREMIUM_TO_CONFIRM",
+                          f"{tl.tax_amount:,.2f} at {pct(tl.rate)} is {where}'s retail sales tax on insurance premiums "
+                          "and benefit plans only if this bill is for insurance or a benefit plan, though its words "
+                          f"don't say so: confirm it is (kept in the expense, no tax credit), else {where} levies no "
+                          "PST and the vendor should correct the invoice")  # fmt: skip
+            elif not premium and not (tl.tax_type == "HST" and _gst_under_hst(check)):
+                # (the GST under the HST's name: said once, by the regime's check)
                 where = PROVINCE_NAMES.get(rate_province, rate_province or "this province")
                 check.add(ERROR, "TAX_TYPE_NOT_LEVIED", f"{tl.tax_type} is not levied in {where}")
-        elif abs(official - tl.rate) > 1e-6 and round(tl.rate, 6) not in LAWFUL_OTHER_RATES.get(
-            (tl.tax_type, rate_province), ()
-        ):
+        elif abs(official - tl.rate) > 1e-6 and not _lawful_other_rate(check, tl, rate_province):
             check.add(
                 WARNING,
                 "TAX_RATE_NONSTANDARD",
@@ -416,6 +435,180 @@ def _tax_line_rate(check: _TaxCheck, tl: Any) -> None:
             )
     if prov and tl.province and tl.tax_type != "GST" and tl.province != prov:
         check.add(WARNING, "TAX_PROVINCE_DIFFERS", f"{label} charged but place of supply is {prov}{check.assumed}")
+
+
+def _lawful_other_rate(check: _TaxCheck, tl: Any, province: str) -> bool:
+    """``lawful_other_rate`` of a tax line of the invoice checked."""
+    return lawful_other_rate(check.coding, tl, province, check.prov, check.on)
+
+
+def lawful_other_rate(coding: Any, tl: Any, province: str, prov: str, on: dt.date | None) -> bool:
+    """Whether a tax line's rate is one its province (``province``) lawfully charges besides its general one
+    (``LAWFUL_OTHER_RATES``); BC's PST on accommodation only on a bill that is a stay (``ON_A_STAY``): its supplier
+    or a line says so, or an MRDT line is beside it (T-22; ``prov``, the place of supply, on ``on``)."""
+    rate = round(tl.rate, 6)
+    if rate not in LAWFUL_OTHER_RATES.get((tl.tax_type, province), ()):
+        return False
+    if rate != ON_A_STAY.get((tl.tax_type, province)):
+        return True
+    return bool(_STAY.search(_bill_words(coding))) or any(
+        t.tax_type == "OTHER" and is_mrdt(coding, prov, on, t) for t in coding.tax_lines
+    )
+
+
+def stay_tax_name(coding: Any, prov: str, on: dt.date | None, tl: Any) -> str:
+    """The name of the tax on a stay OTHER tax line ``tl`` is, as the checks take it (no foreign tax): BC's MRDT
+    (``is_mrdt``, T-22) or a lodging tax (``lodging_tax``, T-28, T-29); "" for any other."""
+    if tl.tax_type != "OTHER":
+        return ""
+    if is_mrdt(coding, prov, on, tl):
+        return "BC MRDT"
+    row = lodging_tax(coding, prov, tl)
+    return row.name if row is not None else ""
+
+
+def other_tax_name(coding: Any, prov: str, on: dt.date | None) -> str:
+    """What the review screen calls the invoice's OTHER taxes when each is a tax on a stay the checks name
+    (``stay_tax_name``: BC's MRDT, T-22; a lodging tax, T-28, T-29), their names; "" when one is not (a foreign
+    tax)."""
+    names = [stay_tax_name(coding, prov, on, t) for t in coding.tax_lines if t.tax_type == "OTHER"
+             and not nil(t.tax_amount)]  # fmt: skip
+    if not names or not all(names):
+        return ""
+    return " and ".join(dict.fromkeys(name[:1].upper() + name[1:] for name in names))
+
+
+def _bill_words(coding: Any) -> str:
+    """What a bill says it is for: its supplier's name and its lines' descriptions."""
+    return " ".join([str(coding.vendor_name or ""), *(str(li.description or "") for li in coding.line_items)])
+
+
+def _premium_tax(check: _TaxCheck, tl: Any) -> bool:
+    """Whether a PST line is its province's retail sales tax on insurance premiums (``premium_tax_rate``, T-26): a
+    provincial tax kept in the expense, as a PST is."""
+    rate = premium_tax_rate(check.coding, tl, check.prov, check.on)
+    return rate is not None and abs(rate - tl.rate) <= 1e-6
+
+
+def _premium_shape(check: _TaxCheck, tl: Any) -> bool:
+    """``premium_shape_rate`` of a tax line of the invoice checked."""
+    return premium_shape_rate(check.coding, tl, check.prov, check.on) is not None
+
+
+def premium_shape_rate(coding: Any, tl: Any, prov: str, on: dt.date | None) -> float | None:
+    """The rate of a PST line that has the shape of its province's (``prov`` when it names none) retail sales tax on
+    insurance premiums (T-26), whatever its bill's words: that tax's rate in force (``_premium_rate``), on lines that
+    carry no GST or HST (B-3239); None otherwise. Its words not insurance's: TAX_PREMIUM_TO_CONFIRM, and the review
+    screen's Tax check shows it to confirm (B-3253)."""
+    if tl.tax_type != "PST" or _premium_lines(coding) is None:
+        return None
+    rate = _premium_rate(tl.province or prov, tl.rate, on)
+    return rate if rate is not None and abs(rate - tl.rate) <= 1e-6 else None
+
+
+def premium_tax_rate(coding: Any, tl: Any, prov: str, on: dt.date | None) -> float | None:
+    """The rate of the retail sales tax on insurance premiums of a PST line's province (``prov`` when it names none)
+    in force on ``on`` in the premium taxes' table (``premium_taxes``, T-26), on a bill for insurance
+    (``_a_premium``); None otherwise. The tax is due when the premium is paid (Quebec's 9.975% on premiums paid
+    after 31 December 2026), so the rate of a change within ``PREMIUM_PAID_WITHIN`` days after ``on`` is the line's
+    when it charges it."""
+    province = tl.province or prov
+    if tl.tax_type != "PST" or not _a_premium(coding, named=_QC_INSURER if province == "QC" else None):
+        return None
+    return _premium_rate(province, tl.rate, on)
+
+
+def _premium_rate(province: str, charged: float, on: dt.date | None) -> float | None:
+    """``province``'s rate of the tax on insurance premiums on ``on``, or ``PREMIUM_PAID_WITHIN`` days later when
+    that one is the rate ``charged``."""
+    table, on = premium_taxes(), on or dt.date.today()
+    rate = table.rate_for("PST", province, on)
+    later = table.rate_for("PST", province, on + dt.timedelta(days=PREMIUM_PAID_WITHIN))
+    return later if later is not None and abs(later - charged) <= 1e-6 else rate
+
+
+def _premium_lines(coding: Any, tax: str = "PST") -> list[Any] | None:
+    """The lines a bill's ``tax`` is on (every line when none is marked); None when one carries the GST or HST
+    (insurance is exempt from them)."""
+    lines = [li for li in coding.line_items if tax in li.taxes_applied] or list(coding.line_items)
+    return None if any(t in li.taxes_applied for li in lines for t in ("GST", "HST")) else lines
+
+
+def _a_premium(coding: Any, tax: str = "PST", named: re.Pattern[str] | None = None) -> bool:
+    """Whether the lines a bill's ``tax`` is on are insurance (``_premium_lines``): its supplier's name says it is an
+    insurer (``named``: ``_INSURER``; "assurance" or "insured" alone is a quality assurance lab or a mover as often,
+    B-3239), or each of those lines says insurance, a premium, a policy or what it covers (B-3207: a shipping
+    insurance line beside office chairs is not)."""
+    lines = _premium_lines(coding, tax)
+    if lines is None:
+        return False
+    named = named or _INSURER
+    if named.search(str(coding.vendor_name or "")):
+        return True
+    return bool(lines) and all(_PREMIUM_LINE.search(text) or named.search(text)
+                               for text in (str(li.description or "") for li in lines))  # fmt: skip
+
+
+def quebec_premium_tax(coding: Any) -> bool:
+    """On a bill for insurance (``_a_premium``), a QST line at the rate of Quebec's tax on insurance premiums
+    (``_premium_rate``, T-26) is that tax, not the QST (insurance is exempt from it): it is made a PST line of
+    Quebec, as Ontario's tax on premiums is read, so it is kept in the expense and never claimed as an input tax
+    refund, and its lines are marked exempt from the QST. Whether one was."""
+    if not _a_premium(coding, "QST", _QC_INSURER):  # (in French, "Assurances ..." is an insurer)
+        return False
+    on = _invoice_date(coding)
+    premiums = [tl for tl in coding.tax_lines if tl.tax_type == "QST" and (rate := _premium_rate("QC", tl.rate, on))
+                is not None and abs(rate - tl.rate) <= 1e-6]  # fmt: skip
+    if not premiums or len(premiums) != sum(tl.tax_type == "QST" for tl in coding.tax_lines):
+        return False
+    for tl in premiums:
+        tl.tax_type, tl.province = "PST", "QC"
+    for li in coding.line_items:
+        if "QST" in li.taxes_applied:
+            li.taxes_applied = [("PST" if t == "QST" else t) for t in li.taxes_applied]
+            li.tax_exempt = [t for t in TAX_TYPES if t in {*(li.tax_exempt or []), "QST"}]
+            if li.taxes_read and "QST" in li.taxes_read:
+                li.taxes_read = {("PST" if t == "QST" else t): a for t, a in li.taxes_read.items()}
+    return True
+
+
+def _premium_types(check: _TaxCheck) -> set[str]:
+    """The taxes charged whose every line has the shape of a retail sales tax on insurance premiums
+    (``_premium_shape``: its words, when not insurance's, are TAX_PREMIUM_TO_CONFIRM, B-3239)."""
+    charged = [tl for tl in check.tax_lines if tl.tax_type in check.charged and not nil(tl.tax_amount)]
+    return {t for t in check.charged
+            if all(_premium_shape(check, tl) for tl in charged if tl.tax_type == t)}  # fmt: skip
+
+
+# The retail sales tax some provinces charge on insurance premiums, with no PST of their own (T-26): its rates by date.
+PREMIUM_TAXES_PATH = DEFAULT_RATES_PATH.parent / "insurance_premium_taxes.csv"
+# A premium billed before a change of rate and paid after it is taxed at the new rate (T-26): a bill's tax at the rate
+# of a change within these days after its date is taken as the tax on its premium (AP Coder's own reach).
+PREMIUM_PAID_WITHIN = 90
+# An insurer, as its supplier's name says (B-3239: not "assurance" or "insured" alone, a quality assurance lab's or a
+# mover's name as often). In Quebec "assurance" is French for insurance, but not as "assurance qualite" (quality
+# assurance): Quebec's tax on premiums, its rewrite and its check, take that word too (B-3251).
+_INSURER_WORDS = r"insurance|insurers?|underwrit\w*|assureurs?"
+_INSURER = re.compile(rf"(?i)\b(?:{_INSURER_WORDS})\b")
+_QC_INSURER = re.compile(rf"(?i)\b(?:{_INSURER_WORDS}|(?<!quality\s)assurances?(?!\s+qualit))\b")
+# A line of an insurance bill: insurance, its premium, its policy in an insurance policy's words (its number, fee,
+# term or renewal, a kind of policy, a policyholder: a policy fee is part of the premium; "policy" alone is a privacy
+# or travel policy as often, B-3265), or what it covers in words no other bill uses (a group benefits plan is taxed as
+# insurance in Ontario, T-26).
+_POLICY = r"polic(?:y|ies)"
+_PREMIUM_LINE = re.compile(
+    rf"(?i)\b(?:{_INSURER_WORDS}|premiums?|group\s+benefits?|benefits?\s+plans?|surety|fidelity\s+bonds?"
+    r"|(?:general|professional|commercial|umbrella)\s+liability|errors\s*(?:&|and)\s*omissions"
+    rf"|{_POLICY}\s*(?:#|no\b\.?|number)?\s*:?\s*[a-z]*\d[\w-]*"
+    rf"|{_POLICY}\s+(?:fees?|renewals?|terms?|periods?|limits?|endorsements?)"
+    rf"|(?:renewal|endorsement|cancellation)\s+of\s+(?:the\s+|your\s+)?{_POLICY}|policyholders?"
+    rf"|(?:auto|fleet|property|cargo|marine|life|home|tenants?|travel\s+medical)\s+{_POLICY})\b"
+)
+
+
+def premium_taxes() -> TaxRateTable:
+    """The rates of ``PREMIUM_TAXES_PATH``: a few rows, read only for a PST line on a bill for insurance."""
+    return TaxRateTable.load(PREMIUM_TAXES_PATH)
 
 
 def _gst_under_hst(check: _TaxCheck) -> float | None:
@@ -451,6 +644,8 @@ def _lines_carry_each_tax(check: _TaxCheck) -> None:
         base = add_up(li.amount for li in flagged)
         if within(base, taxable, tol) or (check.holdback and within(base - check.holdback, taxable, tol)):
             continue
+        if (kept := stay_taxes_in_base(coding, check.prov, tax_type)) and within(base + kept, taxable, tol):
+            continue  # (on a stay's own taxes too: Vancouver's PST and MRDTs, T-22; a lodging tax, T-28, T-29)
         # In the size of the amounts: a credit note reverses an invoice line for line (ETA s.232).
         sign = -1 if (taxable or base) < 0 else 1
         gap = sign * half_up(taxable - base)
@@ -559,7 +754,8 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
         check.add(WARNING, "NO_TAX_CHARGED", f"no sales tax charged on a supply in {name}; "
                   + ("every line is marked exempt, zero-rated or out of scope: confirm it" if all_stated
                      else _nothing_charged(prov, expected_types, abroad)))  # fmt: skip
-    for extra in sorted(charged - expected_types):
+    premium = _premium_types(check)
+    for extra in sorted(charged - expected_types - premium):
         if check.two_provinces and extra in ("GST", "HST"):
             continue
         gst = _gst_under_hst(check) if extra == "HST" else None
@@ -614,8 +810,9 @@ def _provincial_tax_due(check: _TaxCheck, expected_types: set[str], name: str, a
     line it missed), charged elsewhere on the invoice or not: self-assessed, line by line."""
     coding, prov = check.coding, check.prov
     for provincial in [t for t in ("PST", "QST") if t in expected_types and t not in check.not_charged | check.elected]:
-        due = [li for li in coding.line_items
-               if tax_state(li, provincial, sorted(check.charged)) == DUE]  # fmt: skip
+        tips = untaxed_tips(coding, provincial, prov, check.setup.meals_gl_codes)  # (a tip bears none: T-30)
+        due = [li for i, li in enumerate(coding.line_items)
+               if i not in tips and tax_state(li, provincial, sorted(check.charged)) == DUE]  # fmt: skip
         if not due or all_stated:
             continue
         base = add_up(li.amount for li in due)
@@ -635,7 +832,7 @@ def _hst_where_it_applies(check: _TaxCheck, expected_types: set[str], name: str)
     """HST missing where it applies, or charged where it does not."""
     charged, prov = check.charged, check.prov
     for missing in sorted(expected_types - charged):
-        if missing == "HST" and "GST" not in charged:
+        if missing == "HST" and "GST" not in charged and not charged <= _premium_types(check):  # (no HST on one)
             check.add(WARNING, "TAX_REGIME_MISMATCH", f"{name} is an HST province but no HST was charged")
     # Only the tax properly payable is claimable as an input tax credit (ETA s.169): HST charged where GST applies
     # is a risk to the claim, said apart (never booked otherwise).
@@ -777,26 +974,233 @@ QST_NOT_CHARGED = (
 # Rates a province lawfully charges besides its general one: BC PST on short-term accommodation is 8% (BC, "PST on
 # accommodation"; the MRDT beside it is a tax of its own), on liquor 10%.
 LAWFUL_OTHER_RATES = {("PST", "BC"): (0.08, 0.1)}
+ON_A_STAY = {("PST", "BC"): 0.08}  # of those, the rate on accommodation: lawful only on a stay (T-22)
 MRDT_MOST = 0.03  # BC's Municipal and Regional District Tax on accommodation: up to 3% (T-22)
 # Vancouver's Major Events MRDT beside it, 2.5% from 1 February 2023 to 31 January 2030 (T-22, B-3176)
 MAJOR_EVENTS = (0.025, dt.date(2023, 2, 1), dt.date(2030, 1, 31))
+# BC's PST and MRDTs on a stay are in the GST's base once together over 12% (T-22)
+GST_ON_BC_TAXES_OVER = 0.12
 
 
 def _bc_mrdt(check: _TaxCheck, tl: Any) -> bool:
     """Whether a tax line read as OTHER (no GST, HST, PST or QST) is BC's Municipal and Regional District Tax on
     accommodation (T-22): a provincial tax apart from the PST, not recoverable, so kept in the expense as a foreign tax
-    is, but none to warn of. On a supply in BC: named BC at a rate it can have (3% at most, 5.5% while Vancouver's
-    Major Events MRDT is in force: B-3176; a rate not read, worked out from the amount and its base), or from a
-    supplier in Canada at the MRDT's rate or less beside the PST (charged on accommodation as the MRDT is)."""
-    if check.prov != "BC" or tl.province not in ("BC", ""):
+    is, but none to warn of (``is_mrdt``)."""
+    return is_mrdt(check.coding, check.prov, check.on, tl)
+
+
+def is_mrdt(coding: Any, prov: str, on: dt.date | None, tl: Any) -> bool:
+    """Whether OTHER tax line ``tl`` of ``coding`` is BC's MRDT (T-22). On a supply in BC (``prov``): named BC at a
+    rate it can have on ``on`` (3% at most, 5.5% while Vancouver's Major Events MRDT is in force: B-3176; a rate not
+    read, worked out from the amount and its base), or from a supplier in Canada at the MRDT's rate or less beside the
+    PST (charged on accommodation as the MRDT is)."""
+    if prov != "BC" or tl.province not in ("BC", ""):
         return False
-    abroad = check.coding.supplier_province == OUTSIDE_CANADA
+    abroad = coding.supplier_province == OUTSIDE_CANADA
     if tl.province == "BC":
-        rate = tl.rate or (abs(tl.tax_amount / tl.taxable_amount) if tl.taxable_amount else 0.0)
+        rate = _rate_of(tl)
         extra, start, end = MAJOR_EVENTS
-        most = MRDT_MOST + (extra if check.on is not None and start <= check.on <= end else 0.0)
+        most = MRDT_MOST + (extra if on is not None and start <= on <= end else 0.0)
         return rate <= most + 0.0005  # (a rate worked out from rounded amounts)
-    return not abroad and "PST" in check.charged and 0 < tl.rate <= MRDT_MOST + 1e-9
+    pst = any(t.tax_type == "PST" and not nil(t.tax_amount) for t in coding.tax_lines)
+    return not abroad and pst and 0 < tl.rate <= MRDT_MOST + 1e-9
+
+
+def _rate_of(tl: Any) -> float:
+    """A tax line's rate: as read, else worked out from its amount and its base."""
+    return tl.rate or (abs(tl.tax_amount / tl.taxable_amount) if tl.taxable_amount else 0.0)
+
+
+def gst_on_bc_stay_taxes(coding: Any, prov: str) -> float:
+    """The provincial taxes on a BC stay the GST is charged on as well (T-22): the PST on the accommodation (its 8%,
+    ``ON_A_STAY``; liquor's 10% is no tax on the stay, B-3206) and the MRDTs printed, once their rates add up to more
+    than BC's 12%, on a bill dated while the Major Events MRDT is in force (in the City of Vancouver; ETA s.154(2) and
+    the Taxes, Duties and Fees (GST/HST) Regulations leave them out of the GST's base up to it). 0.0 when they do
+    not, or on a supply elsewhere."""
+    return add_up(t.tax_amount for t in _bc_stay_taxes(coding, prov))
+
+
+def _bc_stay_taxes(coding: Any, prov: str) -> list[Any]:
+    """The tax lines of ``gst_on_bc_stay_taxes``: none when the GST is not charged on them."""
+    on = _invoice_date(coding)
+    _extra, start, end = MAJOR_EVENTS
+    if prov != "BC" or on is None or not start <= on <= end:
+        return []
+    stay = ON_A_STAY[("PST", "BC")]
+    pst = [t for t in coding.tax_lines if t.tax_type == "PST" and t.province in ("BC", "") and not nil(t.tax_amount)
+           and abs(_rate_of(t) - stay) <= 0.0005]  # fmt: skip
+    mrdt = [t for t in coding.tax_lines
+            if t.tax_type == "OTHER" and not nil(t.tax_amount) and is_mrdt(coding, prov, on, t)]  # fmt: skip
+    if not pst or not mrdt or sum(_rate_of(t) for t in (*pst, *mrdt)) <= GST_ON_BC_TAXES_OVER + 1e-6:
+        return []
+    return [*pst, *mrdt]
+
+
+def stay_tax_bases(coding: Any, prov: str) -> dict[str, float]:
+    """{tax: its taxable amount} of each GST, HST or QST on a stay whose own taxes are in its base
+    (``stay_taxes_in_base``: BC's, T-22; a lodging tax, T-28, T-29): the lines marked with it and those taxes, when
+    its one line charged is their rate (a cent of rounding). What the voucher sends as the taxable amount, so JD
+    Edwards' rate gives the tax charged."""
+    out = {}
+    for tax_type in ("GST", "HST", "QST"):
+        kept = stay_taxes_in_base(coding, prov, tax_type)
+        charged = [t for t in coding.tax_lines if t.tax_type == tax_type and not nil(t.tax_amount)]
+        if not kept or len(charged) != 1:
+            continue
+        base = add_up([*(li.amount for li in coding.line_items if tax_type in li.taxes_applied), kept])
+        if within(times(base, charged[0].rate), charged[0].tax_amount, CENT):
+            out[tax_type] = base
+    return out
+
+
+def stay_taxes_in_base(coding: Any, prov: str, tax_type: str) -> float:
+    """The taxes on a stay that ``tax_type`` (GST, HST or QST) is charged on too: BC's PST and MRDTs, for the GST
+    (``gst_on_bc_stay_taxes``, T-22), and each lodging tax whose row puts it in that tax's base (``lodging_tax``:
+    Toronto's municipal accommodation tax in the HST's, T-28; Quebec's tax on lodging in the GST's and the QST's,
+    T-29). 0.0 when none is."""
+    return add_up(t.tax_amount for t in _stay_taxes(coding, prov, tax_type))
+
+
+def _stay_taxes(coding: Any, prov: str, tax_type: str) -> list[Any]:
+    """The tax lines of ``stay_taxes_in_base``."""
+    bc = _bc_stay_taxes(coding, prov) if tax_type == "GST" else []
+    return [*bc, *(t for t in coding.tax_lines
+                   if not nil(t.tax_amount) and (row := lodging_tax(coding, prov, t)) is not None
+                   and tax_type in row.in_base)]  # fmt: skip
+
+
+def stay_parts(coding: Any, tl: Any, places: int = 2, tips: Any = ()) -> dict[int, float] | None:
+    """How a stay's own taxes are shared over its lines (B-3245), for ``tax_shares``: an OTHER line that is a tax on
+    the stay (``stay_tax_name``) is on the stay's lines only (``_stay_lines``), one no table names on that GST's
+    lines for it when a GST is charged on it, else on the lines its own taxable amount makes (``_unnamed_lines``):
+    {their positions: 0.0}; a GST, HST or QST charged on the stay's own taxes too (``stay_taxes_in_base``) takes the
+    part on them from the lines they are on: {position: that line's share of those taxes}, added to its amount. None
+    for any other tax line, or when the stay's lines can't be told (shared by the lines' amounts, as before)."""
+    prov, on = place_of_supply(coding), _invoice_date(coding)
+    if tl.tax_type == "OTHER":
+        if nil(tl.tax_amount):
+            return None
+        if not stay_tax_name(coding, prov, on, tl):  # (one no table names: on its own lines, B-3311, B-3333)
+            return _unnamed_lines(coding, prov, tl)
+        stay = _stay_lines(coding, tl)
+        return None if stay is None else dict.fromkeys(stay, 0.0)
+    taxes = _stay_taxes(coding, prov, tl.tax_type) if tl.tax_type in ("GST", "HST", "QST") else []
+    unnamed = _unnamed_in_base(coding, tl, taxes) if tl.tax_type in ("GST", "HST", "QST") else []
+    if not taxes and not unnamed:
+        return None
+    parts: dict[int, float] = {}
+    for t, own in [*((t, stay_parts(coding, t, places, tips)) for t in taxes), *unnamed]:
+        for i, share in tax_shares(coding.line_items, t, places, coding.tax_lines, tips, own):
+            parts[i] = add_up([parts.get(i, 0.0), share])
+    return parts
+
+
+def _unnamed_lines(coding: Any, prov: str, tl: Any) -> dict[int, float] | None:
+    """The lines of OTHER tax line ``tl``, one no table names, as ``stay_parts`` gives them: when a GST, HST or QST is
+    charged on it too (``_unnamed_in_base``), the lines that GST's part on it goes to, so the tax and the GST on it
+    are on the same lines (B-3311); else the one set of lines its own taxable amount makes (``_stay_lines``, B-3333:
+    a levy on the room outside the GST's base). None when neither tells (shared by the lines' amounts, as before)."""
+    for t in coding.tax_lines:
+        if t.tax_type in ("GST", "HST", "QST") and not nil(t.tax_amount):
+            for other, own in _unnamed_in_base(coding, t, _stay_taxes(coding, prov, t.tax_type)):
+                if other is tl:
+                    return dict(own)
+    lines = _stay_lines(coding, tl, worded=False)
+    return None if lines is None else dict.fromkeys(lines, 0.0)
+
+
+def _unnamed_in_base(coding: Any, tl: Any, named: list[Any]) -> list[tuple[Any, dict[int, float]]]:
+    """The OTHER taxes the GST, HST or QST line ``tl`` is charged on too that no table names (``named``: those it
+    does), each with its lines as ``stay_parts`` gives them: when the taxable amount ``tl`` prints is its lines' and
+    the named taxes', and these taxes' to the cent, each on the one set of lines its own taxable amount makes. So a
+    line beside them (a meal on a stay's bill) takes the tax on its own amount, not a part of theirs. None else."""
+    marked = [li.amount for li in coding.line_items if tl.tax_type in li.taxes_applied]
+    if not marked or nil(tl.taxable_amount):
+        return []
+    gap = add_up([tl.taxable_amount, -add_up(marked), -add_up(t.tax_amount for t in named)])
+    others = [t for t in coding.tax_lines if t.tax_type == "OTHER" and not nil(t.tax_amount)
+              and not any(t is n for n in named)]  # fmt: skip
+    if nil(gap) or not others or not within(add_up(t.tax_amount for t in others), gap, CENT):
+        return []
+    out = []
+    for t in others:
+        lines = _stay_lines(coding, t, worded=False)
+        if lines is None:
+            return []
+        out.append((t, dict.fromkeys(lines, 0.0)))
+    return out
+
+
+def _stay_lines(coding: Any, tl: Any, worded: bool = True) -> list[int] | None:
+    """The positions of the lines a tax on a stay is charged on: the one set of lines whose amounts make its taxable
+    amount (to the cent), else (``worded``) the lines that say they are the stay (``_STAY``); None when neither
+    tells."""
+    from .line_tax import subset_solutions
+    from .taxmath import MAX_RATE_LINES
+
+    lines = coding.line_items
+    if not nil(tl.taxable_amount) and len(lines) <= MAX_RATE_LINES:
+        found, total = subset_solutions([in_cents(li.amount) for li in lines], in_cents(tl.taxable_amount), 0, cap=2)
+        if total == 1 and found[0].lines:
+            return sorted(found[0].lines)
+    if not worded:
+        return None
+    said = [i for i, li in enumerate(lines) if _STAY.search(str(li.description or ""))]
+    return said or None
+
+
+# Taxes on a stay that are inside the GST/HST and QST base, by province, rate and dates (T-28, T-29).
+LODGING_TAXES_PATH = DEFAULT_RATES_PATH.parent / "lodging_taxes.csv"
+# A folio is dated when the stay ends: a rate in force up to these days before its date may still be the stay's.
+STAY_BILLED_WITHIN = 30
+
+
+@dataclass(frozen=True)
+class LodgingTax:
+    """A row of ``LODGING_TAXES_PATH``: a tax on a stay, its province and rate from ``start`` to ``end`` (none: still
+    in force), and the taxes (GST, HST, QST) charged on it too (``in_base``)."""
+
+    name: str
+    province: str
+    rate: float
+    start: dt.date
+    end: dt.date | None
+    in_base: frozenset[str]
+
+
+def lodging_taxes() -> tuple[LodgingTax, ...]:
+    """The rows of ``LODGING_TAXES_PATH``: a few, read only for a tax line on a stay (as ``premium_taxes``)."""
+    from ..core.csvio import parse_date, read_csv_rows
+
+    rows = []
+    for n, row in enumerate(read_csv_rows(LODGING_TAXES_PATH), start=2):  # row 1 is the header
+        where = f"{LODGING_TAXES_PATH} row {n}"
+        end = (row.get("effective_to") or "").strip()
+        rows.append(LodgingTax(str(row.get("tax") or "").strip(), str(row.get("province") or "").strip().upper(),
+                               float(row.get("rate") or 0), parse_date(row.get("effective_from") or "", where),
+                               parse_date(end, where) if end else None,
+                               frozenset(str(row.get("in_base") or "").upper().split())))  # fmt: skip
+    return tuple(rows)
+
+
+def lodging_tax(coding: Any, prov: str, tl: Any) -> LodgingTax | None:
+    """The lodging tax (``lodging_taxes``) OTHER tax line ``tl`` is: on a supply in its province (``prov``; the line
+    names it, or none) from a supplier in Canada, on a bill that is a stay (its supplier or a line says so,
+    ``_STAY``, or its own taxable amount is one set of some of the bill's lines, ``_stay_lines``: B-3331), at its
+    rate (as read, else worked out from its amount and base) in force on the invoice date or up to
+    ``STAY_BILLED_WITHIN`` days before. None otherwise (T-28, T-29)."""
+    on = _invoice_date(coding)
+    if tl.tax_type != "OTHER" or on is None or not prov or tl.province not in (prov, ""):
+        return None
+    if coding.supplier_province == OUTSIDE_CANADA:
+        return None
+    rate, earliest = _rate_of(tl), on - dt.timedelta(days=STAY_BILLED_WITHIN)
+    row = next((row for row in lodging_taxes() if row.province == prov and abs(row.rate - rate) <= 0.0005
+                and row.start <= on and (row.end is None or earliest <= row.end)), None)  # fmt: skip
+    if row is None or _STAY.search(_bill_words(coding)):
+        return row
+    lines = _stay_lines(coding, tl, worded=False)  # (some of the lines: one on every line says nothing of a stay)
+    return row if lines is not None and len(lines) < len(coding.line_items) else None
 
 
 def _unexplained(lines: list[Any], tax_type: str, tax: float, rate: float, name: str) -> tuple[str, bool]:
@@ -901,8 +1305,9 @@ def build_gl_distribution(coding: Any, setup: TaxSetup) -> list[dict[str, Any]]:
             continue
         t = setup.treatment(tl.tax_type)
         label = f"{tl.tax_type}{' ' + tl.province if tl.province else ''} {tl.rate * 100:.6g}%"  # QST 9.975%
+        stay = stay_parts(coding, tl, places, tips)  # a stay's own taxes on its lines (B-3245)
         if t.treatment == EXPENSE_TO_LINE and coding.line_items:
-            for idx, share in tax_shares(coding.line_items, tl, places, coding.tax_lines, tips):  # a tip: none (B-2169)
+            for idx, share in tax_shares(coding.line_items, tl, places, coding.tax_lines, tips, stay):  # a tip: none
                 e = entries[idx]
                 e["non_recoverable_tax"] = half_up(e["non_recoverable_tax"] + share)
                 e["amount"] = half_up(e["amount"] + share)
@@ -910,7 +1315,8 @@ def build_gl_distribution(coding: Any, setup: TaxSetup) -> list[dict[str, Any]]:
         moved = 0.0
         parts: list[tuple[dict[str, Any], float]] = []
         if t.treatment == RECOVERABLE and tl.tax_type in MEALS_RESTRICTED and setup.meals_gl_codes:
-            for idx, part in meals_parts(coding.line_items, tl, setup.meals_gl_codes, places, coding.tax_lines, tips):
+            for idx, part in meals_parts(coding.line_items, tl, setup.meals_gl_codes, places, coding.tax_lines, tips,
+                                         stay):  # fmt: skip
                 e = entries[idx]
                 e["non_recoverable_tax"] = half_up(e["non_recoverable_tax"] + part)
                 e["amount"] = half_up(e["amount"] + part)
@@ -956,6 +1362,13 @@ MEALS_NOTE = ("Meals: 50% of the {taxes} is claimable. Billed to a client, a sta
 # one ("Excel tips workshop", "Pipette tips for lab", "Tip fee at landfill"): the invoice it is on does (``tip_lines``),
 # and a gratuity the bill taxes is a service charge, taxed as the meal is (CRA Notice 340; T-06: ``_taxed_charge``).
 _TIP = re.compile(r"\b(tips?|gratuit(?:y|ies|[ée]s?)|pourboires?|thank\s*you|merci)\b", re.I)
+# A stay, as its supplier's name or one of its lines says (a tip's bill, BC's PST on accommodation: T-22).
+_STAY_WORDS = (
+    r"h[ôo]tels?|motels?|inns?|auberges?|lodges?|resorts?|accommodations?|lodging|h[ée]bergement"
+    r"|room\s+(?:charge|rate|service)|\d+\s+nights?"
+    r"|chambres?(?!\s+de\s+commerce)|nuit[ée]es?|\d+\s+nuits?|s[ée]jours?"  # a French folio (B-3331)
+)
+_STAY = re.compile(rf"(?i)\b(?:{_STAY_WORDS})\b")
 # An invoice that takes tips, as its supplier's name or one of its lines says: a meal, a stay, a ride or a personal
 # service. Not a driver, a delivery, hair, nails or a room alone: a supplies invoice says those too.
 _TAKES_TIPS = re.compile(
@@ -963,8 +1376,7 @@ _TAKES_TIPS = re.compile(
     r"|steakhouse|sushi|pizzas?|burgers?|catering|caterer|traiteur|banquets?|buffet|breakfasts?|brunch|lunch(?:es|eon)?"
     r"|dinners?|d[ée]jeuners?|suppers?|soupers?|meals?|repas|food|drinks?|boissons?|beers?|bi[èe]res?|wines?"
     r"|cocktails?|appeti[sz]ers?|entr[ée]es?|desserts?|bar\s+tab|open\s+bar|large\s+party|party\s+of\s+\d+"
-    r"|h[ôo]tels?|motels?|inns?|auberges?|lodges?|resorts?|accommodations?|lodging|h[ée]bergement"
-    r"|room\s+(?:charge|rate|service)|\d+\s+nights?|housekeeping|bellhops?|bell\s*(?:man|men|staff)|valet|concierge"
+    r"|" + _STAY_WORDS + r"|housekeeping|bellhops?|bell\s*(?:man|men|staff)|valet|concierge"
     r"|porters?|taxis?|uber|lyft|limo(?:usine)?s?|chauffeurs?|shuttles?|fares?|rides?|livreurs?|salons?|spas?"
     r"|barber(?:shop)?s?|haircuts?|stylists?|coiffure|coiffeur|massages?|manicures?|pedicures?|tours?|guided"
     r"|excursions?|instructors?|movers)\b"
@@ -988,14 +1400,15 @@ def half_down(amount: float, places: int = 2) -> float:
     return float((Decimal(str(amount)) / 2).quantize(unit, rounding=ROUND_DOWN))
 
 
-def tax_shares(lines: list[Any], tax_line: Any, places: int = 2, tax_lines: Any = (),
-               tips: Any = ()) -> list[tuple[int, float]]:  # fmt: skip
+def tax_shares(lines: list[Any], tax_line: Any, places: int = 2, tax_lines: Any = (), tips: Any = (),
+               stay: dict[int, float] | None = None) -> list[tuple[int, float]]:  # fmt: skip
     """(line position, its share of ``tax_line``'s tax): spread over the lines that carry it, the tip lines (``tips``,
     their positions: ``invoice_tips``) left out (a voluntary tip is not taxed), in cents. A tax kept in the expense is
     added to the lines by these shares (``build_gl_distribution``, B-2169), and the JD Edwards pay items take the
     same (B-867; a pay item per line, by the same rule, B-1889). ``tax_lines``, the invoice's: a tax printed at two
     rates or for two provinces is spread over the lines its rate was charged on, when their amounts tell which
-    (``taxmath._lines_of_each_rate``, B-2482)."""
+    (``taxmath._lines_of_each_rate``, B-2482). ``stay``: a stay's own taxes' parts (``stay_parts``, B-3245): a tax on
+    the stay on its lines only, a tax on those taxes too by the lines' amounts and their parts of them."""
     items = list(enumerate(lines))
     tax_type = tax_line.tax_type
     # The lines whose tax code carries it; none marked: the lines not marked exempt, zero-rated or out of scope
@@ -1008,9 +1421,12 @@ def tax_shares(lines: list[Any], tax_line: Any, places: int = 2, tax_lines: Any 
     own = _lines_of_its_rate(lines, tax_line, tax_lines)
     if own is not None:
         targets = [(i, lines[i]) for i in own]
+    if stay is not None and tax_type == "OTHER":
+        targets = [(i, lines[i]) for i in sorted(stay)]
     untipped = [(i, li) for i, li in targets if i not in tips]
     targets = untipped or targets
-    shares = split(tax_line.tax_amount, [li.amount for _, li in targets], places)
+    extra = stay or {}
+    shares = split(tax_line.tax_amount, [add_up([li.amount, extra.get(i, 0.0)]) for i, li in targets], places)
     return [(idx, share) for (idx, _li), share in zip(targets, shares, strict=True)]
 
 
@@ -1133,6 +1549,56 @@ def invoice_tips(coding: Any, meals_gl_codes: Any = ()) -> frozenset[int]:
     return tip_lines(coding.line_items, coding.vendor_name, meals_gl_codes, coding.tax_total, coding.tax_lines)
 
 
+# Where a tip (``tip_lines``: a gratuity the bill does not tax) is confirmed to bear no provincial tax, so none is
+# self-assessed on it (T-06, T-30): the QST (Revenu Quebec: a voluntary tip is not taxable), BC's PST (a gratuity, even
+# a mandatory one, is not part of the purchase price) and Manitoba's RST (a gratuity shown on the bill is not part of
+# the selling price). Saskatchewan's PST: its own word not found, its tips still counted.
+TIPS_UNTAXED = {"QST": None, "PST": frozenset({"BC", "MB"})}  # None: in every province it is levied in
+# The taxes that still take a gratuity the bill imposes, as a service charge (T-06: the QST, Revenu Quebec), and the
+# words that say a tip line was imposed (B-3252).
+IMPOSED_TIPS_TAXED = frozenset({"QST"})
+_IMPOSED = re.compile(
+    r"(?i)\b(?:mandatory|automatic(?:ally)?|auto[-\s]?grat\w*|obligatoires?|automatiques?|automatiquement"
+    r"|impos[ée]e?s?|party\s+of\s+\d+|groupe?s?\s+de\s+\d+)\b"
+)
+
+
+def untaxed_tips(coding: Any, tax_type: str, prov: str, meals_gl_codes: Any = ()) -> frozenset[int]:
+    """The positions of the tips (``invoice_tips``) that bear no ``tax_type`` in province ``prov`` (``TIPS_UNTAXED``,
+    T-30): left out of what that tax is due on and not charged. Under a tax that takes a gratuity the bill imposes
+    (``IMPOSED_TIPS_TAXED``), a tip whose words say it was imposed (``_IMPOSED``) is not one of them (B-3252); under
+    one that leaves even an imposed gratuity out (BC's PST, Manitoba's RST), a gratuity the bill taxes with the GST is
+    (``imposed_gratuities``, B-3334, B-3336)."""
+    if tax_type not in TIPS_UNTAXED or (TIPS_UNTAXED[tax_type] is not None and prov not in TIPS_UNTAXED[tax_type]):
+        return frozenset()
+    tips = invoice_tips(coding, meals_gl_codes)
+    if tax_type not in IMPOSED_TIPS_TAXED:
+        return tips | imposed_gratuities(coding.line_items, coding.vendor_name, meals_gl_codes, coding.tax_total)
+    return frozenset(i for i in tips if not _IMPOSED.search(str(coding.line_items[i].description or "")))
+
+
+# A tip or gratuity by its words alone: a thank-you is none (B-3336).
+_GRATUITY = re.compile(r"\b(tips?|gratuit(?:y|ies|[ée]s?)|pourboires?)\b", re.I)
+
+
+def imposed_gratuities(lines: list[Any], vendor: str = "", meals_gl_codes: Any = (),
+                       tax: float = 0.0) -> frozenset[int]:  # fmt: skip
+    """The positions of the gratuities a bill imposes and taxes with the GST (T-06) that BC's PST and Manitoba's RST
+    still leave out of the price (T-30, B-3334): a tip-worded line ``tip_lines`` takes but for the tax on it, that says
+    tip or gratuity (``_GRATUITY``: a thank-you or a merci is none) and is a whole 10 to 25% of the rest of its bill,
+    as a set percent is (``_a_share``). A line that is neither stays in the PST's base, as before (B-3336)."""
+    texts = [str(getattr(li, "description", "") or "") for li in lines]
+    found = set()
+    for i in tip_lines(lines, vendor, meals_gl_codes, tax):
+        if not _GRATUITY.search(texts[i]):
+            continue
+        bill, taxed = _bill(lines, texts, i, tax)
+        before = add_up(lines[k].amount for k in bill if k != i and not _TIP.search(texts[k]))
+        if _a_share(lines[i].amount, (in_cents(before), in_cents(before + taxed))):
+            found.add(i)
+    return frozenset(found)
+
+
 def _counted(line: Any) -> bool:
     """Whether ``line`` is a count of something at a price (3 x 12.00), as a purchase may be and a tip never is."""
     quantity = float(getattr(line, "quantity", 0) or 0)
@@ -1145,14 +1611,14 @@ def _a_share(amount: float, bases: tuple[int, ...]) -> bool:
     return any(base and abs(100 * cents - pct * base) <= 100 for base in bases for pct in range(10, 26))
 
 
-def meals_parts(lines: list[Any], tax_line: Any, meals_gl_codes: Any, places: int = 2,
-                tax_lines: Any = (), tips: Any = ()) -> list[tuple[int, float]]:  # fmt: skip
+def meals_parts(lines: list[Any], tax_line: Any, meals_gl_codes: Any, places: int = 2, tax_lines: Any = (),
+                tips: Any = (), stay: dict[int, float] | None = None) -> list[tuple[int, float]]:  # fmt: skip
     """(line position, the tax not claimable) of each meals line for one recoverable tax line: half of each meals
     line's share (``tax_shares``), rounded so the claim is never more than half, is not claimable."""
     if not any(is_meals(getattr(li, "predicted_gl_code", ""), meals_gl_codes) for li in lines):
         return []
     out = []
-    for idx, share in tax_shares(lines, tax_line, places, tax_lines, tips):
+    for idx, share in tax_shares(lines, tax_line, places, tax_lines, tips, stay):
         if is_meals(lines[idx].predicted_gl_code, meals_gl_codes) and not nil(share):
             out.append((idx, half_up(share - half_down(share, places))))
     return out

@@ -156,9 +156,9 @@ def test_the_import_takes_the_write_lock_before_it_reads_what_it_compares_with(s
     read_in_a_transaction = []
     lists = store_chart._lists  # (what the chart gives is read in SQL, never the rows: D-267)
 
-    def reading(conn, settings=None):
+    def reading(conn, settings=None, **options):
         read_in_a_transaction.append(conn.in_transaction)
-        return lists(conn, settings)
+        return lists(conn, settings, **options)
 
     monkeypatch.setattr(store_chart, "_lists", reading)
     store.import_chart(_chart(WITHOUT_OTHER))

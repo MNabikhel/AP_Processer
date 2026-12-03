@@ -953,6 +953,21 @@ def test_docs_exist():
     assert "R04110ZA" in text and "JP040000" in text and "Orchestrator" in text
 
 
+def test_the_guide_says_what_holds_a_voucher_to_key_by_hand_and_what_holds_a_po_matched_one():
+    """B-3230: the JD Edwards guide said codes B and U are never held for their tax area, though code U on a use tax
+    area JD Edwards' tax areas say holds more than the province's PST, or the PST at another rate, is held (B-3183),
+    and it said nothing of a kept Voucher Match held from a new batch (B-3181). It names each check a voucher keyed by
+    hand is said as, and those holds."""
+    from ap_coder.ops.help import CHECKS
+
+    text = " ".join((ROOT / "docs" / "JDE_E1.md").read_text(encoding="utf-8").split())
+    for code in (c for c in CHECKS if c.endswith("_BY_HAND")):
+        assert code in text, code
+    assert "Codes B and U are never held" not in text
+    for entry in ("B-3183", "B-3181", "B-3188", "B-3189", "B-3223", "B-3226"):
+        assert entry in text, entry
+
+
 def test_no_balance_message_while_a_line_has_no_account_or_the_province_is_unknown():
     """B-812: an uncoded line, or a province of supply not read, has its own finding: "unbalanced … check the Tax
     setup" beside it misled the clerk. The voucher is still held back, and a real imbalance is still said."""
@@ -1466,8 +1481,14 @@ def test_jd_edwards_tax_areas_are_compared_with_the_ones_settings_names():
         "QC-GSTQST": ("Old", None)}  # fmt: skip
     said = jde_settings.tax_areas_compared(table, jde_settings.JdeSettings(), on=on)
     assert "AB: the tax area AB-GST adds up to 6% in JD Edwards, and AB's taxes to 5%." in said
-    assert "QC: the tax area QC-GSTQST in Settings is not in force in JD Edwards on 2026-11-01." in said
-    assert "SK: the tax area SK-GSTPST in Settings is not one of JD Edwards' tax areas." in said
+    assert (
+        "QC: the tax area QC-GSTQST in Settings is not in force in JD Edwards on 2026-11-01: a voucher on it dated "
+        "then is held to key by hand."
+    ) in said
+    assert (
+        "SK: the tax area SK-GSTPST in Settings is not one of JD Edwards' tax areas: a voucher on it is held until "
+        "SK is given one of them (Use JD Edwards' tax areas, then Save the tax areas)." in said
+    )
     assert not [line for line in said if line.startswith(("ON:", "BC:"))]
 
 
@@ -1485,7 +1506,7 @@ def test_the_z_files_of_a_po_matched_voucher_name_its_pos_order_type_company_and
     from tests.pdfs import one_row_po_lines
 
     store = Store(tmp_path / "ap.db")
-    _jde_pos(store, [replace(line, order_type="OS") for line in one_row_po_lines()])
+    _jde_pos(store, [replace(line, order_type="ZB") for line in one_row_po_lines()])
     jde_settings.save(store, jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS, po_matched=True,
                                                       an8_overrides={vendor_key(PROMO): "4471001"}))  # fmt: skip
     final = po_invoice()["final_output"]
@@ -1495,10 +1516,10 @@ def test_the_z_files_of_a_po_matched_voucher_name_its_pos_order_type_company_and
     with zipfile.ZipFile(io.BytesIO(jde_file(store, batch)[0])) as zf:
         files = {name: _csv(zf.read(name)) for name in (jde_zfiles.HEADER_FILE, jde_zfiles.MATCH_FILE)}
     (head,) = files[jde_zfiles.HEADER_FILE]
-    assert (head["VLPO"], head["VLPDCT"], head["VLPKCO"]) == ("40917", "OS", "00210")
+    assert (head["VLPO"], head["VLPDCT"], head["VLPKCO"]) == ("40917", "ZB", "00210")
     assert [(m["DOCO"], m["DCTO"], m["KCOO"], m["LNID"]) for m in files[jde_zfiles.MATCH_FILE]] == [
-        ("40917", "OS", "00210", "12.000"), ("40917", "OS", "00210", "13.000"),
-        ("40917", "OS", "00210", "14.000")]  # fmt: skip
+        ("40917", "ZB", "00210", "12.000"), ("40917", "ZB", "00210", "13.000"),
+        ("40917", "ZB", "00210", "14.000")]  # fmt: skip
     # Without the purchase orders loaded: Settings' order type and company, and the invoice's line numbers, as before
     rows = jde_zfiles.voucher_rows({"id": 9, "final_output": final}, "4471001", jde_settings.JdeSettings(
         amount_mode=jde_settings.AMOUNT_GROSS, po_matched=True))  # fmt: skip

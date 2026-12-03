@@ -1,4 +1,4 @@
-"""A PO-matched voucher as it is keyed in JD Edwards' Voucher Match (P0411, D-264): its rows, each invoice line on the
+"""A PO-matched voucher as it is keyed in JD Edwards' Voucher Match (P4314, D-264): its rows, each invoice line on the
 PO line it bills, and the tax on them (D-265), so that the amounts matched and the tax JD Edwards works out on them
 add up to the gross under every tax area and explanation code.
 
@@ -59,7 +59,7 @@ ORDER = ("GST", "HST", "QST", "PST")  # how the taxes are said
 
 @dataclass
 class MatchLine:
-    """One row of a PO-matched voucher as it is keyed in Voucher Match (P0411, D-264)."""
+    """One row of a PO-matched voucher as it is keyed in Voucher Match (P4314, D-264)."""
 
     order_number: str
     order_type: str
@@ -109,12 +109,13 @@ class KeyedMatch:
 def row_taxes(v: _Voucher, settings: JdeSettings) -> list[str]:
     """The taxes JD Edwards works out on a row taxed Y at the voucher's tax area and explanation code: the area's
     (``jde_voucher._area_types``: the GST or HST, the QST, and the PST with code V or C), its provincial tax only when
-    the area is that province's own (``_holds_pst``: one shared with other provinces holds the GST alone); none with
-    the exempt code or no tax area."""
+    the area holds it on the invoice date (``_holds_pst``: as JD Edwards' tax areas as loaded say, else one shared
+    with other provinces holds the GST alone); none with the exempt code or no tax area."""
     if settings.tax_on_gl or not v.tax_area:
         return []
-    types = _area_types(v.province, v.tax_code, _date(v.final.get("invoice_date")))
-    if not _holds_pst(v.province, v.tax_area, settings):
+    on = _date(v.final.get("invoice_date"))
+    types = _area_types(v.province, v.tax_code, on)
+    if not _holds_pst(v.province, v.tax_area, settings, on):
         types = [t for t in types if t in ("GST", "HST")]
     return types
 
@@ -205,6 +206,21 @@ def keyed_match(v: _Voucher, matched: VoucherMatch, settings: JdeSettings) -> Ke
                         f"{v.tax_area} with code {v.tax_code} has JD Edwards recover it on a voucher match: set it "
                         f"to recoverable, or give {province} a code that keeps it in the expense (C), in Settings → "
                         "JD Edwards E1 → tax areas")  # fmt: skip
+    if v.tax_code == "C" and "PST" in charged - set(area):  # (held as the voucher not matched to its order is)
+        out.held.append(f"tax area {v.tax_area} holds the {said(area, province) or 'no tax'} only, but code C has the "
+                        f"{said({'PST'}, province)} charged as the area's sales tax: give {province} a tax area that "
+                        "holds it, or a code that keeps it in the expense (V), in Settings → JD Edwards E1 → tax "
+                        "areas, or key the voucher by hand")  # fmt: skip
+    if (
+        v.tax_code == settings.self_assessed_code.strip().upper()
+        and "PST" in charged
+        and _holds_pst(province, v.tax_area, settings, _date(final.get("invoice_date")))
+    ):  # (as its twin is)
+        out.held.append(f"the {said({'PST'}, province)} is charged, but with code {v.tax_code} tax area {v.tax_area} "
+                        f"has JD Edwards accrue the {said({'PST'}, province)} itself (self-assessed, J-33), so it "
+                        f"would be paid twice: give {province} a code that keeps the {said({'PST'}, province)} "
+                        "charged in the expense (C or V) in Settings → JD Edwards E1 → tax areas, or key the voucher "
+                        "by hand")  # fmt: skip
     shares = _line_shares(v)
     # Each row's own line and its share of the tax: the line it was made from, never one of its number (B-2922)
     lines = [(items[n], shares.get(n) or {}) if n is not None else ({}, {}) for n in row_lines(items, matched.rows)]

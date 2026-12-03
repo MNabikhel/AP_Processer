@@ -47,7 +47,7 @@ JDE_FILES = "jde_files"
 # What JD Edwards' vendor information list says of a supplier, kept by its number (``vendor_info``, D-219).
 INFO_COLUMNS = ("tax_id", "tax_id_norm", "currency", "terms", "address1", "address2", "address3", "address4", "city",
                 "state", "country", "postal_code", "email", "business_unit", "business_unit_name",
-                "tax_area", "search_type", "gl_class", "pay_instrument", "subledger_inactive")  # fmt: skip
+                "tax_area", "search_type", "gl_class", "pay_instrument", "subledger_inactive", "tax_code")  # fmt: skip
 # The companies of the group among the suppliers (D-353): JD Edwards' supplier master marks one by its G/L offset
 # class (F0401's APC) or its search type (UDC 01/ST), each company's own codes: settings, none by default.
 INTERCOMPANY_TYPES_SETTING = "jde_intercompany_search_types"
@@ -334,6 +334,26 @@ def _stopped(row: dict[str, Any]) -> bool:
     return bool(row.get("marked") or row.get("hold"))
 
 
+def _kept_stops(rows: list[dict[str, Any]], known: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of an import by ERP ID whose file can't say their supplier is in use (no hold column; ``unsaid``) that
+    take the stop their number's vendor was kept with (its hold payment code; held as inactive): such a list never
+    says a supplier the ERP stopped is in use, so it never takes the name for it, whatever its row order (B-3098,
+    B-3254). Each is changed in place."""
+    kept = {str(v.get("erp_id") or "").strip(): v for v in known.values()}
+    filled = []
+    for row in rows:
+        vendor = kept.get(str(row.get("erp_id") or "").strip())
+        if not vendor:
+            continue
+        if row.get("hold") is None and vendor.get("hold"):
+            row["hold"] = vendor["hold"]
+            filled.append(row)
+        elif row.get("unsaid") and not row["marked"] and vendor.get("marked") == MARKED.format(INACTIVE):
+            row.update(marked=vendor["marked"], status="on_hold", status_given=True)
+            filled.append(row)
+    return filled
+
+
 def _retired_twin(first: dict[str, Any], row: dict[str, Any]) -> bool:
     """Whether ``row`` is a supplier the ERP stops (``_stopped``) by the name of one in use (``first``), under an ERP
     ID of its own: two vendors, the stopped one the second, never merged into the one in use, which would be held for
@@ -383,7 +403,9 @@ class VendorMasterMixin:
                 marked, status = _as_written(key, row, before)
                 given = bool(row.get("status_given"))
                 was = before.get(key) or {}
-                if not marked and row.get("unsaid") and was.get("notes") == MARKED.format(INACTIVE):
+                ident, held_id = (str(v.get("erp_id") or "").strip() for v in (row, was))
+                moved = bool(ident and held_id and ident != held_id)  # (the name taken by another number)
+                if not marked and row.get("unsaid") and was.get("notes") == MARKED.format(INACTIVE) and not moved:
                     # held as inactive, by a file that said so: one that can't say it is active leaves it (B-3098)
                     marked, status, given = was["notes"], "on_hold" if status == "on_hold" else was["status"], True
                 # A marked supplier shows the master's name, on hold with its note (AP's own note is kept); one no
@@ -420,6 +442,13 @@ class VendorMasterMixin:
                 )  # fmt: skip
                 if dropped := set(str(row.get("dropped") or "").split()):
                     _clear_dropped(conn, key, dropped)
+                if (folds := row.get("folds")) and folds != key and folds in existing:
+                    # the number taking the name was kept under "<key> #<ERP ID>": one vendor now, the ERP's stop
+                    # it was kept with gone (this import has it in use), AP's own hold and notes kept (B-3221)
+                    conn.execute(f"UPDATE vendors SET erp_hold = '', status = CASE WHEN {_WAS_MARKED} THEN 'active' "
+                                 f"ELSE status END, notes = CASE WHEN {_WAS_MARKED} THEN '' ELSE notes END "
+                                 "WHERE vendor_key = ?", (MARKED_LIKE, MARKED_LIKE, folds))  # fmt: skip
+                    self._merge_vendor_rows(conn, existing.pop(folds)["vendor_key"], key)
                 if key in existing:
                     updated += 1
                 else:
@@ -451,17 +480,26 @@ class VendorMasterMixin:
         merged: dict[str, dict[str, Any]] = {}
         names: dict[str, list[str]] = {}
         words = self.supplier_markers()
+        rows = _master_rows_as_kept(rows, self.hold_codes(), words, self.retired_search_types(),
+                                    self.holds_subledger_inactive())  # fmt: skip
+        known = self._master_rows_named(rows, words) if by_erp_id else {}
+        if known and (filled := _kept_stops(rows, known)):
+            known.update(self._master_rows_named(filled, words))  # (the other numbers of their names too)
         # the suppliers in use first: of two by one name, the one the ERP does not stop is the vendor of the name
         # (B-2083)
-        rows = sorted(_master_rows_as_kept(rows, self.hold_codes(), words, self.retired_search_types(),
-                                           self.holds_subledger_inactive()), key=_stopped)  # fmt: skip
-        known = self._master_rows_named(rows, words) if by_erp_id else {}
+        rows.sort(key=_stopped)
+        # whether the ERP stops each supplier number of this import: it decides over what a vendor there was kept
+        # with, so a supplier stopped since it was first loaded gives up the name (B-3221)
+        live: dict[str, bool] = {}
+        for row in rows:
+            if ident := str(row.get("erp_id") or "").strip():
+                live[ident] = live.get(ident, False) or _stopped(row)
         for row in rows:
             key = row["key"]
             if not key:
                 continue
             if known and key not in merged:
-                key = self._earlier_row(key, row, known, merged, names)
+                key = self._earlier_row(key, row, known, merged, names, live)
             first = merged.get(key)
             if first is not None and (_distinct(first, row) or _retired_twin(first, row)):
                 # Two suppliers whose names read the same, each with its own ERP ID: two vendors, the second kept
@@ -474,6 +512,12 @@ class VendorMasterMixin:
             names.setdefault(key, []).append(row["vendor_name"])
             if key in merged:
                 first = merged[key]
+                if first.get("kept") and same_number(first.get("erp_id"), row.get("erp_id")):
+                    del first["kept"]
+                    # the file's own row of a number put in first as kept (``_earlier_row``): its hold column says
+                    # the hold, and it is one supplier, as when its row comes first (B-3275)
+                    names[key] = [row["vendor_name"]]
+                    first["hold"] = first.get("hold") if row.get("hold") is None else row["hold"]
                 if row.get("status") == "on_hold":
                     first["status"], first["status_given"] = "on_hold", True
                 for field in ("erp_id", "gst", "terms", "default_gl", "qst", "pst", "province", "hold", "marked"):
@@ -486,38 +530,79 @@ class VendorMasterMixin:
 
     def _master_rows_named(self, rows: list[dict[str, Any]], words: list[str]) -> dict[str, dict[str, Any]]:
         """The vendors already there under these rows' names, or a second one's ("<name> #<ERP ID>"), as rows of the
-        import (``_master_rows_as_kept``'s), by key."""
-        keys = set()
+        import (``_master_rows_as_kept``'s), by key; each with the hold payment code it keeps and the note of one
+        marked, so one the ERP stops gives the name to a row in use of a later part of the list (B-2083)."""
+        keys, stopped = set(), set()
         for row in rows:
             if key := row["key"]:
                 keys |= {key, f"{key} #{str(row.get('erp_id') or '').strip()}"}
+                if _stopped(row):
+                    stopped.add(key)
+        columns = ("SELECT vendor_key, display_name, erp_id, expected_gst, terms, default_gl, qst_number, pst_number, "
+                   "province, erp_hold, notes FROM vendors WHERE ")  # fmt: skip
         with self._conn() as conn:
-            found = fetch_rows(conn, "SELECT vendor_key, display_name, erp_id, expected_gst, terms, default_gl, "
-                               "qst_number, pst_number, province FROM vendors WHERE " + _in_list("vendor_key"),
-                               (json.dumps(sorted(keys)),))  # fmt: skip
+            found = fetch_rows(conn, columns + _in_list("vendor_key"), (json.dumps(sorted(keys)),))
+            # a stopped row's name: every number kept under it, one of which may be in use (B-3221)
+            for key in sorted(stopped):
+                found += fetch_rows(conn, columns + "vendor_key >= ? AND vendor_key < ?", (f"{key} #", f"{key} $"))
+            found = list({r["vendor_key"]: r for r in found}.values())
         there = [{"vendor_name": r["display_name"], "erp_id": r["erp_id"], "gst": r["expected_gst"],
                   "terms": r["terms"], "default_gl": r["default_gl"], "qst": r["qst_number"],
                   "pst": r["pst_number"], "province": r["province"]} for r in found]  # fmt: skip
-        return {r["vendor_key"]: row for r, row in zip(found, _master_rows_as_kept(there, [], words, []), strict=True)}
+        named = {}
+        for r, row in zip(found, _master_rows_as_kept(there, [], words, []), strict=True):
+            if r["erp_hold"]:
+                row["hold"] = r["erp_hold"]
+            if not row["marked"] and re.fullmatch(MARKED.format(".+"), r["notes"] or ""):
+                row["marked"] = r["notes"]
+            named[r["vendor_key"]] = row
+        return named
 
     @staticmethod
     def _earlier_row(key: str, row: dict[str, Any], known: dict[str, dict[str, Any]],
-                     merged: dict[str, dict[str, Any]], names: dict[str, list[str]]) -> str:  # fmt: skip
+                     merged: dict[str, dict[str, Any]], names: dict[str, list[str]],
+                     live: dict[str, bool]) -> str:  # fmt: skip
         """``by_erp_id``: the key of the vendor already there that ``row`` is (its name's, holding its ERP ID, or the
         second one's of its name), else ``key``; a vendor there of that name with another ERP ID is put in ``merged``
-        as an earlier row (its own values kept when the row is merged into it). A retired one there (marked) gives
-        the name to a row in use: it is put under its own ERP ID, the second of the two (B-2083)."""
+        as an earlier row (its own values kept when the row is merged into it). Of two suppliers by one name, the one
+        the ERP does not stop is the vendor of the name, whatever was loaded before (B-2083, B-3180, B-3221): one there
+        the ERP stops (marked, or held by its hold payment code; ``live``, this import's word on each number, else as
+        it was kept) gives the name to a row in use and is put under its own ERP ID, taking its hold with it (B-3202);
+        and a row that stops the vendor of the name gives the name to a number in use kept under "<key> #<ERP ID>".
+        The vendor under the name keeps its key, so what AP learned under the name stays with it; the number taking
+        the name has its own "<key> #<ERP ID>" row folded in (``folds``), so no number is kept twice."""
         erp_id = str(row.get("erp_id") or "").strip()
-        for own in (key, f"{key} #{erp_id}"):
-            if erp_id and str((known.get(own) or {}).get("erp_id") or "").strip() == erp_id:
-                return own
+        twin = f"{key} #{erp_id}"
         there = known.get(key)
-        if there and str(there.get("erp_id") or "").strip() and erp_id:
-            if _retired_twin(row, there):
-                merged[f"{key} #{there['erp_id'].strip()}"] = dict(there)
+        theirs = str((there or {}).get("erp_id") or "").strip()
+
+        def stops(vendor: dict[str, Any]) -> bool:
+            ident = str(vendor.get("erp_id") or "").strip()
+            return live[ident] if ident in live else _stopped(vendor)
+
+        if there and erp_id and theirs == erp_id:
+            if _stopped(row):  # stopped now: a number of the name in use takes it
+                for other, vendor in known.items():
+                    ident = str(vendor.get("erp_id") or "").strip()
+                    if other.startswith(f"{key} #") and ident and ident != erp_id and not stops(vendor):
+                        merged[key] = {**vendor, "hold": vendor.get("hold") or "", "folds": other, "kept": True}
+                        names[key] = [vendor["vendor_name"]]
+                        return twin
+            return key
+        if there and theirs and erp_id:
+            if not _stopped(row) and stops(there):
+                merged[f"{key} #{theirs}"] = {**there, "kept": True}
+                if row.get("hold") is None:  # (a list with no hold column: the held one's hold goes with it)
+                    row["hold"] = ""
+                if twin in known:
+                    row["folds"] = twin
                 return key
-            merged[key] = dict(there)
+            if str((known.get(twin) or {}).get("erp_id") or "").strip() == erp_id:
+                return twin
+            merged[key] = {**there, "kept": True}
             names[key] = [there["vendor_name"]]
+        elif erp_id and str((known.get(twin) or {}).get("erp_id") or "").strip() == erp_id:
+            return twin
         return key
 
     # --- JD Edwards' vendor information list (D-219) --------------------------------------------------------

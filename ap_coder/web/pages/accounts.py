@@ -21,7 +21,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from ap_coder.coding import banks
 from ap_coder.coding.tax import DEFAULT_RATES_PATH, RATES_FILE, TAX_TYPES, TREATMENTS, TaxRateTable, rates_path
-from ap_coder.core import ui
+from ap_coder.core import import_lock, ui
 from ap_coder.core.reference_data import short_name
 from ap_coder.core.safe import csv_cell
 from ap_coder.core.store import Store, load_sample_setup
@@ -44,6 +44,7 @@ from ap_coder.web.core import (
 )
 from ap_coder.web.files import (
     NO_ROWS,
+    OWN_BANKS_TAKES,
     SheetError,
     download,
     drop_upload,
@@ -300,7 +301,7 @@ def _gl_codes(store: Store) -> set[str] | None:
 
 @router.post("/accounts/bank/upload")
 async def bank_upload(request: Request, file: UploadFile = File(...)) -> JSONResponse:  # noqa: B008
-    token, problem = await receive_sheet(file)
+    token, problem = await receive_sheet(file, banks=OWN_BANKS_TAKES)  # (the company's own accounts: D-66)
     if problem:
         return refuse(problem)
     return done(request, f"/accounts?tab=bank&file={token}#import")
@@ -419,6 +420,7 @@ async def accounts_import(request: Request, table: str) -> JSONResponse:
 
 
 @one_connection
+@import_lock.loading(store_of=lambda request, *_a, **_k: get_store(request), who_of=lambda *_a, **_k: reviewer())
 def _accounts_import(request: Request, table: str, form: Any) -> JSONResponse:
     tab, _noun = table_for(table)
     store = get_store(request)

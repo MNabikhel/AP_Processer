@@ -7,6 +7,9 @@ import csv
 import io
 import random
 import re
+import sqlite3
+import threading
+import time
 
 import openpyxl
 import pytest
@@ -80,7 +83,7 @@ def test_the_chart_and_the_business_units_load_and_say_what_was_read(client, sto
     said = page.split('id="chart-said"', 1)[1].split("</div></div>", 1)[0]
     assert "Chart of accounts" in said and "Accounts a line may be coded to" in said
     assert _accounts(store) > 0 and f"{_accounts(store):,} accounts</b>" in page and "last loaded" in page
-    assert 'id="chart-tally"' in page and "A newer export replaces the chart whole" in page
+    assert 'id="chart-tally"' in page and "jde import merges a pull into the chart by account" in page
     page = _upload_and_load(client, "units", made.UNITS_FILE, (exports / made.UNITS_FILE).read_bytes())
     assert "Business units" in page.split('id="units-said"', 1)[1].split("</div></div>", 1)[0]
     assert store.business_units() and f"{len(store.business_units()):,} business units</b>" in page
@@ -1015,6 +1018,35 @@ def test_the_journal_is_summed_up_in_three_lines_with_the_rest_folded_and_its_co
     assert f"{lines:,} lines on {vouchers:,} vouchers · loaded already." in summary
 
 
+def test_the_cards_say_what_each_way_of_loading_does_not_that_a_newer_file_replaces_the_chart_whole(
+    client, store, exports
+):
+    """The chart card said "A newer export replaces the chart whole." under what the chart holds, though its own load
+    replaces only the companies a file has and jde import merges a pull by account (B-3278, B-3304); the business
+    units, the G/L lines and the voucher list said less than their loads do (B-3270, B-3259, B-3257). B-3401."""
+    _load_chart(client, exports)
+    page = client.get("/jde-files").text
+    holds = page.split("What the chart holds", 1)[1].split('id="chart-tally"', 1)[0]
+    assert "replaces the chart whole" not in holds
+    assert "on this card, or a workbook by Load all, replaces the accounts of the companies it has" in holds
+    assert "jde import merges a pull into the chart by account" in holds and "--mode replace" in holds
+    units = page.split('id="units"', 1)[1].split("</section>", 1)[0]
+    assert "jde import merges a pull into them by their code" in units
+    assert "jde import" in import_specs.CHART.more and "by account" in import_specs.CHART.more
+    assert "by their code" in import_specs.UNITS.more and "jde import" in import_specs.UNITS.more
+    assert "A second file adds to the first" not in import_specs.GL_LINES.more
+    assert "line number" in import_specs.GL_LINES.more
+    assert "pay item" in import_specs.VOUCHERS.more and "Replace" in import_specs.VOUCHERS.more
+    for spec in (
+        import_specs.PAYMENT_TERMS,
+        import_specs.TAX_AREAS,
+        import_specs.COMPANIES,
+        import_specs.AAIS,
+        import_specs.FISCAL,
+    ):  # (each still taken whole from its file, every way it is loaded)
+        assert "whole" in spec.more, spec.key
+
+
 def test_each_reports_card_is_named_as_the_page_numbers_it():
     """(A message sends a file to its card by ``ImportSpec.card``: the page's own number and title.)"""
     for n, (card, (title, keys)) in enumerate(jde_files.CARDS.items(), start=1):
@@ -1074,6 +1106,159 @@ def test_a_years_voucher_list_too_large_for_a_spreadsheet_is_read_as_the_charts_
     monkeypatch.setattr(jde_files.chart_file, "SHEET_MOST", 1000)  # over the chart reader's bound too
     refused = _send(client, "/jde-files/vouchers/upload", exports, made.HEADERS_FILE)
     assert refused.status_code == 400 and refused.json()["error"] == files.TOO_BIG_UNZIPPED
+
+
+def test_the_voucher_cards_merge_goes_a_part_at_a_time_and_loaded_again_changes_nothing(
+        client, store, exports, monkeypatch):  # fmt: skip
+    """Card 5's voucher list merged into the vouchers kept a few vouchers at a time, each part read, merged and
+    written in one transaction (another writer waits for one part only); the same list loaded again keeps the same
+    vouchers (B-3430)."""
+    from ap_coder.erp import registers
+    from ap_coder.ops import jde_loads
+
+    real, parts = registers.PayItems.rows, []
+
+    def counted(self, keys, names, stored=None):
+        parts.append(len(keys))
+        return real(self, keys, names, stored)
+
+    monkeypatch.setattr(jde_loads, "MERGED_AT_ONCE", 9)
+    monkeypatch.setattr(jde_loads, "BETWEEN_HOLDS", 0)
+    monkeypatch.setattr(registers.PayItems, "rows", counted)
+    seen = []
+    for _again in range(3):
+        token = _token(_send(client, "/jde-files/vouchers/upload", exports, made.HEADERS_FILE))
+        parts.clear()  # (its look on upload reads it whole, writing nothing)
+        page = follow(client, client.post("/jde-files/vouchers/load", data={"token": token}, headers=PAGE))
+        seen.append((store.erp_register_count(), sorted((b["number_key"], b["total"]) for b in store.erp_register())))
+        assert f"{seen[-1][0]:,} vouchers of JD Edwards known now." in page
+    assert len(parts) > 4 and max(parts) == 9 and seen[0] == seen[1] == seen[2] and seen[0][0] > 9, parts
+
+
+def _exports_vouchers(client, exports) -> object:
+    """JD Edwards' voucher list uploaded on Exports and loaded into "Invoices already in your ERP": the page."""
+    sent = _send(client, "/exports/register/upload", exports, made.HEADERS_FILE)
+    register = re.search(r"register=([^&#]+)", sent.json()["redirect"]).group(1)
+    return client.post("/exports/register/import", data={"file": register}, headers=PAGE)
+
+
+def test_exports_voucher_list_is_merged_a_part_at_a_time_as_the_card_merges_it(client, store, exports, monkeypatch):
+    """Exports' "Invoices already in your ERP" upload of JD Edwards' voucher list merged the whole list in one
+    transaction, so a colleague approving meanwhile waited for all of it. It now merges a few vouchers at a time,
+    each part read, merged and written in one transaction, as card 5 and Load all do: another writer waits for one
+    part, the vouchers kept are those of the list merged in one go, loaded again they change nothing, and a load
+    stopped between parts and loaded again is one clean load (B-3448)."""
+    from ap_coder.erp import registers
+    from ap_coder.ops import jde_loads
+
+    real, parts = registers.PayItems.rows, []
+
+    def counted(self, keys, names, stored=None):
+        parts.append(len(keys))
+        if stop[0] and parts.count(9) == stop[0]:  # (the upload's look reads the list whole)
+            raise RuntimeError("stopped")  # (as the server stopped between two parts)
+        if other and parts.count(9) == 1 and len(keys) == 9:  # (the write lock held: the writer starts and waits)
+            other[0].start()
+            time.sleep(0.4)
+        return real(self, keys, names, stored)
+
+    def writer() -> None:
+        conn = sqlite3.connect(store.path, timeout=20)
+        conn.execute("BEGIN IMMEDIATE")
+        got.append(parts.count(9))
+        conn.rollback()
+        conn.close()
+
+    def kept():
+        return sorted((b["number_key"], b["total"], b["vendor_name"]) for b in store.erp_register())
+
+    monkeypatch.setattr(jde_loads, "BETWEEN_HOLDS", 0)
+    monkeypatch.setattr(registers.PayItems, "rows", counted)
+    stop, other = [0], []
+    monkeypatch.setattr(jde_loads, "MERGED_AT_ONCE", 10**6)
+    follow(client, _exports_vouchers(client, exports))
+    in_one_go = kept()
+    store.clear_erp_register(actor="test")
+    monkeypatch.setattr(jde_loads, "MERGED_AT_ONCE", 9)
+    stop[0] = 3  # (the third part of the next load)
+    assert _exports_vouchers(client, exports).status_code == 400  # (said loaded only in part: B-3450)
+    assert len(kept()) == 18 < len(in_one_go), parts
+    stop[0] = 0
+    seen, got = [], []
+    for again in range(2):
+        parts.clear()
+        if not again:  # (a colleague's write meanwhile gets in once the first part is written)
+            other = [threading.Thread(target=writer)]
+            monkeypatch.setattr(jde_loads, "BETWEEN_HOLDS", 0.15)
+        follow(client, _exports_vouchers(client, exports))
+        if other:
+            other[0].join(20)
+            other.clear()
+            monkeypatch.setattr(jde_loads, "BETWEEN_HOLDS", 0)
+        seen.append(kept())
+        assert len(parts) > 4 and max(parts[1:]) == 9, parts  # (the first: the upload's look, the list whole)
+    assert got and got[0] <= 2, (got, parts)
+    assert seen[0] == seen[1] == in_one_go and len(in_one_go) > 9
+
+
+@pytest.mark.parametrize("failure", ["busy", "error"])
+def test_a_voucher_list_merge_that_fails_partway_says_what_is_kept_and_that_loading_it_again_finishes_it(
+        client, store, exports, monkeypatch, failure):  # fmt: skip
+    """A voucher list merged a part at a time that fails partway (the database busy past its wait, or another error)
+    keeps the parts before; card 5, Load all and Exports showed only the error ("nothing was saved", or "Something
+    went wrong"). Each now says the list was loaded only in part, how many of its vouchers are kept, and that the same
+    file loaded again finishes it without changing them twice; it does (B-3450)."""
+    import html
+    import sqlite3
+
+    from ap_coder.erp import registers
+    from ap_coder.ops import jde_loads
+
+    real, parts, fail = registers.PayItems.rows, [], [False]
+
+    def failing(self, keys, names, stored=None):
+        parts.append(len(keys))
+        if fail[0] and parts.count(7) == 3:  # (the third part; the upload's look reads the list whole)
+            raise sqlite3.OperationalError("database is locked") if failure == "busy" else RuntimeError("made to fail")
+        return real(self, keys, names, stored)
+
+    def kept():
+        return sorted((b["number_key"], b["total"]) for b in store.erp_register())
+
+    def card(token=""):
+        token = token or _token(_send(client, "/jde-files/vouchers/upload", exports, made.HEADERS_FILE))
+        return token, client.post("/jde-files/vouchers/load", data={"token": token}, headers=PAGE)
+
+    def on_exports(token=""):
+        if not token:
+            sent = _send(client, "/exports/register/upload", exports, made.HEADERS_FILE)
+            token = re.search(r"register=([^&#]+)", sent.json()["redirect"]).group(1)
+        return token, client.post("/exports/register/import", data={"file": token}, headers=PAGE)
+
+    def load_all(_token=""):
+        sent = client.post("/jde-files/workbook/upload", files={"file": ("book.xlsx", (exports / made.HEADERS_FILE)
+                                                                         .read_bytes())}, headers=PAGE)  # fmt: skip
+        token = re.search(r"workbook=([^&#]+)", sent.json()["redirect"]).group(1)
+        return "", client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)
+
+    monkeypatch.setattr(jde_loads, "BETWEEN_HOLDS", 0)
+    monkeypatch.setattr(registers.PayItems, "rows", failing)
+    follow(client, card()[1])
+    clean = kept()
+    monkeypatch.setattr(jde_loads, "MERGED_AT_ONCE", 7)
+    for load in (card, on_exports, load_all):
+        store.clear_erp_register(actor="test")
+        parts.clear()
+        fail[0] = True
+        token, answer = load()
+        said = answer.json().get("error") if answer.status_code == 400 else html.unescape(follow(client, answer))
+        assert len(kept()) == 14 < len(clean), (load.__name__, len(kept()))
+        assert f"loaded only in part: {'the database was busy' if failure == 'busy' else 'an error stopped it'}" in said
+        assert f"Its first 14 of {len(clean)} vouchers are merged and kept; the rest are not loaded yet. Load the " \
+               "same file again to finish" in said, (load.__name__, said)  # fmt: skip
+        fail[0] = False
+        follow(client, load(token)[1])
+        assert kept() == clean, load.__name__
 
 
 def test_replace_is_refused_for_a_voucher_list_that_may_be_cut_short(client, store):
@@ -1725,3 +1910,373 @@ def test_card_5_asks_before_loading_a_voucher_list_read_mostly_as_voided(client,
     items = [{**item, "Void Flag": "N"} for item in items]
     token = _token(_send_bytes(client, "/jde-files/vouchers/upload", "vouchers.xlsx", voucher_headers(items, head)))
     assert "data-confirm" not in _card_of(client, "vouchers", token)
+
+
+def test_tax_rates_without_their_decimal_point_are_said_on_the_preview_the_load_and_the_card(client):
+    """A pull of F4008 with its rates as the table keeps them (5000 for 5%, J-67): the preview, the load and the tax
+    areas card say they were read with three decimals, and no area adds up to 5000% (B-3224)."""
+    data = b"Tax Rate/Area,Tax Rate 1,Effective Date,Expired Date\nZGST,5000,0,0\nZONH,13000,0,0\n"
+    answer = client.post("/jde-files/areas/upload-table", files={"file": ("F4008.csv", data)}, headers=PAGE)
+    assert answer.status_code == 200, answer.text
+    token = re.search(r"areas=([^&#]+)", answer.json()["redirect"]).group(1)
+    shown = client.get(f"/jde-files?areas={token}").text
+    said = str(escape(jde_settings.RAW_RATES))
+    assert "2 tax areas to load" in shown and said in shown and "5000%" not in shown
+    page = follow(client, client.post("/jde-files/areas/load-table", data={"token": token}, headers=PAGE))
+    card = page.split('id="areas-said"', 1)[1].split("</ul>", 1)[0]
+    assert said in card and "5000%" not in page, card
+    assert jde_files.tax_areas_of(client.app.state.store)["ZGST"]["eras"][0]["rates"] == [5.0]
+
+
+def test_a_pull_of_open_po_lines_as_the_table_keeps_them_is_said_on_its_preview(client):
+    """Open PO lines pulled straight from F4311 (line 1.000 written 1000, a unit cost of 4 decimals and an amount of 2
+    without their decimal point, J-67): the preview says the line numbers were read as JD Edwards shows them and that
+    the amounts look written without their decimal point (B-3227, B-3233)."""
+    from ap_coder.coding import po
+    from ap_coder.erp import jde_raw
+
+    data = (b"PDDOCO,PDDCTO,PDKCOO,PDLNID,PDDSC1,PDUORG,PDPRRC,PDAEXP,PDAOPN\n"
+            b"6905,OP,00001,1000,TRAFFIC CONES,40,192500,77000,77000\n"
+            b"6905,OP,00001,2000,BARRICADE LIGHTS,6,415000,24900,24900\n"
+            b"6905,OP,00001,3000,SANDBAGS,150,12500,18750,18750\n")  # fmt: skip
+    answer = client.post("/jde-files/orders/upload-table", files={"file": ("F4311.csv", data)}, headers=PAGE)
+    assert answer.status_code == 200, answer.text
+    token = re.search(r"orders=([^&#]+)", answer.json()["redirect"]).group(1)
+    shown = client.get(f"/jde-files?orders={token}").text
+    assert str(escape(po.RAW_LINES)) in shown and str(escape(jde_raw.RAW_AMOUNTS)) in shown
+
+
+def test_a_business_unit_file_that_would_leave_a_company_under_half_its_units_says_so_and_is_loaded_anyway(
+        client, store, tmp_path):  # fmt: skip
+    """A file of business units replaces its companies' units (D-267): one of only a few of them, a refresh of the
+    units changed since, took the place of all the others, and no account was left to code to on them. The card now
+    says before the load how many units it removes; a load leaving a company under half its units is refused as cut
+    short, as a chart is, and loaded only by Load anyway (B-3270)."""
+    _upload_and_load(client, "units", "units.xlsx", cf.write_business_units(tmp_path / "units.xlsx").read_bytes())
+    _upload_and_load(client, "chart", "chart.xlsx", cf.write_chart(tmp_path / "chart.xlsx").read_bytes())
+    before = store.business_units()
+    some = cf.write_business_units(tmp_path / "some.xlsx", cf.UNITS[:3]).read_bytes()
+    token = _token(client.post("/jde-files/units/upload", files={"file": ("some.xlsx", some)}, headers=PAGE))
+    assert "It removes 6 business units of theirs that this file does not have" in _card_of(client, "units", token)
+    page = follow(client, client.post("/jde-files/units/load", data={"token": token}, headers=PAGE))
+    card = page.split('id="units-refused"', 1)[1].split("</form>", 1)[0]
+    assert "would leave company 07310 3 of its 9 business units: less than half" in card
+    assert "--anyway" not in card and "Load anyway</button>" in card and store.business_units() == before
+    follow(client, client.post("/jde-files/units/load", data={"token": token, "anyway": "1"}, headers=PAGE))
+    assert len(store.business_units()) == 3
+
+
+def test_a_receivers_file_of_voucher_matches_alone_is_said_on_its_preview_and_load_not_refused(client, store):
+    """A company matching vouchers to PO lines without receipts has receivers rows of match types 2 and 3 only: the
+    card's preview and its load say what the file is and that no receipt is needed, as a normal outcome; nothing is
+    kept (B-3297)."""
+    from ap_coder.coding import receipts
+
+    data = (b"Match Type,Order Number,Or Ty,Order Co,Order Suffix,Line Number,Number of Lines,Receipt Document,"
+            b"Quantity Received,Amount Received,Receipt Date\n2,7520,ZB,00001,000,1.000,0,5611,5,61.25,\n"
+            b"3,7520,ZB,00001,000,1.000,0,5604,2,24.50,\n")  # fmt: skip
+    answer = client.post("/jde-files/receivers/upload-table", files={"file": ("F43121.csv", data)}, headers=PAGE)
+    assert answer.status_code == 200, answer.text
+    token = re.search(r"receivers=([^&#]+)", answer.json()["redirect"]).group(1)
+    shown = client.get(f"/jde-files?receivers={token}").text.split('id="receivers-summary"', 1)[1]
+    shown = shown.split("</section>", 1)[0]
+    assert str(escape(receipts.matched_only(2, loaded=False))) in shown and 'role="alert"' not in shown, shown
+    page = follow(client, client.post("/jde-files/receivers/load-table", data={"token": token}, headers=PAGE))
+    assert str(escape(receipts.matched_only(2))) in page and store.receipt_count() == 0
+
+
+def test_a_receivers_file_of_voucher_matches_alone_is_not_said_to_need_no_receipts_with_receipts_kept(client, store):
+    """With a receipt kept (a company that receives), a receivers file of match types 2 and 3 alone is still a normal
+    outcome on the card's preview, but it is not said that JD Edwards matches without receipts (B-3314)."""
+    import pandas as pd
+
+    from ap_coder.coding import receipts
+
+    receipts.load_receivers(store, pd.DataFrame([["1", 7530, "ZB", "00001", "000", "1.000", 1, "8950", 2]],
+                                                columns=["PRMATC", "PRDOCO", "PRDCTO", "PRKCOO", "PRSFXO", "PRLNID",
+                                                         "PRNLIN", "PRDOC", "PRUREC"]), "tester")  # fmt: skip
+    data = (b"Match Type,Order Number,Or Ty,Order Co,Order Suffix,Line Number,Number of Lines,Receipt Document,"
+            b"Quantity Received,Amount Received,Receipt Date\n2,7530,ZB,00001,000,1.000,0,5631,2,22.00,\n")  # fmt: skip
+    answer = client.post("/jde-files/receivers/upload-table", files={"file": ("F43121.csv", data)}, headers=PAGE)
+    token = re.search(r"receivers=([^&#]+)", answer.json()["redirect"]).group(1)
+    shown = client.get(f"/jde-files?receivers={token}").text.split('id="receivers-summary"', 1)[1]
+    shown = shown.split("</section>", 1)[0]
+    assert str(escape(receipts.matched_only(1, loaded=False, receiving=True))) in shown, shown
+    assert "without receipts" not in shown and 'role="alert"' not in shown, shown
+
+
+_GL_TABLE = ("Document Number,Doc Type,Doc Co,G/L Date,{number}Account Number,Amount,Remark,Supplier Number,"
+             "Supplier Name\n")  # fmt: skip
+
+
+def _gl_lines(rows: list[tuple[int, str, str, str]], numbered: bool = True) -> bytes:
+    """The G/L lines of document 7301 (made up) as a CSV table, a row a line (number, account, amount, remark)."""
+    head = _GL_TABLE.format(number="Line Number," if numbered else "")
+    body = "".join(f"7301,ZP,00001,2026-08-21,{f'{n},' if numbered else ''}{account},{amount},{remark},20001,"
+                   "HARBOUR TARP CO\n" for n, account, amount, remark in rows)  # fmt: skip
+    return (head + body).encode("utf-8")
+
+
+def _load_gl(client, name: str, data: bytes) -> str:
+    token = _token(_send_bytes(client, "/jde-files/journal/upload", name, data))
+    page = client.get(f"/jde-files?journal={token}").text
+    follow(client, client.post("/jde-files/journal/load", data={"token": token}, headers=PAGE))
+    return page
+
+
+def test_the_g_l_lines_card_merges_a_later_upload_of_some_lines_of_a_document_by_their_line_number(client, store):
+    """A document's G/L lines uploaded on the card, then a refresh of one of its lines (changed since, J-71) in
+    another upload: each upload was kept as its own copy, the document learned twice, once as a single line that
+    does not balance. With the line number column the refresh is merged by line into what is kept, as jde import and
+    Load all merge it (B-3259, B-3272), the card saying so before it loads; a file without the line number keeps the
+    copy of its own, said too (B-3293)."""
+    whole = [(1, "1110.6300", "212.50", "tarps"), (2, "1110.6420", "37.80", "rope"), (3, "1000.4110", "-250.30", "")]
+    _load_gl(client, "gl_first.csv", _gl_lines(whole))
+    page = _load_gl(client, "gl_refresh.csv", _gl_lines([(2, "1110.6510", "37.80", "nylon rope")]))
+    then = page.split('id="journal-then"', 1)[1].split("</p>", 1)[0]
+    assert "merged by their line number" in then, then
+    (kept,) = store.journal_vouchers()
+    assert kept["balanced"] and kept["gross"] == 250.30, kept
+    assert [(li["account"], li["amount"], li["remark"]) for li in kept["lines"]] == [
+        ("1110.6300", 212.50, "tarps"), ("1110.6510", 37.80, "nylon rope"), ("1000.4110", -250.30, "")]  # fmt: skip
+    # (the card's link to Learning, to change the payable or tax objects: loaded there, merged the same way)
+    token = _token(_send_bytes(client, "/jde-files/journal/upload", "gl_again.csv",
+                               _gl_lines([(1, "1110.6300", "212.50", "canvas tarps")])))  # fmt: skip
+    follow(client, client.post("/learning/journal/load", data={"token": token}, headers=PAGE))
+    (kept,) = store.journal_vouchers()
+    assert [li["remark"] for li in kept["lines"]] == ["canvas tarps", "nylon rope", ""], kept
+    token = _token(_send_bytes(client, "/jde-files/journal/upload", "gl_plain.csv",
+                               _gl_lines([r[1:] and (0, *r[1:]) for r in whole], numbered=False)))  # fmt: skip
+    then = client.get(f"/jde-files?journal={token}").text.split('id="journal-then"', 1)[1].split("</p>", 1)[0]
+    assert "no line number column" in then and "kept with this file" in then, then
+
+
+def _orders_kept(store) -> dict[str, list]:
+    """The purchase orders and their lines kept, row for row (not when each was written)."""
+    import sqlite3
+
+    out = {}
+    with sqlite3.connect(store.path) as conn:
+        conn.row_factory = sqlite3.Row
+        for table in ("purchase_orders", "po_lines", "po_receipts"):
+            rows = [
+                {k: r[k] for k in r.keys() if not k.endswith("_at")} for r in conn.execute(f"SELECT * FROM {table}")
+            ]
+            out[table] = sorted(rows, key=repr)
+    return out
+
+
+def test_each_of_the_open_po_cards_three_choices_does_what_jde_imports_matching_mode_does(tmp_path):
+    """Card 6's three choices over HTTP, each against ``jde import`` on the same orders, row for row: the lines
+    changed since (merged by line, a line marked closed leaving its order) as ``jde import``'s default; the whole
+    pull (the open orders of its companies and order types it does not list closed) as ``--mode replace``; some
+    orders, whole (each order listed takes the file's lines, the others as they were) as ``--mode replace`` on the
+    orders it lists, the others left as they were."""
+    import dataclasses
+
+    from ap_coder.bench import jde_company
+    from ap_coder.core.keys import order_key
+    from ap_coder.core.store import Store
+    from ap_coder.ops import jde_import
+    from tests.webclient import client_for
+
+    truth = jde_company.build(1, "small", 2024)
+    lines = made.open_po_lines(truth)
+    orders = sorted({li.order for li in lines})
+    changed = next(o for o in orders if sum(li.order == o for li in lines) > 2)
+    one, two, *rest = [li for li in lines if li.order == changed]
+    unchanged = next(o for o in orders if o != changed)
+    refresh = [dataclasses.replace(one, description="Crushed stone - revised"), dataclasses.replace(two, closed=True),
+               *[li for li in lines if li.order == unchanged]]  # fmt: skip
+
+    def pull(folder, given):
+        made.write_pull(folder, "purchase_orders", made.pull_rows(truth, given)["purchase_orders"], "00210")
+        return folder
+
+    base, delta = pull(tmp_path / "base", lines), pull(tmp_path / "delta", refresh)
+    (data,) = [p.read_bytes() for p in delta.glob("*.csv")]
+    listed = {order_key(li.order, li.order_type, li.company) for li in (one, refresh[-1])}
+    for choice, mode in (("changed", "upsert"), ("whole", "replace"), ("", "replace")):
+        web, cli = Store(tmp_path / f"web{choice}.db"), Store(tmp_path / f"cli{choice}.db")
+        for store in (web, cli):
+            assert jde_import.run(store, jde_import.discover([str(base)])[0], actor="test")["ok"]
+        before = _orders_kept(web)
+        client = client_for(web)
+        answer = client.post("/jde-files/orders/upload-table", files={"file": ("F4311.csv", data)}, headers=PAGE)
+        token = re.search(r"orders=([^&#]+)", answer.json()["redirect"]).group(1)
+        follow(client, client.post("/jde-files/orders/load-table", headers=PAGE,
+                                   data={"token": token, "pull": choice, "close_anyway": "1"}))  # fmt: skip
+        assert jde_import.run(cli, jde_import.discover([str(delta)])[0], mode=mode, yes=True, actor="test")["ok"]
+        got, wanted = _orders_kept(web), _orders_kept(cli)
+        if choice:
+            assert got == wanted, choice
+            continue
+        for table, rows in got.items():  # (some orders, whole: those listed as a replace, the others as they were)
+            mine = [r for r in rows if r["po_key"] in listed]
+            assert mine == [r for r in wanted[table] if r["po_key"] in listed], table
+            assert [r for r in rows if r["po_key"] not in listed] == [
+                r for r in before[table] if r["po_key"] not in listed
+            ]
+    kept = Store(tmp_path / "webchanged.db").purchase_order(order_key(one.order, one.order_type, one.company))
+    assert "Crushed stone - revised" in {li["description"] for li in kept["lines"]}
+
+
+def test_the_g_l_lines_card_counts_documents_that_say_the_same_in_two_uploads_once_each(client, store):
+    """Two G/L documents with the same type, company, G/L date, supplier and lines, uploaded on the card one after the
+    other (two equal invoices, the second pulled later): the second was kept and not counted, the card saying "0 in no
+    other file" of its upload. Each is counted once, as in one upload (B-3507)."""
+
+    def document(number: int) -> bytes:
+        rows = [(1, "1110.6300", "84.25", "tarp clips"), (2, "1000.4110", "-84.25", "")]
+        return _gl_lines(rows).replace(b"7301,", f"{number},".encode())
+
+    _load_gl(client, "gl_one.csv", document(7321))
+    _load_gl(client, "gl_two.csv", document(7322))
+    assert store.journal_voucher_count() == 2
+    assert [f["counted"] for f in store.journal_files()] == [1, 1]
+    assert "in no other file" not in client.get("/jde-files").text
+
+
+def test_the_card_and_learning_say_a_printed_journal_and_the_g_l_lines_of_the_same_months_count_twice(tmp_path):
+    """The printed Transaction Journal and the G/L lines of the same months (JD Edwards' automatic entries left out,
+    J-90), loaded on the card or on the Learning page in either order, counted each voucher twice with nothing said.
+    The second load says it, and the JD Edwards files page and Learning, which list the journals loaded, say it
+    while it holds; once the printed journal is forgotten neither says it and the G/L lines' own are counted
+    (B-3520)."""
+    from ap_coder.core.store import Store
+    from tests.core.test_journal_store import _gl_posted, _printed_whole
+    from tests.webclient import client_for
+
+    printed, gl = ("R09321_sept.csv", _printed_whole()), ("F0911_sept.csv", _gl_posted())
+    for where, first, second in (("/jde-files", printed, gl), ("/learning", gl, printed)):
+        store = Store(tmp_path / f"{where.strip('/')}.db")
+        store.save_journal_objects(trade=["4110"], tax=["4220"])  # (as JD Edwards' AAIs name them)
+        client = client_for(store)
+        pages = []
+        for name, data in (first, second):
+            token = _token(_send_bytes(client, "/jde-files/journal/upload", name, data))
+            pages.append(follow(client, client.post(f"{where}/journal/load", data={"token": token}, headers=PAGE)))
+        (printed_id,) = [f["id"] for f in store.journal_files() if f["name"] == "R09321_sept.csv"]
+        said = str(escape(journal_cmd.TWICE.format(vouchers="2 vouchers", are="are", ids=printed_id,
+                                                   files=f"journal {printed_id}, R09321_sept.csv")))  # fmt: skip
+        assert said not in pages[0] and pages[1].count(said) == 2, where  # (by the load, and above the list)
+        for page in ("/jde-files", "/learning"):
+            assert said in client.get(page).text, (where, page)
+        follow(client, client.post(f"{where}/journal/forget", data={"file_id": printed_id}, headers=PAGE))
+        for page in ("/jde-files", "/learning"):
+            assert "counted twice" not in client.get(page).text, (where, page)
+        assert store.journal_voucher_count() == 2
+
+
+def test_the_open_po_card_and_load_all_given_the_same_lines_with_no_line_number_again_add_nothing(tmp_path):
+    """Open PO lines with no JD Edwards line number (blank, 'x') loaded twice by card 6, as the lines changed since
+    (merged by line) and as the whole pull (each order's lines replaced), and by Load all of a workbook (the whole
+    pull): the second load leaves the lines the first kept, none added beside them (B-3508)."""
+    from ap_coder.core.store import Store
+    from tests.webclient import client_for
+
+    rows = [["Order Number", "Or Ty", "Order Co", "Line Number", "Supplier Name", "Line Description",
+             "Quantity Ordered", "Unit Cost", "Original Ordered Amount", "Last Status", "Next Status"],
+            ["7420", "ZB", "00001", "", "SOUTHWIND", "CONCRETE MIX", "14", "8.35", "116.90", "220", "400"],
+            ["7420", "ZB", "00001", "x", "SOUTHWIND", "REBAR", "9", "11.20", "100.80", "220", "400"],
+            ["7421", "ZB", "00001", "", "SOUTHWIND", "FORM OIL", "2", "26.45", "52.90", "220", "400"]]  # fmt: skip
+    text = io.StringIO()
+    csv.writer(text, lineterminator="\r\n").writerows(rows)
+    book = openpyxl.Workbook()
+    for row in rows:
+        book.active.append(row)
+    saved = io.BytesIO()
+    book.save(saved)
+    for choice in ("changed", "whole"):
+        store = Store(tmp_path / f"{choice}.db")
+        client = client_for(store)
+        kept = []
+        for _ in range(2):
+            answer = client.post("/jde-files/orders/upload-table", files={"file": ("F4311.csv", text.getvalue())},
+                                 headers=PAGE)  # fmt: skip
+            token = re.search(r"orders=([^&#]+)", answer.json()["redirect"]).group(1)
+            follow(client, client.post("/jde-files/orders/load-table", headers=PAGE,
+                                       data={"token": token, "pull": choice}))  # fmt: skip
+            kept.append(_orders_kept(store))
+        assert len(kept[0]["po_lines"]) == 3 and kept[1] == kept[0], choice
+    store = Store(tmp_path / "workbook.db")
+    client = client_for(store)
+    kept = []
+    for _ in range(2):
+        answer = client.post("/jde-files/workbook/upload", files={"file": ("reports.xlsx", saved.getvalue())},
+                             headers=PAGE)  # fmt: skip
+        token = re.search(r"workbook=([^&#]+)", answer.json()["redirect"]).group(1)
+        follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        kept.append(_orders_kept(store))
+    assert len(kept[0]["po_lines"]) == 3 and kept[1] == kept[0]
+
+
+def test_open_po_lines_without_line_numbers_for_orders_kept_with_them_are_refused_as_a_refresh_not_kept_twice(
+        tmp_path):  # fmt: skip
+    """Open PO lines kept with their JD Edwards line numbers, then given without them: card 6 told they are the lines
+    changed since merged them by line, and with no line number to merge by kept every line twice. It refuses them in
+    the page's words, nothing kept changed; told they are the whole pull, the card makes each order's lines the ones
+    given, once, and so does Load all of a workbook without the Line Number column (B-3519)."""
+    from ap_coder.core.store import Store
+    from tests.webclient import client_for
+
+    titles = ["Order Number", "Or Ty", "Order Co", "Line Number", "Supplier Name", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Original Ordered Amount", "Last Status", "Next Status"]  # fmt: skip
+    lines = [("7460", "1.000", "LUMBER 2X4", "24", "4.85", "116.40"),
+             ("7460", "2.000", "PLYWOOD", "6", "38.20", "229.20"),
+             ("7460", "3.000", "NAILS", "3", "12.95", "38.85"),
+             ("7461", "1.000", "CAULK", "5", "6.40", "32.00")]  # fmt: skip
+    once = [("00001-ZB-7460", "LUMBER 2X4", "", 116.4), ("00001-ZB-7460", "NAILS", "", 38.85),
+            ("00001-ZB-7460", "PLYWOOD", "", 229.2), ("00001-ZB-7461", "CAULK", "", 32.0)]  # fmt: skip
+
+    def table(numbered: bool) -> list[list[str]]:
+        return [titles, *[[order, "ZB", "00001", number if numbered else "", "SOUTHWIND", *rest, "220", "400"]
+                          for order, number, *rest in lines]]  # fmt: skip
+
+    def text(rows: list[list[str]]) -> str:
+        out = io.StringIO()
+        csv.writer(out, lineterminator="\r\n").writerows(rows)
+        return out.getvalue()
+
+    def card(client, rows: list[list[str]], choice: str):
+        answer = client.post("/jde-files/orders/upload-table", files={"file": ("F4311.csv", text(rows))},
+                             headers=PAGE)  # fmt: skip
+        token = re.search(r"orders=([^&#]+)", answer.json()["redirect"]).group(1)
+        return client.post("/jde-files/orders/load-table", headers=PAGE, data={"token": token, "pull": choice})
+
+    def lines_kept(store) -> list[tuple]:
+        return sorted((r["po_key"], r["description"], r["erp_line"], r["amount"]) for r in
+                      _orders_kept(store)["po_lines"])  # fmt: skip
+
+    for choice in ("changed", "whole"):
+        store = Store(tmp_path / f"{choice}.db")
+        client = client_for(store)
+        follow(client, card(client, table(True), "whole"))
+        before = _orders_kept(store)
+        assert len(before["po_lines"]) == 4 and all(r["erp_line"] for r in before["po_lines"]), before
+        answer = card(client, table(False), choice)
+        if choice == "changed":
+            assert answer.status_code == 400 and answer.json()["error"] == (
+                "Open PO lines with no JD Edwards line number were given for 2 orders kept with line numbers "
+                "(00001-ZB-7460, 00001-ZB-7461): such lines can't be merged by line, so the 4 lines kept that they "
+                "may be would stay beside them, kept twice. Nothing of the open PO lines was loaded. Put the Line "
+                "Number column back in the report and pull it again, or load this file as the whole pull, which "
+                "makes each order's lines the ones it lists."
+            ), answer.text
+            assert _orders_kept(store) == before
+            continue
+        follow(client, answer)
+        assert lines_kept(store) == once
+    store = Store(tmp_path / "workbook.db")
+    client = client_for(store)
+    follow(client, card(client, table(True), "whole"))
+    book = openpyxl.Workbook()
+    for row in table(False):
+        book.active.append([cell for i, cell in enumerate(row) if i != 3])  # (no Line Number column)
+    saved = io.BytesIO()
+    book.save(saved)
+    answer = client.post("/jde-files/workbook/upload", files={"file": ("reports.xlsx", saved.getvalue())},
+                         headers=PAGE)  # fmt: skip
+    token = re.search(r"workbook=([^&#]+)", answer.json()["redirect"]).group(1)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    assert lines_kept(store) == once

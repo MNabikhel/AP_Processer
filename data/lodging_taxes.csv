@@ -1,0 +1,6 @@
+tax,province,rate,effective_from,effective_to,in_base,notes
+municipal accommodation tax,ON,0.06,2023-05-01,2025-05-31,HST,"City of Toronto, 6% from 1 May 2023 (By-law 168-2023); subject to HST"
+municipal accommodation tax,ON,0.085,2025-06-01,2026-07-31,HST,"City of Toronto, 8.5% from 1 June 2025 to 31 July 2026; subject to HST"
+municipal accommodation tax,ON,0.06,2026-08-01,,HST,"City of Toronto, 6% on stays from 1 August 2026; subject to HST"
+tax on lodging,QC,0.035,2017-01-01,,GST QST,"Quebec's tax on lodging, 3.5% of the price of a night in every tourism region that levies it; GST and QST on the price and it"
+marketing levy,NS,0.03,2023-10-01,,HST,"Halifax Regional Municipality, 3% from 1 October 2023 (By-law M-400); HST on the room and the levy"

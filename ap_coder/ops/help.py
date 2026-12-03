@@ -146,9 +146,9 @@ CHECKS: dict[str, CheckHelp] = {
     "JDE_TAX_RATE": CheckHelp(
         ERP, "The tax charged is another tax area's rate",
         "JD Edwards takes the tax area's rate on the Service/Tax date, and the tax on this voucher is at the rate of "
-        "another province's tax area (HST on goods delivered in Alberta, the GST alone on goods delivered in "
-        "Ontario). JD Edwards would post it at the wrong rate, so the voucher is held back. (The rate its own tax area "
-        "had before, or has after, a rate change is TAX_RATE_BY_HAND.) Or the province's meals tax area is at another "
+        "another province's tax area (HST on goods delivered in Alberta). JD Edwards would post it at the wrong rate, "
+        "so the voucher is held back. (The rate its own tax area had before, or has after, a rate change, and the "
+        "GST's rate in an HST province, are TAX_RATE_BY_HAND.) Or the province's meals tax area is at another "
         "rate than its regular tax area on the invoice date, in JD Edwards' tax areas as loaded.",
         "Check the ship-to on the invoice; if it is wrong, correct it. If the supplier charged the wrong tax, ask for "
         "a corrected invoice. A meals tax area at another rate: the hold says which of the two areas is out of date "
@@ -157,14 +157,24 @@ CHECKS: dict[str, CheckHelp] = {
         "Edwards E1 → tax areas instead.",
     ),
     "TAX_RATE_BY_HAND": CheckHelp(
-        ERP, "Tax at the rate before a change: keyed by hand",
+        ERP, "Tax at another rate than its tax area's: keyed by hand",
         "The tax on this voucher is the rate its own tax area had before (or has after) a rate change near the invoice "
         "date. That is right when the supply was made or paid for then (a deposit paid before the change, invoiced "
-        "after it), but JD Edwards takes the area's rate on the Service/Tax date, so the voucher is not on the keying "
-        "sheet or in the batch files: it is on the keying sheet's Not ready list.",
+        "after it), but JD Edwards takes the area's rate on the Service/Tax date. Or the tax is the GST's 5% in a "
+        "province that charges the HST: the HST's federal part alone, right on printed books, newspapers and the "
+        "other goods whose provincial part is rebated at the point of sale, while JD Edwards would take the HST "
+        "area's whole rate. Or the tax is lawful at a rate no tax area in Settings has: BC's PST at 8% on a stay, "
+        "where the area holds the 7%; JD Edwards works the tax out at the area's rates. Any way the voucher can't go "
+        "to JD Edwards from AP Coder: on the Exports page it is "
+        "greyed out in Ready to export, its reason listed under it, and left out of the batch (the keying sheet of a "
+        "batch made before lists it on its Not ready sheet).",
         "If the supply was made or paid for on the other side of the change, approve it anyway with a reason (the "
-        "date of the deposit or the supply), and key it in JD Edwards by hand with that Service/Tax date. If not, ask "
-        "the supplier for a corrected invoice.",
+        "date of the deposit or the supply), and key it in JD Edwards by hand with that Service/Tax date. The GST's "
+        "rate on goods rebated at the point of sale: approve it anyway with a reason, and key it by hand on a tax "
+        "area that holds the GST alone (a GST-only tax area set in Settings → JD Edwards E1 does this itself). A "
+        "lawful rate no area has: approve it anyway with a reason, and key it by hand on a tax area that holds those "
+        "rates, or with the tax as charged where JD Edwards lets it be changed (your JD Edwards team knows which). If "
+        "not, ask the supplier for a corrected invoice.",
     ),
     "JDE_MEALS_PO": CheckHelp(
         ERP, "Meals on a PO-matched JD Edwards voucher",
@@ -202,14 +212,24 @@ CHECKS: dict[str, CheckHelp] = {
     "JDE_TAX_AREA": CheckHelp(
         ERP, "No JD Edwards tax area, two on one invoice, or one that doesn't fit its tax",
         "JD Edwards needs a tax area and explanation code for the province of supply, and there is none for this "
-        "invoice. Or the invoice charges the GST/HST at two rates (lines supplied in two provinces: GST on some, HST "
-        "on others): a voucher's pay item has one tax area, so it is two pay items, which AP Coder does not make "
-        "yet. Or the tax area holds a tax the voucher's tax amount doesn't carry (the GST alone on an area that "
-        "holds the PST or the QST too: JD Edwards would share the GST out between them), or the tax amount carries "
-        "one the area doesn't hold (a QST on a GST-only area), or one of the area's taxes is charged on part of the "
-        "pay item's taxable amount only (BC's PST on some lines: JD Edwards would work it out on all of it).",
-        "Check the Place of supply; if it is right, ask the pilot tester to set the tax area in Settings → JD "
-        "Edwards E1. A tax area that doesn't fit is said as TAX_AREA_BY_HAND: for a tax on part of the taxable "
+        "invoice. Or the invoice charges the GST/HST at two rates (lines supplied in two provinces: GST on some, HST on"
+        " others; or one province's HST beside its 5% federal part alone, on books whose provincial part is rebated at "
+        "the point of sale): a voucher's pay item has one tax area, so it is two pay items, which AP Coder does not "
+        "make yet. Or the tax area holds a tax the voucher's tax amount doesn't carry (the GST alone on an area that "
+        "holds the PST or the QST too: JD Edwards would share the GST out between them), or the tax amount carries one "
+        "the area doesn't hold (a QST on a GST-only area), or one of the area's taxes is charged on part of the pay "
+        "item's taxable amount only (BC's PST on some lines: JD Edwards would work it out on all of it), or the PST use"
+        " tax area set for the province holds more than its PST, or the PST at another rate than the law's that day, or"
+        " the tax area of a self-assessed PST (code B) holds the PST at another rate than the law's (JD Edwards would "
+        "accrue the PST wrong). Or, with JD Edwards' tax areas loaded, the voucher's tax area (Settings → JD Edwards "
+        "E1 → tax areas: its province's, or the GST-only tax area for the GST alone) is not one of JD Edwards' tax "
+        "areas as loaded: JD Edwards would not take it. That is a set-up step to finish, not a voucher to key by hand.",
+        "An area that is not one of JD Edwards' tax areas: fix the tax areas first, in this order: Settings → JD "
+        "Edwards E1 → Use JD Edwards' tax areas; choose each province's area and code, and the GST-only tax area "
+        "the finding names; Save the tax areas (or ask the pilot tester). Then check the invoice again: it goes as any "
+        "other. Otherwise check the Place of supply; if "
+        "it is right, ask the pilot tester to set the tax area in Settings → JD Edwards E1. A tax area that doesn't "
+        "fit is said as TAX_AREA_BY_HAND: for a tax on part of the taxable "
         "amount, check the lines' tax codes, or key it by hand as a pay item for each set of lines that carry the "
         "same taxes. For two rates, check each line's tax "
         "code. If they are right, the invoice can't be approved in AP "
@@ -224,12 +244,31 @@ CHECKS: dict[str, CheckHelp] = {
         "The tax area holds a tax the voucher's tax amount doesn't carry (the GST alone on an area that holds the PST "
         "or the QST too: JD Edwards would share the GST out between them), or the tax amount carries one the area "
         "doesn't hold (a QST on a GST-only area), or one of the area's taxes is charged on part of the pay item's "
-        "taxable amount only (BC's PST on some lines: JD Edwards works each tax out on the one taxable amount). So "
-        "the voucher is not on the keying sheet or in the batch files: it is on the keying sheet's Not ready list.",
+        "taxable amount only (BC's PST on some lines: JD Edwards works each tax out on the one taxable amount), or "
+        "the PST use tax area set for the province holds more than its PST, or the PST at another rate, or the tax "
+        "area of a self-assessed PST (code B) holds the PST at another rate than the law's. Or, with JD Edwards' tax "
+        "areas loaded, the voucher's tax area has no row in force on the invoice date: JD Edwards would not take it. "
+        "So the voucher can't go to JD Edwards from AP Coder: on the Exports page it is greyed out in Ready to "
+        "export, its "
+        "reason listed under it, and left out of the batch (the keying sheet of a batch made before lists it on its "
+        "Not ready sheet).",
         "Ask the pilot tester to set a GST-only tax area in Settings → JD Edwards E1, or to give the province an area "
-        "that holds its taxes, then check the invoice again. For a tax on part of the taxable amount, check the lines' "
+        "that holds its taxes (a PST use tax area: its PST alone, at the law's rate), then check the invoice again. "
+        "For a tax on part of the taxable amount, check the lines' "
         "tax codes. Or approve it anyway, with a reason, and key it in JD Edwards by hand: for a tax on part of the "
-        "taxable amount, a pay item for each set of lines that carry the same taxes.",
+        "taxable amount, a pay item for each set of lines that carry the same taxes. For an area with no row on the "
+        "invoice date: load the tax areas again if JD Edwards has one now, or give the province another of JD "
+        "Edwards' tax areas in Settings → JD Edwards E1, or key it by hand.",
+    ),
+    "TAX_BASE_BY_HAND": CheckHelp(
+        ERP, "Tax with no taxable amount: keyed by hand",
+        "A tax line has its tax amount but no taxable amount (it was not read off the invoice, or is 0.00). JD "
+        "Edwards works a tax out from the pay item's taxable amount, so the voucher would go to it as that tax on no "
+        "taxable amount. So the voucher can't go to JD Edwards from AP Coder: on the Exports page it is greyed out in "
+        "Ready to export, its reason listed under it, and left out of the batch (the keying sheet of a batch made "
+        "before lists it on its Not ready sheet).",
+        "Type the taxable amount the invoice prints on its tax line (the Tax check shows what the lines add up to), "
+        "then check the invoice again. Or approve it anyway, with a reason, and key it in JD Edwards by hand.",
     ),
     "JDE_NO_ACCOUNT": CheckHelp(
         ERP, "GL account not mapped to JD Edwards",
@@ -253,7 +292,9 @@ CHECKS: dict[str, CheckHelp] = {
         ERP, "Holdback keyed by hand",
         "The invoice holds part of its total back (a progress billing's holdback or retainage). It is coded at its "
         "total before the holdback, but a standard voucher of that total would pay the supplier the holdback too. So "
-        "it is not on the keying sheet or in the batch files: it is on the keying sheet's Not ready list.",
+        "it can't go to JD Edwards from AP Coder: on the Exports page it is greyed out in Ready to export, its reason "
+        "listed under it, and left out of the batch (the keying sheet of a batch made before lists it on its Not "
+        "ready sheet).",
         "Approve it anyway, with a reason, and key it in JD Edwards by hand, as JD Edwards keys a holdback (Voucher "
         "Match's Retained Amount on its subcontract). With PO-matched vouchers and subcontract progress billings on "
         "(Settings → JD Edwards E1), the keying sheet keys a subcontract's billing with its Retained Amount.",
@@ -914,6 +955,24 @@ CHECKS: dict[str, CheckHelp] = {
         TAX, "Tax that doesn't exist there",
         "The invoice charges a tax that the province does not levy (e.g. PST in Alberta).",
         "Ask the vendor for a corrected invoice; the tax cannot be recovered.",
+    ),
+    "TAX_PREMIUM_TO_CONFIRM": CheckHelp(
+        TAX, "Tax on insurance premiums to confirm",
+        "A PST is charged at the rate of the province's retail sales tax on insurance premiums and benefit plans "
+        "(Ontario's 8%, Newfoundland and Labrador's 15%), on lines with no GST or HST, but neither the supplier's "
+        "name nor the lines say insurance, a premium, an insurance policy or a benefit plan. A broker's or a benefits "
+        "administrator's bill may look like this; a bill for anything else charges a tax the province doesn't levy.",
+        "Look at the bill. Insurance or a benefit plan: nothing to correct (the tax stays in the expense, with no tax "
+        "credit). Anything else: ask the vendor for a corrected invoice.",
+    ),
+    "QC_PREMIUM_TAX": CheckHelp(
+        TAX, "Quebec's tax on insurance premiums",
+        "The bill is for insurance in Quebec and charges Quebec's tax on insurance premiums (9%, 9.975% on premiums "
+        "paid from 1 January 2027), which an invoice may print or be read as the QST. It is not the QST: insurance "
+        "is exempt from the QST, and this tax gives no input tax refund. So AP Coder keeps it as a provincial tax "
+        "in the expense (shown as a PST line of Quebec), never claimed, and marks the lines exempt from the QST.",
+        "Nothing to do when the bill is for insurance. If it is not (a taxable service the insurer also bills, "
+        "which would carry the GST too), correct the lines' taxes.",
     ),
     "TAX_PROVINCE_DIFFERS": CheckHelp(
         TAX, "Tax of another province",

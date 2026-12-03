@@ -163,6 +163,16 @@ def refused_write(exc: BaseException) -> bool:
     return isinstance(exc, sqlite3.Error) and (getattr(exc, "sqlite_errorcode", 0) & 0xFF) == sqlite3.SQLITE_READONLY
 
 
+def busy(exc: BaseException) -> bool:
+    """``exc`` is a write that waited for another writer past the busy timeout (SQLite's SQLITE_BUSY, "database is
+    locked", or SQLITE_LOCKED; one made without its code, by its words): nothing of its transaction was kept.
+    PostgreSQL: its SQLSTATE 55P03 (lock_not_available)."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF
+    return code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or (not code and "locked" in str(exc))
+
+
 def busy_timeout(conn: Any) -> int:
     """How long a write waits for another writer, in milliseconds (``PRAGMA busy_timeout``). PostgreSQL: ``SHOW
     lock_timeout``."""

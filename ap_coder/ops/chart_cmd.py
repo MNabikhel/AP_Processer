@@ -6,9 +6,10 @@ loaded from JD Edwards' exports as they come (D-209), from the console.
   saves it (.csv, or tab-delimited .txt/.tsv, UTF-8 or UTF-16: streamed from disk, D-272); several --chart files are
   one import, read and checked in full before one swap (a company split across files is loaded with all of them),
   and the summary says the rows read, accepted and rejected (each reason with its first rows) and each posting edit
-  code. A load that looks cut short (a company with less than half its accounts, or in fewer files than last time)
-  is refused unless --anyway, the chart left as it was. A chart exported without its posting edit or subsidiary
-  column is imported only with ``--anyway``, and says so each time it is shown. Each replaces what was imported
+  code. A load that looks cut short (a company with less than half its accounts or business units, or in fewer files
+  than last time) is refused unless --anyway, the chart and the business units left as they were. A chart exported
+  without its posting edit or subsidiary column is imported only with ``--anyway``, and says so each time it is
+  shown. Each replaces what was imported
   before (a file whose rows name their company, the accounts or business units of those companies alone, the others
   kept: a chart split by company, D-267; ``--whole``: all of it, to start over); the GL accounts and the cost centers
   are worked out again from the two, even when the file is the one already imported. What was read, what may be
@@ -30,10 +31,11 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any
 
-from ..core import chart, chart_file
+from ..core import chart, chart_file, import_lock
 from ..core.store import Store
-from ..core.store.chart import ChartRefused
+from ..core.store.chart import ChartCutShort, ChartRefused
 from ..core.ui import plural
+from .console import write_line
 
 ACTOR = "the console (chart import)"
 PROGRESS_EVERY = 250_000  # a chart CSV streamed from disk: how many rows were read, said after each that many
@@ -76,8 +78,9 @@ def add_parser(sub: Any) -> None:
                         "only the companies it names")  # fmt: skip
     p.add_argument("--anyway", action="store_true",
                    help="import: import a chart exported without its posting edit or subsidiary column (without "
-                        "the posting edit column every account is offered), or one that looks cut short: a company "
-                        "with less than half the accounts it has now, or in fewer files than last time")  # fmt: skip
+                        "the posting edit column every account is offered), or a chart or business units that look "
+                        "cut short: a company with less than half the accounts or business units it has now, or in "
+                        "fewer files than last time")  # fmt: skip
 
 
 def _left_out(skipped: dict[str, int]) -> list[str]:
@@ -204,6 +207,9 @@ def lists_lines(results: list[dict[str, Any]]) -> list[str]:
     return said
 
 
+CODED_TO = "Accounts a line may be coded to"  # (the first of ``tally_lines``)
+
+
 def tally_lines(store: Store) -> list[str]:
     """How many accounts a line may be coded to, and what is held back and why."""
     pairs = store.account_pairs()
@@ -211,7 +217,7 @@ def tally_lines(store: Store) -> list[str]:
         return ["No chart of accounts is imported yet: the accounts and business units are not checked together "
                 "until it is."]  # fmt: skip
     tally = pairs.tally()
-    said = [f"Accounts a line may be coded to: {tally[chart.OK]:,} (a business unit and its account)."]
+    said = [f"{CODED_TO}: {tally[chart.OK]:,} (a business unit and its account)."]
     if tally[chart.BU_INACTIVE]:
         closed = pairs.closed_units()
         said.append(f"  Not used: {plural(tally[chart.BU_INACTIVE], 'account')} on a business unit that is not "
@@ -270,11 +276,22 @@ def _chart_parts(sources: list[tuple[Any, str, str]],
     return reads, parts
 
 
+def chart_cut_short(store: Store, charts: list[tuple[Any, str, str]]) -> ChartCutShort | None:
+    """The refusal as cut short ``import_files`` (not ``merge``, not ``whole``, not ``short``) gives the chart files
+    ``charts``, None when it gives none: read into a table of their own, the live chart not touched, nothing written
+    (``jde import --dry-run``). ``chart.ChartError`` for a file that cannot be read, as the load."""
+    with store.session():
+        _reads, parts = _chart_parts(charts, False)
+        return store.chart_cut_short(store.stage_chart(parts))
+
+
+@import_lock.loading
 def import_files(store: Store, chart_source: str | Path | bytes | None = None,
                  units_source: str | Path | bytes | None = None, actor: str | None = None,
                  anyway: bool = False, chart_sheet: str = "", units_sheet: str = "",
                  whole: bool = False, every: int = 0,
-                 charts: list[tuple[Any, str, str]] | None = None) -> list[str]:  # fmt: skip
+                 charts: list[tuple[Any, str, str]] | None = None, merge: bool = False,
+                 results: list[dict[str, Any]] | None = None, short: bool = False) -> list[str]:  # fmt: skip
     """Import the business unit master and the chart of accounts (either or both; a path, or a file's bytes; each
     from its sheet of that name, ``chart_sheet`` and ``units_sheet``, else its first) and say what was done, a line
     each. ``charts``: several chart files loaded as one ((source, sheet, name) each: a company split across them is
@@ -282,23 +299,29 @@ def import_files(store: Store, chart_source: str | Path | bytes | None = None,
     without its posting edit or subsidiary column, unless ``anyway``) and ``ValueError`` for one that would leave no
     account to code to, or looks cut short (``ChartRefused``, unless ``anyway``; its ``said``: what was read): nothing
     is changed then, of either file. ``whole``: each file replaces all of its table, not only the companies it names
-    (D-267). The chart's files are read into a table of their own first, the live chart untouched and the write lock
+    (D-267); a load of business units that would leave a company it replaces under half its units is refused as
+    cut short (``Store.units_replaced``) unless ``anyway``. ``merge``: a refresh of only the rows changed since
+    (J-71), each added or updated by its own key and none removed (``jde import``'s default mode). The chart's files
+    are read into a table of their own first, the live chart untouched and the write lock
     not taken (``Store.stage_chart``), then swapped in in one transaction with the business units. A chart saved as
     text (a path ending .csv, .txt or .tsv) is streamed from disk as it is loaded, up to ``chart.STREAMED_MOST`` rows
-    a file, never held; ``every``: say how many rows were read after each that many."""
+    a file, never held; ``every``: say how many rows were read after each that many. ``results``: given, each load's
+    result (``Store.import_business_units``, ``Store.swap_chart``) is added to it, with ``kept``: its rows accepted.
+    ``short``: a chart that looks cut short is loaded all the same, its columns still checked (``jde import
+    --yes``)."""
     units = chart_file.read_business_units(units_source, units_sheet) if units_source is not None else None
     if charts is None and chart_source is not None:
         name = chart.FILE if isinstance(chart_source, bytes) else Path(chart_source).name
         charts = [(chart_source, chart_sheet, name)]
     said: list[str] = []
-    results: list[dict[str, Any]] = []
+    results = [] if results is None else results
     seen = [0]
 
     def counted(rows: Iterable[Any]) -> Iterable[Any]:  # (how many rows were read, said after each ``every``)
         for row in rows:
             seen[0] += 1
             if seen[0] % every == 0:
-                print(f"  {seen[0]:,} rows read...", flush=True)
+                write_line(f"  {seen[0]:,} rows read...")
             yield row
 
     with store.session():
@@ -310,12 +333,16 @@ def import_files(store: Store, chart_source: str | Path | bytes | None = None,
         try:
             with store.transaction():
                 if units is not None:
-                    results.append(store.import_business_units(units.rows, actor=actor, whole=whole))
+                    if not (merge or anyway) and (short := store.units_replaced(units.rows, whole)[1]) is not None:
+                        raise short
+                    loaded = store.import_business_units(units.rows, actor=actor, whole=whole, merge=merge)
+                    results.append({**loaded, "kept": len(units.rows)})  # (the rows not left out: B-3489)
                     said += [*_units_read(units), _changed("Business units", results[-1])]
                 if staged is not None:
                     without = tuple(dict.fromkeys(f for _name, read in reads for f in read.without))
-                    results.append(store.swap_chart(staged, actor=actor, without=without, whole=whole,
-                                                    anyway=anyway, summary=read_said))  # fmt: skip
+                    results.append({**store.swap_chart(staged, actor=actor, without=without, whole=whole,
+                                                       anyway=anyway or short, summary=read_said, merge=merge),
+                                    "kept": staged.kept})  # fmt: skip
                     said += [*read_said, _changed("Chart of accounts", results[-1], "rows ")]
         except ChartRefused as exc:
             exc.said = read_said
@@ -333,14 +360,14 @@ def _import(args: argparse.Namespace) -> int:
             print(f"There is no file {path}. Nothing was changed.", file=sys.stderr)
             return 1
     if args.chart:
-        print("Reading the chart of accounts (15,000 rows take seconds, 3,500,000 a few minutes)...", flush=True)
+        write_line("Reading the chart of accounts (15,000 rows take seconds, 3,500,000 a few minutes)...")
     charts = [(path, "", Path(path).name) for path in args.chart or ()]
     try:
         said = import_files(Store(args.db), None, args.business_units, actor=ACTOR, anyway=args.anyway,
                             whole=args.whole, every=PROGRESS_EVERY, charts=charts)  # fmt: skip
     except ChartRefused as exc:
         for line in exc.said:
-            print(line)
+            write_line(line)
         print(str(exc), file=sys.stderr)
         return 1
     except chart.ColumnsMissing as exc:
@@ -351,7 +378,7 @@ def _import(args: argparse.Namespace) -> int:
         print(f"Not imported: {exc}", file=sys.stderr)
         return 1
     for line in said:
-        print(line)
+        write_line(line)
     return 0
 
 

@@ -8,14 +8,14 @@ once). How the distribution balances under each tax explanation code: ``jde.py``
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_UP, Decimal
 from types import SimpleNamespace
 from typing import Any
 
 from ..coding.line_tax import exempt_of, legacy_basis
-from ..coding.tax import CANADIAN_TAX_TYPES, OUTSIDE_CANADA, PLACE_OF_SUPPLY, PROVINCES
+from ..coding.tax import CANADIAN_TAX_TYPES, OUTSIDE_CANADA, PLACE_OF_SUPPLY, PROVINCE_NAMES, PROVINCES
 from ..coding.terms import terms_key
 from ..core.chart import BU_MOST, OBJECT_MOST, SUBSIDIARY_MOST
 from ..core.schema import COMPANY_TAX, PROGRESS_BILLING
@@ -28,6 +28,7 @@ from .jde_settings import (
     US_TAX_KEYED,
     JdeSettings,
     TaxArea,
+    area_in_force,
     company_of,
     domestic_of,
     for_voucher,
@@ -35,7 +36,17 @@ from .jde_settings import (
     is_group_supplier,
     period_problem,
 )
-from .jde_tax_areas import ORDER, AreaTaxes, Period, _federal, area_taxes, misfit, periods
+from .jde_tax_areas import (
+    ORDER,
+    AreaTaxes,
+    Period,
+    _federal,
+    area_taxes,
+    half_rate,
+    misfit,
+    periods,
+    use_area_misfit,
+)
 
 # The two reasons an invoice is held back for its supplier number: the Exports page links them to Settings → JD
 # Edwards E1 → Supplier address numbers (``an8_problem``).
@@ -103,6 +114,9 @@ class _Voucher:
     accrued: int = 0
     # The tax on the pay item at a rate no tax area has on the day (``_check_area_rate``): said, not held. "": none.
     rate_said: str = ""
+    # The tax on the pay item within the rounding allowed but not the area's rate of the taxable amount to the cent
+    # (``_check_area_rate``): (the tax keyed, the area's, its rate). JD Edwards may warn of it (J-81, B-3374).
+    area_off: tuple[int, int, float] | None = None
     # The tax holds that tell the person to key the voucher by hand (a rate before a change, T-01; a tax area that
     # doesn't fit the pay item's taxes, B-3129): approved anyway with a reason as a holdback is, still never batched.
     by_hand: list[str] = field(default_factory=list)
@@ -196,6 +210,16 @@ def terms_code(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> t
     return (default, key, TERMS_DEFAULT) if default else ("", key, "")
 
 
+def due_sent(final: dict[str, Any], settings: JdeSettings, an8: str = "",
+             invoice: dict[str, Any] | None = None) -> dt.date | None:  # fmt: skip
+    """The due date a voucher for supplier ``an8`` sends (VLDDJ) and the keying sheet keys: ``sent_due``'s; None with
+    Settings' due date not sent, or with the intercompany terms code (``TERMS_GROUP``): JD Edwards works the due date
+    out from the terms code when none is given (J-65), and a date of the printed terms would override the code's."""
+    if not settings.send_due_date or terms_code(final, settings, an8)[2] == TERMS_GROUP:
+        return None
+    return sent_due(final, invoice)
+
+
 def terms_unmapped(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> str:
     """The meaning of the printed terms when the terms table is in use and has no code for them, nor a default: ""
     otherwise (no table: E1 takes the supplier's own terms, as before D-91; terms not understood: TERMS_NOT_FOUND)."""
@@ -272,14 +296,15 @@ def _tax_area_code(final: dict[str, Any], settings: JdeSettings) -> tuple[list[d
         # PST to self-assess: E1 accrues it (B) on the whole voucher, so only when every line owes it; on lines all
         # exempt from it there is none, and E1 handles no tax (the GST goes on its own G/L line, B-922): on an area
         # that holds the PST, where E1 would split the GST between the two (J-39). One that holds none has nothing
-        # to split: the map's code V or C, the GST on the pay item (B-3128). A mix is held back (``PST_MIX``).
+        # to split: the map's code V or C, the GST on the pay item (B-3128). A mix is held back (``PST_MIX``) on an
+        # area that holds the PST; on one that holds none, the Self-assessment report has it line by line (B-3198).
         # With a GST-only tax area set, the GST alone goes there with code V instead (D-368).
-        owes = pst_owed(final)
+        owes, on = pst_owed(final), _date(final.get("invoice_date"))
         if owes != NONE_OWED:
             code = settings.self_assessed_code.strip().upper()
-        elif settings.gst_only_area and _holds_pst(province, area, settings):
+        elif settings.gst_only_area and _holds_pst(province, area, settings, on):
             area, code = settings.gst_only_area, "V"
-        elif code not in ("V", "C") or _holds_pst(province, area, settings):
+        elif code not in ("V", "C") or _holds_pst(province, area, settings, on):
             code = settings.exempt_code.strip().upper()
     elif province in HST_PROVINCES and types == {"GST"} and settings.gst_only_area and code in ("V", "C"):
         # The GST alone on a supply where the HST is charged: keyed on the GST-only tax area, so JD Edwards takes the
@@ -293,14 +318,19 @@ ALL_OWED, NONE_OWED, SOME_OWED = "all", "none", "some"
 
 def pst_owed(final: dict[str, Any]) -> str:
     """Whether the PST not charged is owed on every line of the invoice (ALL_OWED), on none (NONE_OWED: each exempt,
-    zero-rated or out of scope) or on some only (SOME_OWED). Lines with no amount, and tips, don't count."""
+    zero-rated or out of scope) or on some only (SOME_OWED). Lines with no amount, and tips, don't count: in BC and
+    Manitoba a gratuity the bill imposes and taxes with the GST too (``tax.imposed_gratuities``, T-30, B-3334,
+    B-3336)."""
     from ..coding.line_tax import NOT_DUE, tax_state
-    from ..coding.tax import tip_lines
+    from ..coding.tax import IMPOSED_TIPS_TAXED, TIPS_UNTAXED, imposed_gratuities, tip_lines
 
     lines = [li for li in final.get("line_items") or [] if isinstance(li, dict)]
-    tips = tip_lines([SimpleNamespace(**li) for li in lines], str(final.get("vendor_name") or ""),
-                     meals_accounts(final), float(final.get("tax_total") or 0),
-                     [SimpleNamespace(**t) for t in final.get("tax_lines") or [] if isinstance(t, dict)])  # fmt: skip
+    untaxed = "PST" not in IMPOSED_TIPS_TAXED and _place_of_supply(final) in (TIPS_UNTAXED["PST"] or ())
+    given = ([SimpleNamespace(**li) for li in lines], str(final.get("vendor_name") or ""), meals_accounts(final),
+             float(final.get("tax_total") or 0))  # fmt: skip
+    tips = tip_lines(*given, [SimpleNamespace(**t) for t in final.get("tax_lines") or [] if isinstance(t, dict)])
+    if untaxed:
+        tips |= imposed_gratuities(*given)
     items = [li for i, li in enumerate(lines) if abs(_units(li.get("amount"))) and i not in tips] or [
         li for li in lines if abs(_units(li.get("amount")))
     ]
@@ -335,21 +365,29 @@ def self_assessed_pst(final: dict[str, Any], settings: JdeSettings) -> bool:
 
 
 def _code_b(final: dict[str, Any], settings: JdeSettings) -> bool | None:
-    """With the self-assessed code (B), whether its tax area holds the PST; None: not code B."""
+    """With the self-assessed code (B), whether its tax area holds the PST on the invoice date, so JD Edwards accrues
+    it (J-33): ``_holds_pst``. None: not code B."""
     if settings.tax_on_gl:  # no code B: the Self-assessment report has the PST (D-93)
         return None
     _charged, province, area, code = _tax_area_code(final, settings)
     if not code or code != settings.self_assessed_code.strip().upper():
         return None
-    return _holds_pst(province, area, settings)
+    return _holds_pst(province, area, settings, _date(final.get("invoice_date")))
 
 
-def _holds_pst(province: str, area: str, settings: JdeSettings) -> bool:
-    """Whether a PST province's tax area holds its PST: an area that province's supplies alone go to. One shared with
-    other provinces (the prototype's GST-only area for AB, BC, MB, SK...) holds only the tax they have in common, the
-    GST: their PSTs differ, Alberta has none (D-227). The GST-only tax area set in Settings holds none (D-368)."""
+def _holds_pst(province: str, area: str, settings: JdeSettings, on: dt.date | None) -> bool:
+    """Whether a PST province's tax area holds its PST on ``on`` (the invoice date): the GST-only tax area set in
+    Settings holds none (D-368); with JD Edwards' tax areas loaded, what the area's row in force that day holds
+    (B-3185); else the tax map's rule: an area that province's supplies alone go to holds it, one shared with other
+    provinces (the prototype's GST-only area for AB, BC, MB, SK...) only the tax they have in common, the GST: their
+    PSTs differ, Alberta has none (D-227). The voucher, its Voucher Match rows (``jde_match.row_taxes``) and the
+    Self-assessment report all ask this one question."""
     if area and area == settings.gst_only_area:
         return False
+    if area and area.upper() in settings.tax_areas:
+        held = area_taxes(area, province, on, settings, _rates())
+        if held is not None and held.loaded:
+            return "PST" in held.taxes
     return bool(area) and all(row.tax_area.strip() != area for p, row in settings.tax_map.items() if p != province)
 
 
@@ -491,6 +529,12 @@ def _two_tax_areas(v: _Voucher, final: dict[str, Any], settings: JdeSettings) ->
         return ""
     on = _date(final.get("invoice_date"))
     areas = _federal_taxes(final)
+    # One HST province's HST and its federal part alone, its provincial part rebated at the point of sale (T-25)
+    gst, hst = (round(_rates().rate_for(t, v.province, on) or 0.0, 5) for t in ("GST", "HST"))
+    rebated = v.province in HST_PROVINCES and gst and hst and sorted(rate for _, rate in kinds) == [gst, hst]
+    # (not when a line at the GST's rate names another province: lines supplied there, B-3220)
+    rebated = rebated and all(_norm(t.get("province")) in ("", v.province) for t in federal
+                              if t["tax_type"] == "GST" or rate_of(t) == gst)  # fmt: skip
     labels, items = [], []
     for n, (kind, rate) in enumerate(kinds, 1):
         # (an HST line whose rate was not read goes with the first rate; the GST has one)
@@ -499,6 +543,8 @@ def _two_tax_areas(v: _Voucher, final: dict[str, Any], settings: JdeSettings) ->
         if not province and kind in _area_types(v.province, "V", on):
             province = v.province
         row = settings.tax_map.get(province) or TaxArea("", "")
+        if rebated and rate == gst:  # (the GST alone: on the GST-only tax area, D-368)
+            row = TaxArea(settings.gst_only_area or "one that holds the GST alone", "V")
         label = f"{kind} {rate * 100:.6g}%" if rate else kind
         theirs = [a for a in areas if a.tax_type == kind and (kind == "GST" or (round(a.rate, 5) or rated[0]) == rate)]
         numbers = sorted({x for a in theirs for x in a.line_numbers})
@@ -510,6 +556,11 @@ def _two_tax_areas(v: _Voucher, final: dict[str, Any], settings: JdeSettings) ->
             f"{tax / 100:,.2f} ({label}{': ' + _lines_said([x for x in numbers if x]) if any(numbers) else ''})"
         )
     count = {2: "two", 3: "three"}.get(len(kinds), str(len(kinds)))
+    if rebated:
+        return (f"the HST at {_pct(hst * 100)} and its federal part alone at {_pct(gst * 100)} are both charged in "
+                f"{PROVINCE_NAMES[v.province]} (the provincial part rebated at the point of sale on some lines, as on "
+                "printed books): a pay item has one tax area, so this voucher is two pay items, to key by hand with "
+                f"the G/L lines as coded. {'. '.join(items)}")  # fmt: skip
     return (f"{' and '.join(labels)} are {'both' if len(kinds) == 2 else 'all'} charged (lines supplied in {count} "
             f"provinces): a pay item has one tax area, so this voucher is {count} pay items, to key by hand with the "
             f"G/L lines as coded. {'. '.join(items)}")  # fmt: skip
@@ -526,6 +577,18 @@ def _federal_taxes(final: dict[str, Any]) -> tuple[Any, ...]:
     return invoice_taxes(coding, TaxSetup(_rates(), {})).areas
 
 
+def _stay_tax_bases(final: dict[str, Any], province: str) -> dict[str, float]:
+    """{tax: its taxable amount} on a stay whose own taxes are in its base (``tax.stay_tax_bases``: BC's PST and
+    MRDTs, T-22; a lodging tax, T-28, T-29)."""
+    from ..coding.tax import lodging_taxes, stay_tax_bases
+    from ..core.schema import InvoiceCoding
+
+    if province != "BC" and all(row.province != province for row in lodging_taxes()):
+        return {}
+    coding = InvoiceCoding.model_validate({k: x for k, x in final.items() if k != "gl_distribution"})
+    return stay_tax_bases(coding, province)
+
+
 def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date | None = None) -> _Voucher:
     """The voucher of ``inv`` for ``an8``, checked; ``on``: the batch's day (else today), its G/L date's when that
     is the export day, in the open period or not (B-2490)."""
@@ -537,9 +600,17 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
     charged = _check_tax_area(v, final, settings)
     on_gl = settings.tax_on_gl
     dist = _distribution(final)
-    recoverable = _tax_amounts(v, final, inv, settings, charged, dist)
-    _check_area_fits(v, final, settings)
-    _check_area_rate(v, final, settings)
+    recoverable = _tax_amounts(v, final, inv, settings, charged, dist, an8)
+    area = v.tax_area
+    if _area_known(v, final, settings):  # (an area JD Edwards does not have: held, nothing more to check of it)
+        _check_marked_area(v, final, settings)
+        _check_unread_area(v, final, settings)
+        _check_area_fits(v, final, settings)
+        _check_use_area(v, final, settings)
+        _check_area_rate(v, final, settings)
+        if v.tax_area != area:  # (the GST alone moved to the GST-only tax area: D-368)
+            _area_known(v, final, settings)
+    _check_taxable(v, settings, bool(settings.po_matched and po))
     if two := _two_tax_areas(v, final, settings):  # a pay item has one tax area: held, the two spelled out
         add(two, "JDE_TAX_AREA")
 
@@ -550,12 +621,13 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
         v.recoverable -= meals
         if area := _meals_area(v, final, settings, bool(po)):  # the full tax, JD Edwards keeping the half (D-372)
             # (a rate no area has: said of the area it is keyed on, at the regular area's rate)
-            v.rate_said = v.rate_said.replace(f"tax area {v.tax_area} is", f"tax area {area} is", 1)
+            v.rate_said = v.rate_said.replace(f"tax area {v.tax_area}", f"tax area {area}", 1)
             # (JD Edwards keeps the area's share of the pay item's whole tax, not the meals lines' halves added: J-04)
-            v.tax_area, v.nrta = area, area_half(v.stam)
+            v.tax_area, v.nrta = area, area_half(v.stam, 10 ** (2 - v.decimals))
             v.recoverable += meals - v.nrta
         else:
             v.stam -= meals
+            v.area_off = None  # (the meals note says why the tax keyed is below the area's rate: B-3421)
     v.po_matched = bool(settings.po_matched and po)
     if meals and v.po_matched:  # no G/L lines of ours: E1 distributes from the receipts (B-865)
         add(MEALS_PO, "JDE_MEALS_PO")
@@ -585,8 +657,48 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
         v.stam += v.accrued
         if not charged:  # code U: the taxable amount is what the PST is owed on (J-35)
             v.atxa = base
+        else:
+            _check_accrued_rate(v, final, settings)
+            if abs(base - v.atxa) > 10 ** (2 - v.decimals) and PST_MIX not in v.problems:  # B: E1 accrues on ATXA
+                _check_accrued_base(v, final, base)
     _check_distribution(v, final, settings, dist, recoverable)
     return v
+
+
+def _check_accrued_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
+    """Under code B on an area that holds the PST, with JD Edwards' tax areas loaded, held to key by hand when the
+    area's PST rate on the invoice date is not the law's: JD Edwards accrues the PST at the area's rate (J-33, J-39),
+    AP Coder at the law's (``_accrued``), so the two would differ. Both rates and both accruals are said."""
+    on = _date(final.get("invoice_date"))
+    held = area_taxes(v.tax_area, v.province, on, settings, _rates()) if settings.tax_areas else None
+    if held is None or not held.loaded or "PST" not in held.rates:
+        return
+    law = round(100 * (_rates().rate_for("PST", v.province, on) or 0.0), 4)
+    if abs(held.rates["PST"] - law) <= 0.0005:
+        return
+    works_out = int((Decimal(v.atxa) * Decimal(str(held.rates["PST"])) / 100).quantize(Decimal(1), ROUND_HALF_UP))
+    unit, places = 100, v.decimals  # (in cents whatever the currency: _units)
+    v.add(f"tax area {v.tax_area} holds {v.province}'s PST at {_pct(held.rates['PST'])} in JD Edwards' tax areas as "
+          f"loaded, but {v.province}'s PST is {_pct(law)} on {on}: under code {v.tax_code} JD Edwards would accrue "
+          f"{works_out / unit:,.{places}f} of PST, not {v.accrued / unit:,.{places}f}. Have the area's rate brought "
+          "up to date in JD Edwards and its tax areas loaded again, or key it by hand", "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
+
+
+def _check_accrued_base(v: _Voucher, final: dict[str, Any], base: int) -> None:
+    """Under code B on an area that holds the PST, held to key by hand (B-3144) when what the PST is owed on (``base``,
+    the Self-assessment report's) is not the pay item's taxable amount: JD Edwards works the GST and the PST out on
+    that one amount (J-33), so a line without the GST that owes the PST would have it accrue another figure."""
+    rate = _rates().rate_for("PST", v.province, _date(final.get("invoice_date"))) or 0.0
+    works_out = int((Decimal(v.atxa) * Decimal(str(rate))).quantize(Decimal(1), ROUND_HALF_UP))
+    unit, places = 100, v.decimals  # (in cents whatever the currency: _units)
+    federal = " and the ".join(sorted({t["tax_type"] for t in v.charged}))
+    v.add(f"under code {v.tax_code} JD Edwards works the {federal} and the {v.province} PST out on the pay item's one "
+          f"taxable amount, {v.atxa / unit:,.{places}f}, but the PST is owed on {base / unit:,.{places}f} (as the "
+          f"Self-assessment report says): JD Edwards would accrue {works_out / unit:,.{places}f} of PST, not "
+          f"{v.accrued / unit:,.{places}f}. Check the lines' tax codes, or key it by hand as a pay item for each set "
+          "of lines that carry the same taxes", "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
 
 
 def _accrued(v: _Voucher, final: dict[str, Any]) -> tuple[int, int]:
@@ -605,12 +717,14 @@ def _spread_accrued(v: _Voucher, final: dict[str, Any]) -> None:
     """The PST accrued (``v.accrued``) put on the expense lines of the invoice lines that owe it, by their net amounts,
     what is left over on the largest: JD Edwards' voucher entry puts the use tax on the G/L lines (J-34)."""
     from ..coding.line_tax import NOT_DUE, tax_state
+    from ..coding.taxreturn import untaxed_tip_lines
     from .exports import entry_lines
 
     items = final.get("line_items") or []
     basis = legacy_basis(items, final.get("tax_lines") or [])
+    tips = {id(items[i]) for i in untaxed_tip_lines(final, items, "PST")}  # (a tip bears none: T-30)
     expense = [_units(e.get("net_amount")) if e.get("kind") == "expense" else 0 for e in v.entries]
-    owing = [n if li is not None and tax_state(li, "PST", basis) != NOT_DUE else 0
+    owing = [n if li is not None and id(li) not in tips and tax_state(li, "PST", basis) != NOT_DUE else 0
              for n, li in zip(expense, entry_lines(v.entries, items), strict=True)]  # fmt: skip
     weights = owing if any(owing) else expense if any(expense) else [abs(e["cents"]) for e in v.entries]
     for e, share in zip(v.entries, _split(v.accrued, weights, 10 ** (2 - v.decimals)), strict=True):
@@ -738,16 +852,152 @@ def _check_tax_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -
     elif charged and v.province in ("", OUTSIDE_CANADA):
         add("province of supply unknown: no JDE tax area for the Canadian tax charged", "JDE_TAX_AREA")
     elif v.tax_code not in MAP_CODES and not (v.tax_code in RECOVERABLE_BY_CODE and use):
-        add(
-            f"tax explanation code {v.tax_code!r} is not one AP Coder can balance (V, C, B, E or blank)", "JDE_TAX_AREA"
-        )
+        add(f"tax explanation code {v.tax_code!r} is not one AP Coder can balance (V, C, B, E or blank; the use tax "
+            "code only on a PST province's use tax area)", "JDE_TAX_AREA")  # fmt: skip
     elif charged and v.tax_code in ("V", "C", "B") and not v.tax_area:
         add(f"no JDE tax area for {v.province} (Settings → JD Edwards → tax areas)", "JDE_TAX_AREA")
-    elif v.tax_code == settings.self_assessed_code.strip().upper() and pst_owed(final) == SOME_OWED:
+    elif (
+        v.tax_code == settings.self_assessed_code.strip().upper()
+        and pst_owed(final) == SOME_OWED
+        and _code_b(final, settings) is not False
+    ):  # (an area with no PST accrues none: the report has it)
         add(PST_MIX, "JDE_TAX_AREA")
     elif use and pst_owed(final) == SOME_OWED:
         add(PST_MIX_USE, "JDE_TAX_AREA")
+    elif (
+        v.tax_code == settings.self_assessed_code.strip().upper()
+        and v.tax_area != settings.gst_only_area
+        and isinstance(row := settings.tax_areas.get(v.tax_area.upper()), dict)
+        and (on := _date(final.get("invoice_date"))) is not None
+        and area_in_force(row, on) is None
+    ):  # (whether JD Edwards accrues the PST is the row in force's to say: J-63)
+        add(f"tax area {v.tax_area} has no row in force on {on} in JD Edwards' tax areas as loaded: JD Edwards takes "
+            "the area's rates from the row in force on the Service/Tax date, so whether it accrues the PST with code "
+            f"{v.tax_code} can't be told. Load the tax areas again, or key it by hand", "JDE_TAX_AREA")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
     return charged
+
+
+def _area_known(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> bool:
+    """With JD Edwards' tax areas loaded, whether the voucher's tax area is one of them with a row in force on the
+    invoice date: JD Edwards would not take a voucher on an area it does not have (J-63). Held when not (B-3305), the
+    law's rates never taken in its place: an area JD Edwards does not have as an error to fix in Settings first, a
+    set-up step, never keyed by hand (B-3332); one with no row in force on the invoice date to key by hand, the
+    invoice's own date the cause. Each said of its own box: the province's, or the GST-only tax area (B-3361). The
+    tax areas not loaded, a US company's area (its PO line's or its supplier's), a PST use tax area
+    (``_check_use_area`` says it) or one held already: True, as before."""
+    if not settings.tax_areas or not v.tax_area or settings.tax_on_gl or isinstance(final.get(COMPANY_TAX), dict):
+        return True
+    if _pst_use(final, settings) or any(code == "JDE_TAX_AREA" for code, _line in v.codes):
+        return True
+    on = _date(final.get("invoice_date")) or dt.date.today()
+    row = settings.tax_areas.get(v.tax_area.strip().upper())
+    where = v.province or "its province"
+    said = f"tax area {v.tax_area} ({where}, Settings → JD Edwards E1 → tax areas)"
+    box, whose = f"{where}'s area and code", where
+    mapped = (settings.tax_map.get(v.province) or TaxArea("", "")).tax_area.strip()
+    if v.tax_area == settings.gst_only_area and mapped != v.tax_area:  # (the GST alone moved there: its own box)
+        said = f"the GST-only tax area {v.tax_area} (the GST alone, Settings → JD Edwards E1 → tax areas)"
+        box = whose = "the GST-only tax area"
+    if row is None:
+        v.add(f"{said} is not one of JD Edwards' tax areas as loaded, so JD Edwards would not take it. Fix the tax "
+              f"areas first: Settings → JD Edwards E1 → Use JD Edwards' tax areas, choose {box}, then Save the tax "
+              "areas (or ask the pilot tester); the invoice then goes as any other", "JDE_TAX_AREA")  # fmt: skip
+        return False
+    if area_in_force(row, on) is not None:
+        return True
+    v.add(f"{said} has no row in force on {on} in JD Edwards' tax areas as loaded, so JD Edwards would not take it. "
+          f"Give {whose} one of JD Edwards' tax areas in Settings (or load the tax areas again), or key it by hand",
+          "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
+    return False
+
+
+def _check_marked_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
+    """With JD Edwards' tax areas loaded, an area whose row in force on the invoice date has a VAT Expense mark AP
+    Coder can't read (on line 1 or 2, which JD Edwards' form doesn't allow, or other than R, Y, 1 or blank: J-80):
+    the tax JD Edwards works out on it can't be checked, so the voucher is held to key by hand (B-3373), never sent as
+    though the line were a full tax. A US company's area, or the tax on G/L accounts: nothing, as before."""
+    if not settings.tax_areas or settings.tax_on_gl or isinstance(final.get(COMPANY_TAX), dict) or not v.tax_area:
+        return
+    if any(code == "JDE_TAX_AREA" for code, _line in v.codes):
+        return
+    row = settings.tax_areas.get(v.tax_area.strip().upper())
+    era = area_in_force(row, _date(final.get("invoice_date")) or dt.date.today()) if isinstance(row, dict) else None
+    if era is None or not era.get("unread"):
+        return
+    n, mark = era["unread"][0]
+    what = (f"has line {n} marked VAT Expense ({mark}) in JD Edwards' tax areas as loaded: JD Edwards lets only lines "
+            "3 to 5 be so marked, and what a mark there means can't be told" if n < 3 else
+            f"has line {n} marked VAT Expense with {mark} in JD Edwards' tax areas as loaded, not R, Y, 1 or blank, "
+            "and what it means can't be told")  # fmt: skip
+    v.add(f"tax area {v.tax_area} {what}, so the tax JD Edwards would work out on it can't be checked. Have the area "
+          "looked at in JD Edwards (P4008) and the tax areas loaded again, or key it by hand",
+          "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
+
+
+def _check_unread_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
+    """Under code V, C or B, PO-matched or not, with JD Edwards' tax areas loaded: an area whose row in force on the
+    invoice date holds a rate no tax has that day (``area_taxes`` None: a rate before a change, never brought up to
+    date) can't be read as taxes, but JD Edwards works the tax out at its total rate (J-39, J-63). Held to key by hand
+    (B-3329) when that total is not the law's total of the taxes the code has JD Edwards work out on it (the taxes on
+    the pay item, and under B the PST it accrues, J-33), beyond a cent a tax and one more of rounding, or a cent a
+    line carrying it (B-3203): both totals and both taxes said; an area at half the GST's or HST's rate (``half_rate``)
+    said as such whatever the code, in a province's row or the GST-only box (B-3372, B-3423). At the law's total, as
+    before."""
+    if not settings.tax_areas or settings.tax_on_gl or isinstance(final.get(COMPANY_TAX), dict) or not v.tax_area:
+        return
+    if v.tax_code not in ("V", "C", "B") or any(code == "JDE_TAX_AREA" for code, _line in v.codes):
+        return
+    on = _date(final.get("invoice_date")) or dt.date.today()
+    row = settings.tax_areas.get(v.tax_area.strip().upper())
+    era = area_in_force(row, on) if isinstance(row, dict) else None
+    rates = _rates()
+    if era is None or area_taxes(v.tax_area, v.province, on, settings, rates) is not None:
+        return
+    taxes = [t for t in ORDER if t in {c["tax_type"] for c in v.charged if c["tax_type"] not in v.expensed}]
+    accrues = v.tax_code == settings.self_assessed_code.strip().upper() and _code_b(final, settings) is True
+    if accrues and "PST" not in taxes:
+        taxes.append("PST")
+    if not taxes:
+        return
+    law = round(sum(100 * (rates.rate_for(t, v.province, on) or 0.0) for t in taxes), 4)
+    area = round(float(era.get("rate") or 0.0), 4)
+    slack = 10 ** (2 - v.decimals) * max(len(taxes) + 1, _lines_carrying(v, final))
+    base = abs(v.atxa)
+
+    def works_out(percent: float) -> int:
+        return int((Decimal(base) * Decimal(str(percent)) / 100).quantize(Decimal(1), ROUND_HALF_UP))
+
+    if abs(works_out(area) - works_out(law)) <= slack:
+        return
+    names = " and ".join(taxes)
+    row, mine = settings.tax_map.get(v.province), v.tax_area.strip().upper()
+    box = mine == settings.gst_only_area.strip().upper() and (row is None or row.tax_area.strip().upper() != mine)
+    if half := half_rate(v.tax_area, "" if box else v.province, on, settings, rates):  # (half the GST: B-3372, B-3423)
+        tax = "HST" if v.province in HST_PROVINCES and not box else "GST"  # (the GST-only box: the GST's half)
+        unit, places = 100, v.decimals  # (in cents whatever the currency: _units)
+        whose, give = ((f"{v.province}'s own tax area", f"Give {v.province} its own tax area in Settings → JD Edwards "
+                        "E1 → tax areas") if not box else ("a GST-only tax area", "Give the GST-only tax area in "
+                       "Settings → JD Edwards E1 → tax areas an area of the GST alone at its rate"))  # fmt: skip
+        v.add(f"tax area {v.tax_area} holds {_pct(area)} in JD Edwards' tax areas as loaded, half the {tax}'s "
+              f"{_pct(half[1])} on {on}, with no line marked VAT Expense (a way to recover half the {tax} on meals): "
+              f"it is not {whose}, and JD Edwards would work out {works_out(area) / unit:,.{places}f} of tax on "
+              f"{base / unit:,.{places}f}, not {works_out(law) / unit:,.{places}f}"
+              f"{f', the {names} at {_pct(law)}' if len(taxes) > 1 else ''}. {give}, or key it by hand",
+              "JDE_TAX_AREA")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
+        return
+    how = f"works out under code {v.tax_code}" + (" (the PST accrued)" if accrues else "")
+    verb = "add up to" if len(taxes) > 1 else "adds up to"
+    unit, places = 100, v.decimals  # (in cents whatever the currency: _units)
+    v.add(f"tax area {v.tax_area} adds up to {_pct(area)} in JD Edwards' tax areas as loaded, a rate no tax has on "
+          f"{on}, but the {names} JD Edwards {how} {verb} {_pct(law)} that day: it would work out "
+          f"{works_out(area) / unit:,.{places}f} of tax on {base / unit:,.{places}f}, not "
+          f"{works_out(law) / unit:,.{places}f}. Have the area's rate brought up to date in JD Edwards and its tax "
+          "areas loaded again, or key it by hand", "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
 
 
 def _check_area_fits(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
@@ -757,6 +1007,7 @@ def _check_area_fits(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
     Never under B or U, whose area's extra tax is the PST JD Edwards accrues (J-33, J-35). An area whose taxes can't
     be told (a rate no tax has), or a tax only believed held (a province's own area, F4008 not loaded), holds
     nothing back."""
+    _check_marked_area(v, final, settings)  # (the GST-only tax area switched to is checked too)
     if settings.tax_on_gl or isinstance(final.get(COMPANY_TAX), dict) or v.tax_code not in ("V", "C"):
         return
     if settings.po_matched and str(final.get("po_number") or "").strip():
@@ -797,6 +1048,25 @@ def _check_area_fits(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
         _check_one_base(v, held, settings)
 
 
+def _check_use_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
+    """Under the use tax code on the province's PST use tax area (``_pst_use``, D-362), that JD Edwards' tax areas as
+    loaded have that area hold the province's PST alone at its rate on the invoice date (``use_area_misfit``): an
+    area that holds the GST, alone or beside the PST, would post the PST accrued as GST; one not in them that day
+    holds no PST. Held to key by hand when not; the tax areas not loaded, as before."""
+    if not settings.tax_areas or not _pst_use(final, settings):
+        return
+    on = _date(final.get("invoice_date")) or dt.date.today()
+    misfit_said = use_area_misfit(v.tax_area, v.province, on, settings, _rates())
+    if misfit_said is None:
+        return
+    what, then = misfit_said
+    law = round(100 * (_rates().rate_for("PST", v.province, on) or 0.0), 4)
+    v.add(f"tax area {v.tax_area} {what}, but it is {v.province}'s PST use tax area: {then}. Set one that holds "
+          f"{v.province}'s PST alone at its rate ({_pct(law)} on {on}) in Settings → JD Edwards E1 → tax areas, or "
+          "key it by hand", "JDE_TAX_AREA")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
+
+
 def _check_one_base(v: _Voucher, held: AreaTaxes, settings: JdeSettings) -> None:
     """That each tax of the area the pay item carries is charged on all of its taxable amount (VLATXA): with a tax
     amount, JD Edwards works every tax of the area out on that one amount (J-08, J-39), so a PST charged on some lines
@@ -823,16 +1093,43 @@ def _check_one_base(v: _Voucher, held: AreaTaxes, settings: JdeSettings) -> None
     v.by_hand.append(v.problems[-1])
 
 
+def _check_taxable(v: _Voucher, settings: JdeSettings, po_matched: bool) -> None:
+    """That each tax on the pay item has its taxable amount: with tax amounts JD Edwards works a tax out from the
+    taxable amount (J-08) and takes another tax amount only within its tax rules' tolerance (J-38), so a tax line
+    whose taxable amount was not read would go as its tax on no taxable amount. Held to key by hand (B-3144) with
+    why (B-3228). Not with the gross alone or the tax on G/L lines (no taxable amount is sent), nor on a PO-matched
+    voucher (Voucher Match works its tax out on the rows)."""
+    if settings.tax_on_gl or settings.amount_mode == AMOUNT_GROSS or po_matched:
+        return
+    missing = [t for t in v.charged if t["tax_type"] not in v.expensed and _units(t.get("tax_amount"), v.decimals)
+               and not _units(t.get("taxable_amount"), v.decimals)]  # fmt: skip
+    if not missing:
+        return
+    names = " and the ".join(dict.fromkeys(t["tax_type"] for t in missing))
+    tax = sum(_units(t.get("tax_amount"), v.decimals) for t in missing)
+    v.add(f"the {names} charged ({tax / 100:,.{v.decimals}f}) has no taxable amount on its tax line: JD Edwards works "
+          f"a tax out from the pay item's taxable amount, so it would go as {v.stam / 100:,.{v.decimals}f} of tax on "
+          f"{v.atxa / 100:,.{v.decimals}f} taxable. Type the taxable amount the invoice prints for it, or key it by "
+          "hand", "JDE_TAX_BASE")  # fmt: skip
+    v.by_hand.append(v.problems[-1])
+
+
 def _check_area_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> None:
-    """Under code V or C with tax amounts, that the tax on the pay item (all of it: the meals' half not yet taken off)
-    is its tax area's rate of the taxable amount on the invoice date, a cent a tax line and one more of rounding (as
-    ``_gross_problems``). JD Edwards takes the area's rate on the Service/Tax date (J-63), so a tax at another rate is
-    a voucher JD Edwards would post wrong: held (``JDE_TAX_RATE``, D-371) when it is the same area's rate before or
-    after a change (T-01: lawful when the tax was due then, so keyed by hand) or another area's of the tax map that
-    holds the pay item's taxes (T-14: the ship-to or the tax charged is wrong); at a rate no area has, said
-    (``rate_said``, a warning: part of a tax, an odd lawful rate). Not on a credit, a PO-matched voucher
-    (``jde_match`` says its rows' rate), a US company's, nor a voucher already held for its tax area."""
-    if settings.tax_on_gl or settings.amount_mode == AMOUNT_GROSS or v.tax_code not in ("V", "C"):
+    """Under code V, C or B with tax amounts, that the tax on the pay item (all of it: the meals' half not yet taken
+    off; under B the tax charged, its PST accrual not yet added) is its tax area's rate of the taxable amount on the
+    invoice date, a cent a tax line and one more of rounding (as ``_gross_problems``), or a cent a line carrying it;
+    a tax that fits but is not the area's to the cent is said (``area_off``) as keyed, under B with the PST accrued
+    at the area's whole rate (B-3421).
+    JD Edwards takes the area's rate on the Service/Tax date (J-63), so a tax at another rate is a voucher JD Edwards
+    would post wrong: held (``JDE_TAX_RATE``, D-371) when it is the same area's rate before or after a change (T-01:
+    lawful when the tax was due then, so keyed by hand) or another area's of the tax map that holds the pay item's
+    taxes (T-14: the ship-to or the tax charged is wrong), but the GST's rate in an HST province, the HST's federal
+    part alone (T-25: its provincial part rebated at the point of sale), goes to the GST-only tax area, else is held
+    to key by hand; at a rate no area has, held to key by hand when the tax check takes each tax at its rate as right
+    (``_lawful_rates``: BC's PST on a stay, B-3302), else said (``rate_said``, a warning: part of a tax). Not on
+    a credit, a PO-matched voucher (``jde_match`` says its rows' rate), a US company's, nor a voucher already held
+    for its tax area."""
+    if settings.tax_on_gl or settings.amount_mode == AMOUNT_GROSS or v.tax_code not in ("V", "C", "B"):
         return
     if isinstance(final.get(COMPANY_TAX), dict) or (settings.po_matched and str(final.get("po_number") or "").strip()):
         return
@@ -845,13 +1142,22 @@ def _check_area_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
         return
     item = {_federal(t["tax_type"]) for t in v.charged if t["tax_type"] not in v.expensed}
     rate = round(sum(r for t, r in held.rates.items() if _federal(t) in item), 4)
-    slack = 10 ** (2 - v.decimals) * (len(item) + 1)
+    # (a tax worked out line by line, as the Tax check allows, is a cent a line carrying it off: B-3203)
+    slack = 10 ** (2 - v.decimals) * max(len(item) + 1, _lines_carrying(v, final))
+
+    def worked(percent: float) -> int:
+        return int((Decimal(v.atxa) * Decimal(str(percent)) / 100).quantize(Decimal(1), ROUND_HALF_UP))
 
     def fits(percent: float) -> bool:
-        works_out = (Decimal(v.atxa) * Decimal(str(percent)) / 100).quantize(Decimal(1), ROUND_HALF_UP)
-        return abs(int(works_out) - v.stam) <= slack
+        return abs(worked(percent) - v.stam) <= slack
 
-    if fits(rate):
+    if fits(rate):  # (said on the sheet when neither the rates added up nor each line at its own rate gives it: J-81)
+        keyed, on_item = v.stam, {t: r for t, r in held.rates.items() if _federal(t) in item}
+        if v.tax_code == "B" and "PST" in held.rates and accrues_use_tax(final, settings):  # (B-3421)
+            keyed, on_item["PST"] = keyed + _accrued(v, final)[1], held.rates["PST"]  # (the Tax cell's accrued PST)
+        whole = round(sum(on_item.values()), 4)
+        each = sum(worked(r) for r in on_item.values())  # (B-3376)
+        v.area_off = (keyed, worked(whole), whole) if keyed not in (worked(whole), each) else None
         return
     amounts = f"({v.stam / 100:,.2f} on {v.atxa / 100:,.2f})"
     own = sorted((p for p in periods(v.tax_area, v.province, settings, rates)
@@ -870,6 +1176,21 @@ def _check_area_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
               "the supplier for a corrected invoice", "JDE_TAX_RATE")  # fmt: skip
         v.by_hand.append(v.problems[-1])
         return
+    gst = round(100 * (rates.rate_for("GST", v.province, on) or 0.0), 4)
+    if v.province in HST_PROVINCES and item == {"GST"} and gst and fits(gst):  # the HST's federal part alone (T-25)
+        if settings.gst_only_area and v.tax_area != settings.gst_only_area:
+            v.tax_area, v.tax_code = settings.gst_only_area, "V"  # the GST alone: on the GST-only tax area (D-368)
+            _check_area_fits(v, final, settings)  # (checked as any area: F4008 may say it holds more)
+            _check_area_rate(v, final, settings)
+            return
+        v.add(f"the tax charged is {_pct(gst)} {amounts}, the GST's rate: in {v.province}, where the HST is "
+              f"{_pct(rate)} ({v.tax_area}), that is the federal part of the HST alone, as on printed books, "
+              "newspapers and the other goods whose provincial part is rebated at the point of sale. If so, key this "
+              "voucher by hand on a tax area that holds the GST alone (or set a GST-only tax area in Settings → JD "
+              "Edwards E1); if not, check the ship-to, or ask the supplier for a corrected invoice",
+              "JDE_TAX_RATE")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
+        return
     supplier = _norm(final.get("supplier_province"))
     for province, row in sorted(settings.tax_map.items(), key=lambda pr: pr[0] != supplier):
         area = row.tax_area.strip().upper()
@@ -881,10 +1202,102 @@ def _check_area_rate(v: _Voucher, final: dict[str, Any], settings: JdeSettings) 
                   f"voucher's tax area {v.tax_area} is {_pct(rate)} on {on}. Check the ship-to, or ask the supplier "
                   "for a corrected invoice", "JDE_TAX_RATE")  # fmt: skip
             return
-    v.rate_said = (f"the tax on the pay item is {_pct(round(100 * v.stam / v.atxa, 3))} {amounts}, but tax area "
-                   f"{v.tax_area} is {_pct(rate)} on {on}, and no other tax area in Settings has that rate: JD "
-                   "Edwards may work the tax out at the area's rate and find it different. Check the tax charged "
-                   "before typing it (or ask the pilot tester)")  # fmt: skip
+    charged_pct = _pct(round(100 * v.stam / v.atxa, 3))
+    lawful = _lawful_rates(v, final, on, rates)
+    if lawful is not None and fits(lawful[0]):  # (the tax check takes it as right: JD Edwards would not, B-3302)
+        why = f": {lawful[1]}" if lawful[1] else ", each tax at the law's rate that day"
+        area = _area_of_rates(lawful[2], v.province, on, settings)
+        how = (f"on tax area {area[0]} ({area[1]}), the one of JD Edwards' tax areas as loaded at these rates" if area
+               else "(on a tax area that holds these rates, or with the tax as charged where JD Edwards lets it be "
+               "changed)")  # fmt: skip
+        v.add(f"the tax on the pay item is {charged_pct} {amounts}{why}, but tax area {v.tax_area} is {_pct(rate)} on "
+              f"{on}, and JD Edwards works the tax out at the area's rates. Key this voucher by hand {how}, or ask the "
+              "pilot tester", "JDE_TAX_RATE")  # fmt: skip
+        v.by_hand.append(v.problems[-1])
+        return
+    if charged_pct == _pct(rate):  # (a few cents off, its percent printed as the area's: the cents are said)
+        works_out = int((Decimal(v.atxa) * Decimal(str(rate)) / 100).quantize(Decimal(1), ROUND_HALF_UP))
+        unit, places = 100, v.decimals  # (in cents whatever the currency: _units)
+        off = f"{abs(v.stam - works_out) / unit:,.{places}f} {'more' if v.stam > works_out else 'less'}"
+        said = (
+            f"the tax on the pay item, {v.stam / unit:,.{places}f} on {v.atxa / unit:,.{places}f}, is {off} "
+            f"than tax area {v.tax_area}'s {_pct(rate)} ({works_out / unit:,.{places}f}) on {on}"
+        )
+    else:
+        said = f"the tax on the pay item is {charged_pct} {amounts}, but tax area {v.tax_area} is {_pct(rate)} on {on}"
+    v.rate_said = (f"{said}, and no other tax area in Settings has that rate: JD Edwards may work the tax out at the "
+                   "area's rate and find it different. Check the tax charged before typing it (or ask the pilot "
+                   "tester)")  # fmt: skip
+
+
+def _area_of_rates(each: Mapping[str, float], province: str, on: dt.date,
+                   settings: JdeSettings) -> tuple[str, str] | None:  # fmt: skip
+    """(area, its description) of the one area of JD Edwards' tax areas as loaded whose row in force on ``on`` has
+    rate lines of exactly the rates ``each`` ({tax: rate, a fraction}) and no share kept in the expense, when its
+    description names ``province`` or a stay (BC's GST and 8% PST on accommodation, T-22: the area to key such a
+    voucher on, B-3371); None when none or several do, or it names neither."""
+    from ..coding.tax import _STAY
+    from .jde_tax_areas import _named
+
+    wanted = sorted(round(100 * r, 4) for r in each.values())
+    found = []
+    for area, row in settings.tax_areas.items():
+        era = area_in_force(row, on) if isinstance(row, dict) else None
+        if era is None or era.get("not_recoverable") or not isinstance(era.get("rates"), list):
+            continue
+        lines = sorted(round(float(r), 4) for r in era["rates"] if r)
+        if len(lines) == len(wanted) and all(abs(a - b) < 0.0005 for a, b in zip(lines, wanted, strict=True)):
+            found.append(area)
+    if len(found) != 1:
+        return None
+    words = str(settings.tax_areas[found[0]].get("description") or "")
+    return (found[0], words) if _named(found[0], settings, [province]) or _STAY.search(words) else None
+
+
+def _lawful_rates(v: _Voucher, final: dict[str, Any], on: dt.date,
+                  rates: Any) -> tuple[float, str, dict[str, float]] | None:  # fmt: skip
+    """(the rates of the taxes on the pay item added up, a percent; why one is right though not its province's
+    general rate: "" when each is; each tax's rate, a fraction) when the tax check takes each tax line on the pay
+    item at its rate as right: the rate in force on ``on`` where it is charged, or one its province lawfully charges
+    besides it (``tax.lawful_other_rate``: BC's PST on accommodation on a stay, T-22). None when one is not, or can't
+    be read."""
+    from ..coding.tax import ON_A_STAY, lawful_other_rate
+    from ..core.schema import InvoiceCoding
+
+    try:
+        coding = InvoiceCoding.model_validate({k: x for k, x in final.items() if k != "gl_distribution"})
+    except ValueError:
+        return None
+    on_item = {t["tax_type"] for t in v.charged if t["tax_type"] not in v.expensed}
+    each: dict[str, float] = {}
+    why = []
+    for tl in coding.tax_lines:
+        if tl.tax_type not in on_item or abs(tl.tax_amount) < 0.005:
+            continue
+        province = tl.province or v.province
+        official = rates.rate_for(tl.tax_type, province, on)
+        if official is None:
+            return None
+        if abs(official - tl.rate) > 1e-6:
+            if not lawful_other_rate(coding, tl, province, v.province, on):
+                return None
+            where = PROVINCE_NAMES.get(province, province)
+            what = " on accommodation" if round(tl.rate, 6) == ON_A_STAY.get((tl.tax_type, province)) else ""
+            why.append(f"the {tl.tax_type} at {_pct(round(100 * tl.rate, 4))} is {where}'s rate{what}, besides its "
+                       f"general {_pct(round(100 * official, 4))}")  # fmt: skip
+        if abs(each.setdefault(tl.tax_type, tl.rate) - tl.rate) > 1e-6:  # (one tax at two rates: not told)
+            return None
+    return round(100 * sum(each.values()), 4), "; ".join(dict.fromkeys(why)), each
+
+
+def _lines_carrying(v: _Voucher, final: dict[str, Any]) -> int:
+    """How many of the invoice's lines carry a tax on the pay item."""
+    from ..coding.line_tax import CHARGED, tax_state
+
+    items = [li for li in final.get("line_items") or [] if isinstance(li, dict) and _units(li.get("amount"))]
+    basis = legacy_basis(items, final.get("tax_lines") or [])
+    on_item = {t["tax_type"] for t in v.charged if t["tax_type"] not in v.expensed}
+    return sum(1 for li in items if any(tax_state(li, t, basis) == CHARGED for t in on_item))
 
 
 def _meals_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings, po: bool) -> str:
@@ -911,6 +1324,8 @@ def _meals_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings, po: b
         return ""
     (tax,) = item
     regular = area_taxes(v.tax_area, v.province, on, settings, _rates())
+    if regular is not None and tax not in regular.rates:
+        return ""  # (the HST's federal part alone on the GST-only tax area: its half kept there, T-25, T-05)
     was = regular.rates.get(tax) if regular is not None else None
     if was is not None and abs(was - held.rates[tax]) > 0.0005:
         # (which is out of date: the one not at the law's rate that day; the meals area when the law tells neither)
@@ -930,11 +1345,22 @@ def _meals_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings, po: b
     return area
 
 
-def area_half(tax: int) -> int:
-    """The share a meals tax area keeps of a pay item's whole tax ``tax`` (in the currency's units): 50% of it rounded
-    once, the half unit away from zero (J-04: JD Edwards multiplies the area's percent by the whole tax; Oracle's page
-    does not say how it rounds, so half up is AP Coder's guess, said on the keying sheet)."""
-    return (abs(tax) + 1) // 2 * (1 if tax >= 0 else -1)
+def meals_area_kept(final: dict[str, Any], settings: JdeSettings) -> float | None:
+    """The share of the tax JD Edwards keeps in the expense on ``final``'s voucher when it goes on a meals tax area
+    (``_meals_area``: VLNRTA, ``area_half`` of the whole tax, in the invoice's currency); None on any other area. The
+    ITC report claims the rest, as JD Edwards books it."""
+    if not settings.meals_areas:
+        return None
+    v = _prepare({"final_output": final}, settings, "")
+    return v.nrta / 100 if v.nrta else None
+
+
+def area_half(tax: int, unit: int = 1) -> int:
+    """The share a meals tax area keeps of a pay item's whole tax ``tax`` (in cents): 50% of it rounded once to the
+    currency's smallest ``unit`` (100 cents for the yen), the half unit away from zero (J-04: JD Edwards multiplies the
+    area's percent by the whole tax; Oracle's page does not say how it rounds, so half up is AP Coder's guess, said on
+    the keying sheet)."""
+    return (abs(tax) + unit) // (2 * unit) * unit * (1 if tax >= 0 else -1)
 
 
 def _keep_area_half(v: _Voucher) -> None:
@@ -982,23 +1408,31 @@ def _pct(rate: float) -> str:
 
 
 def _tax_amounts(v: _Voucher, final: dict[str, Any], inv: dict[str, Any], settings: JdeSettings,
-                 charged: list[dict[str, Any]], dist: list[dict[str, Any]]) -> list[dict[str, Any]]:  # fmt: skip
-    """The gross, the due date, the tax and its taxable amount, and the recoverable tax (``v``'s); the
-    recoverable tax lines."""
+                 charged: list[dict[str, Any]], dist: list[dict[str, Any]],
+                 an8: str) -> list[dict[str, Any]]:  # fmt: skip
+    """The gross, the due date (the one sent to supplier ``an8``'s voucher), the tax and its taxable amount, and the
+    recoverable tax (``v``'s); the recoverable tax lines."""
     add = v.add
     on_gl = settings.tax_on_gl
     # In the currency's own units: whole yen are sent as whole yen, so the voucher balances as E1 reads it.
     v.gross = _units(final.get("grand_total"), v.decimals)
-    due = sent_due(final, inv)
-    if settings.send_due_date and v.gross >= 0 and due is not None and due.year not in E1_YEARS:
-        # (a credit's is not sent)
+    due = due_sent(final, settings, an8, inv)  # (none with the intercompany terms code: not sent, not checked)
+    if v.gross >= 0 and due is not None and due.year not in E1_YEARS:  # (a credit's is not sent)
         add(f"due date {due} is outside what JD Edwards dates hold (1900 to 2899)", "JDE_DATE_RANGE")
+    if stay := _stay_tax_bases(final, v.province):  # the tax on a stay's own taxes too (T-22, T-28, T-29)
+        charged[:] = [{**t, "taxable_amount": stay[t["tax_type"]]} if t["tax_type"] in stay else t for t in charged]
     recovers = frozenset() if on_gl else RECOVERABLE_BY_CODE.get(v.tax_code, frozenset())
     # Code V has E1 post every tax on the pay item as recoverable: one the Tax setup keeps in the expense (the QST
     # not recovered, the GST still claimed) is not the pay item's. It stays in the G/L lines, in the non-taxable
-    # amount (D-210, B-2086). Codes C and B keep the provincial tax in the tax amount: the area's sales tax.
+    # amount (D-210, B-2086). Codes C and B keep the provincial tax in the tax amount: the area's sales tax; but code
+    # B on an area that holds no PST has no sales tax: a tax it doesn't recover (a QST charged on a supply in BC)
+    # stays in the G/L lines and the non-taxable amount, as under V.
     if v.tax_code == "V" and dist:
         v.expensed = frozenset(t["tax_type"] for t in charged) & (recovers - _recovered_types(dist, final))
+    elif v.tax_code == "C" and charged and not any(t["tax_type"] in recovers for t in charged):
+        v.expensed = frozenset(t["tax_type"] for t in charged)  # (a PST alone: in the expense, as under V: B-3201)
+    elif v.tax_code == settings.self_assessed_code.strip().upper() and dist and _code_b(final, settings) is False:
+        v.expensed = frozenset(t["tax_type"] for t in charged) - recovers
     on_item = [t for t in charged if t["tax_type"] not in v.expensed]
     if v.expensed and not on_item:  # no tax left on the pay item: the exempt code, as when none is charged (B-2150)
         v.tax_code, recovers = settings.exempt_code.strip().upper(), frozenset()

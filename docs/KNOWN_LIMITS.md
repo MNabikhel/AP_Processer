@@ -44,3 +44,148 @@ pilot, Phase 1, with up to 10 people).
     its life), the slowest 1% is at the edge of 3 s (2.2 and 3.2 s in two runs). The 32-vCPU server's figures are
     estimates until Phase 2 measures them there. It is one server with one SQLite database, backed up every day: no
     standby server (a move to PostgreSQL, for that, is prepared but not done: [POSTGRES.md](POSTGRES.md)).
+12. **What a pull of JD Edwards' files (`jde import`) cannot tell**, and what to do about each:
+    - A first pull whose dates cannot show their order (no day after the 12th), with no Dates choice made, reads them
+      month first, and a voucher kept under its day and month swapped is not put right by a later pull (B-3187):
+      choose the order before the first pull (Dates on the JD Edwards files page, or `jde import --dates`; later
+      pulls follow what the earlier ones showed, B-3273), or export dates as year-month-day.
+    - A G/L document on two G/L dates that an older build kept whole is kept twice until its first date is pulled
+      again (B-3182): pull a window that holds that first date once.
+    - A chart CSV saved with semicolons that has a title line above its column names is refused (B-3205): take the
+      title line out, or save it with commas.
+    - An account's category is the title account (posting edit N) above it in its business unit, in the text order
+      of object and subsidiary (digits before letters); a business unit whose rows a file gives in another order is
+      read in that order (B-3433). A JD Edwards whose database sorts letters before digits (IBM i's EBCDIC, J-111),
+      with object accounts that mix them in one business unit, may show an account under another title: only the
+      category, a hint to the suggestions, can differ.
+    - A missing last part of a pull cannot be seen (B-3214), and files numbered without a part marker such as `_P01`
+      (by month or by company: `2026 03`, `co 3`) are not checked for a missing one at all: before a
+      `--mode replace`, check that the pull's files are all there.
+    - A pull of only the rows changed since the last one (by Date Updated) can't show a row deleted in JD Edwards: an
+      unposted voucher, a pay item or a G/L line deleted stays as it was kept, and so does a change JD Edwards made
+      without stamping the row's Date Updated (J-71). Only a `--mode replace` pull of the whole table shows them: run
+      one from time to time (a month end). A voucher list without the pay item extension, or G/L lines without the
+      line number, can't be merged by row: the load says what it changed or kept as it was (B-3257, B-3259). G/L
+      lines without the line number are replaced a document whole by `jde import`; loaded on the JD Edwards files
+      page (its card or Load all), on the Learning page or with `journal import`, a document whose lines changed
+      since an earlier file is kept beside the copy that file kept, and both are learned from, until the earlier
+      file is forgotten (`journal forget`) or the G/L lines are loaded whole with `--mode replace`: pull the line
+      number with the G/L lines (the build sheet lists it). A
+      business unit deleted in JD Edwards stays until a `--mode replace` pull, or the page's load, of its company's
+      whole list (B-3270), and so does an account deleted from the chart, or one a refresh's row now leaves out (a
+      model account), until such a load of the chart (B-3278); a title account added or renamed by a refresh names the accounts
+      under it that the refresh does not hold only after such a load (B-3288). A PO line deleted in JD Edwards stays
+      on its order, and so does a line closed since when the refresh of the PO lines is filtered to open lines only:
+      only a whole pull loaded with `--mode replace` (or the page's card ticked as the whole pull, or Load all of a
+      workbook; Load all of a pull's CSV files adds and updates, as the command's default does) takes
+      it out (B-3279); a refresh that gives only some of an order's lines with no line number leaves the order
+      without the others, the load saying how many it took out (B-3508); one whose lines with no line number may
+      be lines kept with a number is refused whole, as they would be kept twice, and is loaded as the whole pull
+      (B-3519). An order kept with lines both with and without a line number, given some of its numbered lines
+      and others without a number, can still keep a line twice: once with its number as kept, once without as
+      given. Two rows of one order with no line
+      number that say the same in every cell are kept as two lines, so one line given twice by overlapping files
+      or pages is kept twice, with nothing said (a row with its line number is kept once, as last read, and
+      said): pull the line number with the open PO lines (the build sheet lists it).
+      A voucher the JD Edwards sync kept whole that is in fact voided whole, first seen voided in a
+      refresh, stays on the list of invoices already in JD Edwards until the next sync or a whole voucher list loaded
+      with Replace (B-3458, B-3470).
+    - A G/L document kept on a date a later pull does not list it on stays: a pull is never taken as whole between
+      its first and last date (a pull of only the rows changed since is not, B-3260). So a voucher deleted and keyed
+      again under the same number on another G/L date is kept on both dates in the past coding until a
+      `--mode replace` pull of the G/L lines.
+    - A dry run (`jde import --dry-run`) reads each file's column titles and counts its rows; it does not read each
+      row, so it stays quick and writes nothing. A file whose titles are right but whose rows are bad (a date or an
+      amount that is not one) is told as "would be loaded": the load leaves out the rows it cannot read, and can
+      refuse the table when it reads none of a file or of a chunk. With `--mode replace` it then keeps nothing of that table; in the
+      default mode a table loaded a chunk at a time keeps the chunks loaded before, and says how many rows. A
+      `--mode replace` of the G/L lines or of the printed Transaction Journal with any row that cannot be read is
+      refused unless `--yes` is given (B-3495), where its dry run said "would be loaded".
+    - Two G/L documents with the same document type, company, G/L date, supplier and lines (account, amount and
+      remark), such as two equal invoices of a supplier on one day, are two vouchers, each counted once whatever
+      chunks, parts or pulls hold them (D-404). The printed Transaction Journal has no document number, so beside it
+      a voucher is known by what it says alone. It holds the payable and tax lines JD Edwards' post adds, which a pull
+      of the G/L lines leaves out (automatic entries, J-90), so a voucher's printed copy and its G/L copy do not say
+      the same and both are counted: the printed journal and the G/L lines of the same months count each voucher
+      twice. Each load of the past coding, `journal list` and the pages that list the journals loaded say how many
+      and in which printed file (B-3520): keep one or the other for those months (`journal forget` the printed
+      journal, or Forget beside it). The number said can be fewer than the vouchers counted twice: a G/L document
+      is told only when its lines are all among a printed voucher's of the same supplier, the printed copy's other
+      lines JD Edwards' own, so one whose coding lines have no supplier number is not told (its printed copy has
+      one), and of a G/L pull holding only part of the vouchers' coding (one filtered by business unit or account)
+      beside their printed copies, a document is told only where its voucher's other lines are on objects no G/L
+      document has AP's coding on, though each such voucher is counted twice all the same; and the sentence is
+      worked out each time it is asked for, a fraction of a second for a year's vouchers that
+      all overlap, longer at a large group's size, on each load of the past coding and each opening of the pages
+      that list the journals, while it holds. Only copies that say the same are counted once, in the file holding
+      the most of them: a printed copy and two G/L documents with the same lines, the two in two files, count one.
+    - A row given twice in one pull of the receipts, the suppliers, the payment terms or the tax areas is merged
+      into one and counted as loaded both times: there the load's "loaded" counts rows taken, not rows kept, and
+      the payment terms and the tax areas say nothing of the repeat (the voucher list, the G/L lines and the
+      open PO lines count such a row as skipped and say it).
+    - A row kept with a cell that is not a number or a date is loaded with nothing said, as each reader of the
+      table (the page's card, Load all, `jde import` and its dry run) reads it its own way. On an open PO line, a
+      quantity, unit cost or amount that is not a number is read as blank and worked out from the other two. With
+      the amount and one other unreadable, the line is kept with a quantity of 1 or a unit cost of 0, as a rule lower
+      than JD Edwards', so an invoice matched to it is warned of (PO_QTY_OVER, PO_PRICE_OVER) rather than let
+      through; with the quantity and the unit cost unreadable, it is kept as a line of its amount alone. On a receipt, a
+      quantity or amount that is not a number leaves that receipt out of what its line received (the PO file's
+      quantity received is taken when no receipt of the line gives one): a receipt so left out shows less received
+      and the invoice is warned of (PO_NOT_RECEIVED), but a reversal so left out shows more. A supplier whose address
+      number is blank or not a number is kept under its name, and an invoice of it is held from the JD Edwards
+      voucher until its number is set (JDE_NO_AN8, JDE_BAD_AN8). A fiscal period end that is not a date leaves that
+      period and the next with no dates, so a company whose A/P current period is one of them is offered no open
+      period on Settings → JD Edwards E1. In each case check the cell in JD Edwards' export and pull the table again.
+    - Of the tables that leave rows out, only the G/L lines and the printed Transaction Journal refuse a
+      `--mode replace` with rows that cannot be read (B-3495). The others (the voucher list, open PO lines, the chart,
+      business units, the set-up tables, the receivers) say the rows they leave out and load without them, some for
+      a rule rather than a cell that cannot be read (the voucher list's vouchers in another currency, or adjusted
+      only): read what the load says before relying on a replace of them.
+    - The rows of a voided G/L document count as loaded, as they take its voucher out of the learning (B-3107), though
+      the reader's words say such vouchers were left out. A G/L row with a document number and no account is said as
+      a row that could not be read, where it was skipped as a total row before: a report that prints subtotal rows
+      carrying a document number shows them under that reason. Neither is kept as coding either way.
+    - A report told only by the rows under its titles (the AAIs pulled under bare titles such as Item, Company,
+      Object) that also carries a bank account column is left out as JD Edwards' bank accounts file (F0030): no byte
+      under titles that may be a bank file's is read, so its rows can't tell it apart (B-3482). Pull it without that
+      column.
+    - One load of JD Edwards' data at a time (D-399) covers every bulk load and clear, not a person's edit of one
+      record (a purchase order's status, a vendor's field, a GL account typed in): such an edit is never refused
+      while a load runs; the store's own transaction keeps it whole, and a load that writes the same row afterwards
+      replaces it, as a later load would. The put-back that recovers a server update cut short (a power cut) takes no
+      lock of a load of JD Edwards' files: it is not refused while one runs, as the update and going back are (B-3461).
+13. **Going back to an older build can drop newer JD Edwards settings.** After an update, a rollback to the older
+    build and any save of the JD Edwards settings there (Settings → JD Edwards E1, a supplier added with its JD
+    Edwards address number on the review screen, or the company number taken on Setup → JD Edwards files), the
+    settings that build does not know are not saved: the update again shows them at their defaults. After a
+    rollback, leave those unsaved if you can; if one was saved, set those settings again on Settings → JD Edwards E1
+    once the newer build is back.
+14. **A pay item a G/L line** (Settings → JD Edwards E1, line numbering Match header), in the batch files:
+    - On a meals tax area, each pay item keeps half of its own tax in the expense, as JD Edwards would for that pay
+      item, so the files' G/L lines can add up to a cent more or less than the one pay item the keying sheet keys.
+      The ITC report follows what was sent: for an invoice exported in the batch files with a pay item a line, the
+      files' pay items; on the keying sheet, or not exported yet, the one pay item (B-3335). It reads the line
+      numbering set now: changed after a batch was sent, that batch's claim follows the new setting.
+    - A voucher with a line so small that its share of the tax rounds to nothing is held from the batch files: key it
+      from the keying sheet, as one pay item.
+15. **Uploads, settings and restores that leave a person to check.**
+    - The Bank accounts tab of GL accounts and cost centers, and the Statements page, refuse in the words for
+      suppliers' accounts an export of JD Edwards' bank accounts table that holds only the company's own G/L bank
+      accounts but still carries the address number column beside the bank account number: load the tab's own
+      template, or the file without that column (B-3462).
+    - The look for supplier bank accounts in an upload knows column titles in English and JD Edwards' data items: a
+      bank account number titled in another language is not recognised, and a file in titles no reader knows, with a
+      title line above them as wide as they are, is read at that line, its bank columns under it not seen (B-3460,
+      B-3464).
+    - A province's tax area saved before this build, or typed, whose description names another province is warned of
+      on Settings → JD Edwards E1 only when its box is changed and saved, not when the page is opened (B-3459).
+    - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`
+      before it finds out whether the backup can be read: when both are damaged, an empty database is left in place
+      and the damaged one is in the backups folder, nothing deleted (B-2389, B-3475).
+    - On the JD Edwards files page, Load all of a pull's CSV files loads as the folder command does and says two
+      of its refusals in the command's words: of open PO lines given without their line numbers for orders kept
+      with them, *... or load the whole pull with --mode replace ...* (on the page: load that file on card 6 as
+      "The whole pull", B-3519; lines in several files, put each in a sheet of one workbook and Load all it, as card
+      6 takes one file and closes the orders that file doesn't list); and of a database busy part way, *Run the
+      command again in a minute.* (load the files, or the workbook, again in a minute), which the G/L lines or the
+      voucher list given in two sheets of a workbook say too.

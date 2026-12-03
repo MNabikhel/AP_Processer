@@ -31,12 +31,14 @@ from ..chart import (
     COMPANIES_KEY,
     CONTROL_KEYS,
     EXAMPLES,
+    HEADER_EDIT,
     SETTING_KEYS,
     VERSION_KEY,
     WITHOUT_KEY,
     BuRow,
     ChartRow,
     ChartSettings,
+    RowOrder,
     code_of,
     split_code,
 )
@@ -46,7 +48,7 @@ from ._base import _in_list, _now
 from .chart_index import IndexedPairs
 
 CHART_COLUMNS = ("bu", "object", "subsidiary", "description", "lod", "posting_edit", "category", "company")
-BU_COLUMNS = ("code", "name", "company", "type", "status")
+BU_COLUMNS = ("code", "name", "company", "type", "status", "tax_area")
 STAGED_COLUMNS = (*CHART_COLUMNS, "line")  # a row staged (``chart_load``): its row of the file too (D-272)
 HASH_KEY = "chart_hash"  # what the two tables hold (settings: read by the reference data's stamp)
 # What the GL accounts and cost centers were last worked out with (settings, JSON): the business units' statuses that
@@ -109,22 +111,29 @@ def _aside(conn: sqlite3.Connection) -> dict[str, dict[str, dict[str, Any]]]:
     return {table: dict(kept.get(table) or {}) if isinstance(kept, dict) else {} for table in LISTS}
 
 
-def _lists(conn: sqlite3.Connection, settings: ChartSettings | None = None) -> tuple[
+def _lists(conn: sqlite3.Connection, settings: ChartSettings | None = None, within: Within | None = None) -> tuple[
         dict[str, tuple[str, str]], dict[str, str]]:  # fmt: skip
     """``chart.account_lists`` of the tables as they are, worked out by SQLite (D-267: a chart of millions of accounts
     is never read whole): the GL accounts {code: (its commonest description, its commonest title)} and the cost centers
     {business unit: name} of the accounts that may be posted to on business units that are not closed; of two texts
-    as common, the first met in the chart's order (the lower business unit)."""
+    as common, the first met in the chart's order (the lower business unit). ``within``: only the GL accounts of its
+    objects and subsidiaries and the cost centers of its business units (a refresh's, ``Store.swap_chart``)."""
     settings = settings or _settings(conn)
     where = (f"c.object != '' AND {_in_list('c.posting_edit')} AND c.bu NOT IN (SELECT code FROM business_units "
              f"WHERE status NOT IN ({', '.join('?' * len(ACTIVE))}))")  # fmt: skip
-    params = (json.dumps(list(settings.postable_codes)), *ACTIVE)
+    params: tuple[Any, ...] = (json.dumps(list(settings.postable_codes)), *ACTIVE)
+    objects = units = ""
+    if within is not None:
+        objects = f" AND {_in_list('c.object')} AND {_in_list(PAIR)}"  # (the object's index, then the pair)
+        units = f" AND {_in_list('c.bu')}"
     best: dict[str, dict[str, tuple[int, str, str]]] = {"description": {}, "category": {}}
     # (one pass for both: each code's descriptions and titles counted from its distinct pairs of the two, D-272)
     counted: dict[str, dict[tuple[str, str], list[Any]]] = {"description": {}, "category": {}}
     for obj, sub, description, category, n, first in conn.execute(
             f"SELECT c.object, c.subsidiary, c.description, c.category, COUNT(*), MIN(c.bu) FROM chart_accounts c "
-            f"WHERE {where} GROUP BY c.object, c.subsidiary, c.description, c.category", params):  # fmt: skip
+            f"WHERE {where}{objects} GROUP BY c.object, c.subsidiary, c.description, c.category",
+            params + ((json.dumps(sorted(within.objects)), json.dumps(sorted(within.pairs))) if within is not None
+                      else ())):  # fmt: skip
         code = code_of(obj, sub)
         for column, text in (("description", description), ("category", category)):
             had = counted[column].setdefault((code, text), [0, first])
@@ -141,9 +150,36 @@ def _lists(conn: sqlite3.Connection, settings: ChartSettings | None = None) -> t
                 for code in sorted(best["description"])}  # fmt: skip
     centers = {bu: name or "" for bu, name in conn.execute(
         "SELECT u.bu, COALESCE(NULLIF(b.name, ''), h.description, '') FROM (SELECT DISTINCT c.bu FROM "
-        f"chart_accounts c WHERE {where}) u LEFT JOIN business_units b ON b.code = u.bu LEFT JOIN chart_accounts h "
-        "ON h.bu = u.bu AND h.object = '' AND h.subsidiary = '' ORDER BY u.bu", params)}  # fmt: skip
+        f"chart_accounts c WHERE {where}{units}) u LEFT JOIN business_units b ON b.code = u.bu LEFT JOIN "
+        "chart_accounts h ON h.bu = u.bu AND h.object = '' AND h.subsidiary = '' ORDER BY u.bu",
+        params + ((json.dumps(sorted(within.units)),) if within is not None else ()))}  # fmt: skip
     return accounts, centers
+
+
+PAIR = "c.object || '.' || c.subsidiary"  # an account's object and subsidiary as ``Within.pairs`` has them
+
+
+@dataclass(frozen=True)
+class Within:
+    """What a refresh of the chart touched (``Store.swap_chart`` with ``merge``): the objects and business units of
+    its rows. The GL accounts of other objects and the cost centers of other business units are as they were, so only
+    these are worked out again (``_lists``, ``_Lists``): a refresh of ten accounts reads no million rows (B-3278)."""
+
+    objects: frozenset[str]
+    pairs: frozenset[str]  # each object and subsidiary as "object.subsidiary" ("6100." without one)
+    units: frozenset[str]
+
+    @classmethod
+    def staged(cls, conn: sqlite3.Connection) -> Within:
+        """The objects, the object and subsidiary pairs and the business units of the rows loaded (``chart_load``),
+        each read in a pass of its own: a whole chart loaded by the default mode is never held row by row."""
+        accounts = "FROM temp.chart_load WHERE object != ''"
+        objects = frozenset(r[0] for r in conn.execute(f"SELECT DISTINCT object {accounts}"))
+        pairs = frozenset(f"{r[0]}.{r[1]}" for r in conn.execute(f"SELECT DISTINCT object, subsidiary {accounts}"))
+        return cls(objects, pairs, frozenset(r[0] for r in conn.execute("SELECT DISTINCT bu FROM temp.chart_load")))
+
+    def has_code(self, code: str) -> bool:
+        return "{}.{}".format(*split_code(code)) in self.pairs
 
 
 def _changes(before: dict[Any, Any], after: dict[Any, Any]) -> dict[str, Any]:
@@ -193,6 +229,45 @@ def _staged_changes(conn: sqlite3.Connection, scope: str) -> dict[str, int]:
     return {"added": int(added), "updated": int(updated), "removed": int(removed)}
 
 
+def _first_changed(conn: sqlite3.Connection) -> list[str]:
+    """The first ``NAMED`` accounts of the rows loaded (``chart_load``) that are not in the chart as they are, or
+    differ from it, by account ("business unit.object.subsidiary")."""
+    differs = " OR ".join(f"c.{col} IS NOT l.{col}" for col in CHART_COLUMNS[3:])
+    return [".".join(p for p in row if p) for row in conn.execute(
+        "SELECT l.bu, l.object, l.subsidiary FROM temp.chart_load l LEFT JOIN chart_accounts c ON c.bu = l.bu AND "
+        f"c.object = l.object AND c.subsidiary = l.subsidiary WHERE (c.bu IS NULL OR {differs}) AND l.object != '' "
+        "ORDER BY l.bu, l.object, l.subsidiary LIMIT ?", (NAMED,))]  # fmt: skip
+
+
+def _titles_above(conn: sqlite3.Connection, kept: bool = True) -> None:
+    """The title account above each row of a load (``chart_load``) that none of its own rows is above (a level of
+    detail, no category: ``chart.iter_chart_rows`` reads a row's title from the rows before it in its file, and a
+    refresh by Date Updated holds an account changed since without its title): its business unit's rows in the chart
+    as the refresh leaves it, read as a whole load reads them in the order of their object and subsidiary (B-3288).
+    Not ``kept`` (a replace): its business unit's rows of the load alone, so a chart in parts gives an account whose
+    title is in an earlier file, or in another company's file between, the title of one whole file, and a row the
+    replace removes lends none (B-3350). One business unit's rows at a time, streamed."""
+    untitled = "FROM temp.chart_load WHERE category = '' AND lod > 0 AND object != ''"
+    chart = ("SELECT object, subsidiary, lod, posting_edit, description FROM chart_accounts t WHERE bu = ? AND NOT "
+             "EXISTS (SELECT 1 FROM temp.chart_load l WHERE l.bu = t.bu AND l.object = t.object AND l.subsidiary = "
+             "t.subsidiary) UNION ALL ") if kept else ""  # fmt: skip
+    for (bu,) in conn.execute(f"SELECT DISTINCT bu {untitled} ORDER BY bu").fetchall():
+        wanted = {(obj, sub) for obj, sub in conn.execute(f"SELECT object, subsidiary {untitled} AND bu = ?", (bu,))}
+        put = []
+        titles: list[tuple[int, str]] = []  # (as ``chart.iter_chart_rows`` keeps them: level, description)
+        for obj, sub, lod, edit, description in conn.execute(
+                f"{chart}SELECT object, subsidiary, lod, posting_edit, description FROM temp.chart_load WHERE bu = ? "
+                "ORDER BY 1, 2", (bu, bu) if kept else (bu,)):  # fmt: skip
+            while lod and titles and titles[-1][0] >= lod:
+                titles.pop()
+            if lod and titles and (obj, sub) in wanted:
+                put.append((titles[-1][1], bu, obj, sub))
+            if lod and obj and edit == HEADER_EDIT:
+                titles.append((lod, description))
+        conn.executemany("UPDATE temp.chart_load SET category = ? WHERE bu = ? AND object = ? AND subsidiary = ?",
+                         put)  # fmt: skip
+
+
 def _merged(before: dict[Any, Any], new: dict[Any, Any], whole: bool,
             unit: Callable[[Any], str]) -> tuple[dict[Any, Any], list[str]]:  # fmt: skip
     """(the rows a load leaves, the companies it replaced) of the rows kept (``before``) and the file's (``new``,
@@ -230,8 +305,9 @@ def _moved(result: dict[str, Any]) -> bool:
 class _Lists:
     """One rebuild of the two lists: what it counts, and what it sets aside and puts back."""
 
-    def __init__(self, conn: sqlite3.Connection, aside: dict[str, dict[str, dict[str, Any]]]) -> None:
-        self.conn, self.aside, self.now = conn, aside, _now()
+    def __init__(self, conn: sqlite3.Connection, aside: dict[str, dict[str, dict[str, Any]]],
+                 within: Within | None = None) -> None:  # fmt: skip
+        self.conn, self.aside, self.now, self.within = conn, aside, _now(), within
         self.counts = {table: {"now": 0, "added": 0, "updated": 0, "removed": 0} for table in LISTS}
         self.left: dict[str, list[str]] = {table: [] for table in LISTS}
         self.set_aside: dict[str, list[str]] = {kind: [] for kind in KINDS}
@@ -267,7 +343,7 @@ class _Lists:
                                   (description, category, code))  # fmt: skip
                 self.counts["gl_accounts"]["updated"] += 1
         for code, old in listed.items():
-            if code not in accounts:
+            if code not in accounts and (self.within is None or self.within.has_code(code)):
                 typed = {
                     "meals": int(bool(old["meals"])),
                     "category": "" if old["category"] in ("", was.get(code, ("", ""))[1]) else old["category"],
@@ -296,7 +372,7 @@ class _Lists:
                 self.conn.execute("UPDATE cost_centers SET description = ? WHERE code = ?", (name, code))
                 self.counts["cost_centers"]["updated"] += 1
         for code, old in held.items():
-            if code not in centers:
+            if code not in centers and (self.within is None or code in self.within.units):
                 typed = {key: old[key] for key in ("category", "manager_name", "manager_email") if old[key]}
                 self.leave("cost_centers", code, typed)
         self.end("cost_centers", centers)
@@ -309,7 +385,8 @@ class _Lists:
 
     def end(self, table: str, new: dict[str, Any]) -> None:
         self.conn.execute(f"DELETE FROM {table} WHERE {_in_list('code')}", (json.dumps(self.left[table]),))
-        self.counts[table]["now"], self.counts[table]["removed"] = len(new), len(self.left[table])
+        now = len(new) if self.within is None else self.conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
+        self.counts[table]["now"], self.counts[table]["removed"] = now, len(self.left[table])
 
     def result(self) -> dict[str, Any]:
         """What the rebuild did, as an import's result and its event say it (``NAMED`` codes of each kind)."""
@@ -355,6 +432,7 @@ class Staged:
     edits: Counter[str] = field(default_factory=Counter)
     units: int = 0
     company_parts: dict[str, set[str]] = field(default_factory=dict)
+    order: RowOrder = field(default_factory=RowOrder)  # (the business units not in account order, B-3433)
 
     @property
     def kept(self) -> int:
@@ -515,6 +593,11 @@ class ChartMixin:
 
         return self.summary_memo("chart_lists", lists, topic="", asked=self.chart_version())
 
+    def unit_tax_areas(self) -> dict[str, str]:
+        """{business unit: its tax rate/area} of the business units loaded with one (F0006 TXA1, J-74)."""
+        with self._conn() as conn:
+            return dict(conn.execute("SELECT code, tax_area FROM business_units WHERE tax_area != ''").fetchall())
+
     def business_units(self) -> list[BuRow]:
         """Every business unit of the business unit master as imported."""
         with self._conn() as conn:
@@ -597,6 +680,9 @@ class ChartMixin:
                 for batch in _batches(rows, LOAD_BATCH):
                     values = [(r.bu, r.object, r.subsidiary, r.description, r.lod, r.posting_edit, r.category,
                                company_code(r.company), r.line) for r in batch]  # fmt: skip
+                    for value in values:  # (a row read from a file: its title is the file's order's, B-3433)
+                        if value[-1]:
+                            staged.order.see(*value[:3])
                     before = conn.total_changes
                     conn.executemany(insert, values)
                     if conn.total_changes - before < len(values):
@@ -607,8 +693,18 @@ class ChartMixin:
             staged.tallied(conn)
         return staged
 
+    def chart_cut_short(self, staged: Staged) -> ChartCutShort | None:
+        """The refusal as cut short ``swap_chart`` gives the chart staged (``stage_chart``) when it replaces its
+        companies' accounts (not ``merge``, not ``whole``), None when it gives none: read only, a dry run's."""
+        with self._conn() as conn:
+            scope, _companies = _scope(conn, False, staged.by_company)
+            refused = _cut_short(conn, staged, scope != "1")
+            conn.execute("DROP TABLE IF EXISTS temp.chart_load")
+        return refused
+
     def swap_chart(self, staged: Staged, actor: str | None = None, without: Iterable[str] = (), whole: bool = False,
-                   anyway: bool = False, summary: Iterable[str] = ()) -> dict[str, Any]:  # fmt: skip
+                   anyway: bool = False, summary: Iterable[str] = (),
+                   merge: bool = False) -> dict[str, Any]:  # fmt: skip
         """Put the chart staged (``stage_chart``, on this session's connection) in place of the live one's rows it
         replaces, in one transaction, and work the GL accounts and cost centers out again, even when the rows are those
         already imported. Rows naming their company replace the accounts of those companies alone (and the accounts
@@ -621,24 +717,41 @@ class ChartMixin:
         "removed"} of the chart, "companies" (those replaced, when another company's accounts were kept), "anyway" (why
         it looked cut short, when ``anyway`` loaded it: kept with its event, B-2832) and what the lists' rebuild did
         (``_rebuild_account_lists``). ``without``: the columns the export did not have (``Rows.without``), kept for
-        ``chart_without``; ``summary``: what the import said of its files, kept with its event for the page."""
+        ``chart_without``; ``summary``: what the import said of its files, kept with its event for the page.
+        ``merge``: a refresh of only the accounts changed since (J-71): each added or updated by its business unit,
+        object and subsidiary (J-29), none removed, never refused as cut short, the files each company was last
+        loaded whole from kept (``CHART_PARTS``); "first" names the first ``NAMED`` accounts it added or changed."""
         with self._conn() as conn:
             dialect.begin_write(conn)
             if not staged.accounts:
                 conn.execute("DROP TABLE IF EXISTS temp.chart_load")
                 raise ChartRefused("No row of this file has an object account, so it is not a chart of accounts: "
                                    "nothing was changed.")  # fmt: skip
+            # (a business unit's rows not in account order: no title from the file's order, B-3433; a refresh's rows
+            # read from a file: none either, a title between two of them being only in the chart kept, B-3445)
+            if merge:
+                conn.execute("UPDATE temp.chart_load SET category = '' WHERE line > 0")
+            else:
+                conn.executemany("UPDATE temp.chart_load SET category = '' WHERE bu = ?",
+                                 [(bu,) for bu in sorted(staged.order.unordered)])  # fmt: skip
+            if not merge:  # (a file's first accounts come without their title when it is in an earlier file)
+                _titles_above(conn, kept=False)
             by_hand = self._loaded_by_hand(conn)  # (D-221: kept across a load)
-            scope, companies = _scope(conn, whole, staged.by_company)
-            refused = _cut_short(conn, staged, scope != "1")
+            if merge:  # (an account changed since comes without the title above it: the chart's, B-3288)
+                _titles_above(conn)
+            scope, companies = ("0", []) if merge else _scope(conn, whole, staged.by_company)
+            refused = None if merge else _cut_short(conn, staged, scope != "1")
             if refused is not None and not anyway:
                 raise refused
             result = {**_staged_changes(conn, scope), **({"companies": companies} if companies else {})}
+            if merge and (result["added"] or result["updated"]):
+                result["first"] = _first_changed(conn)
             if refused is not None:  # (loaded though it looks cut short: its event says why it would not be, B-2832)
                 result["anyway"] = refused.why
             if by_hand:
                 result["by_hand"] = by_hand[:NAMED]
-            lists = _lists(conn)
+            within = Within.staged(conn) if merge else None  # (a refresh: only what it touched worked out again)
+            lists = _lists(conn, within=within)
             was, same = lists[0], lists  # (the chart as it was: its lists are the ones it gives again, D-272)
             if result["added"] or result["updated"] or result["removed"]:
                 same = None
@@ -652,9 +765,10 @@ class ChartMixin:
                              f"WHERE c.bu IS NULL OR {differs} ON CONFLICT (bu, object, subsidiary) DO UPDATE SET "
                              f"{sets}")  # fmt: skip
             conn.execute("DROP TABLE temp.chart_load")
-            _keep_parts(conn, staged, scope == "1")
+            if not merge:
+                _keep_parts(conn, staged, scope == "1")
             result["rows"] = _count(conn)
-            result.update(self._rebuild_account_lists(conn, was, same))
+            result.update(self._rebuild_account_lists(conn, was, same, within))
             missing = list(without)
             if missing:
                 result["without"] = missing
@@ -688,11 +802,39 @@ class ChartMixin:
         )
         return put
 
+    def units_replaced(self, rows: Iterable[BuRow], whole: bool = False) -> tuple[int, ChartCutShort | None]:
+        """(how many units kept a load of the business units ``rows`` in place of what is kept removes
+        (``import_business_units`` without ``merge``), its refusal when it would leave a company it names (``whole``,
+        or rows naming no company: every unit kept) under ``SHRINK_MOST`` of its units now, so it looks cut short or a
+        refresh of only some, as a chart does (D-272); None when it does not)."""
+        new = {r.code: r for r in rows}
+        with self._conn() as conn:
+            before = {r.code: r for r in _units(conn)}
+        after, _companies = _merged(before, new, whole, lambda r: r.code)
+        named = {company_code(r.company) for r in new.values()}
+        kept, left = Counter(company_code(r.company) for r in before.values()), Counter(
+            company_code(r.company) for r in after.values())  # fmt: skip
+        if whole or named == {""}:
+            short = [f"{len(after):,} of the {len(before):,} business units loaded now"] if before and (
+                len(after) < len(before) * SHRINK_MOST) else []  # fmt: skip
+        else:
+            short = [f"company {co} {left[co]:,} of its {kept[co]:,} business units" for co in sorted(named - {""})
+                     if kept[co] and left[co] < kept[co] * SHRINK_MOST]  # fmt: skip
+        removed = sum(1 for code in before if code not in after)
+        if not short:
+            return removed, None
+        why = (f"loading this file in place of the business units kept would leave {'; '.join(short)}: less than "
+               "half, so it looks cut short or a refresh of only some")  # fmt: skip
+        return removed, ChartCutShort(f"Not loaded: {why}, and the business units were left as they were. If that is "
+                                      "what JD Edwards has now, import it again with --anyway (python -m ap_coder "
+                                      "chart import).", why)  # fmt: skip
+
     def import_business_units(self, rows: Iterable[BuRow], actor: str | None = None,
-                              whole: bool = False) -> dict[str, Any]:  # fmt: skip
+                              whole: bool = False, merge: bool = False) -> dict[str, Any]:  # fmt: skip
         """Load the business units ``rows`` (``core/chart.bu_rows``): those of the companies they name replace those
         companies' (and the ones kept without a company of their codes), the others kept, as ``import_chart``
-        loads the chart; ``whole``, or rows naming no company, replace them all. With a chart imported, the GL
+        loads the chart; ``whole``, or rows naming no company, replace them all. ``merge``: a refresh of only the
+        units changed since (J-71): each added or updated by its code, none removed. With a chart imported, the GL
         accounts and cost centers are worked out again (a business unit closed since leaves them). Returns what
         ``import_chart`` does. ``ValueError``, nothing changed, for no row at all, or when no account would be left
         to code to."""
@@ -704,7 +846,7 @@ class ChartMixin:
             old = _units(conn)
             by_hand = self._hand_edits_put_back(conn, "business_units", new)  # (D-221: kept across a load)
             before = {r.code: r for r in old}
-            after, companies = _merged(before, new, whole, lambda r: r.code)
+            after, companies = ({**before, **new}, []) if merge else _merged(before, new, whole, lambda r: r.code)
             result = {**_changes(before, after), "rows": len(after), **({"companies": companies} if companies else {})}
             if by_hand:
                 result["by_hand"] = by_hand[:NAMED]
@@ -774,8 +916,8 @@ class ChartMixin:
         _put(conn, ACTIVE_KEY, _lists_rule(mark))
 
     def _rebuild_account_lists(self, conn: sqlite3.Connection, was: dict[str, tuple[str, str]],
-                               given: tuple[dict[str, tuple[str, str]], dict[str, str]] | None = None
-                               ) -> dict[str, Any]:  # fmt: skip
+                               given: tuple[dict[str, tuple[str, str]], dict[str, str]] | None = None,
+                               within: Within | None = None) -> dict[str, Any]:  # fmt: skip
         """The GL accounts and the cost centers made what the chart, the business units and the chart's settings
         give (``chart.account_lists``), in this transaction; with no chart imported they are left as they are.
         ``was``: the GL accounts the chart gave before, so a category that came from the chart follows it and one a
@@ -783,18 +925,22 @@ class ChartMixin:
         "left" (the codes that left each list), "set_aside" and "brought_back" (the codes whose meals tick,
         category or manager was kept aside or put back), "unmapped" (what else points at a GL account no longer
         listed). ``ValueError`` when no GL account would be left. ``given``: what ``_lists`` gives now, when the
-        caller has it already (a chart loaded again unchanged)."""
-        lists = _Lists(conn, _aside(conn))
+        caller has it already (a chart loaded again unchanged). ``within``: a refresh's objects and business units,
+        the only GL accounts and cost centers worked out again (``was`` and ``given`` are theirs); the others are as
+        they were."""
+        lists = _Lists(conn, _aside(conn), within)
         if not _count(conn):
             for table in LISTS:
                 lists.counts[table]["now"] = conn.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
             return {**lists.result(), "unmapped": []}
-        accounts, centers = given if given is not None else _lists(conn)
-        if not accounts:
+        accounts, centers = given if given is not None else _lists(conn, within=within)
+        if not accounts and within is None:
             raise ValueError(NO_ACCOUNT)
         before = json.dumps(lists.aside, sort_keys=True)
         lists.accounts(accounts, was)
         lists.centers(centers)
+        if within is not None and not lists.counts["gl_accounts"]["now"]:
+            raise ValueError(NO_ACCOUNT)
         if json.dumps(lists.aside, sort_keys=True) != before:
             _put(conn, ASIDE_KEY, json.dumps(lists.aside, sort_keys=True))
         return {**lists.result(), "unmapped": self._unmapped(conn)}

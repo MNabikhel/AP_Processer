@@ -251,3 +251,18 @@ def test_a_refresh_of_part_of_a_split_company_or_far_fewer_accounts_is_refused_a
     assert code == 1 and "No row of this file has an object account" in err and store.chart_accounts() == before
     code, out, _ = _run(tmp_path, capsys, "--chart", one, "--anyway")
     assert code == 0 and len(store.account_pairs()) == 13
+
+
+def test_an_import_whose_reader_is_gone_imports_to_its_end(tmp_path):
+    """B-3475: with its output piped to a program that had stopped reading (``| head -1``, a console window closed),
+    the first line said ('Reading the chart of accounts...', or a count of the rows read while the chart is staged)
+    raised BrokenPipeError: the import stopped in a traceback, nothing imported. A gone reader now stops only what is
+    said."""
+    from tests.ops.test_backup_cmd import _piped
+
+    chart, units = cf.write_chart(tmp_path / "chart.xlsx"), cf.write_business_units(tmp_path / "bu.xlsx")
+    db = tmp_path / "ap_coder.db"
+    code, _, errors = _piped(db, "chart", "import", "--chart", str(chart), "--business-units", str(units), read=False)
+    assert code == 0 and errors == "", (code, errors)
+    store = Store(db)
+    assert len(store.chart_accounts()) == 41 and len(store.business_units()) == 9

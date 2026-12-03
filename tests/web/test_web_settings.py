@@ -8,6 +8,7 @@ import html
 import io
 import json
 import os
+import re
 from dataclasses import replace
 
 import pytest
@@ -326,6 +327,36 @@ def test_jde_tab_shows_every_part(client):
     assert "For the JD Edwards team" not in text  # every page shown: everything open, as before
 
 
+def test_the_tax_areas_card_names_every_code_ap_coder_sends_the_use_tax_code_among_them(client):
+    """B-3363: the card's legend named V, C, B and E but not U, the code a supply charged nothing whose PST is owed
+    goes with on its province's PST use tax area (D-362, J-35)."""
+    text = " ".join(client.get("/settings/jde").text.split())
+    legend = text[text.index('id="tax-map"') :]
+    legend = legend[: legend.index("</p>")]
+    for code in ("V = ", "C = ", "B = ", "E = ", "U = "):
+        assert code in legend, (code, legend)
+    assert "PST use tax area" in legend[legend.index("U = ") :], legend
+    # (U answered for a province's row of the worksheet: where it goes said, not "a code AP Coder does not know")
+    from ap_coder.erp import jde_settings, jde_worksheet
+    from tests.erp.test_jde_readiness import _answer, _sheet
+
+    wb = _sheet()
+    wb["Tax areas"]["E2"], wb["Tax areas"]["F2"] = "ZBCUSE", "U"
+    (problem,) = jde_worksheet.read(_answer(wb), jde_settings.JdeSettings()).problems
+    assert "U, the use tax code, goes with a PST province's use tax area" in problem, problem
+
+
+def test_the_checklist_for_the_jde_team_names_the_use_tax_code_with_the_others():
+    """B-3367: the page's "Confirm with your JDE team" checklist listed the explanation codes V, C, B and E, leaving
+    out U, the use tax code AP Coder sends on a PST province's use tax area (D-362, J-35), as the card's legend did
+    (B-3363)."""
+    from ap_coder.web.pages.settings_jde import CHECKLIST
+
+    codes = " ".join(CHECKLIST.split())
+    codes = codes[codes.index("**Tax areas and explanation codes**") :].split(" - **")[0]
+    assert "V, C, B, E" in codes and "U on a PST province's use tax area" in codes, codes
+
+
 def test_in_simple_screens_the_jde_tab_shows_the_company_and_tax_areas_and_folds_the_rest(client, store):
     """D9: the worksheet, the AIS API, the F0411Z1 fields, the GL → BU mapping, the default BU and the tax areas were
     all open to a pilot tester who sets only the company and checks the tax areas."""
@@ -383,7 +414,8 @@ def test_jde_subcontract_progress_billings_are_off_until_ticked_and_their_tax_ba
     (the JD Edwards team confirms them first: the checklist asks); what Voucher Match works a retaining row's tax out
     on is chosen beside it (the whole amount matched by default), a form without the choice keeps it."""
     text = client.get("/settings/jde").text
-    assert 'name="po_subcontracts" value="1">' in text and "progress billings</b> (order type OS" in text
+    assert 'name="po_subcontracts" value="1">' in text
+    assert "progress billings</b> (an order of a type in Order types of subcontracts (retainage)" in text  # (B-3467)
     assert f'name="retainage_tax" value="{jde_settings.RETAINAGE_TAX_WHOLE}" checked' in text
     assert not jde_settings.load(store).po_subcontracts
     net = jde_settings.RETAINAGE_TAX_NET
@@ -398,6 +430,82 @@ def test_jde_subcontract_progress_billings_are_off_until_ticked_and_their_tax_ba
     assert post(client, "/settings/jde", general_form(retainage_tax="both")).status_code == 400
 
 
+def test_the_tax_areas_card_calls_the_names_placeholders_only_while_they_are_the_ones_a_new_set_up_starts_with(
+    client, store
+):
+    """The tax areas card said "The tax area names are placeholders" even after the company's own were saved (by
+    hand, or with Use JD Edwards' tax areas). It says so only of the names still the ones a new set-up starts with
+    (``jde_settings.default_tax_map``). B-3404."""
+
+    def legend() -> str:
+        card = client.get("/settings/jde").text.split('id="tax-map"', 1)[1]
+        return card.split("Codes:", 1)[0]
+
+    assert "The tax area names are placeholders" in legend()
+    tax_map = jde_settings.load(store).tax_map
+    provinces = list(tax_map)
+    own = {"ON": "ZONH", "NB": "ZNBH", "NS": "ZNSH", "BC": "ZBCGP", "QC": "ZQCGQ"}
+    areas = [own.get(p, "ZGST") if tax_map[p].tax_area else "" for p in provinces]
+    table = {"province": provinces, "tax_area": areas, "code": [tax_map[p].code for p in provinces]}
+    assert "Tax areas saved." in follow(client, post(client, "/settings/jde/tax-map", table))
+    assert "placeholder" not in legend()
+    left = provinces.index("NT")
+    table["tax_area"][left] = tax_map["NT"].tax_area  # (one left as a new set-up has it)
+    follow(client, post(client, "/settings/jde/tax-map", table))
+    said = legend()
+    assert "The tax area names are placeholders" not in said and "NT" in said and "placeholder" in said
+
+
+def test_the_checklist_for_the_jde_team_says_what_the_page_and_voucher_match_are_today(client, store):
+    """B-3467: the page's "Before the first live load" checklist called the tax areas placeholders even once the
+    company's own were saved (the card's own legend says so only of the provinces still on a new set-up's names,
+    B-3404), said the subcontracts' progress billings were order type OS alone (B-3403: every type of Order types of
+    subcontracts (retainage), and any order with a retainage percent), and named Voucher Match's processing options
+    P0411's: Voucher Match is P4314, opened with Add from Match Voucher to Open Receipt's Supplier Ledger Inquiry
+    (P0411), and its processing options are P4314's (J-134)."""
+
+    def checklist() -> str:
+        text = client.get("/settings/jde").text.split("Before the first live load", 1)[1].split("</section>", 1)[0]
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", "", text)).split())
+
+    def areas_line() -> str:
+        return checklist().split("Tax areas and explanation codes", 1)[1].split("Account mapping", 1)[0]
+
+    said = checklist()
+    assert "(order type OS, with a retainage percent" not in said, said
+    assert "Order types of subcontracts (retainage)" in said and "any order with a retainage percent" in said, said
+    match = said.split("Voucher Match", 1)[1].split("Subcontracts", 1)[0]
+    assert "(P0411, typed" not in match and "P4314" in match and "Match Voucher to Open Receipt" in match, match
+    assert "the names here are placeholders" in areas_line() and "V, C, B, E" in areas_line()
+    tax_map = jde_settings.load(store).tax_map
+    provinces = list(tax_map)
+    own = {"ON": "ZONH", "NB": "ZNBH", "NS": "ZNSH", "BC": "ZBCGP", "QC": "ZQCGQ"}
+    areas = [own.get(p, "ZGST") if tax_map[p].tax_area else "" for p in provinces]
+    table = {"province": provinces, "tax_area": areas, "code": [tax_map[p].code for p in provinces]}
+    assert "Tax areas saved." in follow(client, post(client, "/settings/jde/tax-map", table))
+    assert "placeholder" not in areas_line() and "V, C, B, E" in areas_line(), areas_line()
+    table["tax_area"][provinces.index("NT")] = tax_map["NT"].tax_area  # (one left as a new set-up has it)
+    follow(client, post(client, "/settings/jde/tax-map", table))
+    line = areas_line()
+    assert "NT" in line and "placeholder" in line and "the names here are placeholders" not in line, line
+
+
+def test_the_subcontract_label_names_its_order_types_and_no_receipts_names_the_receipts_card_by_title(client, store):
+    """Subcontract progress billings said "(order type OS)" though it covers every order type of Order types of
+    subcontracts and any order with a retainage percent (``po.is_subcontract``); with no receipt loaded, the message
+    sent the reader to "(10. Receipts)", a card the page titles "10. Receipts (receivers)". B-3403."""
+    from ap_coder.erp import import_specs
+
+    text = client.get("/settings/jde").text
+    label = text.split('name="po_subcontracts"', 1)[1].split("</label>", 1)[0]
+    assert "(order type OS)" not in label
+    assert "Order types of subcontracts" in label and "retainage percent" in label
+    said = jde_settings.receipts_none_said()
+    assert f"({import_specs.RECEIVERS.card})" in said and "(10. Receipts)" not in said
+    follow(client, post(client, "/settings/jde", general_form(po_match_to=jde_settings.MATCH_RECEIPTS)))
+    assert html.escape(said, quote=False) in client.get("/settings/jde").text.replace("&#39;", "'")
+
+
 def test_jde_po_lines_or_receipts_is_chosen_under_po_matched_vouchers(client, store):
     """B-2668 (D-281): what an invoice on a purchase order is matched to in JD Edwards: its PO lines (2-way, the
     default: what was received not checked) or the receipts (3-way); a form without the choice keeps it."""
@@ -409,6 +517,24 @@ def test_jde_po_lines_or_receipts_is_chosen_under_po_matched_vouchers(client, st
     assert jde_settings.load(store).po_match_to == jde_settings.MATCH_RECEIPTS
     assert f'name="po_match_to" value="{jde_settings.MATCH_RECEIPTS}" checked' in client.get("/settings/jde").text
     assert post(client, "/settings/jde", general_form(po_match_to="both")).status_code == 400
+
+
+def test_matching_to_receipts_with_no_receipt_loaded_is_said_on_the_settings_page(client, store):
+    """Match to set to Receipts (3-way) while no receipt (F43121) has been loaded: the Settings page says so and what
+    to do; with PO lines (2-way), or once a receipt is kept, it says nothing of it (B-3297)."""
+    import pandas as pd
+    from markupsafe import escape
+
+    from ap_coder.coding import receipts
+
+    said = str(escape(jde_settings.receipts_none_said()))
+    assert said not in client.get("/settings/jde").text
+    follow(client, post(client, "/settings/jde", general_form(po_match_to=jde_settings.MATCH_RECEIPTS)))
+    assert said in client.get("/settings/jde").text
+    receipts.load_receivers(store, pd.DataFrame([["1", 7610, "ZB", "00001", "000", "1.000", 1, "8930", 2]],
+                                                columns=["PRMATC", "PRDOCO", "PRDCTO", "PRKCOO", "PRSFXO", "PRLNID",
+                                                         "PRNLIN", "PRDOC", "PRUREC"]), "tester")  # fmt: skip
+    assert said not in client.get("/settings/jde").text
 
 
 def test_jde_po_line_statuses_that_close_a_line_are_980_until_a_company_types_its_own(client, store):
@@ -707,6 +833,39 @@ def test_restore_needs_restore_typed(client, store):
     assert f"Restored {backup.name}." in text and "before-restore" in text
     assert store.get_setting("fx_rates") == ""
     assert store.events(actions=["backup_restored"])
+
+
+def test_a_restore_on_the_data_tab_is_refused_while_a_load_of_jd_edwards_files_runs(client, store):
+    """Settings → Data & backups' Restore while a load of JD Edwards' files holds the lock of one load at a time
+    (D-399): refused in the lock's words, nothing restored; a backup made during that load says so once restored
+    (B-3432)."""
+    import threading
+
+    from ap_coder.core import import_lock
+
+    backup = store.backup_now("manual")
+    store.set_setting("fx_rates", "USD=9.99")
+    taken, done = threading.Event(), threading.Event()
+
+    def load() -> None:
+        with import_lock.held(store.path, "Jane Doe (jde import)"):
+            taken.set()
+            done.wait(20)
+
+    thread = threading.Thread(target=load)
+    thread.start()
+    assert taken.wait(20)
+    try:
+        during = store.backup_now("manual")
+        response = post(client, "/settings/data/restore", {"name": backup.name, "confirm": "RESTORE"})
+        error = response.json()["error"]
+        assert response.status_code == 400 and error.startswith("Not restored: Jane Doe (jde import) has been loading")
+        assert store.get_setting("fx_rates") == "USD=9.99"
+    finally:
+        done.set()
+        thread.join(20)
+    text = follow(client, post(client, "/settings/data/restore", {"name": during.name, "confirm": "RESTORE"}))
+    assert "was made while Jane Doe (jde import) was loading JD Edwards&#39; files" in text, text
 
 
 def test_data_tab_says_what_each_backup_holds_and_restores_its_files(client, store, tmp_path, ground_truth):

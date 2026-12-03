@@ -81,15 +81,145 @@ advice: a company's tax team has the last word.
 - **T-22** · confirmed · BC charges 8% PST on short-term accommodation, and a Municipal and Regional District Tax of
   up to 3% in the places that take part ("The maximum MRDT rate is 3%"), a tax apart from PST: a line of its own on
   the bill, on a return of its own. The City of Vancouver adds a Major Events MRDT of 2.5% on top of the PST and the
-  MRDT, from 1 February 2023 to 31 January 2030.
-  - Source: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/accommodation> (checked December
-    2026)
+  MRDT, from 1 February 2023 to 31 January 2030. The PST and MRDT are left out of the GST's base, unless together
+  they exceed 12%: in the City of Vancouver while the Major Events MRDT is in force (8% + 3% + 2.5% = 13.5%), the
+  PST, the MRDT and the Major Events MRDT are subject to GST, which is charged on the price and those taxes
+  (ETA s.154(2); the Taxes, Duties and Fees (GST/HST) Regulations, SOR/91-34, leave a provincial tax out of the
+  GST's base only within that rate).
+  - Sources: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/accommodation> (checked December
+    2026: "The combined provincial tax on accommodation purchased in the City of Vancouver during the additional
+    Major Events MRDT period exceeds 12%, so the PST, MRDT and the additional Major Events MRDT on that accommodation
+    are subject to GST", with worked examples); <https://laws-lois.justice.gc.ca/eng/regulations/SOR-91-34/>
   - AP Coder: `coding/tax.py` `LAWFUL_OTHER_RATES` takes BC's 8% PST on accommodation (and 10% on liquor) without
-    `TAX_RATE_NONSTANDARD`. The MRDT, read as an OTHER tax line (the chat model is told to name it BC), is kept in
-    the expense as any tax not recoverable, and is not said to be a foreign tax: on a supply in BC, a line named BC
-    at 3% or less (5.5% while the Major Events MRDT is in force, on any BC supply: the city is not told apart), or
-    one from a supplier in Canada at 3% or less beside the PST (`_bc_mrdt`, `MRDT_MOST`, `MAJOR_EVENTS`, B-3150,
-    B-3176); a line named BC at a higher rate is said as a foreign tax.
+    `TAX_RATE_NONSTANDARD`; the 8% only on a bill that is a stay (`ON_A_STAY`, `_lawful_other_rate`: its supplier or a
+    line says so, or an MRDT line is beside it), on anything else it is said as a rate a point over BC's 7%. The MRDT,
+    read as an OTHER tax line (the chat model is told to name it BC), is kept in the expense as any tax not recoverable,
+    and is not said to be a foreign tax: on a supply in BC, a line named BC at 3% or less (5.5% while the Major Events
+    MRDT is in force, on any BC supply: the city is not told apart), or one from a supplier in Canada at 3% or less
+    beside the PST (`_bc_mrdt`, `MRDT_MOST`, `MAJOR_EVENTS`, B-3150, B-3176); a line named BC at a higher rate is said
+    as a foreign tax. A GST on a BC bill's room and its PST at accommodation's 8% and MRDTs, when their rates add up to
+    more than 12% on a bill dated while the Major Events MRDT is in force, is no wrong GST (`gst_on_bc_stay_taxes`,
+    `GST_ON_BC_TAXES_OVER`, `tax_line_ways`; a PST at another rate, liquor's 10%, is not in the GST's base: B-3206), and
+    the JD Edwards voucher sends the room and those taxes as the GST's taxable amount when the GST charged is their 5%
+    (`stay_tax_bases`, with the lodging taxes of T-28 and T-29; `erp/jde_voucher.py` `_tax_amounts`), so the tax
+    area's rate gives the GST charged. A GST on the room alone on such a bill is not said to be short (the city is not
+    told apart). The review screen's Tax check takes the same rates and taxes as right (`web/invoice_totals.py`
+    `tax_check`: `lawful_other_rate`, `stay_tax_name`, B-3242). On a bill with more than the stay (a meal), the
+    stay's own taxes are on its lines and the GST on them too, the rest of the GST shared by the other lines' amounts
+    (`stay_parts`, `tax_shares`, B-3245): the meals half, the GL lines and the pay items follow. A tax on the stay
+    that no table names (an OTHER line) is taken the same way when the GST's printed taxable amount is its lines'
+    and those taxes' to the cent, each on the lines its own taxable amount makes (`_unnamed_in_base`, B-3299), and
+    that tax itself is on those lines too (`_unnamed_lines`, B-3311). A JD Edwards voucher of a BC stay at 8% on
+    BC's GST and 7% area is held to key by hand (B-3302); its words name the area to key it on when JD Edwards' tax
+    areas as loaded have exactly one of the GST and 8% in force that day whose description names BC or a stay
+    (`erp/jde_voucher.py` `_area_of_rates`, B-3371). The fill never takes such an area for BC's own row (its rates add
+    up to 13%, not BC's 12%).
+- **T-26** · confirmed (Ontario and Quebec via search) · Some provinces charge a retail sales tax on insurance
+  premiums, a provincial tax apart from the GST/HST (insurance is exempt from it) with no input tax credit, kept in
+  the expense. Ontario charges 8% RST on premiums under taxable insurance contracts and on group insurance and benefit
+  plans, the one RST left when the HST replaced it on 1 July 2010 (automobile and individual life insurance are not
+  taxable). Newfoundland and Labrador charges 15% on premiums for risks in the province, brought back on 1 July 2016
+  (automobile, personal property, life, accident and sickness insurance are exempt); it collects no HST on top.
+  Manitoba and Saskatchewan charge their PST on some premiums at the general rate. Quebec's tax on insurance premiums
+  is 9% (automobile insurance's 5% rate rose to 9% on 1 January 2015), and 9.975%, the QST's rate, on premiums paid
+  after 31 December 2026 (Bill 99, 2025, chapter 27, assented to 28 October 2025); it is due when the premium is paid,
+  so a premium billed in 2026 and paid in 2027 carries 9.975%. It is a tax apart from the QST (insurance is exempt
+  from the QST) with no input tax refund. When Quebec's 9% was first in force was not found.
+  - Sources: <https://www.ontario.ca/document/retail-sales-tax/insurance-and-benefits-plans> (via search);
+    <https://www.gov.nl.ca/fin/faq/faq-retail-sales-tax-on-inspremiums> (checked December 2026: "A tax rate of 15% will
+    be applied to the taxable premiums"); NL's 2016 budget, the 15% on property and casualty policies issued or
+    renewed from 1 July 2016 (via search);
+    <https://www.revenuquebec.ca/en/businesses/consumption-taxes/tax-on-insurance-premiums/> and Revenu Québec's
+    notice of 9 April 2026, "Harmonization of the insurance premiums tax rate with the QST rate"
+    (<https://www.revenuquebec.ca/en/press-room/tax-news/details/2026-04-09/harmonization-of-the-insurance-premiums-tax-rate-with-the-qst-rate/>;
+    both refuse automated readers, read via search, December 2026); Lockton's alert of 1 September 2026, "Québec
+    Increases Tax on Insurance Premiums" (9.0% to 9.975% on premiums paid on or after 1 January 2027, Bill 99);
+    Beneva's tax-rate page (a payment received after 1 January 2027 is taxed at 9.975% even if invoiced in 2026); the
+    2015 automobile rate: Quebec's Minister of Finance, 2 December 2014 (via search).
+  - AP Coder: `data/insurance_premium_taxes.csv` holds Ontario's, Newfoundland and Labrador's and Quebec's rates with
+    their dates (Quebec's from 2015, when every premium was at 9%). A PST line at that rate on lines that carry no GST
+    or HST is told by that shape (`coding/tax.py` `_premium_shape`, B-3239): no tax not levied and no tax beside the
+    HST's regime. On a bill for insurance (its supplier's name says insurer: insurance, insurer, underwriter; or each
+    of those lines says insurance, premium, an insurance policy's words (its number, fee, term or renewal, a kind of
+    policy, a policyholder: "policy" alone is not, B-3265), or what it covers: general liability, group benefits, a
+    surety bond, errors and omissions) nothing is said (`premium_tax_rate`, `_a_premium`, `_premium_tax`, B-3200, B-3207);
+    on any other a warning names the tax and asks a person to confirm it (TAX_PREMIUM_TO_CONFIRM). "Assurance" or
+    "insured" in an English name alone is no insurer (a quality assurance lab, a mover); in French "assurance" is
+    insurance, but not "assurance qualité" (Quebec's tax below takes it, in its rewrite and its check alike:
+    `_QC_INSURER`). The review screen's Tax check shows that rate as the official one on a
+    bill for insurance (`web/invoice_totals.py` `tax_check`), and on any other bill of that shape the rate to
+    confirm, with no mark (`premium_shape_rate`, B-3253). The same rate on lines with the HST is said as before. On such
+    a bill a QST line at Quebec's rate (on the invoice date, or of a change within 90 days after it, AP Coder's reach
+    for a premium paid later) is Quebec's tax on premiums: made a PST line of Quebec, kept in the expense, never
+    claimed as an input tax refund, its lines exempt from the QST, and said (QC_PREMIUM_TAX, B-3217; `tax.quebec_premium_tax`,
+    run by `ai/pipeline.py` `finalise_coding`).
+- **T-28** · confirmed · The City of Toronto's Municipal Accommodation Tax (MAT) on a transient stay is subject to
+  the HST: the HST is charged on the room and the MAT (the city's own example: 100.00, MAT 6.00, HST 13.78, 13% of
+  106.00). Its rate: 6% from 1 May 2023 (By-law 168-2023, up from 4%), 8.5% from 1 June 2025 to 31 July 2026, 6% on
+  stays from 1 August 2026. (ETA s.154(2) and the Taxes, Duties and Fees (GST/HST) Regulations leave out of the
+  consideration only the provincial taxes they name; the city's word is the source here.) Other Ontario
+  municipalities set MATs of their own (by-law, Municipal Act, 2001, s.400.1); their rates were not checked.
+  - Sources: <https://www.toronto.ca/services-payments/property-taxes-utilities/municipal-accommodation-tax/hotel-providers/>
+    (checked December 2026: "The MAT is subject to HST", the sample calculation, and "Effective August 1, 2026, the
+    temporary rate increase to 8.5 per cent ... ended"); the city's rates page (the 8.5% from 1 June 2025 to 31 July
+    2026, via search); By-law 168-2023, <https://www.toronto.ca/legdocs/bylaws/2023/law0168.pdf> (6% from 1 May 2023,
+    via search); <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-154.html>
+  - AP Coder: `data/lodging_taxes.csv` holds Toronto's rates with their dates. On a supply in Ontario, on a bill that is
+    a stay (its supplier or a line says so, in English or French, or the tax's own taxable amount is one set of some of
+    the bill's lines: B-3331), an OTHER tax line at a rate in force on the invoice date (or up to 30 days before: a
+    folio is dated when the stay ends) is that tax (`coding/tax.py` `lodging_tax`): no non-Canadian tax, kept in the
+    expense; the HST charged on the room and it is no wrong HST (`stay_taxes_in_base`, `tax_line_ways`,
+    `_lines_carry_each_tax`), and the JD Edwards voucher sends the room and the MAT as the HST's taxable amount
+    (`stay_tax_bases`; `erp/jde_voucher.py` `_stay_tax_bases`). Not yet: another city's MAT (its rate unchecked) is said
+    as a non-Canadian tax, as before; a row added to the table makes it known (Halifax's levy: T-32; Ottawa's: T-33).
+- **T-29** · confirmed (via search) · Quebec's tax on lodging is 3.5% of the price of each night in the tourism
+  regions that levy it (every region but Nunavik), standardised at 3.5% from 2016-2017 (Eeyou Istchee the last, from
+  1 January 2017). An operator registered for the GST and the QST calculates both on the total of the price of the
+  night, the tax on lodging and any goods or services supplied with it.
+  - Sources: Revenu Québec, "Billing the 3.5% Tax on Lodging",
+    <https://www.revenuquebec.ca/en/businesses/consumption-taxes/tax-on-lodging/calculating-and-collecting/billing-the-3-5-tax-on-lodging/>
+    ("you must calculate these taxes on the total including the price of the overnight stay, the tax on lodging and
+    the price of any property or services supplied along with the sleeping accommodation", with a worked example;
+    refuses automated readers, read via search, December 2026); Quebec's Ministère des Finances information bulletins
+    2016-8 and 2016-10 (the 3.5% rate and Eeyou Istchee from 1 January 2017, via search).
+  - AP Coder: `data/lodging_taxes.csv`, from 1 January 2017; as T-28 (a folio in French, "Chambre", "nuitées", "3
+    nuits", "séjour", is a stay: B-3331), with the GST and the QST charged on the room and the tax on lodging
+    (`coding/tax.py` `lodging_tax`, `stay_taxes_in_base`, `stay_tax_bases`). Not yet: the flat 3.50 a unit billed when a
+    room is supplied free is not told from a rate.
+- **T-31** · confirmed for the rate; unverifiable for the GST · Alberta's tourism levy is 4% of the purchase price
+  of accommodation booked before 1 April 2026 and 6% of that booked after 31 March 2026 (a stay contracted at a set
+  price on or before 23 March 2026 stays at 4%): its rate follows the booking date, not the stay's or the bill's.
+  Whether the GST is charged on the levy is not said there; Alberta's circulars (TL-1R7, TL-2R13, April 2026) could
+  not be opened (open.alberta.ca refused automated readers), and the hotel association's sample folio, which charges
+  none, is not a primary source.
+  - Source: <https://www.alberta.ca/tourism-levy> (checked December 2026)
+  - AP Coder: not in `data/lodging_taxes.csv` (its rows are a province's rate by the bill's dates, and whether the
+    GST is on it is unconfirmed): an Alberta levy is said as a non-Canadian tax, as before, but goes on the lines its
+    own taxable amount makes (`coding/tax.py` `_unnamed_lines`, B-3333), as any OTHER tax no table names does.
+- **T-32** · confirmed · Halifax Regional Municipality's marketing levy is 3% of the purchase price of accommodation
+  for a stay of up to 30 consecutive days (a room at 20.00 a day or less, and a student in a post-secondary
+  institution's residence, exempt), from 1 October 2023 (By-law M-400, which repealed By-law H-400's 2%). Its
+  purchase price does not include the GST/HST, and the HST is charged on the room and the levy (the municipality's
+  own example: 200.00, levy 6.00, HST 15% 30.90, 15% of 206.00).
+  - Sources: By-law M-400, Respecting Marketing Levy, as amended by M-401 and M-402 (s.2(e), s.3(1), s.4, s.19(1)),
+    <https://www.halifax.ca/sites/default/files/documents/city-hall/legislation-by-laws/by-lawm-400.pdf>; the
+    municipality's Marketing Levy page, <https://www.halifax.ca/business/doing-business-halifax/marketing-levy> (the
+    rate, its start and the example; both read December 2026)
+  - AP Coder: `data/lodging_taxes.csv`, from 1 October 2023, in the HST's base, as T-28 (`coding/tax.py`
+    `lodging_tax`, `stay_taxes_in_base`, `stay_tax_bases`; B-3365). Not yet: H-400's 2% before it (its start not
+    read), said as a non-Canadian tax, as before.
+- **T-33** · confirmed for the rate; unverifiable for the HST · The City of Ottawa's municipal accommodation tax on a
+  stay under 30 days is 4% from 1 January 2018 and 6% from 1 January 2026 (By-law 2026-08, amending By-law 2022-56,
+  from 5%), on the room cost alone. When the 5% began is not on the city's pages read (a news report and a search
+  of an older consolidation say 1 January 2024, By-law 2024-01), and neither page says whether the HST is charged on
+  the tax; CRA's GST/HST Memorandum 3.5 puts in the consideration a levy "imposed under an Act of the legislature of
+  a province" payable by the recipient unless it is prescribed, and does not speak of municipal taxes.
+  - Sources: <https://ottawa.ca/en/living-ottawa/laws-licences-and-permits/laws/laws-z/municipal-accommodation-tax-law-no-2022-56>
+    (6% from 1 January 2026); <https://ottawa.ca/en/city-hall/taxes/hotel-and-short-term-accommodation-tax> (4% from
+    1 January 2018; the room cost alone); <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/3-5/application-gst-hst-other-taxes-duties-fees.html>
+    (paragraphs 11, 16, 19 and 20; all read December 2026)
+  - AP Coder: not in `data/lodging_taxes.csv` (whether the HST is on it is unconfirmed, and the 5%'s dates are not
+    read): an Ottawa MAT is said as a non-Canadian tax, as before (B-3365).
 
 ## Input tax credits and refunds
 
@@ -101,13 +231,15 @@ advice: a company's tax team has the last word.
   - Sources: <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-236-20100101.html>;
     <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/8-2/general-restrictions-limitations.html>;
     <https://www.publicationsduquebec.gouv.qc.ca/fileadmin/produits_en_ligne/Fiscalite/pdf/T0_1A457_1T1R1BULB.pdf>
-  - AP Coder: halves the tax of each line coded to a meals account (`coding/tax.py` `meals_parts`, `half_down`;
-    D-90), the ITC report too (`coding/taxreturn.py`); which accounts are meals accounts is each company's (GL accounts
-    & tax). A JD Edwards voucher all of meals on a meals tax area (`erp/jde_voucher.py` `_meals_area`, D-372) sends the
-    share JD Edwards keeps (VLNRTA) as JD Edwards works it out, 50% of the pay item's whole tax rounded once (J-04,
-    B-3172), a taxed service charge's included: with several meals lines a cent or two more is claimed in JD Edwards
-    than the lines' halves added, never more than half the tax. Not yet: the review screen's note (`coding/tax.py` `MEALS_NOTE`) does not name meals at a remote or
-    special work site, whose tax is all claimable.
+  - AP Coder: halves the tax of each line coded to a meals account (`coding/tax.py` `meals_parts`, `half_down`; D-90),
+    the ITC report too (`coding/taxreturn.py`); which accounts are meals accounts is each company's (GL accounts & tax).
+    A JD Edwards voucher all of meals on a meals tax area (`erp/jde_voucher.py` `_meals_area`, D-372) sends the share JD
+    Edwards keeps (VLNRTA) as JD Edwards works it out, 50% of the pay item's whole tax rounded once (J-04, B-3172), a
+    taxed service charge's included: with several meals lines a cent or two more is claimed in JD Edwards than the
+    lines' halves added, never more than half the tax, and the ITC report claims what the voucher recovers
+    (`coding/taxreturn.py` `_as_kept`, B-3244; sent in the batch files with a pay item a line, what those pay items have
+    JD Edwards recover: B-3335). Not yet: the review screen's note (`coding/tax.py` `MEALS_NOTE`) does not name meals at
+    a remote or special work site, whose tax is all claimable.
 - **T-06** · contradicted in part · A voluntary tip is not paid for the supply and carries no GST/HST or QST. A
   gratuity the bill imposes or suggests (a service charge, a set percent for a large party) is part of the price and
   is taxable.
@@ -115,7 +247,7 @@ advice: a company's tax team has the last word.
     <https://www.revenuquebec.ca/en/businesses/consumption-taxes/gsthst-and-qst/special-cases-gsthst-and-qst/food-services-sector-applying-the-gst-and-qst/tips-and-service-charges/>
     (via search)
   - AP Coder: a tip is told by the invoice it is on (`coding/tax.py` `tip_lines`, D-310) and takes none of the tax
-    (`tax_shares`; `coding/taxmath.py`). Not yet: a gratuity the bill taxes (the tax printed is the rate on the lines
+    (`tax_shares`; `coding/taxmath.py`), nor is the QST self-assessed on it (T-30). Not yet: a gratuity the bill taxes (the tax printed is the rate on the lines
     with the gratuity, not without it) is still taken as an untaxed tip.
 - **T-07** · confirmed (on a condition) · A QST registrant under the general system recovers the QST on what it buys
   for its commercial activities as input tax refunds; a supplier outside Québec registered under the specified
@@ -142,6 +274,15 @@ advice: a company's tax team has the last word.
     <https://www.ey.com/en_ca/technical/tax/tax-alerts/2023/tax-alert-2023-no-52>
   - AP Coder: not yet: `coding/taxreturn.py` `DOCUMENT_THRESHOLD_FROM` is 2021-04-21, a day late. No effect today: an
     invoice of that week is past the four-year ITC window.
+
+- **T-27** · confirmed · A supplier's credit note adjusts the tax of the original supply: where its consideration is
+  reduced, what is refunded or credited is the portion of the tax that was calculated on the reduction (ETA
+  s.232(2)), so at the rate the supply was taxed, whatever the credit's own date; where more tax was charged than was
+  collectible, the excess is refunded or credited (s.232(1)), whatever rate that makes. The credit note is for the
+  amount of the adjustment, refund or credit (s.232(3)).
+  - Source: <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-232.html>
+  - AP Coder: a JD Edwards credit's tax is not checked against its tax area's rate on its own date
+    (`erp/jde_voucher.py` `_check_area_rate`, D-371): its rate is the original supply's, or none of an area's.
 
 ## Self-assessment
 
@@ -192,6 +333,29 @@ advice: a company's tax team has the last word.
   - Sources: <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/notice266/draft-GST-HST-Technical-Information-Bulletin-Harmonized-Sales-Tax-Self-assessment-provincial-part-HST-respect-property-services-brought-into-participating-province.html>;
     <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/b-079/self-assessment-hst-on-supplies-brought-into-a-participating-province.html>
   - AP Coder: self-assesses PST and QST only (`coding/taxreturn.py` `self_assessment_facts`).
+- **T-30** · confirmed for the QST, BC and Manitoba; unverifiable for Saskatchewan · A gratuity is not taxed by the
+  provincial sales taxes where it is not part of the price: BC charges no PST on mandatory gratuities, "because they
+  do not form part of the purchase price paid by the customer", even one worked out on a bill of taxable beverages
+  only (a voluntary tip, paid apart from the price, is not part of it either); Manitoba's RST: "Gratuities that are
+  shown separately on the bill, or paid separately by the customer, are not regarded to be part of the selling
+  price of the meal and are not taxable" (Bulletin RST 029, revised July 2026; Bulletin 062 says the same of
+  personal services). Quebec's QST: a voluntary tip is not taxable, a service charge the bill imposes is (T-06).
+  Saskatchewan's own word on tips was not found (its publications site refuses automated readers).
+  - Sources: <https://www2.gov.bc.ca/gov/content/taxes/sales-taxes/pst/publications/food-beverage-service-providers-retail-liquor-sellers>
+    (checked December 2026, again for B-3334); BC Bulletin PST 119 (the same, via search);
+    <https://www.gov.mb.ca/finance/taxation/pubs/bulletins/029.pdf> (checked December 2026, again for B-3334);
+    <https://www.gov.mb.ca/finance/taxation/pubs/bulletins/062.pdf>; T-06's sources for the QST.
+  - AP Coder: a tip (`coding/tax.py` `tip_lines`: a gratuity the bill does not tax) is left out of what the QST, BC's
+    PST and Manitoba's RST are due on and not charged (`TIPS_UNTAXED`, `untaxed_tips`): no PROVINCIAL_TAX_NOT_CHARGED on
+    it, no self-assess row on the Tax check (`coding/taxmath.py`), not in the Self-assessment report's base
+    (`coding/taxreturn.py` `self_assessed_base`, `untaxed_tip_lines`), so a JD Edwards code B voucher's PST base and its
+    taxable amount agree (B-3191) and its accrued PST is put on no tip (`erp/jde_voucher.py` `_spread_accrued`). In
+    Quebec a gratuity whose words say the bill imposed it (mandatory, automatic, party of 12, obligatoire) stays in the
+    QST's base and is said as not charged (`IMPOSED_TIPS_TAXED`, B-3252); in BC and Manitoba a gratuity the bill taxes
+    with the GST owes no PST either when it says tip or gratuity and is a whole 10 to 25% of the rest of its bill
+    (`imposed_gratuities`: a taxed line that only says thank you stays in the base, B-3336), on the checks, the
+    report and a code B voucher (`untaxed_tips`, `erp/jde_voucher.py` `pst_owed`, B-3334). Not yet: Saskatchewan's
+    tips are still counted, as before; an imposed gratuity in Quebec whose words don't say so is taken as a tip.
 
 ## Place of supply
 
@@ -208,6 +372,23 @@ advice: a company's tax team has the last word.
     voucher whose tax is another tax area's rate (an HST on a supply in Alberta) is held (check code JDE_TAX_RATE,
     D-371). Not yet: a general service (consulting, IT) billed to a head office but coded to a site in an HST province
     is checked by the site's province (`_hst_where_it_applies`), a warning a person may dismiss.
+  The HST on a supply in Ontario at the GST's rate is T-25, held to key by hand.
+- **T-25** · confirmed · In Ontario, Nova Scotia, New Brunswick, Newfoundland and Labrador and Prince Edward Island,
+  the provincial part of the HST on qualifying printed books (and in Ontario on qualifying newspapers) is rebated at
+  the point of sale: the supplier pays or credits it, so it collects only the 5% federal part of the HST. Any buyer,
+  a business too, at any point in the distribution chain; one not credited at the till claims it from the CRA (Form
+  GST189). So a tax at the GST's rate on a supply in an HST province can be lawful, the federal part alone.
+  - Sources: <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/gi-065/point-sale-rebate-on-books.html>
+    (GI-065, August 2014); <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/gi-060/harmonized-sales-tax-ontario-point-sale-rebate-on-newspapers.html>
+    (GI-060, February 2010)
+  - AP Coder: a JD Edwards voucher whose tax is the GST's rate in an HST province, however its line is called, is
+    the GST alone: on the GST-only tax area when Settings has one, else held to key by hand (`TAX_RATE_BY_HAND`),
+    its words naming the rebate and the ship-to (`erp/jde_voucher.py` `_check_area_rate`, B-3196). On meals it stays
+    on the GST-only tax area, half its tax kept in the expense there (T-05), never the province's meals tax area at
+    the HST's rate (`_meals_area`, B-3243). Beside goods at the
+    province's HST on one invoice it is two pay items, held to key by hand, said as one province's HST with and
+    without the rebate, the 5% pay item on the GST-only tax area (`_two_tax_areas`, B-3218). Not yet: the tax
+    check does not tell which goods qualify, so it is said the same for a wrong tax charged.
 
 ## Between companies, holdbacks and construction
 

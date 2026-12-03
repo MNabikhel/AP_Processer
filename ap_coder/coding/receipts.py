@@ -6,7 +6,9 @@ type, order number, type, company and suffix, line number, number of lines and r
 ``core/store/receipts.py``), so a file loaded again replaces its rows. What a PO line received is its receipts less
 their reversals, netted when the store reads them (``Store.receipts_of``): the 3-way match takes it, when its order has
 any, instead of the PO file's Quantity Received (``coding/po.py`` ``match_invoice``). A line is its order suffix and
-line number: a change order's line 1.000 (suffix 001) is another line than the order's own line 1.000 (B-3072).
+line number: a change order's line 1.000 (suffix 001) is another line than the order's own line 1.000 (B-3072). A file
+of vouchers' matches alone (types 2 and 3: a company matching vouchers to PO lines without receipts) is said as what
+it is, nothing kept (``matched_only``), not refused.
 
 Columns are told by their names, F43121's fields as a query tool titles them ("MATC", "PRMATC", "F43121.PRMATC") or
 by their data dictionary's titles ("Type - Match Record Type", D-266, B-3067).
@@ -19,15 +21,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from ..core import import_lock
 from ..core.headers import jde_names, match_columns
 from ..core.safe import parse_amount
 from ..core.ui import plural
-from .po import _erp_line, _text, order_suffix
+from ..erp import jde_raw
+from .po import _erp_line, _text, lines_said, order_suffix, raw_lines
 
 if TYPE_CHECKING:
     from ..core.store import Store
 
 RECEIPT, REVERSAL = "1", "4"  # F43121's match types kept: a receipt, a reversed receipt (J-54)
+VOUCHER_MATCHES = ("2", "3")  # a voucher's match to a PO line or receipt, and a reversed one (J-54): never received
 
 
 def _pr(*items: str) -> tuple[str, ...]:
@@ -96,15 +101,18 @@ def _company(value: Any) -> str:
 
 
 def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
-                      orders: dict[str, bool | None] | None = None) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
+                      orders: dict[str, bool | None] | None = None,
+                      raw: bool | None = None) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """The receipts and reversals of a sheet's rows (``map_columns`` output): (rows, skipped). A row of another match
     type (a voucher's), or with no order number or line, is skipped. Its dates are kept as YYYY-MM-DD, as a CSV
     writes them and a .xlsx's date and time read (``statements.read_date``; one that is no date, or reads two ways
     and nothing tells which, as it is), each column read one way: ``orders`` (``date_orders``, of the whole file read
-    in parts), else these rows'."""
+    in parts), else these rows'. Its line numbers are read as written without their decimal point (1000 for line
+    1.000, ``po.RAW_LINES``) when ``raw`` says so (of the whole file read in parts), else when these rows' all are."""
     from ..erp.statements import read_date
 
     orders = date_orders(records, columns) if orders is None else orders
+    raw = raw_lines(rec.get(columns.get("line_number", "")) for rec in records) if raw is None else raw
     rows: list[dict[str, Any]] = []
     skipped = 0
     for rec in records:
@@ -113,7 +121,7 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
             column = columns.get(target)
             return rec.get(column) if column else None
 
-        kind, number, line = _text(get("match_type")), _text(get("order_number")), _erp_line(get("line_number"))
+        kind, number, line = _text(get("match_type")), _text(get("order_number")), _erp_line(get("line_number"), raw)
         if kind not in (RECEIPT, REVERSAL) or not number or not line:
             skipped += 1
             continue
@@ -129,8 +137,33 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
             "invoice_number": _text(get("invoice_number")),
             "unit_price": parse_amount(get("unit_price")), "currency": _text(get("currency")).upper(),
             "updated_on": read_date(_text(get("updated_on")), orders.get("updated_on")),
+            **({"raw_lines": True} if raw else {}),
         })  # fmt: skip
     return rows, skipped
+
+
+def voucher_matches(records: list[dict[str, Any]], columns: dict[str, str]) -> int:
+    """How many of a sheet's rows are of a voucher's match or its reversal (``VOUCHER_MATCHES``)."""
+    column = columns.get("match_type", "")
+    return sum(_text(rec.get(column)) in VOUCHER_MATCHES for rec in records)
+
+
+def matched_only(matched: int, loaded: bool = True, receiving: bool = False) -> str:
+    """What a receivers file with no receipt but ``matched`` rows of vouchers matched to purchase orders says: JD
+    Edwards there matches vouchers to the PO lines without receipts (2-way), a normal outcome; ``loaded``: said once
+    it is loaded, else of its preview. ``receiving``: receipts are kept (a company that receives, its pull of rows
+    changed since holding vouchers' matches alone): no advice to match without them (B-3314)."""
+    what = (f"No receipt to load: the file holds {plural(matched, 'record')} of vouchers matched to purchase orders "
+            "(match types 2 and 3) and no receipt (match type 1). ")  # fmt: skip
+    if receiving:
+        kept = "the receipts kept are as they were."
+        return what + (
+            f"Nothing was loaded, {kept}" if loaded else f"Loading it keeps nothing and changes nothing: {kept}"
+        )
+    return what + ("JD Edwards here matches vouchers to purchase order lines without receipts, so AP Coder needs no "
+                   "receipts: keep Settings → JD Edwards E1 → Match to on PO lines (2-way). "
+                   + ("Nothing was loaded, the receipts are as they were." if loaded
+                      else "Loading it keeps nothing and changes nothing."))  # fmt: skip
 
 
 def date_orders(records: list[dict[str, Any]], columns: dict[str, str]) -> dict[str, bool | None]:
@@ -148,10 +181,21 @@ def dates_said(records: list[dict[str, Any]], columns: dict[str, str], orders: d
     return [two_ways_said(unread, "the receipts")] if unread else []
 
 
-def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = False) -> list[str]:
+def _currencies(store: Store) -> Any:
+    """Each JD Edwards company's own currency (``jde_settings.currencies_of``)."""
+    from ..erp.jde_settings import currencies_of
+
+    return currencies_of(store)
+
+
+@import_lock.loading
+def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = False,
+                   counted: dict[str, int] | None = None) -> list[str]:  # fmt: skip
     """Load a sheet of JD Edwards' receivers (a pandas DataFrame, F43121 as a query exports it): each receipt and
     reversal kept by the table's key, a row loaded again replacing itself; ``replace``: every receipt loaded before is
-    cleared first. What to say of it; ``ValueError`` when a needed column is missing or no row is a receipt."""
+    cleared first. What to say of it (a file of vouchers' matches alone: ``matched_only``, nothing kept); ``ValueError``
+    when a needed column is missing or no row is a receipt or a voucher's match. ``counted``: given, its rows
+    ``left`` out (``jde import``'s count of the rows loaded, B-3493)."""
     columns = map_columns([str(c) for c in df.columns])
     if lacking := missing(columns):
         raise ValueError("Not loaded: the receivers file has no " + " or ".join(_NAMED[f] for f in lacking)
@@ -159,6 +203,10 @@ def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = Fal
     records = df.to_dict("records")
     orders = date_orders(records, columns)
     rows, skipped = rows_from_records(records, columns, orders)
+    if counted is not None:
+        counted["left"] = skipped
+    if not rows and (matched := voucher_matches(records, columns)):
+        return [matched_only(matched, receiving=store.receipt_count() > 0)]
     if not rows:
         raise ValueError(
             f"No receipt or reversed receipt (match type 1 or 4) with an order number and a line "
@@ -167,4 +215,5 @@ def load_receivers(store: Store, df: Any, actor: str | None, replace: bool = Fal
     result = store.import_receipts(rows, replace=replace, actor=actor)
     said = f"Receipts: {result['added']} added, {result['updated']} updated"
     return [said + (f", {plural(skipped, 'row')} skipped (a voucher's match, or no order number or line)."
-                    if skipped else "."), *dates_said(records, columns, orders)]  # fmt: skip
+                    if skipped else "."), *dates_said(records, columns, orders), *lines_said(rows),
+            *jde_raw.Amounts.of(jde_raw.RECEIPTS, _currencies(store)).add_all(records, columns).said()]  # fmt: skip

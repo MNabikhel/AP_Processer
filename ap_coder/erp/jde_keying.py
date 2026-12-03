@@ -16,7 +16,7 @@ its leading zeros), amounts are numbers with two decimals and dates are dates. I
 names on each page; a voucher that fits a page is never cut, a longer one only between G/L lines. There is no CSV of it:
 a spreadsheet opening one reads an account or a PO number as a number (B-2151).
 
-A PO-matched voucher (Settings → JD Edwards E1, D-264) has no G/L distribution: it is keyed in Voucher Match (P0411),
+A PO-matched voucher (Settings → JD Edwards E1, D-264) has no G/L distribution: it is keyed in Voucher Match (P4314),
 a row for each invoice line in the screen's order (the order number, type and company, the PO line's own number, the
 quantity and amount matched, the unit of measure, the PO line's account, the tax, the remark), each line paired with
 its open PO line as the purchase orders loaded have it (``coding.po.voucher_match``), each row's tax and the lines of
@@ -26,8 +26,9 @@ PO line is not ready, with why: no PO line is guessed. A subcontract's progress 
 Retained Amount beside its Amount Matched (``jde_retainage``), the retained and the amount due under the gross, and
 its check line is the amounts matched - the retained + the tax = the amount due as printed.
 
-Entry points: ``vouchers`` (the values), ``po_matches`` (the voucher matches of a batch's invoices), ``match_held``
-(the PO-matched vouchers the sheet would hold, which Ready to export holds too), ``build_xlsx`` and ``build`` (a
+Entry points: ``vouchers`` (the values), ``po_matches`` (the voucher matches of a batch's invoices), ``match_problems``
+(the PO-matched vouchers held for their match: the sheet's own hold, ``match_held``, and a kept match no longer offered;
+what Ready to export, a new batch, the dry run, the batch files and the API hold), ``build_xlsx`` and ``build`` (a
 batch's file), ``keying_batches``.
 """
 
@@ -51,7 +52,17 @@ from ..coding import po as po_mod
 from ..coding.taxreturn import self_assessed_base
 from ..core.safe import neutralise_sheet, xlsx_row
 from ..core.tax_setup import supplier_number
-from . import jde_accounts, jde_formats, jde_match, jde_remarks, jde_review, jde_settings, jde_voucher, jde_zfiles
+from . import (
+    jde_accounts,
+    jde_formats,
+    jde_match,
+    jde_remarks,
+    jde_review,
+    jde_settings,
+    jde_tax_areas,
+    jde_voucher,
+    jde_zfiles,
+)
 from .exports import _sheet, entry_lines
 
 FORMAT = jde_settings.FORMATS[1]  # "jde_keying": the export format (``exports.FORMATS`` says what it is)
@@ -63,7 +74,7 @@ NOTE_WIDTH = 84  # characters of a note's row: the three columns beside its labe
 # A G/L line's subledger, its type and its units, after its four columns, when a line of the sheet has any (an account
 # whose posting edit code is L or U, D-268).
 LEDGER_COLUMNS = ["Subledger", "Sub Type", "Units"]
-# Voucher Match's grid (P0411), in its order: a PO-matched voucher's rows (D-264), over the sheet's columns A to L
+# Voucher Match's grid (P4314), in its order: a PO-matched voucher's rows (D-264), over the sheet's columns A to L
 # (and M and N, the PO line's subledger and its type, for a voucher whose PO lines have one: D-268); the widths of the
 # columns after the G/L distribution's four.
 MATCH_COLUMNS = ["Order Number", "Or Ty", "Order Co", "Line Number", "Quantity Matched", "UM", "Amount Matched",
@@ -192,6 +203,7 @@ def vouchers(
     left_out: Mapping[int, list[str]] | None = None, fx_rates: Mapping[str, float] | None = None,
     warned: Mapping[int, list[str]] | None = None, bank_accounts: Mapping[str, dict[str, Any]] | None = None,
     po_matches: Mapping[int, po_mod.VoucherMatch] | None = None,
+    offered: jde_tax_areas.Offered | None = None,
 ) -> tuple[list[Voucher], list[Held]]:  # fmt: skip
     """(the vouchers to type, the invoices not ready) of approved ``invoices``, in their order. ``gl_names``: each GL
     code's description; ``on``: the batch's day (the G/L date, when it is the export day); ``left_out``: {invoice:
@@ -200,7 +212,9 @@ def vouchers(
     {invoice: warnings} said first under its voucher (a tax ID that differs from the supplier list's, D-219);
     ``bank_accounts``: our bank accounts by code, once one is entered: each voucher's header then carries its bank
     account (D-220), and one in a currency none of them is in says so; ``po_matches``: {invoice: its voucher match}
-    (``po_matches``), given: a PO-matched voucher is keyed with its match rows, or not ready when it has none."""
+    (``po_matches``), given: a PO-matched voucher is keyed with its match rows, or not ready when it has none;
+    ``offered``: what JD Edwards' voucher entry offers (the business unit's or the supplier's tax area, the supplier's
+    explanation code), said when it is not what is keyed (``jde_tax_areas.offered_said``, J-74)."""
     ready: list[Voucher] = []
     held: list[Held] = []
     taken: dict[tuple[str, str, str, str], float] = {}  # the quantity matched on each PO line above on the sheet
@@ -226,6 +240,10 @@ def vouchers(
             notes = [*keyed.notes, *notes]
             _match_said(po_matches.get(v.inv_id) if po_matches else None, warnings, notes, taken,
                         settings.po_subcontract_types)  # fmt: skip
+        if offered is not None and keyed is None:  # (a voucher match's rows take the PO lines' own: J-74)
+            if own := jde_tax_areas.offered_said(offered, an8, jde_zfiles.header_bu(final, settings), v.tax_area,
+                                                 v.tax_code, v.province, settings):  # fmt: skip
+                notes.append(own)
         printed = str(final.get("payment_terms") or "").strip()
         if source == jde_voucher.TERMS_GROUP:  # (the supplier master's mark, D-353; the code Settings', J-47)
             notes.insert(0, _group_terms(final, settings, an8, terms, key, printed))
@@ -249,7 +267,7 @@ def vouchers(
             currency=v.currency, gross=v.gross / 100,
             terms=terms,
             remark=jde_remarks.voucher_remark(inv),
-            due=jde_voucher.sent_due(final, inv) if settings.send_due_date else None,
+            due=jde_voucher.due_sent(final, settings, an8, inv),
             po_number=str(final.get("po_number") or "").strip(), tax_code=v.tax_code, tax_area=v.tax_area,
             tax=None if tax is None else tax / 100, taxable=None if taxable is None else taxable / 100,
             recovered=v.recoverable / 100, accrued=v.accrued / 100, po_matched=v.po_matched, bank=bank,
@@ -314,6 +332,8 @@ def po_matches(store: Any, invoices: list[dict[str, Any]], charge_account: str =
             invoice_id = int(inv.get("id") or 0)
             out[invoice_id] = po_mod.voucher_match(po_mod.match_invoice(coding, store, invoice_id), number,
                                                    charge_account)  # fmt: skip
+    for matched in out.values():  # (matched to receipts: what each PO line received, said on the sheet)
+        matched.received = po_mod.received_now(matched, store)
     return out
 
 
@@ -343,22 +363,55 @@ def match_held(store: Any, invoices: list[dict[str, Any]], settings: jde_setting
     return out
 
 
+def match_problems(store: Any, invoices: list[dict[str, Any]], settings: jde_settings.JdeSettings,
+                   vendor_lookup: jde_accounts.VendorLookup = None,
+                   made: bool = False) -> dict[int, list[str]]:  # fmt: skip
+    """{invoice: why} of the PO-matched ``invoices`` whose voucher match can't be keyed or loaded as AP Coder has it:
+    the one answer for Ready to export, a new batch of either format, the Exports page's dry run, the batch files of a
+    batch made before and the API. The sheet's own hold (``match_held``) for every one of them; for a new batch
+    (``made`` False), a kept match JD Edwards no longer offers too (``kept_not_offered``): a batch made already keys
+    its kept rows as before (D-284). {} with PO-matched vouchers off."""
+    if not settings.po_matched:
+        return {}
+    out = {} if made else kept_not_offered(store, invoices)
+    for inv_id, why in match_held(store, invoices, settings, vendor_lookup).items():
+        out[inv_id] = list(dict.fromkeys([*out.get(inv_id, []), *why]))
+    return out
+
+
+def kept_not_offered(store: Any, invoices: list[dict[str, Any]]) -> dict[int, list[str]]:
+    """{invoice: why} of the ``invoices`` whose voucher match kept at approval (D-284) JD Edwards' Voucher Match no
+    longer offers, as the purchase orders loaded now have it (``po.kept_not_offered``: its order closed, a line closed
+    or cancelled since): what Ready to export and a new batch hold, of either format, as an invoice matched afresh is
+    held. A batch made already keys its kept rows as before: its own vouchers keyed close its order (D-284)."""
+    out: dict[int, list[str]] = {}
+    for inv in invoices:
+        final = inv.get("final_output") or {}
+        if str(final.get("po_number") or "").strip() and (kept := po_mod.kept_voucher_match(final)) is not None:
+            if why := po_mod.kept_not_offered(kept, store):
+                out[int(inv.get("id") or 0)] = why
+    return out
+
+
 def _match_said(matched: po_mod.VoucherMatch | None, warnings: list[str], notes: list[str],
                 taken: dict[tuple[str, str, str, str], float] | None = None,
                 subcontracts: Collection[str] = (po_mod.SUBCONTRACT,)) -> None:  # fmt: skip
     """What a voucher match's rows need said: a quantity matched over what JD Edwards had open on its PO line
-    (``warnings``: a credit gives back, never over, B-2647); a PO line with no quantity in the purchase orders loaded,
+    (``warnings``: a credit gives back, never over, B-2647), and matched to receipts (3-way), over what it received
+    (``VoucherMatch.received``); a PO line with no quantity in the purchase orders loaded,
     matched by amount, and one matched in part, left open for the rest (``notes``). What the rows match on a PO line
     is added up, and to what the vouchers above on the sheet match on it (``taken``, added to: B-2663).
     ``subcontracts``: Settings' order types of subcontracts, whose lump sums are matched by their amount alone."""
     taken = {} if taken is None else taken
     rows = [row for row in (matched.rows if matched is not None else []) if row.on_po]
+    received = matched.received if matched is not None else {}
     mine: dict[tuple[str, str, str, str], float] = {}
     for row in rows:
         if not row.no_quantity and row.quantity is not None:
             key = (row.order_number, row.order_type, row.order_company, row.line)
             mine[key] = mine.get(key, 0.0) + row.quantity
     said: set[tuple[str, str, str, str]] = set()
+    told: set[tuple[str, str, str, str]] = set()  # (what was received, said)
     for row in rows:
         where = f"Order {row.order_number} line {row.line}"
         key = (row.order_number, row.order_type, row.order_company, row.line)
@@ -380,6 +433,16 @@ def _match_said(matched: po_mod.VoucherMatch | None, warnings: list[str], notes:
                          f"({row.amount:,.2f}) and Quantity Matched is {typed}. Check the quantity JD Edwards "
                          "shows for it.")  # fmt: skip
             continue
+        if key in received and key in mine and key not in told:  # matched to receipts (3-way, J-70)
+            told.add(key)
+            here, got = mine[key], received[key]
+            total = here + taken.get(key, 0.0)
+            if here > 0 and total > got + 1e-6:
+                above = f", {po_mod._qty(total)} with the vouchers above on this sheet" if total != here else ""
+                warnings.append(f"{where}: {po_mod._qty(here)} matched{above}, but only {po_mod._qty(got)} received "
+                                "in the purchase orders loaded: matched to receipts, JD Edwards' Voucher Match "
+                                f"matches no more than was received. Key the {po_mod._qty(got)} received, or wait for "
+                                "the rest to be received.")  # fmt: skip
         if key in said or key not in mine or row.open_quantity is None:
             continue
         said.add(key)
@@ -470,8 +533,11 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
                      f"G/L lines and the tax amount, not the gross. If JD Edwards shows {goods / 100:,.2f} to "
                      f"distribute, not {(goods + v.accrued) / 100:,.2f}, it has added the PST itself: don't key it "
                      "again, key the lines without it.")  # fmt: skip
-    if jde_voucher.self_assessed_pst(v.final, settings):  # code B on an area with no PST: E1 accrues none (B-2343)
-        base = self_assessed_base(v.final, v.final.get("line_items") or [], "PST")
+    # Code B on an area with no PST: E1 accrues none (B-2343); none owed (charged on every line): nothing to say
+    if (
+        jde_voucher.self_assessed_pst(v.final, settings)
+        and abs(base := self_assessed_base(v.final, v.final.get("line_items") or [], "PST")) >= 0.005
+    ):
         what, on = ("self-assessed to take back", f"a credit of {-base:,.2f}") if credit else ("to self-assess",
                                                                                          f"{base:,.2f}")  # fmt: skip
         notes.append(f"PST {what}: {v.province} PST on {on}. Tax area {v.tax_area} holds no PST, so "
@@ -489,6 +555,18 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
                          "it from AP Coder's Self-assessment report, which lists it.")  # fmt: skip
     if said := jde_review.area_mismatch(v, settings):  # the ship-to's area, another province's tax (B-2345)
         notes.append(f"{said[0].upper()}{said[1:]}.")
+    elif v.area_off and not matched:  # a supplier's rounding: JD Edwards' tax rules may warn of it (J-81, B-3374)
+        tax, area, rate = v.area_off
+        kept = {c["tax_type"] for c in v.charged if c["tax_type"] not in v.expensed}
+        on_item = " and ".join(t for t in jde_voucher.ORDER if t in kept)
+        keyed = f"the {on_item} the supplier charged"  # (what the figure holds under each code: B-3449)
+        if v.accrued:  # code B: the PST accrued is in it too (B-3421)
+            keyed = (f"the {(tax - v.accrued) / 100:,.2f} of {on_item} the supplier charged and the "
+                     f"{v.accrued / 100:,.2f} of {v.province} PST accrued")  # fmt: skip
+        notes.append(f"JD Edwards may warn that the tax is not the area's: {tax / 100:,.2f} against {area / 100:,.2f} "
+                     f"(tax area {v.tax_area} at {rate:g}% of {v.atxa / 100:,.2f}). The tax keyed is {keyed}; "
+                     "how far it may differ before JD Edwards warns or refuses is set in its tax rules (P0022): if it "
+                     "refuses, ask the pilot tester.")  # fmt: skip
     return warnings, notes
 
 
@@ -682,10 +760,11 @@ def build(
     left_out: Mapping[int, list[str]] | None = None, fx_rates: Mapping[str, float] | None = None,
     warned: Mapping[int, list[str]] | None = None, bank_accounts: Mapping[str, dict[str, Any]] | None = None,
     po_matches: Mapping[int, po_mod.VoucherMatch] | None = None,
+    offered: jde_tax_areas.Offered | None = None,
 ) -> tuple[bytes, str, str]:  # fmt: skip
     """(file bytes, file name, mime type) of a batch's keying sheet."""
     ready, held = vouchers(invoices, settings, vendor_lookup, gl_names=gl_names, on=on, left_out=left_out,
                            fx_rates=fx_rates, warned=warned, bank_accounts=bank_accounts,
-                           po_matches=po_matches)  # fmt: skip
+                           po_matches=po_matches, offered=offered)  # fmt: skip
     name = f"ap_coder_jde_keying_{batch}.xlsx" if batch != "" else "ap_coder_jde_keying.xlsx"
     return build_xlsx(ready, held), name, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"

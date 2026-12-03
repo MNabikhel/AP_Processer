@@ -99,3 +99,21 @@ def test_inside_reads_only_every_write_is_refused_at_once_and_reads_go_on(tmp_pa
     assert conn.execute("SELECT value FROM settings").fetchall() == [("2",)]
     conn.close()
     writer.close()
+
+
+def test_a_write_that_waited_past_the_busy_timeout_is_told_as_busy_and_no_other_error_is(tmp_path):
+    """B-3417: which error means another writer held the database past the wait is the dialect's to say."""
+    path = tmp_path / "busy.db"
+    holder, writer = sqlite3.connect(path), sqlite3.connect(path, timeout=0.1)
+    holder.execute("CREATE TABLE t (n INTEGER)")
+    holder.commit()
+    holder.execute("BEGIN IMMEDIATE")
+    with pytest.raises(sqlite3.OperationalError) as waited:
+        writer.execute("INSERT INTO t VALUES (1)")
+    holder.rollback()
+    with pytest.raises(sqlite3.OperationalError) as other:
+        writer.execute("SELECT * FROM no_such_table")
+    assert dialect.busy(waited.value) and not dialect.busy(other.value)
+    assert not dialect.busy(ValueError("database is locked"))
+    holder.close()
+    writer.close()

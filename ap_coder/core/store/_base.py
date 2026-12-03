@@ -60,6 +60,8 @@ SCHEMA_VERSION = 32  # 19: the invoices' summary and its triggers (summary.py, `
 # 31: purchase_orders.order_type, order_company and supplier_number, po_lines.erp_line, uom, open_quantity, tax_flag,
 # tax_code and tax_area: what JD
 # Edwards' voucher match names of an order and its lines ('' and NULL for a PO imported before, D-264)
+# learned_whole came later in 32 (by _SCHEMA, no version of its own: an older version leaves it be; what the past
+# coding and the chart give as a whole, worked out when they are loaded and kept under their stamp, prior.py)
 # 32: purchase_orders.number_key, the PO number as people mean it (``keys.po_key``), and po_key the order's identity
 # (``keys.order_key``: its company, type and number when the file gave them), each such PO kept again under it (D-267):
 # an older AP Coder would look such a PO up by its number alone and find none
@@ -368,6 +370,7 @@ CREATE TABLE IF NOT EXISTS import_turns (uploader TEXT PRIMARY KEY, served INTEG
 CREATE TABLE IF NOT EXISTS report_answers (name TEXT NOT NULL, asked TEXT NOT NULL, version TEXT NOT NULL,
     stamp TEXT NOT NULL, value TEXT NOT NULL, made_at REAL NOT NULL, PRIMARY KEY (name, asked));
 CREATE TABLE IF NOT EXISTS past_lines (vendor_key TEXT PRIMARY KEY, stamp TEXT NOT NULL, body TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS learned_whole (what TEXT PRIMARY KEY, stamp TEXT NOT NULL, value BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS joined_files (joined TEXT NOT NULL, position INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT
     NOT NULL, sha256 TEXT NOT NULL, kept TEXT NOT NULL DEFAULT '', first_page INTEGER NOT NULL, pages INTEGER NOT NULL,
     note TEXT NOT NULL DEFAULT '', tax TEXT NOT NULL DEFAULT '', PRIMARY KEY (joined, position));

@@ -23,6 +23,10 @@ When a doc and the code disagree, the code is right: fix the doc.
   (`ap_coder/bench/jde_company.py`, the fixture `chart_company`) and made-up invoices (`tests/pdfs.py`). The
   company's data stays in the data folder of the laptop or server (`ap_coder/core/paths.py`), never in git; every
   data-like file git tracks is listed on purpose in `tests/meta/data_files.txt`.
+- **The public repository is upstream; a company's own repository pulls from it** (D-389). It takes each tested
+  release (tag `v0.3.0-build.<commit>`) and gets every company value from the imports and Settings, never from a
+  change to the code. A fix to shared code is made upstream, with made-up values, and comes back with the next
+  release: `docs/HANDOFF.md`, *Pulling a release*.
 - **Offline at run time.** Nothing connects to the internet unless `AP_ALLOW_INTERNET=1`; the few exceptions are
   named in `CLAUDE.md`. A new connection is off by default, switched on by an Admin, to one saved address, with a test
   in `tests/offline/` that it reaches nothing else.

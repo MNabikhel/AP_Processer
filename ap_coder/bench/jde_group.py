@@ -291,6 +291,10 @@ SITES = {
     "00410": ("", "Harbour Road, Bridgetown, Barbados"),
 }
 AREAS = {"AB": "AB-GST", "BC": "BC-GSTPST", "ON": "ON-HST"}  # the tax area of a province (the default tax map's)
+# With the company's own tax areas (``pilotday --tax-setup own``, ``jde_exports.OWN_TAX_AREA_ROWS``): each area above as
+# it is named there, on the supplier master and the PO lines; BC's PO lines with the code of a PST not recovered.
+OWN_AREAS = {"AB-GST": "ZGST", "BC-GSTPST": "ZBCGP", "ON-HST": "ZONH"}
+OWN_CODES = {"ZBCGP": "C"}
 US_AREA = "USNOTAX"  # the tax area of a voucher of a US supplier
 JOBS = ("Kelso Bridge", "Ashcroft Interchange", "Pembina Lift Station", "Tolmie Reservoir", "Oxbow Overpass")
 CLOSED_JOBS = 2  # the first jobs of each company: finished, closed in the business units report
@@ -345,7 +349,28 @@ SUPPLIERS = (
     (4420206, "ISLAND MARINE FREIGHT LTD", "", "USD", "N", "office", ("00410",), "5510"),
 )
 SUPPLIER_CITIES = {"AB": ("Calgary", "T2E 7H1"), "BC": ("Kamloops", "V2C 6B4"), "ON": ("Sudbury", "P3B 1Z3"),
-                   "WA": ("Spokane", "99202"), "MT": ("Billings", "59102"), "": ("Bridgetown", "BB11000")}  # fmt: skip
+                   "WA": ("Spokane", "99202"), "MT": ("Billings", "59102"), "": ("Bridgetown", "BB11000"),
+                   "QC": ("Gatineau", "J8T 4E1"), "NB": ("Saint John", "E2L 3W2"),
+                   "NS": ("Dartmouth", "B3B 1R5")}  # fmt: skip
+# With the company's own tax areas (``pilotday --tax-setup own``) a few more suppliers, of no history, each of a case of
+# tax the made-up day keys on the group's own areas (``pilot_day.Planner.own_cases``): in Quebec, New Brunswick and Nova
+# Scotia (their area on the supplier master: the area of their province, ``OWN_SUPPLIER_AREAS``), a restaurant, a
+# supplier that charges the GST alone into British Columbia, a small supplier that charges none, an insurer and a hotel.
+OWN_SUPPLIERS = (
+    (4410131, "OUTAOUAIS QUINCAILLERIE INC", "QC", "CAD", "N", "own", ("00230",), "5110"),
+    (4410132, "RIVERBEND GRILL LTD", "AB", "CAD", "N", "own", ("00210",), "7420"),
+    (4410133, "FOOTHILLS PUMP & MOTOR LTD", "AB", "CAD", "N", "own", ("00220",), "5110"),
+    (4410134, "BOW RIVER BLADE SUPPLY", "AB", "CAD", "N", "own", ("00220",), "5410"),
+    (4410135, "SAINT JOHN FABRICATORS LTD", "NB", "CAD", "N", "own", ("00230",), "5110"),
+    (4410136, "HARBOURSIDE MARINE SUPPLY LTD", "NS", "CAD", "N", "own", ("00230",), "5410"),
+    (4410137, "NORTHERN SHIELD INSURANCE LTD", "ON", "CAD", "N", "own", ("00230",), "7510"),
+    (4410138, "THOMPSON RIVER INN LTD", "BC", "CAD", "N", "own", ("00220",), "7430"),
+)
+OWN_SUPPLIER_AREAS = {"QC": "ZQCGQ", "NB": "ZNBH", "NS": "ZNSH"}
+# The office accounts those cases are coded to (object, subsidiary, description, posting edit code): a meals account
+# (ticked as one on JD Edwards files), a stay's and the insurance premiums'.
+OWN_ACCOUNTS = (("7420", "", "Meals and entertainment", ""), ("7430", "", "Travel - accommodation", ""),
+                ("7510", "", "Insurance premiums", ""))  # fmt: skip
 # What a supplier prints for a purchase coded to an object: a few phrasings ({job}: the job's name).
 WORDS = {
     "5110": ("Rebar 15M x 6m bundles", "Form ties and snap ties", "Anchor bolts galvanized"),
@@ -403,7 +428,7 @@ class GroupSupplier:
 
     @property
     def country(self) -> str:
-        return "CA" if self.province in AREAS else "US" if self.province else "BB"
+        return "CA" if self.province in (*AREAS, *OWN_SUPPLIER_AREAS) else "US" if self.province else "BB"
 
     @property
     def tax_id(self) -> str:
@@ -418,7 +443,7 @@ class GroupSupplier:
 
     @property
     def tax_area(self) -> str:
-        return AREAS.get(self.province, US_AREA)
+        return AREAS.get(self.province) or OWN_SUPPLIER_AREAS.get(self.province, US_AREA)
 
     @property
     def printed(self) -> str:
@@ -495,6 +520,7 @@ class GroupBooks:
     suppliers: list[GroupSupplier]
     vouchers: list[PastVoucher]
     po_lines: list[GroupPoLine]
+    gl_shape: str = "made-up"  # how its G/L lines are pulled (``jde_exports.GL_SHAPES``)
 
     def supplier(self, number: int) -> GroupSupplier:
         return next(s for s in self.suppliers if s.number == number)
@@ -693,26 +719,40 @@ def _ledger_records(books: GroupBooks, half: int) -> list[dict[str, Any]]:
 
 
 def _gl_records(books: GroupBooks, half: int) -> list[dict[str, Any]]:
-    """The vouchers' G/L lines, the payable lines left out (as the build sheet asks), the GST or HST line kept."""
-    from .jde_exports import _date
+    """The vouchers' G/L lines, the payable lines left out (as the build sheet asks), the GST or HST line kept; or as
+    JD Edwards posts them (``books.gl_shape``: ``jde_exports.posted_lines``)."""
+    from .jde_exports import HAND_KEYED_EVERY, _date, posted_lines
 
     middle = books.on - dt.timedelta(days=180)
     words = {f"{r.bu}.{r.object}{'.' + r.subsidiary if r.subsidiary else ''}": r.description for r in books.accounts}
     out = []
+    taxed = 0
     for v in books.vouchers:
+        hand_keyed = bool(v.tax) and taxed % HAND_KEYED_EVERY == 0
+        taxed += bool(v.tax)
         if (v.invoice_date >= middle) + 1 != half:
             continue
+        records = []
         s = books.supplier(v.supplier)
         lines = [(li.account, li.amount, li.remark, li.subledger, li.subledger_type, li.units) for li in v.lines]
         if v.tax:
             lines.append((f"{office_of(v.company)}.{TAX_OBJECT}", v.tax, "GST/HST", "", "", None))
         for n, (account, amount, remark, ledger, kind, units) in enumerate(lines, 1):
-            out.append({"GLDOC": v.document, "GLDCT": "PV", "GLKCO": v.company,
-                        "GLDGJ": _date(v.invoice_date + dt.timedelta(days=3)), "GLJELN": float(n), "GLANI": account,
-                        "GMDL01": words.get(account, ""), "GLAA": float(amount), "GLEXA": s.name, "GLEXR": remark,
-                        "GLAN8": s.number, "ABALPH": s.name, "GLVINV": v.invoice_number,
-                        "GLPO": v.purchase_order or None, "GLCRCD": v.currency, "GLSBL": ledger or None,
-                        "GLSBLT": kind or None, "GLU": float(units) if units else None, "GLLT": "AA"})  # fmt: skip
+            records.append({"GLDOC": v.document, "GLDCT": "PV", "GLKCO": v.company,
+                            "GLDGJ": _date(v.invoice_date + dt.timedelta(days=3)), "GLJELN": float(n),
+                            "GLANI": account, "GMDL01": words.get(account, ""), "GLAA": float(amount),
+                            "GLEXA": s.name, "GLEXR": remark, "GLAN8": s.number, "ABALPH": s.name,
+                            "GLVINV": v.invoice_number, "GLPO": v.purchase_order or None, "GLCRCD": v.currency,
+                            "GLSBL": ledger or None, "GLSBLT": kind or None, "GLU": float(units) if units else None,
+                            "GLLT": "AA"})  # fmt: skip
+        payable = f"{office_of(v.company)}.{PAYABLE}"
+        out += posted_lines(
+            records,
+            [{**records[0], "GLANI": payable, "GMDL01": words.get(payable, ""), "GLAA": -float(v.gross)}],
+            (TAX_OBJECT,),
+            books.gl_shape,
+            hand_keyed,
+        )
     return out
 
 
@@ -770,20 +810,61 @@ def _records(books: GroupBooks, whole: bool = False) -> dict[str, list[dict[str,
     return records
 
 
-def group_workbook_xlsx(books: GroupBooks, whole: bool = False) -> bytes:
+def own_area(area: str, tax_setup: str = "simple") -> str:
+    """``area`` (one of ``AREAS``) as the tax set-up names it: itself, or with ``tax_setup`` "own" its own name."""
+    return OWN_AREAS.get(area, area) if tax_setup == "own" else area
+
+
+def with_own_cases(books: GroupBooks) -> GroupBooks:
+    """``books`` of a company keying with its own tax areas: its suppliers and chart with ``OWN_SUPPLIERS`` (no
+    history) and ``OWN_ACCOUNTS`` at each Canadian company's office, for the day's cases of its own areas."""
+    from dataclasses import replace
+
+    offices = [office_of(company) for company, *_ in CONSTRUCTION if recovered_rate(company)]
+    rows = [ChartRow(unit, obj, sub, words, 8 if sub else 7, edit, "", unit_company)
+            for unit, unit_company in ((u, next(r.company for r in books.units if r.code == u)) for u in offices)
+            for obj, sub, words, edit in OWN_ACCOUNTS]  # fmt: skip
+    return replace(books, suppliers=[*books.suppliers, *(GroupSupplier(*row) for row in OWN_SUPPLIERS)],
+                   accounts=[*books.accounts, *rows])  # fmt: skip
+
+
+def _with_own_areas(records: dict[str, list[dict[str, Any]]]) -> dict[str, list[dict[str, Any]]]:
+    """``records`` of a company keying with its own tax areas: its tax areas ``jde_exports.OWN_TAX_AREA_ROWS`` (and the
+    US one), each supplier's and each PO line's area named as there, BC's PO lines with code C."""
+    from .jde_exports import own_tax_area_records
+
+    us = [r for r in records["tax_areas"] if r["TATXA1"] == US_AREA]
+    lines = [{**r, "PDTXA1": own_area(r["PDTXA1"], "own"),
+              "PDEXR1": OWN_CODES.get(own_area(r["PDTXA1"], "own"), r["PDEXR1"])}
+             for r in records["purchase_orders"]]  # fmt: skip
+    return {**records, "tax_areas": [*own_tax_area_records(), *us], "purchase_orders": lines,
+            "supplier_master": [{**r, "A6TXA2": own_area(r["A6TXA2"], "own")}
+                                for r in records["supplier_master"]]}  # fmt: skip
+
+
+def group_workbook_xlsx(books: GroupBooks, whole: bool = False, tax_setup: str = "simple") -> bytes:
     """Every report of the build sheet but the chart in one workbook, a sheet each (``GROUP_SHEETS``): report 9 as
     ReportsNow titles it by default, the business units and the open PO lines with their long titles wrapped, the
     payment terms by JD Edwards' field names, the others by the build sheet's titles; a sheet of notes last. With
     ``whole`` (the group's whole set, ``whole_set``): report 9 by the build sheet's titles with each company's fiscal
-    date pattern, and the receipts, the AAIs and the fiscal date patterns a sheet each too (``WHOLE_SHEETS``)."""
-    from .jde_exports import _book, _rows_of
+    date pattern, and the receipts, the AAIs and the fiscal date patterns a sheet each too (``WHOLE_SHEETS``). With
+    ``tax_setup`` "own": the company's own tax areas (``_with_own_areas``), their sheet with its VAT Expense column."""
+    from .jde_exports import OWN_VAT_EXPENSE, _book, _rows_of
 
     records = _records(books, whole)
+    if tax_setup == "own":
+        records = _with_own_areas(records)
     halves = {"Ledger 1": _ledger_records(books, 1), "Ledger 2": _ledger_records(books, 2),
               "GL lines 1": _gl_records(books, 1), "GL lines 2": _gl_records(books, 2)}  # fmt: skip
     chosen = [(t, k, "build" if whole and k == "companies" else how) for t, k, how in GROUP_SHEETS]
     sheets = [(title, _sheet_titles(key, how), _rows_of(key, halves.get(title) or records[key]), None)
               for title, key, how in [*chosen, *(WHOLE_SHEETS if whole else ())]]  # fmt: skip
+    if tax_setup == "own":  # (the build sheet does not ask for the VAT Expense lines: this company's sheet has line 3)
+        n = next(n for n, sheet in enumerate(sheets) if sheet[0] == "Tax areas")
+        title, titles, rows, width = sheets[n]
+        sheets[n] = (title, [*titles, OWN_VAT_EXPENSE[1]],
+                     [[*row, r.get(OWN_VAT_EXPENSE[0])] for row, r in zip(rows, records["tax_areas"], strict=True)],
+                     width)  # fmt: skip
     sheets.append(("Notes", ["Note"], [["Queried in ReportsNow from the build sheet; the chart saved as text."]], None))
     return _book(sheets)
 
@@ -842,7 +923,7 @@ def with_history(books: GroupBooks, suppliers: int = HISTORY_SUPPLIERS) -> Group
                                          f"{unit}.{code}", currency=s.currency,
                                          tax_area=area_of(company)))  # fmt: skip
     return GroupBooks(books.on, books.companies, books.units, books.accounts, [*books.suppliers, *added],
-                      [*books.vouchers, *vouchers], [*books.po_lines, *lines])  # fmt: skip
+                      [*books.vouchers, *vouchers], [*books.po_lines, *lines], books.gl_shape)  # fmt: skip
 
 
 def _receipt_records(books: GroupBooks) -> list[dict[str, Any]]:

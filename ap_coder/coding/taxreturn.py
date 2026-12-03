@@ -30,13 +30,14 @@ from types import SimpleNamespace
 from typing import Any
 
 from ..core.safe import csv_row
-from ..core.schema import COMPANY_TAX, FROM_VENDOR_LIST
+from ..core.schema import COMPANY_TAX, FROM_VENDOR_LIST, InvoiceCoding
 from ..core.store import APPROVED, PARKED, PENDING, REVIEW, Store
 from ..core.store.summary import broken, computed
 from .money import half_up, nil, times
 from .tax import (
     DEFAULT_TREATMENTS,
     RECOVERABLE,
+    TIPS_UNTAXED,
     TaxRateTable,
     TaxSetup,
     TaxTreatment,
@@ -217,6 +218,7 @@ def build(store: Store, start: dt.date, end: dt.date, treatments: dict[str, TaxT
     supply = _supply_memo(setup)
     first, last = start.isoformat(), end.isoformat()
     claims, not_approved = [], 0
+    kept = _jde_meals_kept(store)
     # (an invoice the summary could not read is read again: failing as it did when every invoice was read)
     rows = store.summary_rows(f"tax_date BETWEEN ? AND ? AND +status IN (?, ?, ?, ?) OR {broken('tax')}",
                               (first, last, APPROVED, REVIEW, PARKED, PENDING), "id, status, tax_date, export_batch, "
@@ -232,7 +234,10 @@ def build(store: Store, start: dt.date, end: dt.date, treatments: dict[str, TaxT
         f = _json(found["t_facts"]) if r["status"] == APPROVED else None
         if f is None:  # approved without the reviewer's coding: nothing to claim
             continue
-        for tax_type, amount, not_claimed, rate, province_text, number, issue, posted in f["lines"]:
+        lines = f["lines"]
+        if any(line[2] for line in lines):  # (meals: on a meals tax area, JD Edwards' share kept, B-3244)
+            lines = _as_kept(lines, kept(r["export_batch"], lambda r=r: _final(store, r["id"])))
+        for tax_type, amount, not_claimed, rate, province_text, number, issue, posted in lines:
             if not (recoverable(tax_type) if posted is None else posted):  # as posted (D-238)
                 continue
             issues = [issue] if issue and abs(f["total"]) >= document_threshold(date) else []
@@ -262,7 +267,47 @@ def setup_key(store: Store) -> tuple[Any, ...]:
     ]
     return (store.tax_treatments(), TaxRateTable.load(), store.our_province(), store.site_provinces(), batches,
             jde_settings.in_use(store), store.get_setting(jde_settings.SETTING_KEY),
-            store.get_setting(jde_aai.AAI_SETTING))  # fmt: skip
+            store.get_setting(jde_aai.AAI_SETTING), store.get_setting(jde_settings.TAX_AREAS_SETTING))  # fmt: skip
+
+
+def _jde_meals_kept(store: Store) -> Any:
+    """The share of an approved invoice's tax a meals tax area keeps in the expense when it goes to JD Edwards, as it
+    was sent: exported in a batch of the batch files not undone, the files' (``jde_zfiles.meals_area_kept_sent``: with
+    a pay item a G/L line, each pay item's share, B-3335); on the keying sheet, or not exported yet while JD Edwards
+    is the export in use, the one pay item's (``jde_voucher.meals_area_kept``); None otherwise."""
+    from ..erp import jde_settings, jde_voucher, jde_zfiles
+
+    batches = {
+        b["id"]: b.get("format")
+        for b in store.export_batches()
+        if b.get("format") in jde_settings.FORMATS and not b.get("undone_at")
+    }
+    pending = jde_settings.in_use(store)
+    settings = jde_settings.load(store) if batches or pending else None
+    if settings is None or not settings.meals_areas:
+        return lambda batch, doc: None
+
+    def kept(batch: Any, doc: Any) -> float | None:  # ``doc``: the coding, read when it is needed
+        if batches.get(batch) == jde_settings.FORMAT:
+            return jde_zfiles.meals_area_kept_sent(doc(), settings)
+        if batch in batches or batch is None and pending:
+            return jde_voucher.meals_area_kept(doc(), settings)
+        return None
+
+    return kept
+
+
+def _as_kept(lines: list[list[Any]], share: float | None) -> list[list[Any]]:
+    """``tax_facts``' lines with the meals' tax not claimed made ``share``, what JD Edwards keeps of the pay item's
+    whole tax on a meals tax area (J-04, B-3172), and the claim the rest: the cent or two it differs from the meals
+    lines' halves added on the line with the most of them. As they were when ``share`` is None."""
+    if share is None:
+        return lines
+    out = [list(line) for line in lines]
+    top = max((line for line in out if line[2]), key=lambda line: abs(line[2]))
+    more = round(share - sum(line[2] for line in out), 2)
+    top[1], top[2] = round(top[1] - more, 2), round(top[2] + more, 2)
+    return out
 
 
 def tax_facts(row: dict[str, Any], approval: dict[str, Any] | None) -> dict[str, Any]:
@@ -545,12 +590,38 @@ def self_assessed_base(doc: dict[str, Any], items: list[dict[str, Any]], tax_typ
     if not items:
         return 0.0 if tax_type in charged else round(float(doc.get("subtotal") or 0), 2)
     basis = legacy_basis(items, doc.get("tax_lines") or [])
+    tips = untaxed_tip_lines(doc, items, tax_type)
     owed = 0.0
-    for li in items:
+    for i, li in enumerate(items):
+        if i in tips:
+            continue  # a tip that bears no tax there (T-30)
         state = tax_state(li, tax_type, basis)
         if state == DUE or (state == CHARGED and tax_type not in charged):
             owed += float(li.get("amount") or 0)
     return round(owed, 2)
+
+
+def untaxed_tip_lines(doc: dict[str, Any], items: list[dict[str, Any]], tax_type: str) -> frozenset[int]:
+    """The positions among ``items`` of the tips that bear no ``tax_type`` where the invoice is supplied
+    (``tax.untaxed_tips``, T-30), the meals accounts its GL distribution halved the tax of taken as meals (none: by
+    its words alone)."""
+    from .tax import _TIP, IMPOSED_TIPS_TAXED, untaxed_tips
+
+    lines = [li for li in items if isinstance(li, dict)]
+    unmarked = any(not li.get("taxes_applied") for li in lines)  # (a tip: a line marked with no tax)
+    # (where even an imposed gratuity bears none, one the bill taxes with the GST too: B-3334)
+    worded = tax_type not in IMPOSED_TIPS_TAXED and any(_TIP.search(str(li.get("description") or "")) for li in lines)
+    if tax_type not in TIPS_UNTAXED or not (unmarked or worded):
+        return frozenset()
+    try:
+        coding = InvoiceCoding.model_validate({k: x for k, x in doc.items() if k != "gl_distribution"})
+    except ValueError:
+        return frozenset()
+    if len(coding.line_items) != len(items):
+        return frozenset()
+    meals = {str(e.get("gl_code") or "").strip() for e in doc.get("gl_distribution") or []
+             if isinstance(e, dict) and e.get("meals_tax")}  # fmt: skip
+    return untaxed_tips(coding, tax_type, supply_province(doc), meals)
 
 
 def self_assessment_csv(items: list[SelfAssessment], start: dt.date, end: dt.date) -> bytes:

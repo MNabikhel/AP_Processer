@@ -936,3 +936,366 @@ def test_jd_edwards_work_with_order_details_with_its_columns_added_loads_with_no
     business_unit, code = ONE_ROW_ACCOUNT.split(".", 1)
     assert {(li["cost_center"], li["gl_code"], li["tax_flag"], li["tax_code"], li["tax_area"]) for li in po["lines"]} \
         == {(business_unit, code, "Y", "V", "CDNGST")}  # fmt: skip
+
+
+# Supplier bank account numbers in a file's columns, a made-up account number (73104826) and transit (00012-004) in each
+# (D-353: AP Coder keeps no supplier bank accounts, not even in an upload kept between its check and its load)
+BANK_NUMBER = "73104826"
+BANK_FILES = {
+    "a supplier list widened with bank columns": (
+        "suppliers.csv", [["Address Number", "Alpha Name", "Search Type", "Bank Transit Number", "Bank Account Number"],
+                          ["20001", "Made-up Supply", "V", "00012-004", BANK_NUMBER]]),
+    "bank accounts under JD Edwards' column names": (
+        "banks.csv", [["AYAN8", "AYBKTP", "AYTNST", "AYCBNK"], ["20001", "V", "00012-004", BANK_NUMBER]]),
+    "bank accounts under the grid's titles": (
+        "address_banks.csv", [["Address Number", "Bank Transit Number", "Bank Account Number", "Control Digit"],
+                              ["20001", "00012-004", BANK_NUMBER, "7"]]),
+    "a file named for the bank accounts table": (
+        "F0030_00001.csv", [["Ref", "Memo"], ["20001", f"pay to {BANK_NUMBER}"]]),
+}  # fmt: skip
+# Every upload of a page that takes a file of JD Edwards' data: (its route, the file types it takes)
+BANK_ROUTES = {
+    "/jde-files/suppliers/upload": ("csv", "xlsx"), "/jde-files/vouchers/upload": ("csv", "xlsx"),
+    **{f"/jde-files/{card}/upload-table": ("csv", "xlsx") for card in ("orders", "terms", "areas", "companies",
+                                                                        "receivers", "aai", "fiscal")},
+    "/jde-files/chart/upload": ("xlsx",), "/jde-files/units/upload": ("xlsx",),
+    "/jde-files/journal/upload": ("csv", "xlsx"), "/jde-files/workbook/upload": ("csv", "xlsx"),
+    "/vendors/master/upload": ("csv", "xlsx"), "/purchase-orders/upload": ("csv", "xlsx"),
+    "/accounts/gl_accounts/upload": ("csv", "xlsx"), "/accounts/cost_centers/upload": ("csv", "xlsx"),
+    "/exports/register/upload": ("csv", "xlsx"), "/learning/history/upload": ("csv", "xlsx"),
+}  # fmt: skip
+
+
+def _as(kind: str, name: str, rows: list[list[str]]) -> tuple[str, bytes]:
+    if kind == "csv":
+        return name, "".join(",".join(row) + "\r\n" for row in rows).encode("utf-8")
+    return name.rsplit(".", 1)[0] + ".xlsx", _xlsx(rows)
+
+
+def _nowhere(store, folder, number: str) -> None:
+    """``number`` in none of the database's files (the database, its log beside it) nor under ``folder``."""
+    from pathlib import Path
+
+    db = Path(store.path)
+    for path in [*db.parent.glob(db.name + "*"), *(p for p in Path(folder).rglob("*") if p.is_file())]:
+        assert number.encode() not in path.read_bytes(), path
+
+
+@pytest.mark.parametrize("what", list(BANK_FILES))
+def test_an_upload_holding_supplier_bank_account_numbers_is_kept_on_no_page_and_nothing_of_it_stays(
+        client, store, tmp_path, monkeypatch, what):  # fmt: skip
+    """B-3442: a bank accounts file dropped on one card of the JD Edwards files page or on another page's upload, and a
+    supplier list widened with bank columns on any of them, were kept whole in the dashboard's database until loaded
+    or an hour had passed: their account numbers in its file."""
+    import tempfile
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "temp"))
+    (tmp_path / "temp").mkdir()
+    name, rows = BANK_FILES[what]
+    for route, kinds in BANK_ROUTES.items():
+        for kind in kinds:
+            answer = client.post(route, files={"file": _as(kind, name, rows)}, headers=PAGE)
+            said = answer.json().get("error", "") if answer.status_code == 400 else ""
+            assert said.startswith("Nothing of "), (route, kind, answer.status_code, answer.text)
+            assert "AP Coder keeps no supplier bank accounts" in said and "python -m ap_coder jde import" in said
+            if name.startswith("F0030"):
+                assert "F0030" in said, (route, said)
+            else:
+                assert "Bank Account Number" in said or "AYCBNK" in said, (route, said)
+    _nowhere(store, tmp_path / "temp", BANK_NUMBER)
+
+
+def test_a_pulls_csv_files_keep_all_but_a_supplier_list_widened_with_bank_columns_said_not_kept(client, store):
+    """B-3442: among several CSV files chosen together, a supplier list widened with bank columns was kept whole."""
+    name, rows = BANK_FILES["a supplier list widened with bank columns"]
+    terms = [["Payment Terms Code", "Description", "Net Days to Pay"], ["IM", "Made-up terms", "30"]]
+    answer = client.post("/jde-files/workbook/upload", files=[("file", _as("csv", name, rows)),
+                                                              ("file", _as("csv", "F0014_00001_P01.csv", terms))],
+                         headers=PAGE)  # fmt: skip
+    assert answer.status_code == 200, answer.text
+    page = client.get(answer.json()["redirect"]).text
+    assert "Nothing of suppliers.csv was kept" in page.replace("&#39;", "'")
+    _nowhere(store, store.path.parent / "none", BANK_NUMBER)
+
+
+def test_a_voucher_list_widened_with_a_bank_account_column_refused_by_its_card_is_loaded_as_its_refusal_says(
+    client, store, tmp_path
+):
+    """B-3482: the card's refusal of a report with a bank account column says to load its folder with jde import, which
+    "never takes those columns": that command left a voucher list so widened out whole as a bank file. It loads it,
+    the column said not read, its numbers in no file of the data folder."""
+    import contextlib
+
+    from ap_coder.bench import jde_company
+    from ap_coder.bench import jde_exports as made
+    from ap_coder.ops import cli
+
+    folder = tmp_path / "pull"
+    (vouchers, *_rest) = made.pull_csvs(folder, jde_company.build(1, "small", 2024), part_rows=500)["vouchers"]
+    lines = vouchers.read_bytes().decode("utf-8-sig").splitlines()
+    wide = [f"{lines[0]},Vendor Bank Account", *(f"{line},{46207318 + n}" for n, line in enumerate(lines[1:]))]
+    vouchers.write_bytes("\r\n".join([*wide, ""]).encode("utf-8-sig"))
+    answer = client.post("/jde-files/vouchers/upload", files={"file": (vouchers.name, vouchers.read_bytes())},
+                         headers=PAGE)  # fmt: skip
+    said = answer.json().get("error", "") if answer.status_code == 400 else ""
+    assert said.startswith("Nothing of ") and "Vendor Bank Account" in said, said
+    assert "python -m ap_coder jde import FOLDER" in said and "never takes those columns" in said, said
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out):
+        code = cli.main(["--db", str(store.path), "jde", "import", str(folder), "--only", "vouchers"])
+    printed = out.getvalue()
+    assert code == 0 and "Not read: the column Vendor Bank Account (bank accounts)" in printed, printed
+    assert store.erp_register_count() > 0
+    _nowhere(store, store.path.parent, "46207318")
+
+
+def test_the_companys_own_bank_accounts_list_still_loads_on_its_tab_and_is_none_of_jd_edwards_reports(client, store):
+    """The Bank accounts tab of /accounts takes the company's own accounts (its template's columns), never a supplier
+    bank file; the JD Edwards files page says it is none of its reports."""
+    from ap_coder.web.pages.accounts import BANK_TEMPLATE
+
+    for name, data in (("bank_accounts_template.csv", BANK_TEMPLATE.encode("utf-8-sig")),
+                       ("our_banks.xlsx", _xlsx([[c.label for c in SPECS["bank_accounts"].columns],
+                                                 ["CAD-OP", "Operating", "CAD", "003", "00012", "4417", "", "yes",
+                                                  "yes"]]))):  # fmt: skip
+        answer = client.post("/accounts/bank/upload", files={"file": (name, data)}, headers=PAGE)
+        assert answer.status_code == 200, answer.text
+        answer = client.post("/jde-files/workbook/upload", files={"file": (name, data)}, headers=PAGE)
+        if name.endswith(".csv"):
+            assert answer.status_code == 200, answer.text
+            page = client.get(answer.json()["redirect"]).text.replace("&#39;", "'")
+            assert "none of JD Edwards' reports" in page and "bank accounts" not in page.split("workbook-summary")[-1]
+        else:
+            assert "bank" not in answer.text.lower(), answer.text
+    assert import_specs.own_banks([c.label for c in SPECS["bank_accounts"].columns])
+    assert import_specs.own_banks(BANK_TEMPLATE.splitlines()[0].split(","))
+
+
+def test_none_of_the_made_up_companys_reports_nor_its_workbook_is_taken_for_supplier_bank_accounts(tmp_path):
+    from ap_coder.bench import jde_company
+    from ap_coder.bench import jde_exports as made
+    from ap_coder.web import files
+
+    truth = jde_company.build(1, "small", 2024)
+    made.pull_csvs(tmp_path, truth, part_rows=60)
+    named = sorted(tmp_path.iterdir())
+    assert len({p.name.split("_")[0] for p in named}) >= 11  # (and the vendor information list below: 12)
+    for path in named:
+        assert files.bank_refusal(path.name, path.read_bytes()) == "", path.name
+    assert files.bank_refusal(made.MASTER_FILE, made.master_workbook_xlsx(truth)) == ""
+    for name, data in ((made.VENDOR_INFO_FILE, made.vendor_info_xlsx(truth)),
+                       (made.SUPPLIERS_FILE, made.suppliers_xlsx(truth)), (made.CHART_FILE, made.chart_xlsx(truth)),
+                       (made.JOURNAL_FILE, made.journal_csv(truth))):  # fmt: skip
+        assert files.bank_refusal(name, data) == "", name
+
+
+@pytest.mark.parametrize("write_only", [False, True], ids=["shared strings", "inline strings"])
+def test_a_workbooks_titles_are_looked_for_bank_columns_in_its_xml_never_opening_it_whole(monkeypatch, write_only):
+    """B-3453: the look for supplier bank accounts in an uploaded workbook opened it whole with the spreadsheet
+    library, every shared string read in: a workbook of 14 MB took the JD Edwards files page's upload from under a
+    second to more than five, where the page's own survey reads only the sheets' XML (D-271). Its first rows are read
+    so too."""
+    from ap_coder.web import files
+
+    def book(second: list[list[str]]) -> bytes:
+        made = openpyxl.Workbook(write_only=write_only)
+        first = made.create_sheet("Terms") if write_only else made.active
+        if not write_only:
+            first.title = "Terms"
+        for row in [["Payment Terms Code", "Description", "Net Days to Pay"], ["IM", "Made-up terms", 30]]:
+            first.append(row)
+        other = made.create_sheet("Banks")
+        for row in second:
+            other.append(row)
+        out = io.BytesIO()
+        made.save(out)
+        return out.getvalue()
+
+    banks = book([["Made-up bank list"], [], ["Address Number", "Bank Transit Number", "Bank Account Number"],
+                  [20001, "00012-004", BANK_NUMBER]])  # fmt: skip
+    plain = book([["Address Number", "Alpha Name"], [20001, "Made-up Supply"]])
+
+    def opened_whole(*_args, **_kwargs):
+        raise AssertionError("the workbook was opened whole")
+
+    monkeypatch.setattr(openpyxl, "load_workbook", opened_whole)
+    said = files.bank_refusal("pull.xlsx", banks)
+    assert "its columns Bank Transit Number and Bank Account Number on its sheet Banks hold" in said, said
+    assert files.bank_refusal("pull.xlsx", plain) == ""
+
+
+# A cash account described as a bank account, as a chart sorted by its objects starts (B-3457): a data cell, never a
+# column's title; "Transit" and "Account" are two cells side by side on one data row
+BANK_WORDS = (["Bank Account"], ["BANK ACCOUNT"], ["Bank Acct"], ["Bank Acct."], ["IBAN"], ["Transit", "Account"])
+
+
+def _with_words(titles: list[str], rows: list[list[str]], line: int, words: list[str]) -> list[list[str]]:
+    """``titles`` above ``rows`` (repeated to 20 when fewer), ``words`` in the cells of file line ``line`` (the titles
+    are line 1) from its description's column on."""
+    rows = [list(row) for row in (rows * 20)[: max(20, len(rows))]]
+    at = next(n for n, title in enumerate(titles) if "Desc" in title or "Name" in title)
+    rows[line - 2][at : at + len(words)] = words
+    return [titles, *rows]
+
+
+def test_a_data_cell_reading_like_a_bank_column_is_never_taken_for_a_column_of_supplier_bank_accounts(client, store):
+    """B-3457: every one of the first twenty rows of a file was read as column titles, so a chart, a GL accounts list,
+    a G/L lines file or a purchase order file with a description "Bank Account" (or IBAN...) near its top was refused
+    as holding supplier bank accounts, its words saying to take out a column it does not have."""
+    from ap_coder.bench import jde_company
+    from ap_coder.bench import jde_exports as made
+    from ap_coder.web import files
+
+    truth = jde_company.build(1, "small", 2024)
+    raw = made.pull_rows(truth)
+    kinds = ("chart", "gl_lines", "purchase_orders", "vouchers", "payment_terms", "tax_areas")
+    reports = {key: made.report(key, raw[key], display=True) for key in kinds}
+    reports["gl_accounts"] = (["Account", "Description"], [[str(4100 + n), "Office supplies"] for n in range(20)])
+    reports["cost_centers"] = (["Code", "Description"], [[str(300 + n), "Warehouse"] for n in range(20)])
+    for key, (titles, rows) in reports.items():
+        rows = [["" if cell is None else str(cell) for cell in row] for row in rows]
+        for line in (2, 4, 19):
+            for words in BANK_WORDS:
+                every = _with_words(titles, rows, line, words)
+                for name, data in (_as("csv", f"{key}.csv", every), _as("xlsx", f"{key}.csv", every)):
+                    assert files.bank_refusal(name, data) == "", (key, name, line, words)
+
+    chart_titles, chart_rows = reports["chart"]
+    chart = _xlsx(_with_words(chart_titles, [[str(c) for c in row] for row in chart_rows], 2, ["Bank Account"]))
+    for route in ("/jde-files/chart/upload", "/jde-files/workbook/upload"):
+        answer = client.post(route, files={"file": ("F0901_00001.xlsx", chart)}, headers=PAGE)
+        assert answer.status_code == 200, (route, answer.text)
+        assert "Nothing of" not in client.get(answer.json()["redirect"]).text, route
+    listed = b"Account,Description\r\n1010,Bank Account\r\n"
+    answer = client.post("/accounts/gl_accounts/upload", files={"file": ("gl_accounts.csv", listed)}, headers=PAGE)
+    assert answer.status_code == 200, answer.text
+
+
+# A supplier list's and a voucher list's bank account number under titles other than Oracle's own (B-3460)
+OTHER_BANK_TITLES = ("Supplier Bank Account Number", "Vendor Bank Account", "Payee Bank Account", "EFT Account Number",
+                     "Bank Account Number (CBNK)", "Supplier EFT Bank Acct")  # fmt: skip
+# The company's own G/L bank account a voucher is paid from (data item GLBA), in a voucher list: never a supplier's
+GL_BANK_TITLES = ("G/L Bank Account", "G/L Bank Account Number", "GL Bank Account", "G/L Bank Acct")
+
+
+@pytest.mark.parametrize("title", OTHER_BANK_TITLES)
+def test_a_list_widened_with_a_bank_account_number_under_another_title_is_kept_on_no_page(client, store, title):
+    """B-3460: the look for supplier bank accounts matched a title's whole spelling, so a supplier list or a voucher
+    list widened with "Supplier Bank Account Number", "Bank Account Number (CBNK)"... was kept with its numbers."""
+    suppliers = [["Address Number", "Alpha Name", "Search Type", title], ["20001", "Made-up Supply", "V", "6620418"]]
+    vouchers = [["Document Number", "Doc Type", "Doc Co", "Pay Item", "Supplier Number", "Invoice Number",
+                 "Gross Amount", title],
+                ["7001", "PV", "00001", "001", "20001", "MU-88", "412.50", "6620418"]]  # fmt: skip
+    assert import_specs.bank_columns(suppliers[0]) == [title]
+    for route, rows in (("/jde-files/suppliers/upload", suppliers), ("/vendors/master/upload", suppliers),
+                        ("/jde-files/vouchers/upload", vouchers), ("/exports/register/upload", vouchers)):  # fmt: skip
+        for kind in ("csv", "xlsx"):
+            answer = client.post(route, files={"file": _as(kind, "list.csv", rows)}, headers=PAGE)
+            said = answer.json().get("error", "") if answer.status_code == 400 else ""
+            assert said.startswith("Nothing of ") and f"its column {title} " in said, (route, kind, answer.text)
+    _nowhere(store, store.path.parent / "none", "6620418")
+
+
+def test_no_title_a_reader_loads_nor_a_made_up_export_has_is_taken_for_a_supplier_bank_account():
+    """B-3460: a title holding "bank account" anywhere is a bank account number, but never one a reader of AP Coder
+    loads (every spec's names, but the company's own bank accounts', a list judged whole: ``own_banks``), nor JD
+    Edwards' reports' and grids' as the made-up company's exports title them, nor the voucher's G/L bank account."""
+    from ap_coder.bench import jde_exports as made
+    from ap_coder.coding import vendor_info
+    from ap_coder.coding.vendors import MASTER_ALIASES
+
+    titles = {name for key, spec in SPECS.items() if key != "bank_accounts"
+              for column in spec.columns for name in (column.header, column.label, *column.names)}  # fmt: skip
+    titles |= {name for marks in import_specs.JDE_MARKS.values() for name in marks}
+    titles |= {name for fields in made.BUILD_SHEET.values() for field, title in fields for name in (field, title)}
+    titles |= set(made.DD_TITLES.values()) | set(GL_BANK_TITLES)
+    titles |= {
+        name
+        for table in (MASTER_ALIASES, vendor_info.IN_MASTER, vendor_info.COLUMNS)
+        for field, names in table.items()
+        for name in (field, *([names] if isinstance(names, str) else names))
+    }
+    assert [title for title in sorted(titles) if import_specs.bank_columns(["Supplier Number", title])] == []
+    assert [title for title in sorted(titles) if import_specs.bank_title(title)] == []
+    assert import_specs.bank_columns(["Document Number", "Supplier Number", *GL_BANK_TITLES]) == []
+    assert not import_specs.bank_header(["Document Number", "Supplier Number", *GL_BANK_TITLES])
+
+
+# JD Edwards' supplier bank accounts (F0030) as they come out of it, and a supplier list widened with a bank column,
+# made-up numbers (B-3462)
+SUPPLIER_BANK_FILES = {
+    "by JD Edwards' column names": [["AYAN8", "AYBKTP", "AYTNST", "AYCBNK"], ["20001", "V", "00417-221", "55120398"]],
+    "with the table's name": [["F0030.AYAN8", "F0030.AYTNST", "F0030.AYCBNK"], ["20001", "00417-221", "55120398"]],
+    "by the form's titles": [["Address Number", "Bank Transit Number", "Bank Account Number", "Control Digit"],
+                             ["20001", "00417-221", "55120398", "4"]],
+    "a supplier list with a bank column": [["Address Number", "Alpha Name", "Search Type", "Bank Account Number"],
+                                           ["20001", "Made-up Supply", "V", "55120398"]],
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("what", list(SUPPLIER_BANK_FILES))
+def test_supplier_bank_accounts_dropped_on_the_bank_accounts_tab_or_the_statements_page_are_kept_nowhere(
+        client, store, what):  # fmt: skip
+    """B-3462: the Bank accounts tab of /accounts and the Statements page looked at no upload for supplier bank
+    accounts, so JD Edwards' supplier bank accounts dropped there by mistake were kept for up to an hour."""
+    rows = SUPPLIER_BANK_FILES[what]
+    for route in ("/accounts/bank/upload", "/statements/upload"):
+        for kind in ("csv", "xlsx"):
+            answer = client.post(route, files={"file": _as(kind, "banks.csv", rows)}, headers=PAGE)
+            said = answer.json().get("error", "") if answer.status_code == 400 else ""
+            assert said.startswith("Nothing of banks."), (route, kind, answer.status_code, answer.text)
+            assert "AP Coder keeps no supplier bank accounts" in said and (
+                "Bank Account Number" in said or "AYCBNK" in said
+            )
+    assert (
+        "your company's own bank accounts"
+        in client.post("/accounts/bank/upload", files={"file": _as("csv", "banks.csv", rows)}, headers=PAGE).json()[
+            "error"
+        ]
+    )
+    _nowhere(store, store.path.parent / "none", "55120398")
+
+
+def test_the_companys_own_bank_accounts_and_a_statement_printing_its_remit_to_bank_still_load(client, store):
+    """B-3462: the company's own list loads on its tab as before: by its template, with a column of its own beside
+    them, under title lines, and named F0030 (that table holds the company's own G/L bank accounts too); a supplier's
+    statement printing the supplier's own remit-to bank details above its columns loads on the Statements page."""
+    from ap_coder.web.pages.accounts import BANK_TEMPLATE
+
+    titles, row = [line.split(",") for line in BANK_TEMPLATE.splitlines()]
+    for name, rows in (("own.csv", [titles, row]), ("own.csv", [[*titles, "Notes"], [*row, "Main account"]]),
+                       ("own.csv", [["Made-up Co. bank accounts"], [""], titles, row]),
+                       ("F0030_own.csv", [titles, row]),
+                       ("own.csv", [["Code", "Name", "Currency", "Institution", "Transit", "Bank Account Number"],
+                                    ["CAD-OP", "Operating", "CAD", "003", "00012", "4417"]])):  # fmt: skip
+        for kind in ("csv", "xlsx"):
+            answer = client.post("/accounts/bank/upload", files={"file": _as(kind, name, rows)}, headers=PAGE)
+            assert answer.status_code == 200, (rows, kind, answer.text)
+    remit = "Made-up Bank, Transit 00417-221, Bank Account Number 55120398"
+    for kind, lines in (("csv", [[remit.replace(",", " /")]]), ("xlsx", [["Remit to:", remit]])):
+        statement = [["Made-up Supply Ltd. statement of account"], *lines, ["Invoice No", "Date", "Amount"],
+                     ["MU-4410", "2026-10-02", "318.40"], ["MU-4418", "2026-10-09", "92.15"]]  # fmt: skip
+        answer = client.post("/statements/upload", files={"file": _as(kind, "statement.csv", statement)}, headers=PAGE)
+        assert answer.status_code == 200 and "&file=" in answer.json()["redirect"], (kind, answer.text)
+
+
+def test_a_list_in_titles_no_reader_knows_is_looked_at_in_its_titles_never_in_a_description_under_them(client, store):
+    """B-3464: a list whose titles no reader of AP Coder knows ("Dept", "Desc") with codes of letters had each of its
+    first rows read as column titles, so a cost center described "Bank account reconciliation" was refused as a
+    column of supplier bank accounts; its titles are the row the page's reader takes (a title line above them is
+    passed when the row under it names more columns), and a bank file under such titles is still refused."""
+    from ap_coder.web import files
+
+    for route, rows in (("/accounts/cost_centers/upload", [["Dept", "Desc"], ["ADMIN", "Bank account reconciliation"],
+                                                           ["SHOP", "Shop floor"]]),
+                        ("/accounts/gl_accounts/upload", [["Object", "Description"],
+                                                          ["CASH-OP", "Bank Account - Operating"],
+                                                          ["OFFICE", "Office supplies"]])):  # fmt: skip
+        for kind in ("csv", "xlsx"):
+            answer = client.post(route, files={"file": _as(kind, "list.csv", rows)}, headers=PAGE)
+            assert answer.status_code == 200, (route, kind, answer.text)
+    titled = [["Made-up Co.", "supplier banks"], ["Vendor", "Bank Transit Number", "Bank Account Number"],
+              ["Made-up Supply", "00012-004", "55120398"]]  # fmt: skip
+    for kind in ("csv", "xlsx"):
+        said = files.bank_refusal(*_as(kind, "banks.csv", titled))
+        assert "its columns Bank Transit Number and Bank Account Number" in said, (kind, said)

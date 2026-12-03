@@ -1,13 +1,15 @@
 # Handoff: AP Coder to the company's own AI coding agent
 
 **Read this first, then `CLAUDE.md`.** This file is the brief for an AI coding agent (GitHub Copilot first, D-340;
-Claude Code or similar) that takes over AP Coder inside the company it was built for, to connect it to the company's own
-systems. The handoff is **one way** for the code: the coding sessions that built AP Coder up to here can't be asked
-anything, and the analyst who ran them can answer questions about intent and the plan, not recall every detail.
-Everything known is in this repository: this file, `CLAUDE.md`, `docs/` (guides, decisions, bug log, their archives) and
-the commit messages. When this file and the code disagree, the code is right; fix this file.
+Claude Code or similar) that works on AP Coder inside the company it was built for, to connect it to the company's own
+systems. The coding sessions that built AP Coder up to here can't be asked anything, and the analyst who ran them can
+answer questions about intent and the plan, not recall every detail. Everything known is in this repository: this
+file, `CLAUDE.md`, `docs/` (guides, decisions, bug log, their archives) and the commit messages. When this file and
+the code disagree, the code is right; fix this file.
 
-From the handoff on, **your copy is the main copy**. Nothing goes back to where it came from.
+**The public repository stays the upstream home of the code** (D-389): the company's own repository is downstream of
+it. It pulls each tested release, takes every company value from the imports and Settings (never from a change to the
+shared code), and sends a fix to the shared code upstream, where it comes back with the next release.
 
 Contents: moving into your company's repository (first) · 1 getting the code in · 2 what AP Coder is · 3 run and
 test · 4 how the code is organised · 5 what is real and what is sample data · 6 the connection points, one by one ·
@@ -18,19 +20,23 @@ questions · 11 glossary.
 
 ## Moving into your company's repository
 
-AP Coder moves from its public GitHub repository into the company's private one, where GitHub Copilot (its coding
-agent, and agent mode in VS Code, with a ReportsNow MCP server connected to the company's JD Edwards E1) carries on
-the work (D-340). Copilot reads `.github/copilot-instructions.md` and `AGENTS.md`: both send it to `CLAUDE.md`, the map
-and the rules for every agent, and to this file. Where only files can be moved, section 1 is the other way in.
+AP Coder gets a copy in the company's private repository, where GitHub Copilot (its coding agent, and agent mode in
+VS Code, with a ReportsNow MCP server connected to the company's JD Edwards E1) works on the company's side (D-340).
+That copy is downstream of the public repository, which stays the upstream home of the code (D-389). Copilot reads
+`.github/copilot-instructions.md` and `AGENTS.md`: both send it to `CLAUDE.md`, the map and the rules for every agent,
+and to this file. Where only files can be moved, section 1 is the other way in.
 
 **The owner's four decisions:**
 
-1. **One home.** The company's private repository becomes AP Coder's only home. The public repository takes no change
-   after the move: nothing goes back to it.
+1. **The public repository is upstream; the company's pulls from it** (D-389, replacing D-340's one home). The
+   code is shared: every company value (its JD Edwards tables, tax areas and codes, accounts, suppliers, terms,
+   addresses) comes in by the imports and Settings, kept in the laptop's data folder, never by a change to the code.
+   A fix or a feature the company needs in the shared code is made upstream, with made-up values, and comes back
+   with the next release (*Pulling a release*, below).
 2. **The laptops run the offline bundle** (step 2 below): it never asks GitHub for a newer AP Coder and installs with
    nothing downloaded. Each new version is a new bundle, built from a tested commit of the company repository and
    handed out. No code change.
-3. **CI is the company's to decide after the move.** It is moved as it is (every job, on pull requests, after each
+3. **CI is the company's to decide in its repository.** It is copied as it is (every job, on pull requests, after each
    merge to main and nightly); step 3 says what that costs on a private repository and what can be switched.
 4. **Real E1 data never goes into the repository, a private one included.** E1's set-up may: column titles, code
    formats, UDC values and the like. The tests keep the made-up company (`ap_coder/bench/jde_company.py`); real data
@@ -95,7 +101,72 @@ and the rules for every agent, and to this file. Where only files can be moved, 
    and approves each pull request (branch protection on `main`, a `CODEOWNERS` file: section 9); who may publish
    releases and hand builds out; who pays for Actions and Copilot; the ReportsNow MCP server's account (read-only)
    and which E1 environment it reads (the test one, PY, is the safer); and what becomes of the public repository
-   (left as it is or archived: either way it takes no change).
+   (it stays the upstream home: who in the company may open pull requests there, D-389).
+
+### Pulling a release
+
+Each merge to the public repository's `main` that passes CI is a tested build, tagged `v0.3.0-build.<commit>` (the
+version, then the commit's short hash: `.github/workflows/builds.yml`, `scripts/releases.py`). The company's
+repository takes one this way, never by copying files by hand:
+
+```bash
+git remote add upstream <the public repository's URL>     # once
+git fetch upstream --tags
+git switch -c take-build main
+git merge v0.3.0-build.<commit>                           # the tag of the build to take
+```
+
+then a pull request into the company's `main`, its CI green, and a new offline bundle from that commit (step 2
+below). `python scripts/release_proof.py --from OLD.zip --to NEW.zip` proves the update keeps the data. A merge that
+conflicts is a sign the company changed shared code: move that change upstream rather than keep resolving it.
+
+**When the company's repository came in as files only, or where it is built can't reach GitHub** (route B of section
+1, or a network that blocks github.com), there is no shared history to fetch: take the release's files instead, and
+let git find what changed. Each tested build's release (`v<version>-build.<commit>`) holds two files: the source ZIP
+`AP_Processer-<version>-build.<commit>.zip` (made by `git archive` of that commit: one folder of that name, the files
+in git and nothing else: no `.git`, no data folder, no `.env`; `ap_coder/BUILD` stamped with the commit and date) and
+`SHA256SUMS` (the ZIP's SHA-256). On a computer that reaches GitHub, download both from the release's page and carry
+them across; then, in the company's repository:
+
+```bash
+sha256sum -c SHA256SUMS                    # "OK" (Windows: Get-FileHash <zip> -Algorithm SHA256, compared by eye)
+# Once: a branch that holds the public code alone, as last taken: from the first commit on route B (section 1's
+# files), else from the tag or commit of the last release taken.
+git branch upstream-files <that commit>
+# Each release: lay its files over that branch in a folder of its own, never in the folder the app runs from.
+git worktree add ../ap-upstream upstream-files
+unzip -q AP_Processer-<version>-build.<commit>.zip -d ../ap-unzipped
+cd ../ap-upstream
+git rm -r -q .                             # the files in git only: what the release deleted goes too
+cp -a ../ap-unzipped/AP_Processer-<version>-build.<commit>/. .
+printf '$Format:%%h %%cI$\n' > ap_coder/BUILD   # the stamp goes back to its placeholder (section 1, route B)
+git add -A -f                              # (-f: a file the release has that .gitignore names, a sample sheet)
+git diff --cached --stat                   # review: this is the public repository's change, and only that
+git commit -m "AP Coder <version> build <commit>, from its release ZIP (SHA256SUMS checked)"
+cd - && git worktree remove ../ap-upstream && rm -rf ../ap-unzipped
+git switch -c take-build main
+git merge upstream-files                   # the company's own changes on main are kept; a conflict is shared code
+```
+
+then the pull request, CI and a new offline bundle as above. Review the merge's diff before the pull request: a file
+the company changed and the release changed too comes out as a conflict (keep what is the company's own, below, and
+send the rest upstream). **Never overwritten, never in the ZIP or in git:** the data folder (`private/` beside the code
+or `~/APCoder`, section 5: the database, the imports, the invoices, the backups) and the `.env`; a ZIP is never
+unzipped over the folder the app runs from, so neither is touched. `git status --ignored` in the company's checkout
+lists them unchanged after the merge.
+
+**What the company's repository may add of its own, and where:**
+
+- Its values: in the laptop's data folder (`private/` or `~/APCoder`, never in git: `.gitignore` keeps it out) and its
+  `.env` (docs/REFERENCE.md), through the imports (the JD Edwards files, the GL accounts, the suppliers) and Settings
+  (tax areas and codes, terms codes, bank accounts, the companies in the pilot). Nothing of the company in the code.
+- Its own files that change no shared code: its CI settings (`.github/workflows/`: the switches of step 3), a
+  `CODEOWNERS`, its README's badge and links, its notes under a folder of its own.
+- **A change to the shared code goes upstream**, as a pull request to the public repository with made-up values only
+  (`ap_coder/bench/jde_company.py`'s company, tax areas such as `ZGST`), test first as section 9 says. Kept only in
+  the company's repository, it has to be merged again at every release and drifts from the tests upstream. A fix
+  urgent for the pilot may go in the company's repository first, marked as such, and is dropped when the release
+  that has it is taken.
 
 **The first work for Copilot**, each a pull request a person reviews, in this order:
 
@@ -108,7 +179,8 @@ and the rules for every agent, and to this file. Where only files can be moved, 
    (docs/PROTOTYPE.md section 3; the ReportsNow build sheet, `ap_coder/bench/jde_exports.py` `BUILD_SHEET`) is read
    through its spec (`ap_coder/erp/import_specs.py` `SPECS`) and `ap_coder/core/headers.py` `match_columns`. For each
    title E1 or ReportsNow really gives that is not recognised: a test with a made-up file carrying the real titles and
-   made-up values fails, then the fix, then its entry (`python scripts/new_entry.py B '...'`).
+   made-up values fails, then the fix, then its entry (`python scripts/new_entry.py B '...'`). The fix is a change to
+   the shared code: its pull request goes upstream (*Pulling a release*).
 3. **Then the screens**: what the pilot tester sees with the company's set-up, page by page (`python scripts/screens.py
    PAGE --data company` shows a page as a person does, at a laptop's widths and a phone's).
 
@@ -343,7 +415,7 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
   worksheet** gives one Excel file with 55 questions, a yellow answer column, and sheets for tax areas, the account
   mapping (every GL account listed) and each supplier's address number (AN8). The JDE team fills it in; **Import the
   JDE team's answers** on the same page applies them and lists any it could not use. The questions: company, BUs, document types
-  (voucher, credit note), the P0400047 version and whether it recalculates tax, the duplicate-invoice edit, batch
+  (voucher, credit note), the P0400047 version and whether it recalculates tax, Invoice Number Editing, batch
   prefix and user, amount mode, decimals, line numbering, account format, how the AAIs post each tax, the self-assessed
   and exempt tax codes, G/L date, due date, terms code, pay status, the PO path, currencies; the companies of the
   group's terms code, whether to send each supplier's own G/L offset class (VLGLC), the progress billings' document
@@ -441,7 +513,7 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
   added up, its document number and batch kept (`Store.erp_vouchers_of`).
 - **PO-matched vouchers typed by hand** (D-264): JD Edwards' open order lines exported to Excel load on the
   Purchase orders page as they are (order type and company, each line's own number "12.000", unit, account); with
-  *PO-matched vouchers* on, the keying sheet gives each invoice's Voucher Match rows (P0411), a row per PO line, the
+  *PO-matched vouchers* on, the keying sheet gives each invoice's Voucher Match rows (P4314), a row per PO line, the
   freight too. A line on no PO line is not ready, never guessed. Each row's tax is what the invoice charges on its
   line, and amounts matched + the tax JD Edwards works out on them = the gross under every tax area and code (D-265);
   a PST or QST the province's area does not hold goes on a line of its own on the PO line's account. Freight or a fee
@@ -621,9 +693,9 @@ approvals, not with the build.
 
 **Phase 0: connect to the company**, in this order. It ends when the company's IT and the JDE team sign it off.
 
-1. **Land the code.** Import it into the company's repository (*Moving into your company's repository*, above;
-   section 1 when only files can be moved), run the default test tier and `pilot_check.py`, get CI running in the
-   company's system (section 3: the runners and hosts it needs). Replace the README's CI badge and links, which point
+1. **Land the code.** Import it into the company's repository and add the public one as `upstream` (*Moving into
+   your company's repository*, above; section 1 when only files can be moved), run the default test tier and
+   `pilot_check.py`, get CI running in the company's system (section 3: the runners and hosts it needs). Replace the README's CI badge and links, which point
    at the original GitHub repository. *Done when* the tests are green on the company's CI and the dashboard opens.
 2. **The pilot's machine in server mode.** One machine that runs AP Coder and both AI models (`docs/SERVER.md`
    section 1, D-207): recommended, a Linux workstation with an NVIDIA graphics card of 16 GB or more, on Ubuntu LTS

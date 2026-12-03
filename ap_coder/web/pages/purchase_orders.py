@@ -26,7 +26,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from ap_coder.coding import po as po_mod
-from ap_coder.core import ui
+from ap_coder.core import import_lock, ui
 from ap_coder.core.safe import parse_amount
 from ap_coder.core.store import Store, load_sample_purchase_orders
 from ap_coder.erp import jde_settings
@@ -283,6 +283,7 @@ async def po_import(request: Request) -> JSONResponse:
 
 
 @one_connection
+@import_lock.loading(store_of=lambda request, *_a, **_k: get_store(request), who_of=lambda *_a, **_k: reviewer())
 def _po_import(request: Request, form: Any) -> JSONResponse:
     store = get_store(request)
     token, sheet = str(form.get("file") or ""), str(form.get("sheet") or "")

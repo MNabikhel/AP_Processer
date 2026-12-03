@@ -631,8 +631,8 @@ def test_the_account_ledger_as_a_table_is_read_a_voucher_a_document_with_or_with
         (f"{FLOOR}.7630", "LEGAL Q1", "41001")]  # fmt: skip
     assert any("2 vouchers with no payable line" in note for note in read.notes)
     assert jr.payable_left_out(read)
-    whole = jr.read_journal(flat(*rows, gl(5001, f"{MAIN}.{TRADE}", -125.0), gl(5002, f"{MAIN}.{TRADE}", -800.0)),
-                            payable_objects=OBJECTS, tax_objects=(GST,))  # fmt: skip
+    payable = [gl(5001, f"{MAIN}.{TRADE}", -125.0, line=4.0), gl(5002, f"{MAIN}.{TRADE}", -800.0, line=2.0)]
+    whole = jr.read_journal(flat(*rows, *payable), payable_objects=OBJECTS, tax_objects=(GST,))
     assert [(v.gross, v.balanced, v.payable_left_out) for v in whole.vouchers] == [(125.0, True, False),
                                                                                    (800.0, True, False)]  # fmt: skip
     assert not jr.payable_left_out(whole)
@@ -651,7 +651,8 @@ def test_a_voucher_whose_lines_add_up_to_nothing_does_not_say_the_payable_lines_
         read = jr.read_journal(data, payable_objects=OBJECTS, tax_objects=(GST,))
         assert jr.payable_left_out(read), extra
         assert jr.suggest_objects(data)[0] == jr.PayableObjects(()), extra
-    whole = flat(*rows, gl(5001, f"{MAIN}.{TRADE}", -105.0), gl(5002, f"{MAIN}.{TRADE}", -800.0), *voided)
+    whole = flat(*rows, gl(5001, f"{MAIN}.{TRADE}", -105.0, line=3.0), gl(5002, f"{MAIN}.{TRADE}", -800.0, line=2.0),
+                 *voided)  # fmt: skip
     assert not jr.payable_left_out(jr.read_journal(whole, payable_objects=OBJECTS, tax_objects=(GST,)))
     assert not jr.payable_left_out(jr.read_journal(whole, payable_objects=jr.PayableObjects(()), tax_objects=()))
 
@@ -761,9 +762,11 @@ def test_a_voucher_voided_or_reversed_in_jd_edwards_teaches_nothing():
         head = [*FLAT_HEAD, title]
         read = jr.read_journal(flat(*rows, head=head), payable_objects=OBJECTS, tax_objects=())
         assert [v.row for v in read.vouchers] == [3], title
-    # a file without the column: every voucher, as before
+    # a file without the column: every voucher, as before (a void's lines, on their own G/L date, a voucher of
+    # that date: B-3182)
     plain = jr.read_journal(flat(*(row[:-1] for row in rows)), payable_objects=OBJECTS, tax_objects=())
-    assert len(plain.vouchers) == 4 and not any("voided" in note or "revers" in note for note in plain.notes)
+    assert sorted({v.document for v in plain.vouchers}) == ["5001", "5002", "5003", "5004"]
+    assert len(plain.vouchers) == 6 and not any("voided" in note or "revers" in note for note in plain.notes)
 
 
 def test_an_entry_jd_edwards_reverses_by_itself_is_left_out_and_never_called_a_void():
@@ -840,6 +843,53 @@ def test_only_the_actual_amounts_ledger_aa_is_read():
         assert read.totals.lines == 3, title
 
 
+def _automatic(row, line, account, amount, reverse=""):
+    """``row`` (a ``gl`` row) as JD Edwards' post writes its automatic entry: document type AE, the voucher's company
+    and number, a line number of its own."""
+    return [*row[:1], "AE", *row[2:4], line, account, "", amount, *row[8:12], reverse]
+
+
+def test_jd_edwards_automatic_entries_are_left_out_and_said_whatever_their_place():
+    """The post writes a voucher's payable and tax lines as automatic entries (document type AE, the voucher's company
+    and number, J-90). Read as a document of their own, they were a second voucher of payable and tax lines; they
+    are now left out, counted and said, and the rest reads as the same rows without them: the same vouchers, lines,
+    voids and order of dates, wherever the automatic entries are in the file (B-3390)."""
+    head = [*FLAT_HEAD, "Reverse or Void"]
+    own = [[*gl(6101, f"{MAIN}.7410", 212.40, "COURIER APRIL"), ""],
+           [*gl(6101, f"{FLOOR}.7630", 87.60, "LEGAL APRIL", line=2.0), ""],
+           [*gl(6102, f"{MAIN}.7200", 40.00, "PAPER", date="2026-04-13"), "V"],
+           [*gl(6102, f"{MAIN}.7200", -40.00, "PAPER", date="2026-04-13"), "V"]]  # fmt: skip
+    auto = [
+        _automatic(own[0], 1.0, f"{MAIN}.{TRADE}", -315.00),
+        _automatic(own[0], 2.0, f"{MAIN}.{GST}", 15.00),
+        _automatic(own[2], 1.0, f"{MAIN}.{TRADE}", -40.00, "V"),
+        _automatic(own[2], 1.0, f"{MAIN}.{TRADE}", 40.0),
+    ]
+
+    def read(*rows):
+        found = jr.read_journal(flat(*rows, head=head), payable_objects=OBJECTS, tax_objects=(GST,))
+        vouchers = [dataclasses.replace(v, row=0, lines=tuple(dataclasses.replace(li, row=0) for li in v.lines))
+                    for v in found.vouchers]  # fmt: skip
+        return found, (vouchers, found.voided, found.totals.debit, found.totals.credit, found.day_first)
+
+    plain, expected = read(*own)
+    assert plain.automatic == 0 and not any("automatic" in note for note in plain.notes)
+    for rows in ([*own, *auto], [*auto, *own], [own[0], auto[1], own[1], auto[0], *auto[2:], *own[2:]]):
+        found, kept = read(*rows)
+        assert kept == expected
+        assert found.automatic == 4
+        assert (
+            "4 rows of JD Edwards' automatic entries (document type AE: the payable and tax lines the post "
+            "adds) left out: nothing to learn from them."
+        ) in found.notes, found.notes
+    alone, _kept = read(auto[1])
+    assert not alone.vouchers and not alone.voided and alone.automatic == 1
+    assert (
+        "1 row of JD Edwards' automatic entries (document type AE: the payable and tax lines the post adds) "
+        "left out: nothing to learn from it."
+    ) in alone.notes, alone.notes
+
+
 RETAINAGE = "2190"
 
 
@@ -864,3 +914,46 @@ def test_a_retainage_payable_line_is_a_payable_line_never_learned_as_coding():
     # not named: learned as before
     read = jr.read_journal(flat(*rows), payable_objects=OBJECTS, tax_objects=(GST,))
     assert [c.line.account for c in jr.coding_lines(read)] == [f"{MAIN}.5410", f"{MAIN}.{RETAINAGE}"]
+
+
+def _ledger(*rows: str, numbered: bool = True) -> jr.Voucher:
+    """One G/L document of the account ledger as a table (company 06120, ZP 6701, 2026-09-14), a row a line."""
+    head = "Document Number,Doc Type,Doc Co,G/L Date," + ("Line Number," if numbered else "")
+    data = (head + "Account Number,Amount,Remark,Supplier Number\n" + "\n".join(
+        f"6701,ZP,{COMPANY},2026-09-14,{row},20001" for row in rows)).encode()  # fmt: skip
+    return jr.read_journal(data, payable_objects=OBJECTS, tax_objects=(GST,)).vouchers[0]
+
+
+def test_a_documents_lines_pulled_later_take_the_place_of_those_kept_of_their_number():
+    """F0911's key within a document is its line number and extension (J-29): a later pull's lines replace those
+    kept of their number (1.0 and 1 are one line), the others stay, and the document is worked out again from them.
+    One whose lines would no longer balance where the kept did is kept as it was (None), and so is a copy of fewer
+    lines that does not add up to nothing where a line has no number (kept by an older build) (B-3259)."""
+    kept = _ledger(f"1,{MAIN}.7410,61.25,courier", f"2,{MAIN}.7200,14.10,paper", f"3,{MAIN}.{TRADE},-75.35,")
+    assert [li.line_number for li in kept.lines] == ["1", "2", "3"]
+    changed = _ledger(f"2.0,{MAIN}.7200,14.10,toner")
+    merged = jr.merged_voucher(changed, kept.lines)
+    assert merged is not None and [(li.line_number, li.remark) for li in merged.lines] == [
+        ("1", "courier"), ("2", "toner"), ("3", "")]  # fmt: skip
+    assert (merged.gross, merged.balanced, merged.document) == (75.35, True, "6701")
+    assert jr.merged_voucher(_ledger(f"20,{MAIN}.7200,14.10,toner"), kept.lines) is None  # (line 2 written 20)
+    older = [dataclasses.replace(li, line_number="") for li in kept.lines]
+    assert jr.merged_voucher(changed, older) is None
+    unnumbered = _ledger(f"{MAIN}.7410,61.25,courier", f"{MAIN}.{TRADE},-61.25,", numbered=False)
+    assert jr.merged_voucher(unnumbered, older) is unnumbered  # (balances: the whole document)
+
+
+def test_a_g_l_table_row_of_a_document_with_no_account_is_left_out_as_unreadable_not_skipped_as_a_total():
+    """A G/L table row of a document whose account is blank, or a business unit alone, was skipped as a total row
+    ("Skipped: 0 title or page header rows and 2 total rows."), though it is a line of a voucher: it is left out as a
+    row that could not be read, named by its row; a row of neither account nor document is still a total row. What
+    each read leaves out is counted (``left_out``, B-3486)."""
+    rows = [
+        gl(6101, f"{MAIN}.7410", 214.0, "COURIER APRIL"),
+        gl(6101, "", 36.5, line=2.0),
+        gl(6101, MAIN, 12.25, line=3.0),
+        ["", "", "", "", "", "", "", 262.75, "", "", "", ""],
+    ]
+    read = jr.read_journal(flat(*rows), payable_objects=OBJECTS, tax_objects=(GST,))
+    assert read.unreadable == (4, 5) and read.titles_totals == (1, 1) and read.left_out == 3, read  # (its title too)
+    assert jr.unreadable_said(2, "row 4, 5") in read.notes and jr.skipped_said(1, 1) in read.notes, read.notes

@@ -758,6 +758,13 @@ Linux, not Windows Server; AP Coder's release check (`.github/workflows/release.
 - **The finance hub feed** (off until an Admin turns it on, *Settings* → *Finance hub*): its share needs the same
   *Modify* for the service's account. Its schedule runs while staff use the dashboard; for a night run, add a
   scheduled task running `python -m ap_coder hub export` as the service's account (docs/FINANCE_HUB.md).
+- **JD Edwards' pulls** (`python -m ap_coder jde import`): with `--mode replace` each table is emptied and loaded in
+  one transaction (B-3192), so the database's write lock is held for as long as that table takes to load, and
+  staff's approvals and saves wait or say AP Coder is busy meanwhile. On a company server, schedule a replace
+  outside working hours (a scheduled task as the service's account, at night, apart from the backup's hours); the
+  default mode, which adds and updates a chunk at a time, can run during the day. One load of JD Edwards' files runs
+  at a time across the web workers and the console (D-399): a scheduled import that meets someone loading files on
+  the JD Edwards files page exits with code 3, nothing loaded, unless it was given `--wait MINUTES`.
 
 ## 10. Users and roles
 
@@ -932,6 +939,13 @@ minute keeps it from being still), it says so and copies it whole in step 8, as 
 nothing was stopped or changed: the old version kept serving, and it says why. If step 7, 8, 9 or 10 fails, it puts
 the database backup back, switches the service back to the old folder and starts it again, and says why. Either way
 the new folder is kept to look at; delete it when done.
+A scheduled `jde import` runs as its own task, which stopping the service does not stop: when a load of JD Edwards'
+files is running as step 7 comes (or as `--back` begins), `server-update` refuses with nothing stopped or changed,
+naming who loads and since when; run it again once the load has finished, or stop that task first. From step 7 until
+the service starts, and while `--back` puts the backup back, it holds that load's lock (D-399), so a load started
+meanwhile is refused saying the server update is switching AP Coder to another version (while `--back` puts the
+backup back: restoring a backup, B-3481). A backup put back because the new version does not answer is put back even
+if a load has started since, and that is said: load those files again.
 
 **If the power goes off (or the window is closed) during an update**, where it was is in
 `D:\APCoderData\service\update.json` at each step. The service's next start (the server booting, or the scheduled

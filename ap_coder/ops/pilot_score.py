@@ -478,9 +478,9 @@ def our_invoices(store: Any, settings: jde_settings.JdeSettings | None = None, p
         if tax_total is None and taxes:
             tax_total = round(sum(float(t.get("tax_amount") or 0) for t in taxes), 2)
         # What the voucher sent (B-933, B-934): its due date (a credit memo's is its invoice date; none when it was
-        # only a guess, E1 then works it out) and the tax E1 was given (the claimable tax, or the tax on its own G/L
-        # lines; with the gross only, the tax charged).
-        due = jde_voucher.sent_due(final, inv) if settings.send_due_date else None
+        # only a guess, or with the intercompany terms code, E1 then works it out) and the tax E1 was given (the
+        # claimable tax, or the tax on its own G/L lines; with the gross only, the tax charged).
+        due = jde_voucher.due_sent(final, settings, an8 or "", inv)
         try:
             given = jde_voucher.sent_tax(inv, settings, an8 or "0")
         except Exception:  # noqa: BLE001 - an invoice JD Edwards would refuse: the tax as charged

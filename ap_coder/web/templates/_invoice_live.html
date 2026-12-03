@@ -354,7 +354,7 @@
     {% for r in j.rows %}<div class="inv-jde-row{{ ' from-settings' if r.source == 'settings' else '' }}" data-jde="{{ r.column }}">
       <dt title="{{ r.column }}">{{ r.label }}</dt><dd>{{ r.value }}{% if r.source == 'settings' %} <span class="inv-jde-src" title="From Settings → JD Edwards E1: read-only here">settings</span>{% endif %}</dd></div>{% endfor %}
   </dl>
-  {# A PO-matched voucher (D-264): its rows as Voucher Match (P0411) gets them, each from the PO line it bills #}
+  {# A PO-matched voucher (D-264): its rows as Voucher Match (P4314, J-134) gets them, each from the PO line it bills #}
   {% if j.match %}
   <div class="table-wrap" data-jde-match><table class="apc-table inv-jde-match">
     <caption class="small">Voucher match: {{ j.match_caption }}</caption>

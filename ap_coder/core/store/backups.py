@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
+from .. import import_lock
 from ..paths import pid_alive
 from . import backup_files, dialect
 from ._base import (
@@ -52,6 +53,21 @@ class Restored:
 
     safety: Path
     files: backup_files.FilesRestored
+    loading: str = ""  # the backup was made while a load of JD Edwards' files ran: what to say (``LOADING_SAID``)
+
+
+# A backup made while a load of JD Edwards' files ran (D-399's lock held) holds the parts it had written then: who and
+# since when are kept in the backup's settings, said when it is restored and gone from the database restored (B-3432).
+LOADING_KEY = "backup_while_loading"
+LOADING_SAID = ("This backup was made while {who} was loading JD Edwards' files (since {since}): it holds what that "
+                "load had written by then, not the rest. Load those files again.")  # fmt: skip
+RESTORING_WHO = "{who} (restoring a backup)"  # who a backup made while a restore runs says was loading
+UPDATING_WHO = "{who} (switching AP Coder to another version)"  # ... while the server update runs (B-3481)
+# The lock file can't be opened or locked: a restore is refused, as a load is (``import_lock.Unlocked``), in its own
+# words (B-3443).
+NOT_LOCKED = ("AP Coder could not lock {path} ({why}), the file that keeps loads of JD Edwards' files and restores one "
+              "at a time. Nothing was restored. Let the account AP Coder runs as read that file (or delete it while "
+              "nothing loads), then restore again")  # fmt: skip
 
 
 BACKUP_HOURS_ENV = "AP_BACKUP_HOURS"  # when the daily backup may start ("1-5"); unset: any time (``backup_window``)
@@ -219,6 +235,46 @@ def _daily(path: Path) -> bool:
 
 # --- A database file copied or read without a Store opened on it (server-update's, D-100, D-189: a Store would
 # migrate it, and it may be a newer version's database, a copy being migrated or a safety copy) ---------------------
+
+
+def _load_running(db: Path) -> dict[str, Any] | None:
+    """{"who", "since"} of the load of JD Edwards' files holding the lock on ``db`` now (``import_lock``), None when
+    none does or none can be told: the lock taken and let go at once, or refused."""
+    try:
+        with import_lock.held(db, "a backup"):
+            return None
+    except import_lock.Unlocked:  # (the lock file can't be opened or locked: no load can be told, the backup is made)
+        return None
+    except import_lock.Busy as exc:
+        doing = {import_lock.RESTORE: RESTORING_WHO, import_lock.UPDATE: UPDATING_WHO}.get(exc.doing, "{who}")
+        who = doing.format(who=exc.who) if exc.who else exc.who
+        return {"who": who, "since": exc.since} if exc.who or exc.since else None
+
+
+@contextmanager
+def _no_load(db: Path, actor: str | None) -> Iterator[None]:
+    """The lock of one load of JD Edwards' files at a time held through a restore (a load's next parts would be
+    written into the database restored); ``backup_files.Busy`` in the lock's words while a load holds it, and in a
+    restore's (``NOT_LOCKED``) when the lock file can't be opened or locked: refused, as a load is (B-3426)."""
+    try:
+        with import_lock.held(db, actor or import_lock.SOMEONE, doing=import_lock.RESTORE):  # (said so, B-3452)
+            yield
+    except import_lock.Unlocked as exc:
+        raise backup_files.Busy(NOT_LOCKED.format(path=exc.path, why=exc.why)) from exc
+    except import_lock.Busy as exc:
+        raise backup_files.Busy(str(exc).rstrip(".")) from exc
+
+
+def _loading_said(found: Any) -> str:
+    """What a restore says of the load its backup was made during (``LOADING_KEY``'s row), "" when none."""
+    row = found.fetchone()
+    try:
+        loading = json.loads(row[0]) if row else {}
+        since = float(loading.get("since") or 0)
+    except (ValueError, TypeError, AttributeError):
+        return ""
+    when = dt.datetime.fromtimestamp(since).strftime("%Y-%m-%d %H:%M") if since else "a moment before"
+    return LOADING_SAID.format(who=loading.get("who") or import_lock.SOMEONE.lower(), since=when) if loading else ""
 
 
 def copy_database(source: Path, dest: Path) -> Path:
@@ -441,11 +497,17 @@ class BackupsMixin:
         part = dest.with_name(dest.name + ".part")
         part.unlink(missing_ok=True)
         try:
+            loading = _load_running(self.path)
             source = sqlite3.connect(self.path)
             try:
                 target = sqlite3.connect(part)
                 try:
                     source.backup(target)
+                    with target:  # (a load under way before or after the copy: said when it is restored, B-3432)
+                        target.execute("DELETE FROM settings WHERE key = ?", (LOADING_KEY,))
+                        if loading := loading or _load_running(self.path):
+                            target.execute("INSERT INTO settings (key, value) VALUES (?, ?)",
+                                           (LOADING_KEY, json.dumps(loading)))  # fmt: skip
                     # One self-contained file (not WAL, which needs -wal / -shm files beside it): it opens and
                     # restores from anywhere, also a read-only network share or USB stick.
                     target.execute("PRAGMA journal_mode=DELETE")
@@ -805,11 +867,12 @@ class BackupsMixin:
         """``restore_state``; the safety backup of the state replaced."""
         return self.restore_state(backup, keep_accounts=keep_accounts).safety
 
-    def restore_state(self, backup: str | Path, *, keep_accounts: bool = False) -> Restored:
+    def restore_state(self, backup: str | Path, *, keep_accounts: bool = False, actor: str | None = None) -> Restored:
         """``_restore_from`` with the background workers paused meanwhile (``restoring``), never while a backup or
         another restore runs (``backup_files.exclusive``: raises ``backup_files.Busy``, with nothing changed, B-1559;
-        so no pruning removes the backup being restored either)."""
-        with backup_files.exclusive(self.path.parent):
+        so no pruning removes the backup being restored either), nor while a load of JD Edwards' files runs: it holds
+        the lock of one load at a time (D-399) as ``actor``, so none starts meanwhile (``_no_load``, B-3432)."""
+        with backup_files.exclusive(self.path.parent), _no_load(self.path, actor):
             return self._restore_state(backup, keep_accounts=keep_accounts)
 
     def _restore_state(self, backup: str | Path, *, keep_accounts: bool) -> Restored:
@@ -913,6 +976,8 @@ class BackupsMixin:
             conn.execute(
                 "DELETE FROM settings WHERE key IN ('backup_copy_dir', 'backup_copy_status', ?)", (BACKUP_STATUS,)
             )
+            loading = _loading_said(conn.execute("SELECT value FROM settings WHERE key = ?", (LOADING_KEY,)))
+            conn.execute("DELETE FROM settings WHERE key = ?", (LOADING_KEY,))
             # What the pages share (``summary_memo``) was worked out on the database as it was: the summary gets a new
             # id, so every process works it out again, whatever the restored generations' numbers (B-1310).
             conn.execute("INSERT INTO settings (key, value) VALUES ('summary_id', ?) ON CONFLICT(key) DO UPDATE SET "
@@ -920,6 +985,8 @@ class BackupsMixin:
             detail = {"file": backup.name, "safety_copy": safety.name, "files": files.words()}
             if copy_dir or restored_dir:
                 detail["note"] = "second backup folder cleared: set it again in Settings (Data & backups)"
+            if loading:
+                detail["loading"] = loading
             self._log(conn, "backup_restored", detail=detail)
         _forget_learning(self.path)  # the lessons and learning counts kept for the database as it was (B-786)
-        return Restored(safety, files)
+        return Restored(safety, files, loading)

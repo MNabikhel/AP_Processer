@@ -45,9 +45,12 @@ from .tax import (
     is_meals,
     meals_parts,
     on_its_lines,
+    other_tax_name,
     short,
+    stay_parts,
     supply_source,
     tax_shares,
+    untaxed_tips,
 )
 
 
@@ -91,6 +94,7 @@ class _Sums:
     numbers: dict[str, _TaxNumbers] = field(default_factory=dict)
     due: dict[str, tuple[list[Any], float, float]] = field(default_factory=dict)
     tax_included: bool = False
+    other: str = ""  # what its OTHER taxes are called: a stay's own taxes' names, else a foreign tax (``tax_name``)
 
     @property
     def n(self) -> int:
@@ -127,6 +131,7 @@ def _check(coding: InvoiceCoding, setup: Any = None) -> tuple[_Sums, list[dict[s
         on = None
     sums = _Sums(coding, setup, coding.line_items, places, 10.0**-places,
                  supply_source(coding, setup)[0] if setup is not None else coding.ship_to_province, on)  # fmt: skip
+    sums.other = other_tax_name(coding, sums.province, on)
     taxes_total = add_up(t.tax_amount for t in coding.tax_lines)
     charged_types = [t for t in TAX_TYPES if any(x.tax_type == t and not nil(x.tax_amount) for x in coding.tax_lines)]
     marked_types = [t for t in TAX_TYPES if any(t in li.taxes_applied for li in sums.items)]
@@ -169,7 +174,7 @@ def _tax_row(sums: _Sums, tax_type: str) -> dict[str, Any]:
     # A tax line of nothing beside lines that charge the tax (GST 0.00 on a zero-rated line) is on no line (B-2485)
     taxes = [t for t in taxes if on_its_lines(t, sums.places)] or taxes
     charged = add_up(t.tax_amount for t in taxes)
-    label = tax_name(tax_type, sums.province)
+    label = tax_name(tax_type, sums.province, sums.other)
     flagged = [li for li in items if tax_type in li.taxes_applied]
     base = add_up(li.amount for li in flagged)
     which = "every line" if flagged and len(flagged) == n else f"{len(flagged)} of {n} lines"
@@ -287,7 +292,8 @@ def _self_assess_rows(sums: _Sums) -> list[dict[str, Any]]:
 
     rows = []
     for tax_type in [t for t in ("PST", "QST") if t in REGIME.get(province, ())]:
-        due = [li for li in items if tax_state(li, tax_type) == DUE]
+        tips = untaxed_tips(sums.coding, tax_type, province, sums.setup.meals_gl_codes)  # (a tip bears none: T-30)
+        due = [li for i, li in enumerate(items) if i not in tips and tax_state(li, tax_type) == DUE]
         rate = sums.setup.rates.rate_for(tax_type, province, sums.on)
         if not due or not rate:
             continue
@@ -522,7 +528,7 @@ def invoice_taxes(coding: InvoiceCoding, setup: TaxSetup) -> InvoiceTaxes:
     sums, rows = _check(coding, setup)
     items, places, province = sums.items, sums.places, sums.province
     tips = invoice_tips(coding, setup.meals_gl_codes)
-    posted = _posted(items, coding.tax_lines, setup, places, tips)
+    posted = _posted(items, coding.tax_lines, setup, places, tips, coding)
     worked = {r["tax_type"]: _worked_out(sums, r, posted.get(r["tax_type"], {}), tips)
               for r in rows if r["kind"] == "tax"}  # fmt: skip
     due = _due(sums)
@@ -534,7 +540,7 @@ def invoice_taxes(coding: InvoiceCoding, setup: TaxSetup) -> InvoiceTaxes:
     labels = {code: code_label(code, province) for code in by_amount}
     lines = []
     for i, li in enumerate(items):
-        taxes, notes = _taxes_of(i, li, worked, posted, setup, province)
+        taxes, notes = _taxes_of(i, li, worked, posted, setup, province, sums.other)
         tip = i in tips
         if tip and any(t.marked and nil(t.worked_out) for t in taxes):
             notes.append("A tip: none of the tax printed is put on it.")
@@ -557,20 +563,23 @@ def invoice_taxes(coding: InvoiceCoding, setup: TaxSetup) -> InvoiceTaxes:
                         add_up(line.inside for line in lines), areas, sums.tax_included, tuple(notes))  # fmt: skip
 
 
-def _posted(items: list[Any], tax_lines: list[Any], setup: TaxSetup, places: int, tips: frozenset[int]) -> _Posted:
+def _posted(items: list[Any], tax_lines: list[Any], setup: TaxSetup, places: int, tips: frozenset[int],
+            coding: InvoiceCoding) -> _Posted:  # fmt: skip
     """{tax: {line position: [recovered, kept in the line, on the tax's own account]}}: each line's share of each
-    printed tax (``tax.tax_shares``) by where the Tax setup sends it, half a meals line's recoverable tax kept in the
-    line (``tax.meals_parts``): the rules ``build_gl_distribution`` posts by."""
+    printed tax (``tax.tax_shares``; a stay's own taxes on its lines, ``tax.stay_parts``) by where the Tax setup sends
+    it, half a meals line's recoverable tax kept in the line (``tax.meals_parts``): the rules
+    ``build_gl_distribution`` posts by."""
     out: _Posted = {}
     for tl in tax_lines:
         if nil(tl.tax_amount):
             continue
         part = _PARTS.index(_WHERE[setup.treatment(tl.tax_type).treatment])
         meals: dict[int, float] = {}
+        stay = stay_parts(coding, tl, places, tips)
         if part == 0 and tl.tax_type in MEALS_RESTRICTED and setup.meals_gl_codes:
-            meals = dict(meals_parts(items, tl, setup.meals_gl_codes, places, tax_lines, tips))
+            meals = dict(meals_parts(items, tl, setup.meals_gl_codes, places, tax_lines, tips, stay))
         of_tax = out.setdefault(tl.tax_type, {})
-        for idx, share in tax_shares(items, tl, places, tax_lines, tips):
+        for idx, share in tax_shares(items, tl, places, tax_lines, tips, stay):
             parts = of_tax.setdefault(idx, [0.0, 0.0, 0.0])
             kept = meals.get(idx, 0.0)
             parts[part] = half_up(parts[part] + share - kept)
@@ -645,9 +654,9 @@ def _worked_out(sums: _Sums, row: dict[str, Any], posted: dict[int, list[float]]
     return {i: (by_rate.get(i, 0.0), RATE, found.rate, where) for i in marked}
 
 
-def _taxes_of(i: int, li: Any, worked: _WorkedOut, posted: _Posted, setup: TaxSetup,
-              province: str) -> tuple[list[LineTax], list[str]]:  # fmt: skip
-    """The taxes of one line, and what is to say of the amounts read on it."""
+def _taxes_of(i: int, li: Any, worked: _WorkedOut, posted: _Posted, setup: TaxSetup, province: str,
+              other: str = "") -> tuple[list[LineTax], list[str]]:  # fmt: skip
+    """The taxes of one line, and what is to say of the amounts read on it (``other``: ``_Sums.other``)."""
     read = li.taxes_read or {}
     taxes, notes = [], []
     for tax_type in TAX_TYPES:
@@ -656,7 +665,7 @@ def _taxes_of(i: int, li: Any, worked: _WorkedOut, posted: _Posted, setup: TaxSe
         if got is None and (printed is None or nil(printed)):
             continue
         amount, how, rate, of_province = got or (0.0, SHARE, None, "")
-        name = tax_name(tax_type, province)
+        name = tax_name(tax_type, province, other)
         differs = printed is not None and not within(printed, amount, CENT)
         if got is None:
             notes.append(f"{name} {money(printed)} is printed on this line, but its tax code does not carry {name}.")
