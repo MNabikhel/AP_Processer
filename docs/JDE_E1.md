@@ -451,7 +451,8 @@ and its hold code (*Order Hold*, PHHOLD: an order
 on hold is PO_ON_HOLD). Card 6 closes the open orders of its file's companies and order types that the file doesn't
 list only when you choose "The whole pull" (its preview says how many), as a pull too big for one file
 (an export's row limit) loads one part at a time; "The lines changed since my last pull" merges a refresh's lines into
-the orders kept by line, as `jde import`'s default does (B-3279). Load all, with every part, closes them; a line the file marks
+the orders kept by line, as `jde import`'s default does (B-3279). Load all of a workbook, with every part, closes them
+(Load all of a pull's CSV files loads as `jde import`'s default does, and closes none); a line the file marks
 closed (next status 999) or cancelled is closed either way (D-344).
 A progress billing (a G702-style application for payment, or an invoice with "Less
 holdback 10%" under its subtotal) is read for its work this period, before and to date, its holdback and its amount

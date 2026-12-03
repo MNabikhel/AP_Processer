@@ -76,7 +76,8 @@ pilot, Phase 1, with up to 10 people).
       model account), until such a load of the chart (B-3278); a title account added or renamed by a refresh names the accounts
       under it that the refresh does not hold only after such a load (B-3288). A PO line deleted in JD Edwards stays
       on its order, and so does a line closed since when the refresh of the PO lines is filtered to open lines only:
-      only a whole pull loaded with `--mode replace` (or the page's card ticked as the whole pull, or Load all) takes
+      only a whole pull loaded with `--mode replace` (or the page's card ticked as the whole pull, or Load all of a
+      workbook; Load all of a pull's CSV files adds and updates, as the command's default does) takes
       it out (B-3279); a refresh that gives only some of an order's lines with no line number leaves the order
       without the others, the load saying how many it took out (B-3508); one whose lines with no line number may
       be lines kept with a number is refused whole, as they would be kept twice, and is loaded as the whole pull
@@ -108,9 +109,13 @@ pilot, Phase 1, with up to 10 people).
       the same and both are counted: the printed journal and the G/L lines of the same months count each voucher
       twice. Each load of the past coding, `journal list` and the pages that list the journals loaded say how many
       and in which printed file (B-3520): keep one or the other for those months (`journal forget` the printed
-      journal, or Forget beside it). A G/L pull holding only part of a voucher's coding (one filtered by business
-      unit or account) beside its printed copy can be told as that copy, one voucher too many in the sentence;
-      and the sentence is worked out each time it is asked for, a fraction of a second for a year's vouchers that
+      journal, or Forget beside it). The number said can be fewer than the vouchers counted twice: a G/L document
+      is told only when its lines are all among a printed voucher's of the same supplier, the printed copy's other
+      lines JD Edwards' own, so one whose coding lines have no supplier number is not told (its printed copy has
+      one), and of a G/L pull holding only part of the vouchers' coding (one filtered by business unit or account)
+      beside their printed copies, a document is told only where its voucher's other lines are on objects no G/L
+      document has AP's coding on, though each such voucher is counted twice all the same; and the sentence is
+      worked out each time it is asked for, a fraction of a second for a year's vouchers that
       all overlap, longer at a large group's size, on each load of the past coding and each opening of the pages
       that list the journals, while it holds. Only copies that say the same are counted once, in the file holding
       the most of them: a printed copy and two G/L documents with the same lines, the two in two files, count one.
@@ -177,3 +182,8 @@ pilot, Phase 1, with up to 10 people).
     - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`
       before it finds out whether the backup can be read: when both are damaged, an empty database is left in place
       and the damaged one is in the backups folder, nothing deleted (B-2389, B-3475).
+    - On the JD Edwards files page, Load all of a pull's CSV files loads as the folder command does and says two
+      of its refusals in the command's words: of open PO lines given without their line numbers for orders kept
+      with them, *... or load the whole pull with --mode replace ...* (on the page: load that file on card 6 as
+      "The whole pull", B-3519); and of a database busy part way, *Run the command again in a minute.* (load the
+      files again in a minute), which the G/L lines or the voucher list given in two sheets of a workbook say too.
