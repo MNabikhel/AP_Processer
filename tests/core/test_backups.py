@@ -1,5 +1,6 @@
 """Backups: consistent copies, once a day automatically, and a restore that can be undone."""
 
+import contextlib
 import os
 import re
 import shutil
@@ -1604,3 +1605,23 @@ def test_a_restore_when_the_lock_file_cannot_be_opened_is_refused_in_the_words_o
     lock.rmdir()
     store.restore_state(backup)
     assert store.list_invoices() == []
+
+
+_WAITING = b"QZ-WAITING-MARK-6614"  # a made-up marker of no real number or name
+
+
+def test_a_backup_holds_nothing_that_waits_a_short_while_and_the_upload_waits_on_for_its_load(tmp_path):
+    """A backup made while an upload waits for its Load holds none of what waits a short while (no row, no byte in
+    its free space); the database's own upload waits on for its Load; the backup restores, saying nothing more
+    (B-3537)."""
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    token = store.keep_ephemeral("upload:", b"suppliers.csv\0" + (_WAITING + b",V,C\r\n") * 600, 3600, keep=24)
+    store.keep_ephemeral("flash", b'["' + _WAITING + b'"]', 60)
+    for made in (store.backup_now("manual"), store.backup_to(tmp_path / "elsewhere" / "copy.db")):
+        assert _WAITING not in made.read_bytes(), made.name
+        with contextlib.closing(sqlite3.connect(made)) as conn:
+            assert conn.execute("SELECT count(*) FROM ephemeral").fetchone()[0] == 0
+        assert not made.with_name(made.name + "-wal").exists()
+    assert (store.ephemeral("upload:", token, any_of=True) or b"").startswith(b"suppliers.csv\0" + _WAITING)
+    done = store.restore_state(made)
+    assert done.loading == "" and store.ephemeral("upload:", token, any_of=True) is None

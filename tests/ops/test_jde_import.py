@@ -2190,6 +2190,19 @@ def test_the_help_of_yes_and_the_guide_name_every_refusal_that_says_give_yes():
         assert guide_said in guide, guide_said
 
 
+def test_the_help_of_yes_names_the_companies_a_pull_covers_apart_from_the_companies_table():
+    """The help of --yes said "kept now for its companies, payment terms, tax areas, companies, AAIs or fiscal date
+    patterns listing under half": "companies" twice, the companies a pull covers read as the first of the set-up
+    tables. Each refusal is now its own clause, the companies a pull covers named so (B-3528)."""
+    import argparse
+
+    jde = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["jde"]
+    (yes,) = [a for a in jde._actions if "--yes" in a.option_strings]
+    helped = " ".join(yes.help.split())
+    assert "for its companies, payment terms" not in helped, helped
+    assert "kept now for the companies it covers; a file of the payment terms, tax areas, companies, AAIs or" in helped
+
+
 _PO = [name for name, _title in made.BUILD_SHEET["purchase_orders"]]
 
 
@@ -4096,7 +4109,7 @@ def _piped(*argv: str, db: Path, read: bool = True) -> tuple[int, str, str]:
 
 
 def test_a_load_whose_reader_stops_reading_loads_to_its_end_with_no_traceback(tmp_path, truth, pull):
-    """B-3465: with its output piped to a program that stopped reading (``| head -1``, a console window closed), the
+    """B-3465: with its output piped to a program that stopped reading (``| head -1``, ``| more`` quit early), the
     next line printed raised BrokenPipeError: the command ended in a traceback with exit code 1 and the load stopped
     part way. It now stops printing and loads on to its end, its exit code the load's own."""
     code, first, errors = _piped(str(pull), db=tmp_path / "piped.db")
@@ -4119,6 +4132,59 @@ def test_a_dry_run_whose_json_no_one_reads_ends_as_its_text_does(tmp_path, pull)
     assert code == 1 and errors == "", (code, errors)
     code, _, errors = _piped(str(pull), "--json", db=tmp_path / "ap.db", read=False)  # (a load: its own code)
     assert code == 0 and errors == "" and Store(tmp_path / "ap.db").master_vendor_count(), (code, errors)
+
+
+def _hung_up(*argv: str, db: Path, at: int) -> tuple[int, str]:
+    """``jde import ARGV`` sent SIGHUP, as closing its terminal window does, as it starts writing its ``at``-th chunk
+    of the G/L lines (``journal_cmd.load``): (its exit code, what it said on standard error)."""
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    code = (
+        "import os, signal, sys\n"
+        "from ap_coder.ops import cli, journal_cmd\n"
+        "load, calls = journal_cmd.load, []\n"
+        "def hung_up(*args, **options):\n"
+        "    calls.append(1)\n"
+        f"    if len(calls) == {at}:\n"
+        "        os.kill(os.getpid(), signal.SIGHUP)\n"
+        "    return load(*args, **options)\n"
+        "journal_cmd.load = hung_up\n"
+        "sys.exit(cli.main(sys.argv[1:]))\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    command = [sys.executable, "-c", code, "--db", str(db), "jde", "import", *argv]
+    done = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=300)
+    return done.returncode, done.stderr
+
+
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="Windows has no SIGHUP: closing a console "
+                    "window there sends CTRL_CLOSE_EVENT, which ends the process within 5 seconds (Microsoft's "
+                    "HandlerRoutine), and a test cannot close a console window")  # fmt: skip
+def test_a_load_whose_window_is_closed_ends_keeping_what_a_kill_keeps(tmp_path, pull):
+    """B-3524: a load whose terminal window is closed (SIGHUP) ends there, as a kill does, whatever docs/JDE_E1.md
+    and B-3465 said: no traceback of its own; a replace cut short keeps what was kept before it, a default load the
+    chunks it had written; the same command run again ends where a clean load ends."""
+    import signal
+
+    only = ("--only", "journal", "--chunk-rows", "50")
+    store = _store_of(tmp_path / "ap.db", pull)
+    before = _journal_files(store)
+    code, errors = _hung_up(str(pull), *only, "--mode", "replace", "--yes", db=store.path, at=3)
+    assert code == -signal.SIGHUP and "Traceback" not in errors, (code, errors)
+    assert _journal_files(store) == before
+    clean = Store(tmp_path / "clean.db")
+    assert _cli(str(pull), *only, db=clean.path)[0] == 0
+    cut = Store(tmp_path / "cut.db")
+    code, errors = _hung_up(str(pull), *only, db=cut.path, at=3)
+    assert code == -signal.SIGHUP and "Traceback" not in errors, (code, errors)
+    assert _journal_files(cut) == _journal_files(clean)[:2]  # (the two chunks written before it ended)
+    assert _cli(str(pull), *only, db=cut.path)[0] == 0
+    assert _journal_files(cut) == _journal_files(clean) and _counts(cut) == _counts(clean)
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8")
+    assert "a console window closed)" not in guide and "**Its window closed** ends the command" in guide
 
 
 def test_only_a_write_to_a_stream_whose_reader_is_gone_is_let_go():
@@ -5041,6 +5107,25 @@ def test_numbered_parts_of_one_table_in_two_file_types_are_said_so_not_as_a_part
     ], said
     code, out = _cli(str(twice), "--only", "journal", "--mode", "replace", "--yes", "--json", db=tmp_path / "twice.db")
     assert code == 0 and json.loads(out)["tables"]["journal"]["imported"] == 8, out
+
+
+def test_numbered_parts_whose_file_types_differ_only_in_capitals_are_one_file_type(tmp_path):
+    """G/L lines in parts P01.csv and P02.CSV (renamed by hand, where Windows makes nothing of the capitals): both are
+    CSV files, but `jde import` said they were "in two file types (.CSV and .csv)" and refused a replace of them
+    without --yes. They are one type: loaded with nothing said, a replace too; a part missing among them is named
+    with the file type most parts are written with (B-3523)."""
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8701, 2), _gl_rows(8711, 2)])
+    (folder / "F0911_00001_P02.csv").rename(folder / "F0911_00001_P02.CSV")
+    code, out = _cli(str(folder), "--only", "journal", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    with (folder / "F0911_00001_P04.CSV").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *_gl_rows(8721, 2)])
+    code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
+    assert "F0911_00001_P03.CSV is missing" in out and "two file types" not in out, out
 
 
 def test_a_replace_refused_for_a_part_missing_and_parts_of_two_file_types_says_what_was_done_once(tmp_path):

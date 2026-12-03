@@ -33,6 +33,7 @@ from ._base import (
     _store_class,
 )
 from .backup_files import Retention
+from .ephemeral import without_waiting
 from .migrations import _answer_work
 from .postings import carry_postings, saved_postings
 from .sign_in import SIGN_IN
@@ -503,6 +504,7 @@ class BackupsMixin:
                 target = sqlite3.connect(part)
                 try:
                     source.backup(target)
+                    without_waiting(target)
                     with target:  # (a load under way before or after the copy: said when it is restored, B-3432)
                         target.execute("DELETE FROM settings WHERE key = ?", (LOADING_KEY,))
                         if loading := loading or _load_running(self.path):

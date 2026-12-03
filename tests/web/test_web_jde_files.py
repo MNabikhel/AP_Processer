@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 import random
 import re
 import sqlite3
 import threading
 import time
+import zipfile
+from pathlib import Path
 
 import openpyxl
 import pytest
@@ -19,7 +22,7 @@ from ap_coder.bench import jde_exports as made
 from ap_coder.coding import vendor_info
 from ap_coder.core.reference_data import reads_like_meals
 from ap_coder.erp import import_specs, jde_prototype, jde_settings
-from ap_coder.ops import chart_cmd, journal_cmd
+from ap_coder.ops import chart_cmd, cli, journal_cmd
 from ap_coder.web import files, roles
 from ap_coder.web.app import create_app
 from ap_coder.web.core import SHOW_JDE
@@ -321,6 +324,248 @@ def test_an_employee_in_a_suppliers_report_is_left_out_and_said(client, store):
     assert "Left out: 1 row of search type E (employees): AP Coder takes no employees." in page
     assert sorted(v["erp_id"] for v in store.master_vendors()) == ["41001", "41003"]
     assert store.vendor_info("41002") is None and store.vendor_info("41003") is not None
+
+
+# A made-up supplier list with what its load leaves out: a person's tax number (code P) and an employee's row, both
+# markers of no real number or name (the person's nine digits fail the check digit of a social insurance number).
+_PERSON_TAX, _EMPLOYEE = "904417726", "FENWRIGHTMARK, TESSA"
+_WITH_PEOPLE = (
+    "Address Number,Alpha Name,Tax ID,Sch Typ,Person/Corporation Code,Hold Payment Code,Country\r\n"
+    "41001,ACME LTD,123456789RT0001,V,C,N,CA\r\n"
+    f'41002,"QUILL, ODESSA",{_PERSON_TAX},V,P,N,CA\r\n'
+    f'41003,"{_EMPLOYEE}",,E,P,N,CA\r\n'
+    + "".join(f"{41100 + n},SUPPLIER {n} LTD,,V,C,N,CA\r\n" for n in range(200))  # (a list larger than a page: 4 KB)
+).encode()
+
+
+def _holds(path, *markers: str | bytes) -> list[bool]:
+    """Whether the database at ``path`` (its write-ahead log and shared memory file too) holds each marker's bytes
+    (anywhere: a live row or the file's free space)."""
+    from tests.core.test_store_ephemeral import readable
+
+    blob = b"".join(readable(p) for p in (path, *(path.with_name(path.name + e) for e in ("-wal", "-shm")))
+                    if p.exists())  # fmt: skip
+    return [(m.encode() if isinstance(m, str) else m) in blob for m in markers]
+
+
+def _waiting(store, marker: str) -> int:
+    """The rows of what waits a short while (``ephemeral``) whose value holds ``marker``."""
+    with store._conn() as conn:
+        found = conn.execute("SELECT count(*) FROM ephemeral WHERE instr(value, ?) > 0", (marker.encode(),))
+        return found.fetchone()[0]
+
+
+def test_a_supplier_list_uploaded_on_the_page_waits_whole_until_its_load_which_erases_it(client, store):
+    """N-258 (docs/KNOWN_LIMITS.md item 15): a supplier list uploaded on the suppliers card waits whole in the database
+    (its table of what waits a short while) until its Load, a person's tax number and an employee's row in it; a
+    backup made meanwhile holds none of it (B-3537), and the Load works after it. The Load keeps neither and erases the
+    upload: none of its bytes are left in the database file or its log, with another connection open that reads
+    meanwhile (B-3535), nor in a backup made after."""
+    other = sqlite3.connect(store.path)
+    try:
+        answer = client.post("/jde-files/suppliers/upload", files={"file": ("F0101_00001_P01.csv", _WITH_PEOPLE)},
+                             headers=PAGE)  # fmt: skip
+        token = _token(answer)
+        assert _waiting(store, _PERSON_TAX) == _waiting(store, _EMPLOYEE) == 1
+        assert _holds(store.path, _PERSON_TAX, _EMPLOYEE) == [True, True]
+        assert _holds(store.backup_now("manual"), _PERSON_TAX, _EMPLOYEE) == [False, False]
+        other.execute("SELECT count(*) FROM ephemeral").fetchone()
+        follow(client, client.post("/jde-files/suppliers/load", data={"token": token}, headers=PAGE))
+        kept = {v["erp_id"]: v for v in store.master_vendors()}
+        assert "41003" not in kept and kept["41002"]["expected_gst"] == ""
+        assert _waiting(store, _PERSON_TAX) == _waiting(store, _EMPLOYEE) == 0
+        assert _holds(store.path, _PERSON_TAX, _EMPLOYEE) == [False, False]
+        assert _holds(store.backup_now("after"), _PERSON_TAX, _EMPLOYEE) == [False, False]
+    finally:
+        other.close()
+
+
+def test_a_supplier_workbook_loaded_on_the_page_leaves_none_of_its_bytes(client, store):
+    """As a CSV file: a workbook waits as it came (a ZIP), and its Load leaves none of the stored file's bytes in the
+    database file or its log, another connection open meanwhile (B-3535)."""
+    rows = [["Address Number", "Alpha Name", "Tax ID", "Sch Typ", "Person/Corporation Code"],
+            ["41001", "ACME LTD", "123456789RT0001", "V", "C"], ["41002", "QUILL ODESSA", _PERSON_TAX, "V", "P"],
+            *[[str(41100 + n), f"SUPPLIER {n} LTD", "", "V", "C"] for n in range(300)]]  # fmt: skip
+    workbook = _book(("Sheet1", rows))
+    pieces = [workbook[n : n + 48] for n in range(100, len(workbook) - 48, len(workbook) // 6)]
+    other = sqlite3.connect(store.path)
+    try:
+        token = _token(client.post("/jde-files/suppliers/upload", files={"file": ("suppliers.xlsx", workbook)},
+                                   headers=PAGE))  # fmt: skip
+        assert all(_holds(store.path, *pieces))
+        other.execute("SELECT count(*) FROM ephemeral").fetchone()
+        follow(client, client.post("/jde-files/suppliers/load", data={"token": token}, headers=PAGE))
+        assert "41002" in {v["erp_id"] for v in store.master_vendors()}
+        assert not any(_holds(store.path, *pieces))
+    finally:
+        other.close()
+
+
+def _expired(store) -> None:
+    """What waits holding the person's tax number, its hour over."""
+    with store._conn() as conn:
+        conn.execute(
+            "UPDATE ephemeral SET expires_at = ? WHERE instr(value, ?) > 0", (time.time() - 1, _PERSON_TAX.encode())
+        )
+
+
+def test_an_upload_never_loaded_is_erased_once_its_hour_is_over_at_the_next_look_or_a_restart(client, store):
+    """N-258: an upload never loaded, its hour over, nothing else uploaded and its card not opened, is removed and
+    erased at the dashboard's next look (``DailyBackup.check(look=True)``: every 30 seconds, by the laptop's watch or
+    the server's background process) and as AP Coder starts again; never while a Load of an uploaded file holds its
+    lease (``jde_files.LOADING``): the look after it does (B-3536)."""
+    from fastapi.testclient import TestClient
+
+    from ap_coder.web.app import DailyBackup
+
+    send = {"file": ("F0101_00001_P01.csv", _WITH_PEOPLE)}
+    _token(client.post("/jde-files/suppliers/upload", files=send, headers=PAGE))
+    _expired(store)
+    assert _waiting(store, _PERSON_TAX) == 1
+    DailyBackup(store).check(look=True)
+    assert _waiting(store, _PERSON_TAX) == 0 and _holds(store.path, _PERSON_TAX) == [False]
+    _token(client.post("/jde-files/suppliers/upload", files=send, headers=PAGE))
+    _expired(store)
+    with TestClient(create_app(web_settings(), store, start_reader=False, background=False)):  # (started again)
+        assert _waiting(store, _PERSON_TAX) == 0 and _holds(store.path, _PERSON_TAX) == [False]
+    _token(client.post("/jde-files/suppliers/upload", files=send, headers=PAGE))
+    _expired(store)
+    assert store.take_lease(jde_files.LOADING + "made-up", "a load", 600)
+    DailyBackup(store).check(look=True)
+    assert _waiting(store, _PERSON_TAX) == 1
+    store.drop_lease(jde_files.LOADING + "made-up", "a load")
+    DailyBackup(store).check(look=True)
+    assert _waiting(store, _PERSON_TAX) == 0 and _holds(store.path, _PERSON_TAX) == [False]
+
+
+def test_the_start_and_the_look_wait_for_no_other_write_to_remove_an_upload_past_its_hour(client, store):
+    """B-3538: another connection's write under way (a load from the console, another web worker's) neither holds up
+    the dashboard's start nor the look for SQLite's 30 seconds: what is past its time is left to the next look, which
+    removes and erases it once the write is done."""
+    from fastapi.testclient import TestClient
+
+    from ap_coder.web.app import DailyBackup
+
+    _token(client.post("/jde-files/suppliers/upload", files={"file": ("F0101_00001_P01.csv", _WITH_PEOPLE)},
+                       headers=PAGE))  # fmt: skip
+    _expired(store)
+    writer = sqlite3.connect(store.path, isolation_level=None)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        began = time.monotonic()
+        with TestClient(create_app(web_settings(), store, start_reader=False, background=False)):  # (started again)
+            started = time.monotonic() - began
+            DailyBackup(store).check(look=True)
+            looked = time.monotonic() - began - started
+            assert _waiting(store, _PERSON_TAX) == 1
+            writer.rollback()  # (the write done before the dashboard stops: its stop writes too)
+        assert started < 10 and looked < 10, (started, looked)
+    finally:
+        writer.close()
+    DailyBackup(store).check(look=True)
+    assert _waiting(store, _PERSON_TAX) == 0 and _holds(store.path, _PERSON_TAX) == [False]
+
+
+def test_an_upload_past_its_hour_is_deleted_by_anything_else_kept_a_short_while(client, store):
+    """B-3532, N-258: an upload never loaded, its hour over, is deleted by anything else kept a short while, not only
+    another upload: here the message shown after a change saved on another page (``keep_ephemeral`` removes every
+    row past its hour), and erased (B-3535), as the guides say."""
+    send = {"file": ("F0101_00001_P01.csv", _WITH_PEOPLE)}
+    _token(client.post("/jde-files/suppliers/upload", files=send, headers=PAGE))
+    _expired(store)
+    assert client.post("/accounts/policy", data={"notes": "made up"}, headers=PAGE).status_code == 200
+    assert _waiting(store, _PERSON_TAX) == 0 and _holds(store.path, _PERSON_TAX) == [False]
+    docs = Path(__file__).resolve().parents[2] / "docs"
+    words = " ".join((docs / "KNOWN_LIMITS.md").read_text(encoding="utf-8").split())
+    assert "a change is saved on any page" in words
+
+
+def _upload_sentences(guide: str) -> str:
+    """The guide's words from the first that names a supplier list uploaded on a page to the end of that paragraph."""
+    text = (Path(__file__).resolve().parents[2] / "docs" / guide).read_text(encoding="utf-8")
+    at = re.search(r"(supplier list uploaded on a page|the file you chose waits)", " ".join(text.split()))
+    assert at, guide
+    words = " ".join(text.split())[at.start() :]
+    return words[: words.find("jde import") + 200]
+
+
+@pytest.mark.parametrize("guide", ["KNOWN_LIMITS.md", "PROTOTYPE.md", "JDE_E1.md"])
+def test_the_guides_say_a_waiting_upload_is_erased_when_it_goes_and_no_backup_holds_it(guide):
+    """N-258: each guide's words on a supplier list uploaded on a page say it waits until its Load, an hour at most,
+    is erased when it goes (B-3535, B-3536), no backup holding it (B-3537); never that its bytes stay after it, nor
+    that a backup made meanwhile holds it (D-405). docs/KNOWN_LIMITS.md says too what a data folder used with an earlier
+    build can still hold, and what clears it."""
+    words = _upload_sentences(guide)
+    assert "an hour at most" in words and "erased" in words and "no backup holds it" in words.lower()
+    assert "can stay" not in words and "stay in the database file" not in words
+    assert "made while it waits holds it" not in words and "meanwhile holds it" not in words
+    if guide == "KNOWN_LIMITS.md":
+        assert "earlier build" in words and "VACUUM" in words
+        # (a reader in the way keeps the page as it was in the file itself until a look after it ends, B-3539)
+        assert "at the first look after it ends" in words and "at once or, a report being read" in words
+
+
+def test_every_page_that_takes_a_supplier_list_keeps_it_whole_until_its_load(client, store):
+    """N-258: the suppliers card (a CSV as it came, a workbook as its ZIP), Load all of CSV files (in a ZIP of its
+    own) and the Vendors page's supplier master each keep the uploaded file whole until its Load."""
+    as_rows = [line.split(",") for line in _WITH_PEOPLE.decode().replace('"QUILL, ODESSA"', "QUILL ODESSA")
+               .replace(f'"{_EMPLOYEE}"', _EMPLOYEE.replace(",", "")).splitlines()]  # fmt: skip
+    workbook = _book(("Sheet1", as_rows))
+    _token(client.post("/jde-files/suppliers/upload", files={"file": ("suppliers.xlsx", workbook)}, headers=PAGE))
+    with store._conn() as conn:
+        kept = [bytes(v) for (v,) in conn.execute("SELECT value FROM ephemeral WHERE kind LIKE 'upload:%'")]
+    assert [v.partition(b"\0")[2] for v in kept] == [workbook]
+    answer = client.post("/jde-files/workbook/upload", files=[("file", ("F0101_00001_P01.csv", _WITH_PEOPLE))],
+                         headers=PAGE)  # fmt: skip
+    assert answer.status_code == 200, answer.text
+    with store._conn() as conn:
+        kept = [bytes(v).partition(b"\0") for (v,) in conn.execute("SELECT value FROM ephemeral WHERE kind LIKE "
+                                                                     "'upload:%' ORDER BY rowid")]  # fmt: skip
+    name, _, packed = kept[-1]
+    with zipfile.ZipFile(io.BytesIO(packed)) as book:
+        assert name == b"pull.zip" and book.read("F0101_00001_P01.csv") == _WITH_PEOPLE
+    vendors = client.post("/vendors/master/upload", files={"file": ("suppliers.csv", _WITH_PEOPLE)}, headers=PAGE)
+    assert vendors.status_code == 200, vendors.text
+    assert _waiting(store, _PERSON_TAX) == _waiting(store, _EMPLOYEE) == 1  # (the Vendors page's, the CSV as it came)
+
+
+def test_the_folder_command_keeps_nothing_a_supplier_list_leaves_out(tmp_path, store):
+    """N-258: ``jde import`` reads the supplier list where it lies: neither the person's tax number nor the employee's
+    row is anywhere in the database file after it."""
+    folder = tmp_path / "pull"
+    folder.mkdir()
+    (folder / "F0101_00001_P01.csv").write_bytes(_WITH_PEOPLE)
+    assert cli.main(["--db", str(store.path), "jde", "import", str(folder)]) == 0
+    kept = {v["erp_id"]: v for v in store.master_vendors()}
+    assert "41003" not in kept and kept["41002"]["expected_gst"] == ""
+    assert _holds(store.path, _PERSON_TAX, _EMPLOYEE) == [False, False]
+
+
+def test_the_vendor_information_list_waits_as_read_with_its_first_rows_and_the_digits_it_drops(client, store):
+    """N-258: the vendor information list uploaded on the suppliers card waits as read until its Load: its first rows
+    as they are in the file (an employee's among them) and the digits of each tax number it drops as a person's, kept
+    for the load to clear a number an earlier build kept (``vendor_info.rows_of``); the employee's row is not among
+    the rows it would load."""
+    head = made.VENDOR_INFO_HEADER
+    at = {name: head.index(name) for name in ("Internal Supplier Number", "Company Name", "Tax ID", "Sch Typ")}
+
+    def row(number: str, name: str, tax: str, kind: str) -> list[str]:
+        cells = [""] * len(head)
+        for key, value in zip(at, (number, name, tax, kind), strict=True):
+            cells[at[key]] = value
+        return cells
+
+    rows = [head, row("41001", "ACME LTD", "123456789RT0001", "V"), row("41003", _EMPLOYEE, "", "E"),
+            *[row(str(41010 + n), f"SUPPLIER {n} LTD", "", "V") for n in range(8)],
+            row("41002", "QUILL, ODESSA", _PERSON_TAX, "V")]  # fmt: skip
+    _token(client.post("/jde-files/suppliers/upload", files={"file": ("vendor_info.xlsx", _book(("Sheet1", rows)))},
+                       headers=PAGE))  # fmt: skip
+    with store._conn() as conn:
+        (value,) = conn.execute("SELECT value FROM ephemeral WHERE kind = ?", (jde_files.INFO_KIND,)).fetchone()
+    read = json.loads(value)
+    assert any(_EMPLOYEE in cells for cells in read["head"])
+    assert {r["erp_id"]: r["dropped"] for r in read["rows"] if r.get("dropped")} == {"41002": _PERSON_TAX}
+    assert "41003" not in {r["erp_id"] for r in read["rows"]}
 
 
 def test_the_search_types_of_retired_suppliers_are_typed_on_the_card_and_hold_them(client, store):
@@ -1784,6 +2029,36 @@ def test_only_someone_who_may_change_the_settings_loads_a_chart_anyway(store, tm
     assert "Load anyway</button>" not in card and "Someone who may change the settings can load it anyway" in card
     refused = loader.post("/jde-files/chart/load", data={"token": token, "anyway": "1"}, headers=PAGE)
     assert refused.status_code == 403 and _accounts(store) == before
+
+
+def test_a_chart_cut_short_says_on_the_page_what_a_person_can_do_there_and_one_account_singular(
+        client, store, tmp_path):  # fmt: skip
+    """A chart cut short said "(1 accounts, 5 now)", and Load all of a workbook showed the command line's refusal: "If
+    that is what JD Edwards has now, import it again with --anyway (python -m ap_coder chart import)." Load all now
+    says to load the whole chart, or to load it on the chart's own card, which offers Load anyway; the card says one
+    account singular; the command line keeps its own words (B-3526)."""
+    import html
+
+    from ap_coder.core.store.chart import ChartCutShort
+
+    _upload_and_load(client, "chart", "chart.xlsx", cf.write_chart(tmp_path / "chart.xlsx").read_bytes())
+    before = _accounts(store)
+    one = cf.write_chart(tmp_path / "one.xlsx", cf.CHART[:2]).read_bytes()
+    answer = client.post("/jde-files/workbook/upload", files={"file": ("one.xlsx", one)}, headers=PAGE)
+    book = re.search(r"workbook=([^&#]+)", answer.json()["redirect"]).group(1)
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": book}, headers=PAGE)))
+    said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
+    assert "(1 account, " in said and "1 accounts" not in said, said
+    assert "--anyway" not in said and "python -m" not in said, said
+    assert "on its own card (1. Chart of accounts)" in said and "Load anyway" in said, said
+    assert _accounts(store) == before
+    token = _token(client.post("/jde-files/chart/upload", files={"file": ("one.xlsx", one)}, headers=PAGE))
+    page = follow(client, client.post("/jde-files/chart/load", data={"token": token}, headers=PAGE))
+    card = page.split('id="chart-refused"', 1)[1].split("</form>", 1)[0]
+    assert "(1 account, " in card and "--anyway" not in card and "Load anyway</button>" in card, card
+    with pytest.raises(ChartCutShort) as refused:  # (the command line's own words, as before)
+        chart_cmd.import_files(store, charts=[(one, "", "one.xlsx")])
+    assert str(refused.value).endswith("import it again with --anyway (python -m ap_coder chart import).")
 
 
 def test_a_lean_suppliers_report_does_not_say_the_tax_ids_are_loaded(client, store):

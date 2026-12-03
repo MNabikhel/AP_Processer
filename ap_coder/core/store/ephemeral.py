@@ -5,8 +5,11 @@ restarted) does not lose them; each has an expiry and is gone after it, or once 
 from __future__ import annotations
 
 import secrets
+import sqlite3
 import time
+from pathlib import Path
 
+from . import dialect
 from .dialect import NOW_SECONDS
 
 _COLUMNS = "(kind, token, value, created_at, expires_at)"
@@ -23,6 +26,25 @@ def _kinds(kind: str, any_of: bool) -> tuple[str, tuple[str, ...]]:
     return "kind >= ? AND kind < ?", (kind, kind[:-1] + chr(ord(kind[-1]) + 1))
 
 
+def without_waiting(conn: sqlite3.Connection) -> None:
+    """What waits a short while (``ephemeral``: an upload until its Load, a message for the next page, a lease)
+    deleted from the copy on ``conn`` and overwritten (``dialect.overwrite_deleted``): never part of a backup (B-3537).
+    Before the copy counts as made (core/store/backups.py); a database without the table is left as it is."""
+    if "ephemeral" in dialect.table_names(conn):
+        dialect.overwrite_deleted(conn)
+        with conn:
+            conn.execute("DELETE FROM ephemeral")
+
+
+def forget_waiting(path: Path) -> None:
+    """``without_waiting`` on the database file ``path`` (a copy: no AP Coder code opens it)."""
+    conn = sqlite3.connect(path, timeout=30)
+    try:
+        without_waiting(conn)
+    finally:
+        conn.close()
+
+
 class EphemeralMixin:
     # --- Kept for a short while ---------------------------------------------------------------------------------
 
@@ -34,17 +56,19 @@ class EphemeralMixin:
         given, token = token, token or secrets.token_urlsafe(12)
         now = time.time()
         with self._conn() as conn:
-            conn.execute("DELETE FROM ephemeral WHERE expires_at < ?", (now,))
+            gone = conn.execute("DELETE FROM ephemeral WHERE expires_at < ?", (now,)).rowcount
             if keep is not None:
-                conn.execute(
+                gone += conn.execute(
                     "DELETE FROM ephemeral WHERE kind = ? AND token NOT IN (SELECT token FROM ephemeral WHERE kind = ? "
                     "ORDER BY created_at DESC, rowid DESC LIMIT ?)",
                     (kind, kind, max(keep - 1, 0)),
-                )
+                ).rowcount
             if given:
-                conn.execute("DELETE FROM ephemeral WHERE kind = ? AND token = ?", (kind, token))
+                gone += conn.execute("DELETE FROM ephemeral WHERE kind = ? AND token = ?", (kind, token)).rowcount
             conn.execute("INSERT INTO ephemeral (kind, token, value, created_at, expires_at) VALUES (?, ?, ?, ?, ?)",
                          (kind, token, value, now, now + ttl))  # fmt: skip
+        if gone:
+            self._empty_log()
         return token
 
     def ephemeral(self, kind: str, token: str | None, *, take: bool = False, any_of: bool = False) -> bytes | None:
@@ -54,11 +78,14 @@ class EphemeralMixin:
         if not token:
             return None
         where, params = _kinds(kind, any_of)
+        gone = 0
         with self._conn() as conn:
             row = conn.execute(f"SELECT value, expires_at FROM ephemeral WHERE {where} AND token = ?",
                                (*params, token)).fetchone()  # fmt: skip
             if row is not None and (take or row["expires_at"] < time.time()):
-                conn.execute(f"DELETE FROM ephemeral WHERE {where} AND token = ?", (*params, token))
+                gone = conn.execute(f"DELETE FROM ephemeral WHERE {where} AND token = ?", (*params, token)).rowcount
+        if gone:
+            self._empty_log()
         if row is None or row["expires_at"] < time.time():
             return None
         return bytes(row["value"])
@@ -66,7 +93,52 @@ class EphemeralMixin:
     def drop_ephemeral(self, kind: str, token: str | None, *, any_of: bool = False) -> None:
         where, params = _kinds(kind, any_of)
         with self._conn() as conn:
-            conn.execute(f"DELETE FROM ephemeral WHERE {where} AND token = ?", (*params, token or ""))
+            gone = conn.execute(f"DELETE FROM ephemeral WHERE {where} AND token = ?", (*params, token or "")).rowcount
+        if gone:
+            self._empty_log()
+
+    def forget_expired(self, unless_lease: str = "") -> int:
+        """What waits a short while, its time over, removed (``keep_ephemeral`` removes it only as another is kept),
+        and the write-ahead log emptied of what this and earlier removals overwrote (``_empty_log``): as the dashboard
+        starts and every 30 seconds after (web/app.py ``forget_expired``). Nothing is removed while a lease whose name
+        starts with ``unless_lease`` is held (a Load under way: what it uploaded is left to it), nor while another
+        connection writes (waiting for it would hold up the dashboard's start, B-3538): the next look removes it.
+        Returns how many rows went."""
+        now, gone = time.time(), 0
+        with self._conn() as conn:
+            due = conn.execute("SELECT 1 FROM ephemeral WHERE expires_at < ? LIMIT 1", (now,)).fetchone()
+            held = None
+            if unless_lease:  # (every lease named so, off the primary key)
+                upto = unless_lease[:-1] + chr(ord(unless_lease[-1]) + 1)
+                held = conn.execute("SELECT 1 FROM ephemeral WHERE kind = 'lease' AND token >= ? AND token < ? AND "
+                                    "expires_at >= ? LIMIT 1", (unless_lease, upto, now)).fetchone()  # fmt: skip
+            if due and not held:
+                waits = dialect.busy_timeout(conn)
+                dialect.set_busy_timeout(conn, 0)
+                try:
+                    gone = conn.execute("DELETE FROM ephemeral WHERE expires_at < ?", (now,)).rowcount
+                except sqlite3.OperationalError as exc:
+                    if not dialect.busy(exc):
+                        raise
+                finally:
+                    dialect.set_busy_timeout(conn, waits)
+        self._empty_log()
+        return gone
+
+    def _empty_log(self) -> bool:
+        """What was deleted above (overwritten in the database file: ``dialect.settle``) out of the write-ahead log
+        too, where SQLite keeps the pages as they were until it writes the log over (``dialect.empty_log``): at once
+        when no other connection is in the way, else (False) at the next ``forget_expired``, or as the last
+        connection closes. Not inside a transaction under way (one this call joined): its own end comes first."""
+        with self._conn() as conn:
+            if conn.in_transaction:
+                return False
+            try:
+                return dialect.empty_log(conn)
+            except sqlite3.OperationalError as exc:  # (another connection's checkpoint under way: as one in the way)
+                if not dialect.busy(exc):
+                    raise
+                return False
 
     # --- A dashboard job seen by every web worker of the company server (D-111) -------------------------------------
     # One row per job name: "job-running:<owner>" while a worker runs it (renewed every second, gone after ``stale``

@@ -564,7 +564,8 @@ def _name_order(path: Path) -> tuple[Any, ...]:
 
 def _missing_parts(parts: Sequence[Part]) -> tuple[str, str]:
     """(what is said of a gap in a report's numbered parts, of its parts of two file types: "" for none): files named
-    alike but for their last number and their file type (a gap told over every type, B-3503),
+    alike but for their last number and their file type (a gap told over every type, B-3503; .csv and .CSV are one
+    type, B-3523),
     a running number of parts named as parts (``PART_MARKER``: "_P02", "part 2"; below ``PART_NUMBER_BELOW``, written
     in fewer than five digits: five are a company's, J-29), whose numbers skip one (1 and 3) name the files missing
     between them, and a run starting above 1 its missing first ones, alone as well (B-3219). A missing last part is
@@ -581,10 +582,11 @@ def _missing_parts(parts: Sequence[Part]) -> tuple[str, str]:
         width = len(numbers[min(numbers)][0])
         if max(numbers) >= PART_NUMBER_BELOW or width >= 5 or not PART_MARKER.search(shape[-2]):
             continue
-        types = Counter(numbers[n][1] for n in sorted(numbers))  # (a part missing named as most parts are)
+        written = Counter(numbers[n][1] for n in sorted(numbers))  # (a part missing named as most parts are)
+        types = {kind.lower() for kind in written}  # (.csv and .CSV are one type: B-3523)
         gone = [n for n in range(1, max(numbers)) if n not in numbers]
         if gone:
-            most = types.most_common(1)[0][0]
+            most = written.most_common(1)[0][0]
             named = [f"{''.join(shape[:-1])}{str(n).zfill(width)}{shape[-1]}{most}" for n in gone[:5]]
             named += [f"{plural(len(gone) - 5, 'other')} between them"] if len(gone) > 5 else []
             said.append(GAP.format(missing=_listed(named), verb="is" if len(gone) == 1 else "are",

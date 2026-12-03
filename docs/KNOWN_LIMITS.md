@@ -177,15 +177,23 @@ pilot, Phase 1, with up to 10 people).
       bank account number titled in another language is not recognised, and a file in titles no reader knows, with a
       title line above them as wide as they are, is read at that line, its bank columns under it not seen (B-3460,
       B-3464).
+    - A supplier list uploaded on a page (the JD Edwards files page's suppliers card or Load all, the Vendors page's
+      supplier master) waits whole in the database file (`ap_coder.db`, its table of what waits a short while) until
+      its Load, an hour at most, with a person's tax number and an employee's row in it, which the Load leaves out: a
+      workbook as its ZIP, Load all's CSV files in a ZIP of their own, the vendor information list as read (its first
+      rows as in the file, and the digits of each tax number it drops). It is erased when it goes (D-405): at its
+      Load, or its hour over, within 30 seconds or as AP Coder starts again (sooner when anything else is kept a short
+      while: another upload, the message shown after a change is saved on any page; later while another load writes),
+      never while its Load runs; overwritten in the file and its write-ahead log at once or, a report being read at
+      that moment, at the first look after it ends, every 30 seconds (B-3535, B-3536, B-3538, B-3539). No backup
+      holds it: a backup or an update's safety copy made while it waits leaves it out, and it waits on for its Load
+      (B-3537). What remains: a data folder into which a supplier list was uploaded on a page with an earlier build
+      than this one can still hold its bytes in the free space of `ap_coder.db`, and in the backups made with that
+      build and since (a backup copies the file's free space). Only SQLite's VACUUM clears the file (a year's data:
+      under a second, with as much free disk space again as the file and its log); AP Coder never runs it by itself.
+      `jde import` reads the files where they lie: none of it is in the database after (N-258).
     - A province's tax area saved before this build, or typed, whose description names another province is warned of
       on Settings → JD Edwards E1 only when its box is changed and saved, not when the page is opened (B-3459).
     - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`
       before it finds out whether the backup can be read: when both are damaged, an empty database is left in place
       and the damaged one is in the backups folder, nothing deleted (B-2389, B-3475).
-    - On the JD Edwards files page, Load all of a pull's CSV files loads as the folder command does and says two
-      of its refusals in the command's words: of open PO lines given without their line numbers for orders kept
-      with them, *... or load the whole pull with --mode replace ...* (on the page: load that file on card 6 as
-      "The whole pull", B-3519; lines in several files, put each in a sheet of one workbook and Load all it, as card
-      6 takes one file and closes the orders that file doesn't list); and of a database busy part way, *Run the
-      command again in a minute.* (load the files, or the workbook, again in a minute), which the G/L lines or the
-      voucher list given in two sheets of a workbook say too.

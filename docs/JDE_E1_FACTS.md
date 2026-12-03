@@ -296,8 +296,11 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     with B (the PST owed on every line) or the exempt code with the GST on its own G/L line (B-922). On an area that
     holds no PST (one shared with other provinces) there is nothing to share it into: the tax map's code V or C is
     kept, the GST on the pay item (B-3128); with JD Edwards' tax areas loaded, whether an area holds the PST is what
-    its row in force on the invoice date holds, for a voucher and its Voucher Match rows alike (B-3241). On a voucher
-    match under C, a PST charged on an area that holds none is held, as the voucher not matched to its order is.
+    its row in force on the invoice date holds, for a voucher and its Voucher Match rows alike (B-3241); Quebec's area
+    is asked for the QST, its own provincial tax, which under V is VAT JD Edwards works out on the rows (J-07,
+    B-3522). On a voucher
+    match under C, a PST charged on an area that holds none is held, as the voucher not matched to its order is, and
+    so is a tax the Tax setup recovers that the code keeps in the expense (the QST under C, B-3530).
     Under V or C, a tax area that holds a tax the pay item doesn't carry, or
     none of one it carries, holds the voucher back (`erp/jde_voucher.py` `_check_area_fits`, check code
     JDE_TAX_AREA, B-3129; what an area holds: `erp/jde_tax_areas.py`, D-367); with a GST-only tax area set
@@ -439,8 +442,8 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     balance), so a pull of only the rows changed since keeps each voucher and document whole; each load says the
     vouchers whose gross and the documents whose lines it changed. `jde import`'s default mode merges the business
     units by their code (F0006's key, J-29), none removed (B-3270); a load that makes a file its companies' whole
-    list (`--mode replace`, the page's card, Load all) is refused when it would leave a company under half its units,
-    unless confirmed; and the chart's accounts by their business unit, object and subsidiary (F0901's key, J-29), none
+    list (`--mode replace`, the page's card, Load all of a workbook) is refused when it would leave a company under
+    half its units, unless confirmed; and the chart's accounts by their business unit, object and subsidiary (F0901's key, J-29), none
     removed, only the GL accounts and cost centers of the accounts it holds worked out again (B-3278); the cut-short
     guard stays for a load that makes a file its companies' whole chart (`--mode replace`, with or without
     `--by-company`: the other companies' accounts kept, each company against its own, loaded all the same with
@@ -469,8 +472,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     changed, how many are new and how many stayed. A tax area's rows by their expiry date (`erp/jde_settings.py`
     `merged_area`; item rows are not told apart, J-01). F0008's rows are kept by the pattern and the day the year
     begins: the obsolete quarter is not read, and a whole load keeps one row of the two the same. A load that takes
-    the place of the table loaded (`--mode replace`, the table's card, Load all) is refused when the file lists under
-    half the rows loaded, with both counts, unless `--yes` (the card: Replace them all the same; Load all: never).
+    the place of the table loaded (`--mode replace`, the table's card, Load all of a workbook) is refused when the
+    file lists under half the rows loaded, with both counts, unless `--yes` (the card: Replace them all the same; Load
+    all: never); Load all of a pull's CSV files merges them by key, as `jde import`'s default does.
     With `--by-company`, the two tables keyed by company (F0010, F0012) replace only the rows of the pull's
     companies, each against its own rows kept, the other companies' rows kept (company 00000's AAIs too, J-62, unless
     the pull has them); the three without a company are replaced whole.

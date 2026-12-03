@@ -43,6 +43,7 @@ import contextlib
 import dataclasses
 import json
 import secrets
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -171,9 +172,10 @@ def _shown(card: str, token: str) -> str:
     return f"{HERE}?{card}={token}#{card}-summary"
 
 
-def _said(request: Request, card: str, lines: list[str]) -> JSONResponse:
-    """Go back to ``card`` showing what its load said, a line each."""
-    kept = json.dumps({"card": card, "lines": lines}).encode("utf-8")
+def _said(request: Request, card: str, lines: list[str], left: Sequence[str] = ()) -> JSONResponse:
+    """Go back to ``card`` showing what its load said, a line each; ``left``: what of it was not loaded (Load all's
+    sheets or files), said so in a warning's colours, never as every file loaded."""
+    kept = json.dumps({"card": card, "lines": lines, **({"left": list(left)} if left else {})}).encode("utf-8")
     return done(request, _url(card, said=current_store().keep_ephemeral(SAID_KIND, kept, SAID_TTL, keep=8)))
 
 

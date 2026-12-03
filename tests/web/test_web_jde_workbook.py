@@ -1222,3 +1222,177 @@ def test_load_all_says_once_that_a_printed_journal_and_the_g_l_lines_of_the_same
             page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
         said = journal_cmd.TWICE.format(vouchers="2 vouchers", are="are", files="journal 1, R09321_sept.csv", ids=1)
         assert html.unescape(page).count(said) == 2, len(sheets)  # (said by the load, and above the journals listed)
+
+
+def _set_up_rows() -> dict[str, list[dict]]:
+    """Four made-up rows of each set-up table, by its build sheet's fields: (report, the card's name, its file)."""
+    ends = [f"2026-{m:02d}-28" for m in range(1, 13)]
+    return {
+        "payment_terms": [{"PNPTC": code, "PNPTD": f"Net {n}", "PNDCP": 0, "PNDCD": 0, "PNNDTP": n}
+                          for code, n in (("IM", 0), ("Z15", 15), ("Z30", 30), ("Z45", 45))],
+        "tax_areas": [{"TATXA1": area, "TATAXA": f"Made-up {area}", "TATA1": 9001, "TATXR1": rate,
+                       "TAEFTJ": "2016-07-01", "TAEFDJ": "2040-12-31"}
+                      for area, rate in (("ZGST", 5), ("ZONH", 13), ("ZNBH", 15), ("ZNSH", 15))],
+        "companies": [{"CCCO": f"0000{n}", "CCNAME": f"Made-up Company {n}", "CCCRCD": "CAD", "ALCTR": "CA",
+                       "CCDTPN": "R", "CCDFYJ": "2026-01-01"} for n in range(1, 5)],
+        "aai": [{"KGITEM": "PC", "KGCO": f"0000{n}", "KGOBJ": "2110", "KGDL01": "Trade payable", "KGSEQN": n}
+                for n in range(1, 5)],
+        "fiscal": [{"CDDTPN": pattern, "CDDFYJ": "2026-01-01", **{f"CDD{m:02d}J": day for m, day in
+                                                                   enumerate(ends, 1)}} for pattern in "RFGH"],
+    }  # fmt: skip
+
+
+def _set_up_sheet(key: str, rows: list[list]) -> bytes:
+    book = openpyxl.Workbook()
+    book.active.title = key
+    book.active.append(made._titles(key))
+    for row in rows:
+        book.active.append(row)
+    out = io.BytesIO()
+    book.save(out)
+    return out.getvalue()
+
+
+def test_load_all_of_csv_files_merges_a_set_up_table_by_key_and_of_a_workbook_takes_it_whole(client, store):
+    """The guides said each set-up table's card "and Load all" take a file as the whole table. True of a card and of
+    Load all of a workbook: a sheet of one row of the four loaded is refused as short. Load all of a pull's CSV files
+    loads as ``jde import``'s default does: that one row merged by the table's key, the other three kept. The guides
+    now say so (B-3525)."""
+    from pathlib import Path
+
+    from ap_coder.ops import jde_loads
+    from ap_coder.ops.jde_import import WHOLE_CARDS
+
+    for key, records in _set_up_rows().items():
+        card, rows = WHOLE_CARDS[key], made._rows_of(key, records)
+        name = f"{made.PULL_TABLES[key]}_00001_P01.csv"
+        _card(client, card, f"{card}/upload-table", f"{card}/load-table", _pull_csv(key, rows), name)
+        assert len(jde_loads.kept_table(store, card)) == 4, key
+        token, _page = _upload_csvs(client, [(name, _pull_csv(key, rows[:1]))])
+        follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        assert len(jde_loads.kept_table(store, card)) == 4, key  # (merged by key: none removed)
+        token, _page = _upload(client, _set_up_sheet(key, rows[:1]), f"{key}.xlsx")
+        page = follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        assert "fewer than half of the 4 loaded now" in html.unescape(page), (key, page)
+        assert len(jde_loads.kept_table(store, card)) == 4, key
+        token = _token(client.post(f"/jde-files/{card}/upload-table", files={"file": (name, _pull_csv(key, rows[:1]))},
+                                   headers=PAGE), card)  # fmt: skip
+        refused = client.post(f"/jde-files/{card}/load-table", data={"token": token}, headers=PAGE)
+        assert refused.status_code == 400 and "fewer than half" in refused.json()["error"], (key, refused.text)
+    docs = Path(__file__).parents[2] / "docs"
+    guide = re.sub(r"\s+", " ", (docs / "PROTOTYPE.md").read_text(encoding="utf-8"))
+    reference = re.sub(r"\s+", " ", (docs / "JDE_E1.md").read_text(encoding="utf-8"))
+    for words in (guide, reference):
+        assert "and Load all, take a file as the whole table" not in words
+        assert "their cards and Load all take a file as the whole table" not in words
+        assert "Load all of a pull's CSV files merges them by key" in words
+
+
+def test_load_all_with_a_sheet_or_file_not_loaded_never_says_every_file_is_loaded(client, store, truth, workbook):
+    """Every card loaded, Load all's box said "Every file is loaded." in green under its own head saying a sheet could
+    not be loaded. Now a Load all that left one out says which, where it says why (opened), in a warning's colours;
+    one that loaded everything still says every file is loaded (B-3527)."""
+
+    def box(page: str) -> str:
+        return html.unescape(page.split('id="workbook-said"', 1)[0].rsplit("<div", 1)[1] + page.split(
+            'id="workbook-said"', 1)[1].split("</details>", 1)[0])  # fmt: skip
+
+    token, _page = _upload(client, workbook)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    terms = made._rows_of("payment_terms", _set_up_rows()["payment_terms"])
+    _card(client, "terms", "terms/upload-table", "terms/load-table", _pull_csv("payment_terms", terms), "F0014.csv")
+    for rows, left in ((terms[:1], "payment_terms: not loaded (why is said below)."), (terms, "")):
+        token, _page = _upload(client, _set_up_sheet("payment_terms", rows), "terms.xlsx")
+        said = box(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+        if left:
+            assert "1 sheet could not be loaded" in said and "Every file is loaded" not in said, said
+            assert left in said and "flash warn" in said and "flash ok" not in said and "<details class" in said
+            assert "imp-more" in said and " open>" in said, said
+        else:
+            assert "Every file is loaded." in said and "flash ok" in said and "not loaded (why" not in said, said
+    unread = ("F0008_00001_P01.csv", _pull_csv("fiscal", [["Z", "n/a", *["n/a"] * 14]]))  # (no date of it reads)
+    for named, left in ((unread, "F0008_00001_P01.csv: not loaded (why is said below)."),
+                        (("F0014_00001_P01.csv", _pull_csv("payment_terms", terms)), "")):  # fmt: skip
+        token, _page = _upload_csvs(client, [named])
+        said = box(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+        if left:
+            assert "1 report could not be loaded" in said and "Every file is loaded" not in said, said
+            assert left in said and "flash warn" in said and "flash ok" not in said, said
+        else:
+            assert "Every file is loaded." in said and "flash ok" in said and "not loaded (why" not in said, said
+
+
+def test_load_all_of_csv_files_with_a_file_of_no_report_never_says_every_file_is_loaded(client, store, workbook):
+    """Every card loaded, Load all of CSV files with a file that is none of the reports beside one that loads said
+    "Not loaded: notes.csv: ..." under "Every file is loaded." in green. It names that file as not loaded too, in a
+    warning's colours (B-3533)."""
+
+    def box(page: str) -> str:
+        return html.unescape(page.split('id="workbook-said"', 1)[0].rsplit("<div", 1)[1] + page.split(
+            'id="workbook-said"', 1)[1].split("</details>", 1)[0])  # fmt: skip
+
+    token, _page = _upload(client, workbook)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    terms = _pull_csv("payment_terms", made._rows_of("payment_terms", _set_up_rows()["payment_terms"]))
+    token, _page = _upload_csvs(client, [("F0014_00001_P01.csv", terms), ("notes.csv", b"Made up,Notes\r\n1,2\r\n")])
+    said = box(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    assert "Not loaded: notes.csv" in said and "Every file is loaded" not in said, said
+    assert "notes.csv: not loaded (why is said below)." in said and "flash warn" in said, said
+    token, _page = _upload_csvs(client, [("F0014_00001_P01.csv", terms)])
+    said = box(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    assert "Every file is loaded." in said and "flash ok" in said, said
+
+
+def test_load_all_of_csv_files_says_two_refusals_in_the_pages_words_not_the_commands(client, store, truth,
+                                                                                    monkeypatch):  # fmt: skip
+    """Load all of a pull's CSV files said two refusals as ``jde import`` says them: open PO lines without their line
+    numbers for orders kept with them, "... or load the whole pull with --mode replace ...", and the database busy
+    part way, "Run the command again in a minute." (and of the order its dates showed, "Run the same command again in
+    a minute to keep it."). Each now says what a person can do on the page; the command line's words are as they were
+    (B-3529)."""
+    import sqlite3
+
+    from ap_coder.ops import jde_import, jde_loads
+
+    rows = made.pull_rows(truth)["purchase_orders"]
+    at = made._titles("purchase_orders").index("Line Number")
+    token, _page = _upload_csvs(client, [("F4311_00001_P01.csv", _pull_csv("purchase_orders", rows))])
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    unnumbered = [[*row[:at], None, *row[at + 1 :]] for row in rows]
+    token, _page = _upload_csvs(client, [("F4311_00001_P01.csv", _pull_csv("purchase_orders", unnumbered))])
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
+    assert "Nothing of the open PO lines was loaded." in said and "--mode replace" not in said, said
+    assert "--yes" not in said and "on card 6 as The whole pull" in said, said
+    assert "--mode replace" in jde_loads.UNNUMBERED_COMMAND  # (the command line's own words)
+
+    monkeypatch.setattr(jde_import, "_dates_kept", lambda *a: False)  # (the order its dates showed: busy, not kept)
+    receipts = _pull_csv("receivers", made.pull_rows(truth)["receivers"])
+    token, _page = _upload_csvs(client, [("F43121_00001_P01.csv", receipts)])
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
+    assert "Load it again in a minute to keep it." in said and "command" not in said, said
+    monkeypatch.undo()
+
+    holder = sqlite3.connect(store.path, check_same_thread=False)
+    connect, load_table = sqlite3.connect, jde_loads.load_table
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.2}))
+
+    def another_program_writes(*args, **kwargs):  # (while the terms load: the lock held past the wait)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            return load_table(*args, **kwargs)
+        finally:
+            holder.rollback()
+
+    monkeypatch.setattr(jde_loads, "load_table", another_program_writes)
+    terms = made._rows_of("payment_terms", _set_up_rows()["payment_terms"])
+    token, _page = _upload_csvs(client, [("F0014_00001_P01.csv", _pull_csv("payment_terms", terms))])
+    try:
+        page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token},
+                                                        headers=PAGE)))  # fmt: skip
+    finally:
+        holder.close()
+    said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
+    assert "The database was busy" in said and "Load the files again in a minute." in said, said
+    assert "command" not in said and "Run the command again in a minute." in jde_import.BUSY, said

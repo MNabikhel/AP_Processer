@@ -58,6 +58,7 @@ from typing import TYPE_CHECKING, Any
 from ..core import paths
 from ..core.paths import PROJECT_DIR, private_dir
 from ..core.store.backups import CopyAhead, accounts_in, carry_accounts_into, copy_database, one_file, setting_in
+from ..core.store.ephemeral import forget_waiting
 from . import service
 from . import update_recovery as recovery
 from .offline import sha256 as file_sha256
@@ -280,6 +281,7 @@ def safety_copy(db: Path, label: str, ahead: CopyAhead | None = None, hashed: bo
             if ahead is None or not ahead.finish():
                 copy_database(db, part)
                 one_file(part)
+            forget_waiting(part)  # (nothing that waits a short while is kept in a backup, B-3537)
             os.replace(part, dest)
             _flush_folder(dest.parent)
         except BaseException:

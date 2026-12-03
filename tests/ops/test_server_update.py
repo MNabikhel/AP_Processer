@@ -878,3 +878,21 @@ def test_a_load_started_while_the_update_switches_the_database_is_refused_and_th
     out = capsys.readouterr().out
     assert "The database is back as it was before the update" in out, out
     assert "The console (jde import) has been loading JD Edwards' files since" in out, out
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_the_safety_copy_holds_nothing_that_waits_a_short_while(server, ahead):
+    """An update's safety copy, made whole or ahead (D-196), holds none of what waits a short while (an upload until
+    its Load): no row, no byte; the database's own waits on (B-3537)."""
+    marker = b"QZ-WAITING-MARK-6614"  # (made up)
+    store = Store(server["db"])
+    token = store.keep_ephemeral("upload:", b"suppliers.csv\0" + (marker + b",V,C\r\n") * 600, 3600, keep=24)
+    copied = server_update.copy_ahead(server["db"], "before-x", print) if ahead else None
+    made = server_update.safety_copy(server["db"], "before-x", copied)
+    assert marker not in made.read_bytes()
+    conn = sqlite3.connect(made)
+    try:
+        assert conn.execute("SELECT count(*) FROM ephemeral").fetchone()[0] == 0
+    finally:
+        conn.close()
+    assert store.ephemeral("upload:", token, any_of=True) is not None

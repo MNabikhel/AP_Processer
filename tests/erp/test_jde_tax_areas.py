@@ -1718,6 +1718,38 @@ def test_the_tax_areas_card_of_a_table_of_5000_areas_is_worked_out_in_well_under
     assert offered == fits[:8] and f"and {len(fits) - 8} more fit" in page  # (B-3370: a few buttons a box)
 
 
+def test_the_tax_areas_card_works_out_each_area_once_and_each_province_name_once_however_many_areas(
+    client, store, monkeypatch
+):
+    """B-3531: the card sorting its offers by what each area's description names (D-398, B-3459) folded every
+    province's names in English and French again for each area it asked about, some 20 times an area, and read each
+    area's dates twice (once for the GST-only, meals and use boxes, again for the provinces' rows): Settings →
+    JD Edwards E1 with 5,000 areas loaded took 2.6 times as long as before. The names are folded once a run and each
+    area's dates read once a page: the work counted on 500 and on 5,000 made-up areas grows with the areas alone."""
+    import json
+
+    from ap_coder.erp import jde_tax_areas
+    from ap_coder.web import core
+
+    folded, dated = [], []
+    plain, in_force = jde_tax_areas._plain, jde_tax_areas.area_in_force
+    monkeypatch.setattr(jde_tax_areas, "_plain", lambda text: folded.append(text) or plain(text))
+    monkeypatch.setattr(jde_tax_areas, "area_in_force", lambda row, on: dated.append(row) or in_force(row, on))
+    shapes = ([5], [13], [15], [5, 7], [5, 9.975], [13, 0, 50], [6])
+    store.set_setting(core.SHOW_JDE, "1")
+    counted = {}
+    for size in (500, 5000):
+        rows = [(f"Y{n:04d}", "2009-02-01", "", shapes[n % len(shapes)], 3 if len(shapes[n % len(shapes)]) == 3 else 0)
+                for n in range(size)]  # fmt: skip
+        store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(f4008(*rows)))
+        client.get("/settings/jde")  # (whatever is worked out once a run)
+        folded.clear(), dated.clear()
+        assert client.get("/settings/jde").status_code == 200
+        counted[size] = len(folded)
+        assert len(dated) == size  # (each area's row in force on the day, once)
+    assert counted[500] and counted[5000] - counted[500] <= 2 * 4500, counted
+
+
 def test_six_hundred_tax_areas_offer_a_few_buttons_a_box_and_card_8_lists_them_a_page_at_a_time(client, store):
     """B-3370: with hundreds of tax areas loaded (a made-up table of 600: hundreds of GST-only and Ontario areas)
     Settings → JD Edwards E1 drew every area that fits beside each box, 330 buttons beside Alberta's alone, and the

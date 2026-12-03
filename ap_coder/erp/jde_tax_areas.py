@@ -20,7 +20,7 @@ from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any
 
-from ..coding.tax import PROVINCES, regime_on
+from ..coding.tax import PROVINCE_NAMES, PROVINCES, regime_on
 from ..core.parsing import parse_date
 from ..core.tax_setup import TaxRateTable
 from .jde_settings import (
@@ -282,13 +282,21 @@ def _federal(tax: str) -> str:
     return "GST" if tax == "HST" else tax
 
 
-def offered_areas(settings: JdeSettings, on: dt.date | None = None,
-                  rates: TaxRateTable | None = None) -> dict[str, Any]:  # fmt: skip
+def in_force(settings: JdeSettings, on: dt.date) -> dict[str, Mapping[str, Any] | None]:
+    """{each area of JD Edwards' tax areas as loaded: its row in force on ``on`` (``area_in_force``), None when none
+    is}: the dates of each area read once for the offers of one page (B-3531)."""
+    return {area: area_in_force(row, on) if isinstance(row, dict) else None for area, row in settings.tax_areas.items()}
+
+
+def offered_areas(settings: JdeSettings, on: dt.date | None = None, rates: TaxRateTable | None = None,
+                  eras: Mapping[str, Mapping[str, Any] | None] | None = None) -> dict[str, Any]:  # fmt: skip
     """The areas of JD Edwards' tax areas as loaded that can be each setting of the tax areas card on ``on`` (today
     when None), offered to a person, never set alone: {"gst_only": [areas of one GST line], "meals": {province: [areas
     of its one federal tax at its rate, 50% on a VAT Expense line (D-343, D-372)]}, "use": {PST province: [areas of
-    one line at its PST rate]}}. Nothing without F4008 loaded."""
+    one line at its PST rate]}}. Nothing without F4008 loaded. ``eras``: ``in_force`` of ``on``, read once for both
+    this and ``province_offers``."""
     rates, on = rates or TaxRateTable.load(), on or dt.date.today()
+    eras = in_force(settings, on) if eras is None else eras
     out: dict[str, Any] = {"gst_only": [], "meals": {}, "use": {}}
     laws_of = _laws(on, rates)  # (the law's taxes, worked out once for every area: B-3159)
     law = {(t, p): round(100 * (rates.rate_for(t, p, on) or 0.0), 4) for p in PROVINCES for t in ORDER}
@@ -297,8 +305,7 @@ def offered_areas(settings: JdeSettings, on: dt.date | None = None,
              *(("use", p, "PST", 0.0) for p in PST_PROVINCES)]  # fmt: skip
 
     for area in sorted(settings.tax_areas):
-        row = settings.tax_areas.get(area.strip().upper())
-        era = area_in_force(row, on) if isinstance(row, dict) else None
+        era = eras.get(area.strip().upper())
         if era is None or not isinstance(era.get("rates"), list) or era.get("unread"):
             continue  # (not loaded: the law's taxes, never offered; nor a mark that can't be read, J-80)
         lines = [float(r) for r in era["rates"] if r]
@@ -316,18 +323,18 @@ def offered_areas(settings: JdeSettings, on: dt.date | None = None,
     return out
 
 
-def province_offers(settings: JdeSettings, on: dt.date | None = None,
-                    rates: TaxRateTable | None = None) -> dict[str, list[str]]:  # fmt: skip
+def province_offers(settings: JdeSettings, on: dt.date | None = None, rates: TaxRateTable | None = None,
+                    eras: Mapping[str, Mapping[str, Any] | None] | None = None) -> dict[str, list[str]]:  # fmt: skip
     """{province: the areas of JD Edwards' tax areas as loaded that hold its taxes on ``on`` (today when None), each
     at the law's rate, and nothing more: no other tax and no VAT Expense share}: what can be its row of the tax map.
     An area fits every province whose taxes it holds (a GST and 7% PST area fits BC and MB alike). Nothing without
-    F4008 loaded."""
+    F4008 loaded. ``eras``: ``in_force`` of ``on``, as ``offered_areas``."""
     rates, on = rates or TaxRateTable.load(), on or dt.date.today()
+    eras = in_force(settings, on) if eras is None else eras
     laws_of = _laws(on, rates)
     out: dict[str, list[str]] = {}
     for area in sorted(settings.tax_areas):
-        row = settings.tax_areas.get(area)
-        era = area_in_force(row, on) if isinstance(row, dict) else None
+        era = eras.get(area)
         if era is None or not isinstance(era.get("rates"), list) or era.get("not_recoverable") or era.get("unread"):
             continue
         for province in PROVINCES:
@@ -389,20 +396,22 @@ def _plain(text: str) -> str:
     return f" {re.sub(r'[^A-Z0-9]+', ' ', folded.upper()).strip()} "
 
 
+# Each province's names a description may give (``_named``), each ``_plain``: folded once, not once an area (B-3531).
+PLAIN_NAMES = {p: tuple(_plain(name) for name in (PROVINCE_NAMES.get(p, ""), *OTHER_NAMES.get(p, ())) if name)
+               for p in {**PROVINCE_NAMES, **OTHER_NAMES}}  # fmt: skip
+
+
 def _named(area: str, settings: JdeSettings, provinces: list[str]) -> list[str]:
     """Those of ``provinces`` the description of ``area`` in JD Edwards' tax areas names: by its code as a word in
     capitals, or its name in English or French (``OTHER_NAMES``). "on" in small letters is the word, not Ontario
     ("HST on purchases", B-3375), and so is "ON" in a description all in capitals ("GST ON MEALS")."""
-    from ..coding.tax import PROVINCE_NAMES
-
     given = str((settings.tax_areas.get(area) or {}).get("description") or "")
     words = _plain(given)
     codes = set(re.findall(r"[A-Za-z0-9]+", given))  # (its words as written, capitals and small letters: B-3375)
     found = []
     for p in provinces:
-        names = (PROVINCE_NAMES.get(p, ""), *OTHER_NAMES.get(p, ()))
         code = p in codes and not (p == "ON" and given.upper() == given)
-        if code or any(name and _plain(name) in words for name in names):
+        if code or any(name in words for name in PLAIN_NAMES.get(p, ())):
             found.append(p)
     return found
 
@@ -538,9 +547,10 @@ def filled_from_jde(settings: JdeSettings, qst_recovered: bool, on: dt.date | No
     (``qst_recovered``), none for a Quebec area while the QST is kept in the expense; on a GST-only area, V, its PST or
     QST kept in the expense (D-210), none with the QST recovered; on any other, none."""
     rates, on = rates or TaxRateTable.load(), on or dt.date.today()
-    offers = offered_areas(settings, on, rates)
+    eras = in_force(settings, on)
+    offers = offered_areas(settings, on, rates, eras)
     left: list[str] = []
-    every = province_offers(settings, on, rates)
+    every = province_offers(settings, on, rates, eras)
     fits = _hst_sorted(_sorted_out(every, settings, left, "the taxes"), settings, left)
     uses = _sorted_out(offers["use"], settings, left, "the PST")
     changed: list[str] = []

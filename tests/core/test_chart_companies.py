@@ -164,7 +164,7 @@ def test_a_refresh_with_far_fewer_accounts_of_a_company_is_refused_unless_asked(
     with pytest.raises(ValueError, match=r"less than half the accounts loaded now of company 00210 \(4 accounts, 10 "
                                          r"now\).*--anyway"):  # fmt: skip
         store.import_chart(_rows("00210", "2100101", "5100", "5101", "5102", "5103"))
-    with pytest.raises(ValueError, match="the file has 1 accounts, less than half the 14 loaded now"):
+    with pytest.raises(ValueError, match="the file has 1 account, less than half the 14 loaded now"):
         store.import_chart(_rows("", "2100101", "5100"), whole=True)
     assert (_accounts(store), store.chart_version()) == (before, version)
     store.import_chart(_rows("00210", "2100101", "5100", "5101", "5102", "5103", "5104"))  # (half: loaded)

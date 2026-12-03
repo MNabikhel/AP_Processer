@@ -1390,6 +1390,99 @@ def test_a_provincial_tax_jd_edwards_would_treat_otherwise_than_the_tax_setup_ho
     assert held == [] and v.balanced and [(m.on_po, m.amount, m.taxed) for m in v.matches][-1] == (False, 66.63, "N")
 
 
+def quebec_area_loaded(area: str = "QC-GSTQST", rates: tuple = (5, 9.975)) -> jde_settings.JdeSettings:
+    """A tax area for each province, Quebec's ``area`` under code V, which JD Edwards' tax areas as loaded say holds
+    ``rates`` (the GST 5% and the QST 9.975% by default)."""
+    from ap_coder.bench.jde_po_vouchers import area_settings
+    from tests.erp.test_jde_tax_areas import f4008
+
+    js = area_settings()
+    js.tax_map["QC"] = jde_settings.TaxArea(area, "V")
+    js.tax_areas = f4008((area, "2013-01-01", "", list(rates), 0))
+    return js
+
+
+def case_batch(tmp_path, name, js, setup=None):
+    """The batch files' (F0411Z1 rows, match rows) of the test set's case ``name`` keyed as ``case_vouchers`` keys it,
+    and what holds its voucher match from them (``jde_keying.match_problems``)."""
+    from ap_coder.bench import jde_company, jde_po_vouchers
+    from ap_coder.core.schema import InvoiceCoding
+    from ap_coder.core.store import Store
+
+    case_vouchers(tmp_path, name, js, setup)  # (its order loaded into the store kept at tmp_path)
+    case = next(c for c in jde_po_vouchers.cases(jde_company.build(1, "small", 2025)) if c.name == name)
+    store, final = Store(tmp_path / "ap.db"), case.coding()
+    final["gl_distribution"] = exports.build_gl_distribution(InvoiceCoding.model_validate(final), setup or _setup())
+    inv, an8 = {"id": 1, "final_output": final}, str(case.supplier.number)
+    matches = jde_keying.po_matches(store, [inv], js.charge_account)
+    headers, _dist, rows = jde_zfiles.voucher_rows(inv, an8, js, on=ON_DAY, matched=matches.get(1))
+    return headers, rows, jde_keying.match_problems(store, [inv], js, lambda f: an8)
+
+
+def test_quebecs_own_area_loaded_with_the_gst_and_the_qst_has_jd_edwards_work_out_both_on_a_voucher_match(tmp_path):
+    """B-3522: with JD Edwards' tax areas loaded, whether an area holds the province's own provincial tax was asked as
+    "PST" by name, which Quebec's area never holds (its tax is the QST): a PO-matched voucher on Quebec's own GST +
+    QST area was read as if JD Edwards worked out the GST alone on its rows. With the QST recovered it was held for an
+    untrue reason; kept in the expense, it went out balanced with the QST on a row of its own beside the rows JD
+    Edwards works it out on. The area now holds the QST: recovered, ready, rows taxed Y with the area's code and tax
+    area and the tax the GST and the QST (5 x 114.00 + 98.00 = 668.00: GST 33.40, QST 66.63); kept in the expense,
+    held as it is with the tax areas not loaded; on a loaded GST-only area, the QST recovered is held, truly."""
+    (v,), held = case_vouchers(tmp_path / "a", "qc_gst_qst", quebec_area_loaded())
+    assert held == [] and (v.tax_code, v.tax_area, v.tax) == ("V", "QC-GSTQST", 100.03)
+    assert [(m.on_po, m.amount, m.taxed, m.tax_code, m.tax_area) for m in v.matches] == [
+        (True, 570.0, "Y", "V", "QC-GSTQST"),
+        (True, 98.0, "Y", "V", "QC-GSTQST"),
+    ]
+    assert jde_keying._check(v) == "668.00 + 100.03 = 768.03: balanced"
+    (header,), rows, problems = case_batch(tmp_path / "a2", "qc_gst_qst", quebec_area_loaded())
+    assert (header["VLEXR1"], header["VLTXA1"], header["VLSTAM"], problems) == ("V", "QC-GSTQST", 10003, {})
+    assert [(r["LNID"], r["AEXP"]) for r in rows] == [("1.000", 57000), ("2.000", 9800)]
+
+    expensed = _setup(QST=TaxTreatment("QST", "expense_to_line"))
+    kept = [
+        "the QST is kept in the expense (GL accounts & tax), but tax area QC-GSTQST with code V has JD Edwards recover "
+        "it on a voucher match: set it to recoverable, or give QC a code that keeps it in the expense (C), in "
+        "Settings → JD Edwards E1 → tax areas"
+    ]
+    ready, held = case_vouchers(tmp_path / "b", "qc_gst_qst", quebec_area_loaded(), expensed)
+    assert ready == [] and held[0].why == kept
+    assert case_batch(tmp_path / "b2", "qc_gst_qst", quebec_area_loaded(), expensed)[2] == {1: kept}
+
+    gst_only = [
+        "the QST is recovered (GL accounts & tax), but tax area ZGST (code V) has JD Edwards work out GST on a voucher "
+        "match, so the QST would go nowhere: give QC a tax area and code that hold it (Settings → JD Edwards E1 → tax "
+        "areas), or key the voucher by hand"
+    ]
+    ready, held = case_vouchers(tmp_path / "c", "qc_gst_qst", quebec_area_loaded("ZGST", (5,)))
+    assert ready == [] and held[0].why == gst_only
+    assert case_batch(tmp_path / "c2", "qc_gst_qst", quebec_area_loaded("ZGST", (5,)))[2] == {1: gst_only}
+
+
+def test_a_tax_recovered_that_the_code_keeps_in_the_expense_on_a_voucher_match_holds_it_as_its_twin_is(tmp_path):
+    """On a voucher match JD Edwards works out the taxes its area holds as the code says (J-07): under C the GST is
+    recovered and the area's other tax, Quebec's QST here, is the sales tax, in the expense. With the Tax setup
+    recovering the QST the voucher went ready, the QST kept in the expense in JD Edwards while AP Coder claims it
+    back, though the same invoice not matched to its order is held as unbalanced. It is held, with why and what to
+    set; with the QST kept in the expense, ready as before (B-3530)."""
+    js = quebec_area_loaded()
+    js.tax_map["QC"] = jde_settings.TaxArea("QC-GSTQST", "C")
+    lost = [
+        "the QST is recovered (GL accounts & tax), but tax area QC-GSTQST with code C has JD Edwards keep it in the "
+        "expense on a voucher match: set it to kept in the expense, or give QC a code that recovers it (V), in "
+        "Settings → JD Edwards E1 → tax areas"
+    ]
+    ready, held = case_vouchers(tmp_path / "a", "qc_gst_qst", js)
+    assert ready == [] and held[0].why == lost
+    assert case_batch(tmp_path / "a2", "qc_gst_qst", js)[2] == {1: lost}
+    ready, held = case_vouchers(tmp_path / "b", "qc_gst_qst", js, changes={"po_number": ""})
+    assert ready == [] and held[0].why[0].startswith("unbalanced:")  # (its twin, not matched to its order)
+
+    expensed = _setup(QST=TaxTreatment("QST", "expense_to_line"))
+    (v,), held = case_vouchers(tmp_path / "c", "qc_gst_qst", js, expensed)
+    assert held == [] and (v.tax_code, v.tax_area, v.tax) == ("C", "QC-GSTQST", 100.03)
+    assert jde_keying._check(v) == "668.00 + 100.03 = 768.03: balanced"
+
+
 def test_jd_edwards_working_out_another_tax_than_the_invoice_charges_is_a_warning(tmp_path):
     """D-265: JD Edwards works the tax out of the rows at the area's rate: when the invoice charges another (here a
     dollar more GST than 5% of the lines), the sheet warns to check it, the voucher still adds up to the gross."""

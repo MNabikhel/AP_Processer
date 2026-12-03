@@ -291,7 +291,7 @@ def _piped(db, *argv: str, read: bool) -> tuple[int, str, str]:
 
 
 def test_a_restore_whose_reader_is_gone_puts_the_backup_back_whole(tmp_path, ground_truth):
-    """B-3475: with its output piped to a program that stopped reading (``| head -1``, a console window closed), a
+    """B-3475: with its output piped to a program that stopped reading (``| head -1``, ``| more`` quit early), a
     line the restore said raised BrokenPipeError: said in the middle of the restore, after a damaged database was moved
     aside and before the backup was put back, it ended in 'Not restored' with no database but an empty one. A gone
     reader now stops only what is said: the restore goes on to its end, its exit code its own, with no traceback."""
@@ -309,3 +309,49 @@ def test_a_restore_whose_reader_is_gone_puts_the_backup_back_whole(tmp_path, gro
         assert (aside / db.name).read_bytes() == damaged
         after = Store(db)
         assert after.get_setting("policy_notes") == "as backed up" and sum(after.status_counts().values()) == 1
+
+
+def test_a_restore_whose_window_is_closed_ends_and_is_run_again(tmp_path, ground_truth):
+    """B-3524: a restore whose terminal window is closed (SIGHUP) ends there, as a kill does, whatever B-3475 said: here
+    after the database was put back and before the files. The state before it was backed up first, its marker is left
+    for the next start to say it did not finish, and the same restore run again ends as a clean one."""
+    import signal
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import pytest
+
+    from ap_coder.core.store.backups import clear_left_restore, restore_marker
+
+    if not hasattr(signal, "SIGHUP"):
+        pytest.skip(
+            "Windows has no SIGHUP: closing a console window there sends CTRL_CLOSE_EVENT, which ends the "
+            "process within 5 seconds (Microsoft's HandlerRoutine), and a test cannot close one"
+        )
+    store, data = _data(tmp_path, ground_truth)
+    store.set_setting("policy_notes", "as backed up")
+    made = store.backup_now("manual")
+    store.set_setting("policy_notes", "changed since")
+    (data / "invoices" / "b.pdf").write_bytes(b"%PDF-1.4 b")
+    db = store.path
+    del store
+    root = Path(__file__).resolve().parents[2]
+    code = (
+        "import os, signal, sys\n"
+        "from ap_coder.core.store import backup_files\n"
+        "from ap_coder.ops import cli\n"
+        "backup_files.restore_files = lambda *a, **k: os.kill(os.getpid(), signal.SIGHUP)\n"
+        "sys.exit(cli.main(sys.argv[1:]))\n"
+    )
+    done = subprocess.run([sys.executable, "-c", code, "--db", str(db), "backup", "restore", made.name, "--yes"],
+                          cwd=root, env={**os.environ, "PYTHONPATH": str(root)}, capture_output=True, text=True,
+                          timeout=120)  # fmt: skip
+    assert done.returncode == -signal.SIGHUP and "Traceback" not in done.stderr, (done.returncode, done.stderr)
+    assert Store(db).get_setting("policy_notes") == "as backed up"  # (the database put back; the files not yet)
+    assert (data / "invoices" / "b.pdf").exists() and restore_marker(db).exists()
+    assert list((data / "backups").glob("*before-restore*"))
+    assert "did not finish" in clear_left_restore(db) and not restore_marker(db).exists()
+    assert cli.main(["--db", str(db), "backup", "restore", made.name, "--yes"]) == 0
+    assert not (data / "invoices" / "b.pdf").exists() and (data / "invoices" / "a.pdf").exists()
+    assert Store(db).get_setting("policy_notes") == "as backed up"

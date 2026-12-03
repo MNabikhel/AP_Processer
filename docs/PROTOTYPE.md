@@ -174,9 +174,10 @@ their code, the chart's accounts by their business unit, object and subsidiary, 
 line number, the payment terms by their code, the tax areas by area and expiry date (an area's other dated rows
 stay), the companies by company, the AAIs by item and company and the fiscal date patterns by pattern and year (a
 refresh adds and updates them, and removes none; the load says how many changed, how many are new and how many
-stayed). The cards of those five tables, and Load all, take a file as the whole table: one listing under half the
-rows loaded is refused with both counts (a card loads it with Replace them all the same ticked), so load their
-refresh with `jde import`. **Pull the refresh of the PO lines by Date Updated
+stayed). The cards of those five tables, and Load all of a workbook, take a file as the whole table: one listing
+under half the rows loaded is refused with both counts (a card loads it with Replace them all the same ticked), so
+load their refresh with `jde import`, or as CSV files by Load all: Load all of a pull's CSV files merges them by key,
+as `jde import` does. **Pull the refresh of the PO lines by Date Updated
 without a filter to open lines only**: a line closed or cancelled since is then in it, marked so (next status 999,
 or a closing last status), and leaves its order; a refresh filtered to open lines can't show it, and only a whole
 pull loaded with `--mode replace` takes it out. For the merge by row the voucher list must have the Pay Item and Pay
@@ -215,7 +216,7 @@ G/L lines, so check that each line is on its PO line's job (*Use the PO's coding
 Each card says which report to export and how (**How to get it**), the columns it needs and the optional ones (the
 other names each is read by under *What each column is*), and has **Download a blank template** with those column
 names to compare with your export. The columns can be in any order. Choose (or drag in) the file and click **Check
-the file**: the card shows the file first, with nothing kept yet: its rows, each column it needs found as which of
+the file**: the card shows the file first, nothing loaded yet: its rows, each column it needs found as which of
 your headers or missing, its other columns and its first 5 rows. **Load** is offered only when every column it needs
 is there; a file without one is not loaded (the card names the missing column), and a file that belongs on another
 card says which. A newer chart or business unit list replaces the older one; a newer voucher list is added to the one
@@ -227,10 +228,14 @@ supplier master with its address book) is both at once. Each row goes to the sup
 number, so loading one never removes what only the other gives. The vendor information list lists the suppliers of
 every company (about 20,000): it is read in a few seconds, its last row of totals is left out, and the summary says
 how many tax IDs are business numbers. A tax ID that is a word (CHARITABLE, GOVERNMENT) or another kind of number
-(a foreign one) is kept as written and compared with nothing. A person's own number is never kept: the suppliers
-report's Person/Corporation Code keeps a business's tax IDs (a US EIN too) and drops a person's, and a tax ID of nine
-digits alone with no code (the vendor information list has none), whatever its spaces and dashes, is kept as none,
-a US EIN as well; the summary says how many.
+(a foreign one) is kept as written and compared with nothing. A person's own number is never kept with a supplier:
+the suppliers report's Person/Corporation Code keeps a business's tax IDs (a US EIN too) and drops a person's, and a
+tax ID of nine digits alone with no code (the vendor information list has none), whatever its spaces and dashes, is
+kept as none, a US EIN as well; the summary says how many. Until its **Load**, the file you chose waits whole in the
+database, an hour at most, a person's number and an employee's row in it; once loaded, or its hour over, it is erased,
+and no backup holds it ([KNOWN_LIMITS.md](KNOWN_LIMITS.md) item 15, which says what a data folder used with an earlier
+build can still hold). To keep none of it even for that while, load the export's folder with `jde import` instead
+([JDE_E1.md](JDE_E1.md)).
 An employee (search type E) is never loaded, nor a row of the *Search types never taken* on the same card: X (JD
 Edwards' ex-employees) unless you change it; add your company's own there, and the load says how many rows of each
 type it left out. A supplier of one of the search types your company gives retired

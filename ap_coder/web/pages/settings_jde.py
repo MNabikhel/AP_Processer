@@ -200,9 +200,11 @@ def placeholder_areas(js: jde_settings.JdeSettings, fill: jde_tax_areas.AreasFil
 def area_offers(js: jde_settings.JdeSettings) -> dict[str, Any]:
     """The areas of JD Edwards' tax areas as loaded offered beside each box of the tax areas card: a province's and
     its PST use box's, its own first and never another province's (``jde_tax_areas.own_first``)."""
-    offers = jde_tax_areas.offered_areas(js)
+    on = dt.date.today()
+    eras = jde_tax_areas.in_force(js, on)  # (each area's dates read once for both: B-3531)
+    offers = jde_tax_areas.offered_areas(js, on, eras=eras)
     offers["use"] = jde_tax_areas.own_first(offers["use"], js)
-    return {**offers, "province": jde_tax_areas.own_first(jde_tax_areas.province_offers(js), js)}
+    return {**offers, "province": jde_tax_areas.own_first(jde_tax_areas.province_offers(js, on, eras=eras), js)}
 
 
 ELSEWHERE_SAVED = ("{where}: {area}'s description in JD Edwards' tax areas names {named}, not {province}: JD Edwards "

@@ -376,18 +376,18 @@ def _code_b(final: dict[str, Any], settings: JdeSettings) -> bool | None:
 
 
 def _holds_pst(province: str, area: str, settings: JdeSettings, on: dt.date | None) -> bool:
-    """Whether a PST province's tax area holds its PST on ``on`` (the invoice date): the GST-only tax area set in
-    Settings holds none (D-368); with JD Edwards' tax areas loaded, what the area's row in force that day holds
-    (B-3185); else the tax map's rule: an area that province's supplies alone go to holds it, one shared with other
-    provinces (the prototype's GST-only area for AB, BC, MB, SK...) only the tax they have in common, the GST: their
-    PSTs differ, Alberta has none (D-227). The voucher, its Voucher Match rows (``jde_match.row_taxes``) and the
-    Self-assessment report all ask this one question."""
+    """Whether a province's tax area holds its own provincial tax on ``on`` (the invoice date): the PST, Quebec's the
+    QST. The GST-only tax area set in Settings holds none (D-368); with JD Edwards' tax areas loaded, what the area's
+    row in force that day holds (B-3185, B-3522); else the tax map's rule: an area that province's supplies alone go
+    to holds it, one shared with other provinces (the prototype's GST-only area for AB, BC, MB, SK...) only the tax
+    they have in common, the GST: their PSTs differ, Alberta has none (D-227). The voucher, its Voucher Match rows
+    (``jde_match.row_taxes``) and the Self-assessment report all ask this one question."""
     if area and area == settings.gst_only_area:
         return False
     if area and area.upper() in settings.tax_areas:
         held = area_taxes(area, province, on, settings, _rates())
         if held is not None and held.loaded:
-            return "PST" in held.taxes
+            return ("QST" if province == "QC" else "PST") in held.taxes
     return bool(area) and all(row.tax_area.strip() != area for p, row in settings.tax_map.items() if p != province)
 
 

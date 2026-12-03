@@ -74,15 +74,16 @@ def add_parser(sub: Any) -> None:
                    "every company's, and replace only their rows of the companies and the AAIs (the chart and the "
                    "business units are replaced by company anyway; the past coding can't be: refused)")  # fmt: skip
     p.add_argument("--yes", action="store_true",
-                   help="import: load all the same what is refused to keep from a mistake: with --mode replace, a "
-                   "pull with fewer than half the vouchers, documents or receipts kept now for its companies, "
-                   "payment terms, tax areas, companies, AAIs or fiscal date patterns listing under half of those "
-                   "loaded, under half the accounts of a company in the chart, one that would leave a company under "
-                   "half its business units or close more open purchase orders than it lists, the G/L lines or a "
-                   "printed Transaction Journal some rows of which cannot be read (the past coding replaced without "
-                   "them), or a table whose numbered parts skip one (P01 and P03 without P02) or are saved in two "
-                   "file types (P01.csv beside P02.xlsx, or one part saved as both); in any mode, a table whose dates "
-                   "show the other order (day or month first) than its earlier loads showed")  # fmt: skip
+                   help="import: load all the same what is refused to keep from a mistake. With --mode replace: a "
+                   "pull with fewer than half the vouchers, documents or receipts kept now for the companies it "
+                   "covers; a file of the payment terms, tax areas, companies, AAIs or fiscal date patterns listing "
+                   "under half of those loaded; under half the accounts of a company in the chart; one that would "
+                   "leave a company under half its business units or close more open purchase orders than it lists; "
+                   "the G/L lines or a printed Transaction Journal some rows of which cannot be read (the past coding "
+                   "replaced without them); or a table whose numbered parts skip one (P01 and P03 without P02) or are "
+                   "saved in two file types (P01.csv beside P02.xlsx, or one part saved as both). In any mode: a "
+                   "table whose dates show the other order (day or month first) than its earlier loads "
+                   "showed")  # fmt: skip
     p.add_argument("--dates", choices=("month-first", "day-first"),
                    help="import: how dates that read two ways (03/04/2026) are read when the pull does not show it "
                    "and no earlier pull of the table did (kept for the next pulls, as the JD Edwards files page's "

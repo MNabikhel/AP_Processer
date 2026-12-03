@@ -39,9 +39,10 @@ from fastapi.responses import JSONResponse
 
 from ap_coder.core import chart, import_lock, ui
 from ap_coder.core.store import Store, dialect
+from ap_coder.core.store.chart import ChartCutShort
 from ap_coder.erp import import_specs
 from ap_coder.erp.import_specs import SPECS
-from ap_coder.ops import jde_dates, jde_import
+from ap_coder.ops import jde_dates, jde_import, jde_loads
 from ap_coder.ops.jde_loads import (
     ORDER,
     MergedInPart,
@@ -298,15 +299,16 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
         return refuse(jde_files.BEING_LOADED)
     if surveyed.get("csv"):
         try:
-            said = _load_csvs(store, upload.content, len(seen["sheets"]))
+            said, failed = _load_csvs(store, upload.content, len(seen["sheets"]))
             said += [f"Not loaded: {line}" for line in surveyed.get("left", [])]  # (left out of the upload kept)
         finally:
             current_store().drop_lease(jde_files.LOADING + token, owner)
         current_store().drop_ephemeral(KIND, token)
         drop_upload(surveyed["upload"])
         jde_files._loaded(token)
-        return jde_files._said(request, CARD, said)
-    loaded, more = 0, []
+        nones = [s["title"] for s in seen["sheets"] if s["key"] is None]  # (said "Not loaded: " above: B-3533)
+        return jde_files._said(request, CARD, said, failed + [name for name in nones if name not in failed])
+    loaded, more, tried, kept = 0, [], [], []
     try:
         for key in ORDER:
             mine = [s for s in sheets if s["key"] == key]
@@ -321,6 +323,7 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
                 mine = [{**mine[0], "title": ", ".join(s["title"] for s in mine), "frames": frames,
                          "sheets": len(mine)}]  # fmt: skip
             for sheet in mine:
+                tried.append(sheet["title"])
                 try:
                     if key == "purchase_orders":  # (D-361)
                         lines = load_orders(store, sheet["frames"], close_missing=True, actor=reviewer())
@@ -340,10 +343,15 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
                 except TableShort as exc:  # (a part of the report, or a refresh: J-95)
                     more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {exc} {SHORT_SHEET}")
                     continue
+                except ChartCutShort as exc:  # (the chart or the business units: said in the page's words, D-272)
+                    more.append(f"{sheet['title']} ({sheet['report']}): not loaded: {exc.why}. "
+                                + CUT_SHORT_SHEET.format(card=sheet["card"]))  # fmt: skip
+                    continue
                 except (ValueError, files.SheetError) as exc:  # (a ChartError too; said once: B-3518)
                     more.append(f"{sheet['title']} ({sheet['report']}): not loaded. {jde_import.unlabelled(str(exc))}")
                     continue
                 loaded += sheet.get("sheets", 1)
+                kept.append(sheet["title"])
                 more += [f"{sheet['title']} ({sheet['report']}): {lines[0]}", *lines[1:]]
     finally:
         current_store().drop_lease(jde_files.LOADING + token, owner)
@@ -355,7 +363,7 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
     current_store().drop_ephemeral(KIND, token)
     drop_upload(surveyed["upload"])
     jde_files._loaded(token)
-    return jde_files._said(request, CARD, said + more)
+    return jde_files._said(request, CARD, said + more, [title for title in tried if title not in kept])
 
 
 # (a sheet whose write waited for another program's past the database's busy timeout: its transaction kept nothing)
@@ -368,6 +376,11 @@ BUSY_SHEET = (
 SHORT_SHEET = (
     "Load the whole report, or load this sheet on its own card and tick Replace them all the same if this "
     "is what JD Edwards has now."
+)
+# (the chart or the business units refused as cut short, D-272: its card offers Load anyway, B-2832)
+CUT_SHORT_SHEET = (
+    "Load the whole report, or, if this is what JD Edwards has now, load it on its own card ({card}), where "
+    "someone who may change the settings can click Load anyway."
 )
 # The reports whose sheets are one table, loaded as ``jde import`` loads its parts: a voucher's (or a G/L document's)
 # rows in two sheets, as a pull split by company or period puts them, kept as the same rows in one sheet are.
@@ -385,13 +398,15 @@ def _load_together(store: Store, key: str, name: str, content: bytes, sheets: li
         result = jde_import.run(store, parts, actor=reviewer(), anyway=jde_dates.PAGE_ANYWAY)
     ((label, table),) = result["tables"].items()
     if not table["loaded"]:  # (said under the sheets' own "not loaded.", without the command's: once)
-        raise ValueError(" ".join(line.removeprefix(f"{label}: not loaded. ") for line in table["warnings"]))
-    return [*table["said"], *table["warnings"]]
+        raise ValueError(" ".join(_page_words(line.removeprefix(f"{label}: not loaded. "), "workbook")
+                                  for line in table["warnings"]))  # fmt: skip
+    return [_page_words(line, "workbook") for line in [*table["said"], *table["warnings"]]]
 
 
-def _load_csvs(store: Store, content: bytes, files_given: int) -> list[str]:
+def _load_csvs(store: Store, content: bytes, files_given: int) -> tuple[list[str], list[str]]:
     """Load the CSV files of an upload (kept zipped) as ``jde import`` loads a folder of them (``discover``, ``run``):
-    what it said, a table a line, then each table's own lines and the files that are none of the reports."""
+    (what it said, a table a line, then each table's own lines and the files that are none of the reports; the files
+    of the tables not loaded)."""
     with jde_import.in_use(TEMP_PREFIX) as folder:  # (held: B-3197)
         with zipfile.ZipFile(io.BytesIO(content)) as book:
             book.extractall(folder)
@@ -401,4 +416,26 @@ def _load_csvs(store: Store, content: bytes, files_given: int) -> list[str]:
     loaded, failed = sum(1 for t in tables if t["loaded"]), sum(1 for t in tables if not t["loaded"])
     head = f"Loaded {ui.plural(loaded, 'report')} of {ui.plural(files_given, 'CSV file')}"
     head += f"; {ui.plural(failed, 'report')} could not be loaded (each says why below)." if failed else "."
-    return [head, *(line.strip() for line in jde_import.report_lines(result))]
+    left = [name for t in tables if not t["loaded"] for name in t["files"]]
+    return [head, *(_page_words(line.strip(), "files") for line in jde_import.report_lines(result))], left
+
+
+# (open PO lines without their line numbers for orders kept with them, by Load all of CSV files: B-3519)
+UNNUMBERED_LOAD_ALL = (
+    "Put the Line Number column back in the report and pull it again, or load the open PO lines as the whole pull, "
+    "which makes each order's lines the ones it lists: one file on card 6 as The whole pull, or several as the sheets "
+    "of one workbook by Load all."
+)
+# (a table whose write waited for another program's past the database's busy timeout, as jde_import.BUSY says it)
+BUSY_TABLE = (
+    "The database was busy with another change (another program writing to it, or AP Coder itself) for longer "
+    "than AP Coder waits: what this table was writing then was not kept. Load the {what} again in a minute."
+)
+
+
+def _page_words(line: str, what: str) -> str:
+    """A line ``jde import`` said, with what it tells a person to do on the command line said as the page does it:
+    the {what} ("files", "workbook") loaded again in a minute, the open PO lines loaded as the whole pull here."""
+    return (line.replace(jde_loads.UNNUMBERED_COMMAND, UNNUMBERED_LOAD_ALL)
+            .replace(jde_import.BUSY, BUSY_TABLE.format(what=what))
+            .replace(jde_import.DATES_BUSY, jde_loads.DATES_NOT_KEPT))  # fmt: skip

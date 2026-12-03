@@ -8,12 +8,13 @@
 {# What the load just made said: the line that says what was done, the next file to load, the rest folded. #}
 {% macro what_was_said(card) %}
 {% if said and said.card == card %}
-<div class="flash ok imp-done" role="status" id="{{ card }}-said"><span class="ms" aria-hidden="true">task_alt</span>
+<div class="flash {{ 'warn' if said.left else 'ok' }} imp-done" role="status" id="{{ card }}-said"><span class="ms" aria-hidden="true">{{ 'warning' if said.left else 'task_alt' }}</span>
   <div class="stack">
     <p class="imp-done-head"><b>{{ said.head }}</b></p>
     {% if said.aai %}<p class="imp-next" id="{{ card }}-aai">{{ said.aai }} <a href="#aai">11. AAIs</a></p>{% endif %}
-    <p class="imp-next">{% if said.next %}Next: <a href="#{{ said.next.card }}">{{ said.next.name }}</a>{% else %}Every file is loaded.{% if can("/process", "GET") %} Next: <a href="/process">import your first invoices</a>.{% endif %}{% endif %}</p>
-    {% if said.more %}<details class="imp-more"><summary>All it said ({{ said.more | length | plural("more line") }})</summary>
+    {% if said.left %}<p class="imp-next" id="{{ card }}-left">{{ said.left | join(", ") }}: not loaded (why is said below).</p>{% endif %}
+    {% if said.next or not said.left %}<p class="imp-next">{% if said.next %}Next: <a href="#{{ said.next.card }}">{{ said.next.name }}</a>{% else %}Every file is loaded.{% if can("/process", "GET") %} Next: <a href="/process">import your first invoices</a>.{% endif %}{% endif %}</p>{% endif %}
+    {% if said.more %}<details class="imp-more"{% if said.left %} open{% endif %}><summary>All it said ({{ said.more | length | plural("more line") }})</summary>
       <ul class="imp-said">{% for line in said.more %}<li>{{ line }}</li>{% endfor %}</ul></details>{% endif %}
   </div></div>
 {% endif %}

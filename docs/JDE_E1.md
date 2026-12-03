@@ -432,7 +432,8 @@ matched + the tax on the rows = gross*: code V recovers what the area holds, cod
 tax, code B accrues the PST not charged on top, a line charged nothing is Tax N. A PST or QST kept in the expense
 that the area does not hold (a GST-only area) is a line of its own on the PO line's account, Tax N; a charge the PO
 has no line for (freight, a fuel surcharge) is held, or a line of its own on the account of *Charges not on the
-purchase order*. What can't be keyed so is on the "Not ready" sheet with why, and the same reason holds the voucher in
+purchase order*. A tax the Tax setup recovers that the code keeps in the expense (the QST under C) is held, as the
+voucher not matched to its order is (B-3530). What can't be keyed so is on the "Not ready" sheet with why, and the same reason holds the voucher in
 Ready to export, from a new batch of either format, in the dry run, out of the batch files of a batch made before and
 from the API (`jde_keying.match_problems`, B-3223). An approved invoice's Voucher Match rows are kept with it (D-284);
 a newer pull of the purchase orders that closes its order, no longer lists a line it matches, gives a line another
@@ -1021,9 +1022,12 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   the G/L lines, the open PO lines...). Such a report, widened with bank columns, is that report: loaded as without
   them, the bank columns never taken (no reader has a title of theirs) and said once not read, by its load and its
   dry run alike, the exit code the load's own (B-3429, B-3482). On the JD Edwards files page of several CSV files only
-  the reports' are kept until Load all (B-3431). No page of JD Edwards' data keeps an upload holding supplier bank
-  accounts (B-3442): on each card of the JD Edwards files page, Load all's workbook or CSV files, and the Vendors,
-  Purchase orders, GL accounts and cost centers, Exports' list and Learning's past coding uploads, a file named for
+  the reports' are kept until Load all (B-3431). A supplier list uploaded on a page waits whole in the database until
+  its Load, an hour at most, a person's tax number and an employee's row in it, and is erased when it goes; no backup
+  holds it (docs/KNOWN_LIMITS.md item 15, N-258, D-405); this command keeps none of it. No page of JD Edwards' data
+  keeps an upload holding supplier bank accounts (B-3442): on each card of the JD Edwards files page, Load all's
+  workbook or CSV files, and the Vendors, Purchase orders, GL accounts and cost centers, Exports' list and Learning's
+  past coding uploads, a file named for
   F0030, or whose column titles on any of its first rows (of any sheet) hold them (a bank file's, or a supplier list's
   widened with them), is refused in words saying what to do (take those columns out of the report, or load its folder
   with this command, which reads the file where it lies), nothing of it kept, not even until its load; among several CSV
@@ -1082,8 +1086,9 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   (F0901's key, J-29: none removed, B-3278), the payment terms by code, the tax areas by area and expiry date (an
   area's other dated rows kept), the companies by company, the AAIs by item and company and the fiscal date patterns
   by pattern and the day the year begins (their tables' keys, J-95: none removed; the load says how many changed,
-  how many are new and how many stayed; their cards and Load all take a file as the whole table, so a refresh of
-  them is loaded with `jde import`), and the open PO lines by their order's company, number, type and suffix
+  how many are new and how many stayed; their cards and Load all of a workbook take a file as the whole table, so a
+  refresh of them is loaded with `jde import`, or as CSV files by Load all: Load all of a pull's CSV files merges them
+  by key, as `jde import` does), and the open PO lines by their order's company, number, type and suffix
   and their line number (F4311's key, J-29, B-3279): a refresh's line takes the place of its own line kept, the
   order's other lines stay, and a line it marks closed or cancelled (next status 999, or a closing last status in
   Settings) leaves its order, the order closed when none is left open; the order's hold code and retainage flag are
@@ -1171,9 +1176,12 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   were read and why, the notes on raw numbers, a receivers file of vouchers' matches alone, B-3362). Exit code 0 when
   every table was loaded, 1 when one could not be (in a dry run: would not be), 2 when no file is a report it loads (or the options do not go
   together).
-* **Its output read by a program that stops** (`| head -1`, `| more` quit early, a console window closed): a load
-  stops printing and loads on to its end, its exit code its own; a dry run ends there with exit code 1; no traceback
-  either way (B-3465).
+* **Its output read by a program that stops** (`| head -1`, `| more` quit early): a load stops printing and loads on
+  to its end, its exit code its own; a dry run ends there with exit code 1; no traceback either way (B-3465).
+* **Its window closed** ends the command, as any kill does (on Windows within 5 seconds; on Linux and macOS at once):
+  a `--mode replace` keeps what was kept before it, a default load keeps the chunks it had loaded. Run the same
+  command again: it ends where a load never cut short ends. A `backup restore` whose window is closed ends too: the
+  state before it was backed up first, and the next start says it did not finish; run it again (B-3524).
 * A report the command does not load yet is added to `jde_import.REPORTS` (a key, its table's name, its file name
   prefixes, its loader) and its place in `ORDER`.
 

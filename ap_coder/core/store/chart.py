@@ -489,6 +489,11 @@ def _parts(conn: sqlite3.Connection) -> dict[str, list[str]]:
         else {}  # fmt: skip
 
 
+def _accounts(n: int) -> str:
+    """ "1 account", "1,204 accounts"."""
+    return f"{n:,} account" + ("" if n == 1 else "s")
+
+
 def _cut_short(conn: sqlite3.Connection, staged: Staged, by_company: bool) -> ChartCutShort | None:
     """The refusal of a refresh that looks cut short (D-272), None when it does not: of each company it loads
     (``by_company``; else the whole chart), less than ``SHRINK_MOST`` of the accounts it has now; a company loaded
@@ -496,14 +501,14 @@ def _cut_short(conn: sqlite3.Connection, staged: Staged, by_company: bool) -> Ch
     live = _live_accounts(conn)
     anyway = " If that is what JD Edwards has now, import it again with --anyway (python -m ap_coder chart import)."
     if by_company:
-        short = [f"{co} ({staged.by_company[co]:,} accounts, {live[co]:,} now)" for co in sorted(staged.by_company)
+        short = [f"{co} ({_accounts(staged.by_company[co])}, {live[co]:,} now)" for co in sorted(staged.by_company)
                  if co and live[co] and staged.by_company[co] < live[co] * SHRINK_MOST]  # fmt: skip
         if short:
             why = (f"the file has less than half the accounts loaded now of company {', '.join(short)}, so it looks "
                    "cut short or filtered")  # fmt: skip
             return ChartCutShort(f"Not loaded: {why}, and the chart was left as it was.{anyway}", why)
     elif sum(live.values()) and staged.accounts < sum(live.values()) * SHRINK_MOST:
-        why = (f"the file has {staged.accounts:,} accounts, less than half the {sum(live.values()):,} loaded now, so "
+        why = (f"the file has {_accounts(staged.accounts)}, less than half the {sum(live.values()):,} loaded now, so "
                "it looks cut short or filtered")  # fmt: skip
         return ChartCutShort(f"Not loaded: {why}, and the chart was left as it was.{anyway}", why)
     before = _parts(conn)

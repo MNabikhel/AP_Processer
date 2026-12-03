@@ -108,9 +108,10 @@ class KeyedMatch:
 
 def row_taxes(v: _Voucher, settings: JdeSettings) -> list[str]:
     """The taxes JD Edwards works out on a row taxed Y at the voucher's tax area and explanation code: the area's
-    (``jde_voucher._area_types``: the GST or HST, the QST, and the PST with code V or C), its provincial tax only when
-    the area holds it on the invoice date (``_holds_pst``: as JD Edwards' tax areas as loaded say, else one shared
-    with other provinces holds the GST alone); none with the exempt code or no tax area."""
+    (``jde_voucher._area_types``: the GST or HST, the QST, and the PST with code V or C), its provincial tax (the PST,
+    Quebec's the QST) only when the area holds it on the invoice date (``_holds_pst``: as JD Edwards' tax areas as
+    loaded say, else one shared with other provinces holds the GST alone); none with the exempt code or no tax
+    area."""
     if settings.tax_on_gl or not v.tax_area:
         return []
     on = _date(v.final.get("invoice_date"))
@@ -206,6 +207,12 @@ def keyed_match(v: _Voucher, matched: VoucherMatch, settings: JdeSettings) -> Ke
                         f"{v.tax_area} with code {v.tax_code} has JD Edwards recover it on a voucher match: set it "
                         f"to recoverable, or give {province} a code that keeps it in the expense (C), in Settings → "
                         "JD Edwards E1 → tax areas")  # fmt: skip
+    lost = (on_rows & recovered) - RECOVERABLE_BY_CODE.get(v.tax_code, frozenset())  # (its twin: unbalanced)
+    if lost:
+        out.held.append(f"the {said(lost, province)} is recovered (GL accounts & tax), but tax area {v.tax_area} "
+                        f"with code {v.tax_code} has JD Edwards keep it in the expense on a voucher match: set it to "
+                        f"kept in the expense, or give {province} a code that recovers it (V), in Settings → JD "
+                        "Edwards E1 → tax areas")  # fmt: skip
     if v.tax_code == "C" and "PST" in charged - set(area):  # (held as the voucher not matched to its order is)
         out.held.append(f"tax area {v.tax_area} holds the {said(area, province) or 'no tax'} only, but code C has the "
                         f"{said({'PST'}, province)} charged as the area's sales tax: give {province} a tax area that "
