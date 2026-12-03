@@ -83,7 +83,41 @@ pilot, Phase 1, with up to 10 people).
       row, so it stays quick and writes nothing. A file whose titles are right but whose rows are bad (a date or an
       amount that is not one) is told as "would be loaded": the load leaves out the rows it cannot read, and can
       refuse the table when it reads none of a file or of a chunk. With `--mode replace` it then keeps nothing of that table; in the
-      default mode a table loaded a chunk at a time keeps the chunks loaded before, and says how many rows.
+      default mode a table loaded a chunk at a time keeps the chunks loaded before, and says how many rows. A
+      `--mode replace` of the G/L lines or of the printed Transaction Journal with any row that cannot be read is
+      refused unless `--yes` is given (B-3495), where its dry run said "would be loaded".
+    - Two G/L documents with the same document type, company, G/L date, supplier and lines (account, amount and
+      remark), such as two equal invoices of a supplier on one day, are both kept; but when they land in two files
+      (each chunk of a pull is read as a file of its own, and two pulls are two files) they are learned from once, as
+      the same voucher loaded from two files is (D-403), so that coding weighs one voucher lighter in the
+      suggestions. The load names them (B-3499). The JD Edwards files page's card counts such a file's vouchers
+      "N of them in no other file", and What is loaded > Past coding shows the lines of the vouchers counted, so both
+      are lower than JD Edwards' own count by those vouchers. Nothing is lost from the tables. It is left because the
+      rule that counts a voucher once whatever file it came from is what keeps a voucher of two overlapping pulls, or
+      of the printed journal and the G/L lines, from counting twice; a pull loaded in one chunk (`--chunk-rows` above
+      its rows) counts both.
+    - A row kept with a cell that is not a number or a date is loaded with nothing said, as each reader of the
+      table (the page's card, Load all, `jde import` and its dry run) reads it its own way. On an open PO line, a
+      quantity, unit cost or amount that is not a number is read as blank and worked out from the other two. With
+      the amount and one other unreadable, the line is kept with a quantity of 1 or a unit cost of 0, as a rule lower
+      than JD Edwards', so an invoice matched to it is warned of (PO_QTY_OVER, PO_PRICE_OVER) rather than let
+      through; with the quantity and the unit cost unreadable, it is kept as a line of its amount alone. On a receipt, a
+      quantity or amount that is not a number leaves that receipt out of what its line received (the PO file's
+      quantity received is taken when no receipt of the line gives one): a receipt so left out shows less received
+      and the invoice is warned of (PO_NOT_RECEIVED), but a reversal so left out shows more. A supplier whose address
+      number is blank or not a number is kept under its name, and an invoice of it is held from the JD Edwards
+      voucher until its number is set (JDE_NO_AN8, JDE_BAD_AN8). A fiscal period end that is not a date leaves that
+      period and the next with no dates, so a company whose A/P current period is one of them is offered no open
+      period on Settings → JD Edwards E1. In each case check the cell in JD Edwards' export and pull the table again.
+    - Of the tables that leave rows out, only the G/L lines and the printed Transaction Journal refuse a
+      `--mode replace` with rows that cannot be read (B-3495). The others (the voucher list, open PO lines, the chart,
+      business units, the set-up tables, the receivers) say the rows they leave out and load without them, some for
+      a rule rather than a cell that cannot be read (the voucher list's vouchers in another currency, or adjusted
+      only): read what the load says before relying on a replace of them.
+    - The rows of a voided G/L document count as loaded, as they take its voucher out of the learning (B-3107), though
+      the reader's words say such vouchers were left out. A G/L row with a document number and no account is said as
+      a row that could not be read, where it was skipped as a total row before: a report that prints subtotal rows
+      carrying a document number shows them under that reason. Neither is kept as coding either way.
     - A report told only by the rows under its titles (the AAIs pulled under bare titles such as Item, Company,
       Object) that also carries a bank account column is left out as JD Edwards' bank accounts file (F0030): no byte
       under titles that may be a bank file's is read, so its rows can't tell it apart (B-3482). Pull it without that

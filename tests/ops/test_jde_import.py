@@ -1329,7 +1329,9 @@ def test_a_pull_of_only_the_lines_changed_since_merges_them_into_the_documents_k
     assert "1 document kept before changed its lines: 6401." in result["tables"]["journal"]["said"], result
     copy = tmp_path / "delta again"
     copy.mkdir()
-    (copy / "F0911_b.csv").write_text(_NUMBERED + changed + "\r\n", encoding="utf-8")  # (another file, same lines)
+    (copy / "F0911_b.csv").write_text(
+        _NUMBERED + changed + "\r\n", encoding="utf-8", newline=""
+    )  # (another file, same lines)
     again = _run(store, copy)
     assert again["ok"] and _coding(store) == _coding(fresh) and "changed" not in again["tables"]["journal"], again
     assert len(store.journal_vouchers()) == 2
@@ -4021,19 +4023,30 @@ def test_a_database_busy_as_the_order_of_a_tables_dates_is_kept_ends_in_plain_wo
 def _piped(*argv: str, db: Path, read: bool = True) -> tuple[int, str, str]:
     """The command run with its output read by a program that stops after the first line (``| head -1``; ``read``
     False: that reads nothing, gone before the command writes): (its exit code, that line, what it said on standard
-    error)."""
+    error). Its standard error goes to a file, read once it ends: a pipe read after its output would leave a child that
+    said more than a Windows pipe holds (4,096 bytes) there first waiting on it for ever (B-3505)."""
     import os
     import subprocess
     import sys
+    import tempfile
 
     root = Path(__file__).resolve().parents[2]
     env = {**os.environ, "PYTHONPATH": str(root)}
-    with subprocess.Popen([sys.executable, "-m", "ap_coder", "--db", str(db), "jde", "import", *argv], cwd=root,
-                          env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as running:  # fmt: skip
+    with (
+        tempfile.TemporaryFile() as said,
+        subprocess.Popen(
+            [sys.executable, "-m", "ap_coder", "--db", str(db), "jde", "import", *argv],
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=said,
+        ) as running,
+    ):
         first = running.stdout.readline().decode() if read else ""
         running.stdout.close()  # (the reader gone)
-        errors = running.stderr.read().decode()
         code = running.wait(timeout=300)
+        said.seek(0)
+        errors = said.read().decode()
     return code, first, errors
 
 
@@ -4291,7 +4304,7 @@ def test_rows_of_a_printed_transaction_journal_the_reader_could_not_read_are_sai
         ",,,  1000.4110,,,,Trade Payables,,,,40.30,,Sept toner,,20001,RIDGEWAY\r\n"
     )
     (tmp_path / "pull").mkdir()
-    (tmp_path / "pull" / "R09321_00001.csv").write_text(head + lines, encoding="utf-8")
+    (tmp_path / "pull" / "R09321_00001.csv").write_text(head + lines, encoding="utf-8", newline="")  # (B-3506)
     code, out = _cli(str(tmp_path / "pull"), "--json", db=tmp_path / "ap.db")
     said = json.loads(out)["tables"]["journal"]
     left = ("1 row left out, because the account, the amount or the voucher it belongs to could not be read: in "
@@ -4552,7 +4565,7 @@ def test_a_replace_of_g_l_lines_with_rows_that_cannot_be_read_is_refused_unless_
         ",,,  1000.4110,,,,Trade Payables,,,,73.40,,Sept supplies,,20001,RIDGEWAY\r\n"
     )
     (tmp_path / "printed").mkdir()
-    (tmp_path / "printed" / "R09321_00001.csv").write_text(head, encoding="utf-8")
+    (tmp_path / "printed" / "R09321_00001.csv").write_text(head, encoding="utf-8", newline="")  # (B-3506)
     before = _journal_rows(db)
     code, out = _cli(str(tmp_path / "printed"), "--mode", "replace", "--json", db=db)
     said = json.loads(out)["tables"]["journal"]
@@ -4561,3 +4574,158 @@ def test_a_replace_of_g_l_lines_with_rows_that_cannot_be_read_is_refused_unless_
         f"in R09321_00001.csv, row 4. Give --yes to replace the past coding without them. {jde_import.UNDONE}"
     ], said
     assert _journal_rows(db) == before
+
+
+def _twins_said(out: str) -> list[str]:
+    return [line for line in json.loads(out)["tables"]["journal"]["said"] if "learned from once" in line]
+
+
+def test_vouchers_of_other_documents_the_same_as_one_loaded_are_said_once_for_the_table(tmp_path):
+    """A G/L pull of six vouchers, three pairs of documents with the same type, company, G/L date, supplier and lines,
+    each pair cut across chunks: both of a pair are kept and learned from once (the past coding knows a voucher by
+    what it says), and `jde import` said "12 loaded" and nothing of it. It says it once for the table, naming the
+    documents learned from once with another; a pull that holds each pair in one chunk, the same pull again in other
+    chunks, and a pull that changes one of a pair say nothing of it; a later pull holding one more such document says
+    that one (B-3499)."""
+    db = tmp_path / "ap.db"
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8801, 3), _gl_rows(8804, 3)])
+    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "100", "--json", db=tmp_path / "whole.db")
+    assert code == 0 and _twins_said(out) == [] and len(Store(tmp_path / "whole.db").journal_vouchers()) == 6, out
+    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "2", "--json", db=db)
+    assert code == 0 and len(Store(db).journal_vouchers()) == 3, out
+    said = (
+        "3 vouchers of other documents with the same document type, company, G/L date, supplier and lines (account, "
+        "amount and remark) as a document loaded: kept, and learned from once with it, as the same voucher in two "
+        "files is (JD Edwards counts them apart): 8804, 8805, 8806."
+    )
+    assert _twins_said(out) == [said], out
+    code, text = _cli(str(folder), "--only", "journal", "--chunk-rows", "2", db=tmp_path / "text.db")
+    assert code == 0 and text.count(said) == 1, text
+    for chunk in ("2", "4"):  # (the same pull again: every voucher there under its own number)
+        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--json", db=db)
+        assert code == 0 and _twins_said(out) == [], (chunk, out)
+    later = _gl_rows(8807, 2)
+    later[2][6], later[3][6] = "71.15", "-71.15"  # (8808: not like any kept)
+    code, out = _cli(str(_gl_parts(tmp_path / "later", [_gl_rows(8804, 1), later])), "--only", "journal",
+                     "--chunk-rows", "2", "--json", db=db)  # fmt: skip
+    assert code == 0 and _twins_said(out) == [said.replace("3 vouchers", "1 voucher").replace(
+        "8804, 8805, 8806", "8807")], out  # fmt: skip
+    changed = _gl_rows(8805, 2)[2:]  # (8806 with another amount: no longer like 8803)
+    changed[0][6], changed[1][6] = "88.40", "-88.40"
+    code, out = _cli(str(_gl_parts(tmp_path / "refresh", [changed])), "--only", "journal", "--json", db=db)
+    assert code == 0 and _twins_said(out) == [] and len(Store(db).journal_vouchers()) == 5, out
+
+
+def test_vouchers_with_no_g_l_date_that_could_be_read_are_said_once_for_the_table(tmp_path):
+    """G/L lines in two parts and chunks of a few rows, two vouchers' G/L dates not dates, and a printed Transaction
+    Journal with one: each voucher is kept, as the reader keeps it, and the JD Edwards files page's card says them,
+    but `jde import` said only "loaded". It says them once for the table, in the reader's words, naming the files of
+    a pull's chunks (their rows numbered their own way) and a printed file's rows; a good pull says nothing of it
+    (B-3501)."""
+    good = [_gl_rows(8901, 3), _gl_rows(8904, 3)]
+    bad = [[list(row) for row in rows] for rows in good]
+    for row in (bad[0][2], bad[0][3], bad[1][4], bad[1][5]):  # (8902 and 8906)
+        row[3] = "2026-13-40"
+    code, out = _cli(str(_gl_parts(tmp_path / "bad", bad)), "--only", "journal", "--chunk-rows", "3", "--json",
+                     db=tmp_path / "bad.db")  # fmt: skip
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (12, 12, 0), said
+    assert said["warnings"] == [
+        "2 vouchers with no G/L date that could be read: in F0911_00001_P01.csv to F0911_00001_P02.csv."
+    ], said
+    with contextlib.closing(sqlite3.connect(tmp_path / "bad.db")) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM journal_vouchers WHERE gl_date = ''").fetchone()[0] == 2
+    code, text = _cli(str(_gl_parts(tmp_path / "text", bad)), "--only", "journal", "--chunk-rows", "3",
+                      db=tmp_path / "text.db")  # fmt: skip
+    assert code == 0 and text.count("with no G/L date") == 1, text
+    code, out = _cli(str(_gl_parts(tmp_path / "good", good)), "--only", "journal", "--chunk-rows", "3", "--json",
+                     db=tmp_path / "good.db")  # fmt: skip
+    assert code == 0 and "with no G/L date" not in out, out
+    (tmp_path / "printed").mkdir()
+    (tmp_path / "printed" / "R09321_00001.csv").write_text(
+        "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,10/02/2026,08:15:00\r\n"
+        "Number,  Co, G/L Date,                       Account Number,,,,               Description,,      Debit "
+        "Amount,,     Credit Amount,,             Remark,, Number,                   Name\r\n"
+        "ZP,00001,10/07/2026,  1110.6300,,,,Supplies,,18.90,,,,Oct pens,,20001,SOUTHWIND\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,18.90,,Oct pens,,20001,SOUTHWIND\r\n"
+        "ZP,00001,13/45/2026,  1110.6300,,,,Supplies,,52.70,,,,Oct paper,,20001,SOUTHWIND\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,52.70,,Oct paper,,20001,SOUTHWIND\r\n",
+        encoding="utf-8",
+        newline="",  # (the same bytes on every system: B-3506)
+    )
+    code, out = _cli(str(tmp_path / "printed"), "--json", db=tmp_path / "printed.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["warnings"] == [
+        "1 voucher with no G/L date that could be read: in R09321_00001.csv, row 5."
+    ], said
+
+
+def test_open_po_lines_whose_line_number_is_not_a_number_are_not_taken_for_repeats_of_each_other(tmp_path):
+    """An open PO lines pull holding two lines of one order whose line number is not a number ('x'): `jde import`
+    took the second for a repeat of the first ("rows repeat a row of the same key ... each kept once") and lost it,
+    where the JD Edwards files page's card keeps both. Such a row is never a repeat, as one with no line number is
+    not: both are kept, each with no JD Edwards line number (an invoice matched to it is held, saying so), and nothing
+    is said of a repeat (B-3502)."""
+    titles = ["Order Number", "Or Ty", "Order Co", "Order Suffix", "Line Number", "Supplier Name", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Original Ordered Amount", "Last Status", "Next Status"]  # fmt: skip
+    lines = [("x", "SAND BAGS", "30", "4.15", "124.50"), ("x", "STAKES", "12", "2.40", "28.80"),
+             ("3.000", "TARP 10X12", "2", "17.95", "35.90")]  # fmt: skip
+    (tmp_path / "pull").mkdir()
+    with (tmp_path / "pull" / "F4311_00001_P01.csv").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows(
+            [titles, *[["7340", "ZB", "00001", "000", *line[:2], line[1], *line[2:], "220", "400"] for line in lines]]
+        )
+    code, out = _cli(str(tmp_path / "pull"), "--only", "pos", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["pos"]
+    assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (3, 3, 0), said
+    assert not any("repeat" in line for line in said["said"] + said["warnings"]), said
+    with contextlib.closing(sqlite3.connect(tmp_path / "ap.db")) as conn:
+        kept = sorted(conn.execute("SELECT description, erp_line, amount FROM po_lines").fetchall())
+    assert kept == [("SAND BAGS", "", 124.5), ("STAKES", "", 28.8), ("TARP 10X12", "3.000", 35.9)], kept
+
+
+def test_numbered_parts_of_one_table_in_two_file_types_are_said_so_not_as_a_part_missing(tmp_path):
+    """G/L lines in two numbered parts, the first a CSV file and the second a workbook: `jde import` said
+    "F0911_00001_P01.xlsx is missing" (the parts were told apart by file type), and a replace was refused for it. A
+    replace is still refused without --yes, and the default mode still loads them as one table, but the words say
+    what is so: the parts are of two file types, to be saved alike; a part truly missing is still named (B-3503)."""
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8601, 2), _gl_rows(8611, 2)], sheet=2)
+    mixed = ("F0911_00001_P01.csv to F0911_00001_P02.xlsx are numbered parts of one table in two file types (.csv "
+             "and .xlsx): save them alike, all CSV files or all workbooks.")  # fmt: skip
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 1 and said["imported"] == 0 and "is missing" not in out, said
+    assert said["warnings"] == [f"journal: not loaded. {mixed}{jde_import.MIXED_REFUSED}"], said
+    code, out = _cli(str(folder), "--only", "journal", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [mixed], said
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--yes", "--json", db=tmp_path / "ap.db")
+    assert code == 0 and json.loads(out)["tables"]["journal"]["imported"] == 8, out
+    with (folder / "F0911_00001_P03.csv").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *_gl_rows(8621, 2)])
+    (folder / "F0911_00001_P01.csv").rename(folder / "F0911_00001_P04.csv")
+    code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
+    assert "F0911_00001_P01.csv is missing" in out and "two file types" in out, out
+
+
+def test_the_same_pull_of_g_l_rows_left_out_loaded_again_counts_what_it_loaded_the_first_time(tmp_path):
+    """A G/L pull with rows that cannot be read and rows of another ledger, in chunks, loaded twice: the second load
+    counted every row of the chunks it had loaded before as loaded (12 of 12, where the first said 8), as it read no
+    reason for them. A chunk loaded before counts and says the rows its reader leaves out as the first load did; the
+    past coding is as it was (B-3504)."""
+    rows = [_gl_rows(8701, 3), _gl_rows(8704, 3)]
+    rows[0][1][6] = "abc"  # (8701's payable line)
+    rows[1][3][0] = ""  # (8705's payable line: no document)
+    rows[1].insert(2, ["8705", "ZP", "00001", "2026-09-04", "3", "1110.6300", "6.10", "20001", "RIDGEWAY", "", "BA"])
+    rows[1].insert(5, ["8706", "ZP", "00001", "2026-09-05", "3", "1110.6300", "2.75", "20001", "RIDGEWAY", "", "BU"])
+    folder = _gl_parts(tmp_path / "pull", rows)
+    first = json.loads(_cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--json",
+                            db=tmp_path / "ap.db")[1])["tables"]["journal"]  # fmt: skip
+    assert (first["read"], first["imported"], first["skipped"]) == (14, 10, 4), first
+    kept = _journal_rows(tmp_path / "ap.db")
+    again = json.loads(_cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--json",
+                            db=tmp_path / "ap.db")[1])["tables"]["journal"]  # fmt: skip
+    assert (again["read"], again["imported"], again["skipped"]) == (14, 10, 4), again
+    assert again["warnings"] == first["warnings"], again
+    assert jde_import.journal.ledgers_said([("BA", 1), ("BU", 1)]) in again["said"], again
+    assert _journal_rows(tmp_path / "ap.db") == kept

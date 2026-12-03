@@ -55,7 +55,8 @@ one with fewer than half the vouchers (or G/L documents) now kept for its compan
 replace empties every company's, B-3138), unless ``--yes`` (D-369); so is a purchase order pull that would close more
 open orders than it lists (B-3194), the count said, in a dry run too; and so is a table whose numbered parts skip one
 (P01 and P03 without P02, or P02 without P01: ``_missing_parts``, B-3214; files numbered with no part marker are
-not checked), which the default mode loads, saying which file is missing.
+not checked), which the default mode loads, saying which file is missing, or of two file types (P01.csv beside
+P02.xlsx, B-3503), which it loads as one table, saying so.
 ``--dry-run`` tells and counts every file, writing nothing (the database is opened only to compare a replace with
 what is kept, and only when up to date): a table its replace would refuse is said as the real run says it, a set-up
 table, the chart or the business units refused as short too (``_refused_as_short``), and so is one its load refuses
@@ -237,6 +238,16 @@ BUSY_FIRST = (
 GAP = "{missing} {verb} missing: the pull's other parts are numbered {around}."
 GAP_REFUSED = (
     " With --mode replace nothing of it was emptied or loaded. Copy the missing file in with the others, or give "
+    "--yes to replace it all the same."
+)
+# (a table's numbered parts of two file types, P01.csv beside P02.xlsx: loaded as one table, their gaps told over every
+# type, B-3503)
+MIXED = (
+    "{first} to {last} are numbered parts of one table in two file types ({types}): save them alike, all CSV files or "
+    "all workbooks."
+)
+MIXED_REFUSED = (
+    " With --mode replace nothing of it was emptied or loaded. Save the parts alike and load them again, or give "
     "--yes to replace it all the same."
 )
 # (a CSV file that ends inside a quoted cell, a quote opened and never closed: copied or saved cut short, B-3380)
@@ -544,30 +555,38 @@ def _name_order(path: Path) -> tuple[Any, ...]:
     return bits, str(path)
 
 
-def _missing_parts(parts: Sequence[Part]) -> str:
-    """What is said of a gap in a report's numbered parts ("" for none): files named alike but for their last number,
+def _missing_parts(parts: Sequence[Part]) -> tuple[str, str]:
+    """(what is said of a gap in a report's numbered parts, of its parts of two file types: "" for none): files named
+    alike but for their last number and their file type (a gap told over every type, B-3503),
     a running number of parts named as parts (``PART_MARKER``: "_P02", "part 2"; below ``PART_NUMBER_BELOW``, written
     in fewer than five digits: five are a company's, J-29), whose numbers skip one (1 and 3) name the files missing
     between them, and a run starting above 1 its missing first ones, alone as well (B-3219). A missing last part is
     not guessed, and numbers with no part marker are not checked: a month's or a company's need not run one after
     another."""
-    runs: dict[tuple[str, ...], dict[int, str]] = {}
+    runs: dict[tuple[str, ...], dict[int, tuple[str, str]]] = {}  # (by name: each number's digits and file type)
     for path in dict.fromkeys(part.path for part in parts):
         bits = re.split(r"(\d+)", path.name)
         if len(bits) > 1:
-            runs.setdefault((*bits[:-2], bits[-1]), {})[int(bits[-2])] = bits[-2]
-    said = []
+            rest, dot, kind = bits[-1].rpartition(".")
+            runs.setdefault((*bits[:-2], rest if dot else bits[-1]), {})[int(bits[-2])] = (bits[-2], dot + kind)
+    said, mixed = [], []
     for shape, numbers in runs.items():
-        width = len(numbers[min(numbers)])
+        width = len(numbers[min(numbers)][0])
         if max(numbers) >= PART_NUMBER_BELOW or width >= 5 or not PART_MARKER.search(shape[-2]):
             continue
+        types = Counter(numbers[n][1] for n in sorted(numbers))  # (a part missing named as most parts are)
         gone = [n for n in range(1, max(numbers)) if n not in numbers]
         if gone:
-            named = [f"{''.join(shape[:-1])}{str(n).zfill(width)}{shape[-1]}" for n in gone[:5]]
+            most = types.most_common(1)[0][0]
+            named = [f"{''.join(shape[:-1])}{str(n).zfill(width)}{shape[-1]}{most}" for n in gone[:5]]
             named += [f"{plural(len(gone) - 5, 'other')} between them"] if len(gone) > 5 else []
             said.append(GAP.format(missing=_listed(named), verb="is" if len(gone) == 1 else "are",
-                                   around=_listed([numbers[n] for n in sorted(numbers)])))  # fmt: skip
-    return " ".join(said)
+                                   around=_listed([numbers[n][0] for n in sorted(numbers)])))  # fmt: skip
+        if len(types) > 1:
+            first, last = ("".join((*shape[:-1], *numbers[n][:1], shape[-1], numbers[n][1]))
+                           for n in (min(numbers), max(numbers)))  # fmt: skip
+            mixed.append(MIXED.format(first=first, last=last, types=_listed(sorted(types))))
+    return " ".join(said), " ".join(mixed)
 
 
 def _listed(names: list[str]) -> str:
@@ -710,9 +729,12 @@ def _row_key(key: str, headers: list[str]) -> Callable[[list[str]], tuple[str, .
     else:
         return None
 
+    # (a PO line number that is not one, 'x', is none: the line kept in its own place, as the card keeps it, B-3502)
+    number = po._erp_line if key == "purchase_orders" else str
+
     def own(row: list[str]) -> tuple[str, ...] | None:
         cells = tuple(row[i].strip() if i < len(row) else "" for i in at)
-        if not any(cells[:numbered]) or document >= len(row) or not row[document].strip():
+        if not any(map(number, cells[:numbered])) or document >= len(row) or not row[document].strip():
             return None
         return cells
 
@@ -1337,6 +1359,7 @@ def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[st
     """The Transaction Journal (R09321) saved as CSV: a printed report, each file whole (``journal_cmd.load``)."""
     said = _forget_journals(run, "journal", parts)
     unread: dict[str, list[str]] = {}  # (by file, its rows that could not be read: each file read whole)
+    undated: dict[str, list[str]] = {}  # (by file, the rows of its vouchers kept with no G/L date: B-3501)
     for part in parts:
         loaded: dict[str, Any] = {}
         outcome, lines = journal_cmd.load(
@@ -1347,6 +1370,8 @@ def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[st
         run.done += 1
         if rows := [str(n) for n in loaded.get("unreadable", ())]:
             unread[part.name] = rows
+        if rows := [str(n) for n in loaded.get("undated", ())]:
+            undated[part.name] = rows
     if unread:
         count = sum(map(len, unread.values()))
         if run.mode == "replace" and not run.yes:  # (undone in its one transaction: B-3495)
@@ -1354,6 +1379,9 @@ def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[st
             raise ValueError(UNREAD_REPLACE.format(rows=plural(count, "row"), where=where))
         run.notes.append(journal.unreadable_said(count, "; ".join(f"in {name}, row {_first(rows)}"
                                                                   for name, rows in unread.items())))  # fmt: skip
+    if undated:
+        run.notes.append(journal.undated_said(sum(map(len, undated.values())), "; ".join(
+            f"in {name}, row {_first(rows)}" for name, rows in undated.items())))  # fmt: skip
     return run.done, said
 
 
@@ -1364,10 +1392,11 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     store, text = _store(run), parts
     _check_order(run, table, "gl_lines", text)
     said = _forget_journals(run, "gl_lines", text)
-    first, already, unread, kept, refusal = 1, 0, 0, False, ""
+    first, already, unread, undated, kept, refusal = 1, 0, 0, 0, False, ""
     # (what the reader left out besides, put together over the chunks and said once: B-3486)
     left: dict[str, Any] = {"voided": set(), "reversing": set(), "ledgers": Counter(), "titles_totals": [0, 0]}
     documents: dict[str, list[str]] = {"replaced": [], "kept_as_was": []}  # (what the pull changed of what was kept)
+    files: list[int] = []  # (the journal files this pull's chunks loaded)
     pull = journal_cmd.pull_objects(store, _gl_sample(run, text))  # (a line's kind whatever its chunk, B-3255)
     masters = journal_cmd.Masters()  # (the vendor master and the chart read once, again only when changed)
     for chunk in _chunks(run, "gl_lines", text):
@@ -1386,12 +1415,14 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         _journal_said(outcome, lines)
         for kind, numbers in loaded.get("documents", {}).items():
             documents[kind] += numbers
+        files += [loaded["file_id"]] if loaded.get("loaded") else []
         already += len(chunk) if outcome == journal_cmd.SAME_FILE else 0
         said += [] if outcome in (journal_cmd.SAME_FILE, journal_cmd.NOTHING_KEPT) else [lines[-1]]
         kept |= outcome != journal_cmd.NOTHING_KEPT
         refusal = refusal or (lines[-1] if outcome == journal_cmd.NOTHING_KEPT else "")
         first += len(chunk)
         unread += len(loaded.get("unreadable", ()))  # (numbered by the chunk: the files named instead, B-3485)
+        undated += len(loaded.get("undated", ()))  # (B-3501)
         run.done += len(chunk) - loaded.get("left_out", 0)
         left["voided"] |= set(loaded.get("voided", ()))
         left["reversing"] |= set(loaded.get("reversing", ()))
@@ -1406,7 +1437,13 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     if already:
         said.append(f"{plural(already, 'row')} of chunks loaded before: nothing added.")
     run.notes += [journal.unreadable_said(unread, f"in {_label(text)}")] if unread else []
+    run.notes += [journal.undated_said(undated, f"in {_label(text)}")] if undated else []
     said += _documents_said(run, documents)
+    if twins := store.journal_twins(files):  # (a voucher is known by what it says: learned from once, B-3499)
+        said.append(f"{plural(len(twins), 'voucher')} of other documents with the same document type, company, G/L "
+                    "date, supplier and lines (account, amount and remark) as a document loaded: kept, and learned "
+                    f"from once with it, as the same voucher in two files is (JD Edwards counts them apart): "
+                    f"{_first(twins)}.")  # fmt: skip
     if run.automatic.get("gl_lines"):  # (left out before the rows were chunked: J-90)
         said.append(journal.automatic_said(run.automatic["gl_lines"]))
     said += journal.left_out_said({**left, "ledgers": sorted(left["ledgers"].items())})
@@ -1906,9 +1943,11 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
                 _nothing_changed(said, key, report.table, loaded, kept)
                 continue
             closes, note = _closes(work, key, mine)
-            if (gap := _missing_parts(mine)) and mode == "replace" and not yes:
-                raise ValueError(gap + GAP_REFUSED)
-            said["warnings"] += [gap] if gap else []
+            gap, mixed = _missing_parts(mine)
+            if (gap or mixed) and mode == "replace" and not yes:
+                raise ValueError(" ".join(text + then for text, then in ((gap, GAP_REFUSED), (mixed, MIXED_REFUSED))
+                                          if text))  # fmt: skip
+            said["warnings"] += [text for text in (gap, mixed) if text]
             if refusal := _shrinks(work, label, key, table) or closes:
                 raise ValueError(refusal)
             if dry_run:

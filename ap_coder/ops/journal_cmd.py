@@ -42,7 +42,8 @@ READY, DIFFERS, SAME_FILE, REFUSED, DONE = "ready", "differs", "same_file", "ref
 # (a pull's chunk of rows its reader left out alone, as they could not be read, are of an entry reversed by itself or
 # are totals: nothing kept, no voucher to refuse it for; its rows said by the pull's load, ``jde import``)
 NOTHING_KEPT = "nothing_kept"
-# (what a load gives its caller's ``result`` of what the reader left out, for it to say: B-3390, B-3325, B-3485, B-3486)
+# (what a load gives its caller's ``result`` of what the reader left out, for it to say, and the rows of the vouchers
+# it kept with no G/L date: B-3390, B-3325, B-3485, B-3486, B-3501)
 LEFT = (
     "automatic",
     "repeated",
@@ -53,6 +54,7 @@ LEFT = (
     "ledgers",
     "titles_totals",
     "left_out",
+    "undated",
 )
 NAMES = {"trade": "trade payable", "intercompany": "intercompany payable", "retainage": "retainage payable",
          "tax": "tax"}  # fmt: skip
@@ -523,13 +525,16 @@ def load(store: Store, data: bytes, name: str, *, trade: Any = None, intercompan
     tax objects (B-3337). ``once``: a pull's chunk (``Store.import_journal``'s,
     B-3175), each voucher kept once, its lines merged into those kept of it (``jr.merged_voucher``, B-3259);
     ``gl_dates``: the pull's G/L dates its order is told from, ``day_first``, ``pull`` its objects (``look``'s);
-    ``result``: given what the store's load returned (``Store.import_journal``'s), when it loaded; ``masters``,
+    ``result``: given what the store's load returned (``Store.import_journal``'s), when it loaded, and what the reader
+    left out, of this very file loaded before too (B-3504); ``masters``,
     ``told``: ``look``'s. Once loaded, what is worked out of the journal as a whole is worked out again and kept
     (``learned``), but for a pull's chunk (``once``) or with ``learn`` False: its caller does it once."""
     seen = look(store, data, name, trade=trade, intercompany=intercompany, tax=tax, retainage=retainage,
                 gl_dates=gl_dates, pull=pull, day_first=day_first, masters=masters, told=told)  # fmt: skip
     said = list(seen.said)
     if seen.state == SAME_FILE:
+        if result is not None and seen.journal is not None:  # (what it left out, as the first load said: B-3504)
+            result |= {key: getattr(seen.journal, key) for key in LEFT}
         return SAME_FILE, [*said, *_kept_kind(store, said), seen.problem]
     if not told and seen.state == REFUSED and seen.journal is not None and not seen.journal.vouchers:
         if seen.journal.left_out:  # (a pull's chunk of rows left out alone: B-3485, B-3486)

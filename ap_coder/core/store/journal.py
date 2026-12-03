@@ -598,6 +598,20 @@ class JournalMixin:
                                 f"{_in_list('identity')} GROUP BY identity", (json.dumps(list(wanted)),))  # fmt: skip
             return sum(min(wanted[r["identity"]], r["n"]) for r in rows)
 
+    def journal_twins(self, file_ids: Iterable[int]) -> list[str]:
+        """The document numbers of the vouchers of these loaded files not counted because a voucher of another
+        document with the same ``voucher_identity`` is (two documents that say the same: learned from once), none
+        voided, in order."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT document FROM journal_vouchers WHERE counted = 0 AND document != '' AND "
+                f"{_in_list('file_id')} AND NOT ({_VOIDED}) AND EXISTS (SELECT 1 FROM journal_vouchers w WHERE "
+                "w.identity = journal_vouchers.identity AND w.counted = 1 AND w.document != '' AND "
+                "w.document != journal_vouchers.document) ORDER BY document",
+                (json.dumps(sorted(set(file_ids))),),
+            ).fetchall()
+        return [row["document"] for row in rows]
+
     def journal_holding(self, identities: Iterable[str]) -> dict[str, int]:
         """The loaded file each of these voucher identities (``voucher_identity``) is counted in, by identity; those
         no file holds are left out. Nothing is written."""

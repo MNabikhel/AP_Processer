@@ -231,6 +231,11 @@ class Journal:
     titles_totals: tuple[int, int] = (0, 0)
     left_out: int = 0  # (the account ledger as a table) its rows neither a line kept nor a void's (B-3486)
 
+    @property
+    def undated(self) -> tuple[int, ...]:
+        """The rows of its vouchers with no G/L date that could be read (kept)."""
+        return tuple(voucher.row for voucher in self.vouchers if not voucher.gl_date)
+
 
 @dataclass(frozen=True, slots=True)
 class CodingLine:
@@ -745,6 +750,12 @@ def left_out_said(left: dict[str, Any]) -> list[str]:
     return said
 
 
+def undated_said(count: int, where: str) -> str:
+    """What is said of ``count`` vouchers kept with no G/L date that could be read (``where``: their rows' numbers,
+    or the files of a pull whose chunks number their rows their own way)."""
+    return f"{plural(count, 'voucher')} with no G/L date that could be read: {where}."
+
+
 def unreadable_said(count: int, where: str) -> str:
     """What is said of ``count`` rows left out as their account, amount or voucher could not be read (``where``: the
     rows' numbers, or the files of a pull whose chunks number their rows their own way)."""
@@ -857,7 +868,7 @@ def _notes(vouchers: tuple[Voucher, ...], totals: Totals, seen: _Seen, flat: boo
         notes.append(seen.dates)
     undated = [str(voucher.row) for voucher in vouchers if not voucher.gl_date]
     if undated:
-        notes.append(f"{plural(len(undated), 'voucher')} with no G/L date that could be read: row {_first(undated)}.")
+        notes.append(undated_said(len(undated), f"row {_first(undated)}"))
     affiliates = sum(voucher.affiliate for voucher in vouchers)
     if affiliates:
         notes.append(f"{plural(affiliates, 'voucher')} with an intercompany payable line (an affiliate's).")

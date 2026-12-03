@@ -263,19 +263,30 @@ def _damage(db) -> bytes:
 def _piped(db, *argv: str, read: bool) -> tuple[int, str, str]:
     """``python -m ap_coder --db DB ARGV`` with its output read by a program that stops after the first line (``| head
     -1``; ``read`` False: that reads nothing, gone before the command writes): (its exit code, that line, its standard
-    error)."""
+    error). Its standard error goes to a file, read once it ends: a pipe read after its output would leave a child that
+    said more than a Windows pipe holds (4,096 bytes) there first waiting on it for ever (B-3505)."""
     import subprocess
     import sys
+    import tempfile
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
     env = {**os.environ, "PYTHONPATH": str(root)}
-    with subprocess.Popen([sys.executable, "-m", "ap_coder", "--db", str(db), *argv], cwd=root, env=env,
-                          stdout=subprocess.PIPE, stderr=subprocess.PIPE) as running:  # fmt: skip
+    with (
+        tempfile.TemporaryFile() as said,
+        subprocess.Popen(
+            [sys.executable, "-m", "ap_coder", "--db", str(db), *argv],
+            cwd=root,
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=said,
+        ) as running,
+    ):
         first = running.stdout.readline().decode() if read else ""
         running.stdout.close()  # (the reader gone)
-        errors = running.stderr.read().decode()
         code = running.wait(timeout=120)
+        said.seek(0)
+        errors = said.read().decode()
     return code, first, errors
 
 
