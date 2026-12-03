@@ -185,5 +185,7 @@ pilot, Phase 1, with up to 10 people).
     - On the JD Edwards files page, Load all of a pull's CSV files loads as the folder command does and says two
       of its refusals in the command's words: of open PO lines given without their line numbers for orders kept
       with them, *... or load the whole pull with --mode replace ...* (on the page: load that file on card 6 as
-      "The whole pull", B-3519); and of a database busy part way, *Run the command again in a minute.* (load the
-      files again in a minute), which the G/L lines or the voucher list given in two sheets of a workbook say too.
+      "The whole pull", B-3519; lines in several files, put each in a sheet of one workbook and Load all it, as card
+      6 takes one file and closes the orders that file doesn't list); and of a database busy part way, *Run the
+      command again in a minute.* (load the files, or the workbook, again in a minute), which the G/L lines or the
+      voucher list given in two sheets of a workbook say too.
