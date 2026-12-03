@@ -295,7 +295,8 @@ def rows_from_records(records: list[dict[str, Any]], columns: dict[str, str],
                 "supplier_number": supplier,
                 "order_type": _text(get("order_type")).upper(),
                 "order_company": company.zfill(5) if company.isdigit() else company,
-                "line_number": int(line) if line is not None else None,
+                # (never negative in JD Edwards: one such is none, as 'x' is; B-3509)
+                "line_number": int(line) if line is not None and line > 0 else None,
                 # JD Edwards' own line number as its screens show it ("12.000"; a split line "12.500"), for the
                 # voucher match: AP Coder's ``line_number`` is a whole number. The sync gives it apart (``erp_line``:
                 # its ``line_number`` is already AP Coder's).

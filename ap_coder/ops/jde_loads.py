@@ -241,22 +241,34 @@ NO_ORDER_LINE = ("No row has a PO number and a description ({skipped} skipped): 
                  "orders are as they were.")  # fmt: skip
 
 
+# (a line kept with no JD Edwards line number, F4311's key, J-29: an order a refresh gives keeps only its own such
+# lines, B-3508)
+UNNUMBERED_TAKEN = (
+    "Lines with no JD Edwards line number can't be merged by line: an order the file gives keeps the file's own such "
+    "lines, those kept before taken out, so a file holding only some of an order's lines without a line number leaves "
+    "it without the others. A pull without line numbers can be loaded whole (jde import: --mode replace; on the "
+    "page: as the whole pull), not refreshed line by line."
+)
+
+
 def orders_said(result: dict[str, Any], lines: int, skipped: int, merge: bool, more: list[str]) -> list[str]:
     """What a load of open PO lines says (``load_orders``): of ``result`` (``Store.import_purchase_orders``'s), its
     ``lines`` loaded and ``skipped`` rows, merged or not, then ``more``."""
     if merge:  # (what the refresh changed of the orders kept, said every time: B-3257's way)
         moved, headers = result["lines_merged"], result.get("headers", 0)
         lined = result["changed"] - headers  # (the orders whose lines changed; the others, their header alone)
+        taken = moved.get("unnumbered", 0)
         changes = "; ".join(
-            ([f"{moved['added']} added, {moved['changed']} changed, {moved['closed']} closed, of "
-              f"{ui.plural(lined, 'order')} kept"] if lined else [])
+            ([f"{moved['added']} added, {moved['changed']} changed, {moved['closed']} closed, "
+              + (f"{taken} with no JD Edwards line number taken out, " if taken else "")
+              + f"of {ui.plural(lined, 'order')} kept"] if lined else [])
             + ([f"the header alone of {ui.plural(headers, 'order')} kept changed (its hold code, retainage flag or "
                 "supplier)"] if headers else [])) or "none of the lines kept changed"  # fmt: skip
         said = (f"Open purchase order lines: {ui.plural(lines, 'line')} of "
                 f"{ui.plural(result['orders'], 'order')} merged by line into the orders kept ({changes}; "
                 f"{ui.plural(result['added'], 'order')} new)")  # fmt: skip
         return [said + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description, or a text line)." if
-                        skipped else "."), *more]  # fmt: skip
+                        skipped else "."), *([UNNUMBERED_TAKEN] if taken else []), *more]  # fmt: skip
     said = (
         f"Open purchase order lines: {result['added']} added, {result['updated']} updated "
         f"({ui.plural(result['orders'], 'order')} with {ui.plural(result['lines'], 'line')})"

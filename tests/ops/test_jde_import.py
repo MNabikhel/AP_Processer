@@ -4576,46 +4576,6 @@ def test_a_replace_of_g_l_lines_with_rows_that_cannot_be_read_is_refused_unless_
     assert _journal_rows(db) == before
 
 
-def _twins_said(out: str) -> list[str]:
-    return [line for line in json.loads(out)["tables"]["journal"]["said"] if "learned from once" in line]
-
-
-def test_vouchers_of_other_documents_the_same_as_one_loaded_are_said_once_for_the_table(tmp_path):
-    """A G/L pull of six vouchers, three pairs of documents with the same type, company, G/L date, supplier and lines,
-    each pair cut across chunks: both of a pair are kept and learned from once (the past coding knows a voucher by
-    what it says), and `jde import` said "12 loaded" and nothing of it. It says it once for the table, naming the
-    documents learned from once with another; a pull that holds each pair in one chunk, the same pull again in other
-    chunks, and a pull that changes one of a pair say nothing of it; a later pull holding one more such document says
-    that one (B-3499)."""
-    db = tmp_path / "ap.db"
-    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8801, 3), _gl_rows(8804, 3)])
-    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "100", "--json", db=tmp_path / "whole.db")
-    assert code == 0 and _twins_said(out) == [] and len(Store(tmp_path / "whole.db").journal_vouchers()) == 6, out
-    code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "2", "--json", db=db)
-    assert code == 0 and len(Store(db).journal_vouchers()) == 3, out
-    said = (
-        "3 vouchers of other documents with the same document type, company, G/L date, supplier and lines (account, "
-        "amount and remark) as a document loaded: kept, and learned from once with it, as the same voucher in two "
-        "files is (JD Edwards counts them apart): 8804, 8805, 8806."
-    )
-    assert _twins_said(out) == [said], out
-    code, text = _cli(str(folder), "--only", "journal", "--chunk-rows", "2", db=tmp_path / "text.db")
-    assert code == 0 and text.count(said) == 1, text
-    for chunk in ("2", "4"):  # (the same pull again: every voucher there under its own number)
-        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--json", db=db)
-        assert code == 0 and _twins_said(out) == [], (chunk, out)
-    later = _gl_rows(8807, 2)
-    later[2][6], later[3][6] = "71.15", "-71.15"  # (8808: not like any kept)
-    code, out = _cli(str(_gl_parts(tmp_path / "later", [_gl_rows(8804, 1), later])), "--only", "journal",
-                     "--chunk-rows", "2", "--json", db=db)  # fmt: skip
-    assert code == 0 and _twins_said(out) == [said.replace("3 vouchers", "1 voucher").replace(
-        "8804, 8805, 8806", "8807")], out  # fmt: skip
-    changed = _gl_rows(8805, 2)[2:]  # (8806 with another amount: no longer like 8803)
-    changed[0][6], changed[1][6] = "88.40", "-88.40"
-    code, out = _cli(str(_gl_parts(tmp_path / "refresh", [changed])), "--only", "journal", "--json", db=db)
-    assert code == 0 and _twins_said(out) == [] and len(Store(db).journal_vouchers()) == 5, out
-
-
 def test_vouchers_with_no_g_l_date_that_could_be_read_are_said_once_for_the_table(tmp_path):
     """G/L lines in two parts and chunks of a few rows, two vouchers' G/L dates not dates, and a printed Transaction
     Journal with one: each voucher is kept, as the reader keeps it, and the JD Edwards files page's card says them,
@@ -4684,6 +4644,122 @@ def test_open_po_lines_whose_line_number_is_not_a_number_are_not_taken_for_repea
     assert kept == [("SAND BAGS", "", 124.5), ("STAKES", "", 28.8), ("TARP 10X12", "3.000", 35.9)], kept
 
 
+_PO_TITLES = ["Order Number", "Or Ty", "Order Co", "Order Suffix", "Line Number", "Supplier Name", "Line Description",
+              "Quantity Ordered", "Unit Cost", "Original Ordered Amount", "Last Status", "Next Status"]  # fmt: skip
+
+
+def _po_parts(folder: Path, parts: list[list[tuple]], numbered: bool = True) -> Path:
+    """Open PO lines of supplier SOUTHWIND, company 00001, in numbered parts, each line (order, order type, line number,
+    description, quantity, unit cost, amount); ``numbered``: with the Line Number column, else without it."""
+    titles = _PO_TITLES if numbered else [t for t in _PO_TITLES if t != "Line Number"]
+    folder.mkdir()
+    for n, lines in enumerate(parts, 1):
+        rows = [[order, kind, "00001", "000", line, "SOUTHWIND", *rest, "220", "400"]
+                for order, kind, line, *rest in lines]  # fmt: skip
+        with (folder / f"F4311_00001_P{n:02}.csv").open("w", encoding="utf-8", newline="") as handle:
+            csv.writer(handle, lineterminator="\r\n").writerows(
+                [titles, *[row if numbered else row[:4] + row[5:] for row in rows]]
+            )
+    return folder
+
+
+def _po_load(folder: Path, db: Path, *more: str) -> dict:
+    code, out = _cli(str(folder), "--only", "pos", "--json", *more, db=db)
+    assert code == 0, out
+    return json.loads(out)["tables"]["pos"]
+
+
+_UNNUMBERED = [[("7410", "ZB", "", "SAND BAGS", "30", "4.15", "124.50"), ("7410", "ZB", "x", "STAKES", "12", "2.40",
+                                                                          "28.80"),
+                ("7411", "ZB", "", "ROPE", "50", "0.85", "42.50"), ("7411", "ZB", "", "GLOVES", "6", "3.25", "19.50")],
+               [("7410", "ZB", "x", "TARP 10X12", "2", "17.95", "35.90"),
+                ("7412", "ZM", "", "SHOVEL", "3", "21.40", "64.20")]]  # fmt: skip
+
+
+@pytest.mark.parametrize("numbered", [False, True], ids=["no line number column", "blank or x"])
+def test_the_same_pull_of_po_lines_with_no_line_number_loaded_again_changes_nothing(tmp_path, numbered):
+    """A pull of open PO lines with no JD Edwards line number (no such column, or its cells blank or 'x'), order 7410
+    split across its two parts, loaded again: each load added every such line of each order again beside those kept
+    (a line kept has AP Coder's number, one given none, so none was ever the other), the orders growing at every
+    scheduled load. The same pull again, in chunks or whole, three times, leaves the same lines and says nothing
+    added or changed; a default load ends where a replace of it ends; what each says adds up (B-3508)."""
+    folder = _po_parts(tmp_path / "pull", _UNNUMBERED, numbered)
+    db = tmp_path / "ap.db"
+    first = _po_load(folder, db, "--chunk-rows", "2")
+    assert (first["read"], first["imported"], first["skipped"]) == (6, 6, 0) and "changed" not in first, first
+    assert first["said"] == ["Open purchase order lines: 6 lines of 3 orders merged by line into the orders kept (none "
+                             "of the lines kept changed; 3 orders new)."], first  # fmt: skip
+    kept = _orders_state(Store(db))
+    assert [len(lines) for _key, _head, lines in kept] == [3, 2, 1], kept
+    for chunk in ("2", "2", "1000"):
+        again = _po_load(folder, db, "--chunk-rows", chunk)
+        assert (again["read"], again["imported"], again["skipped"]) == (6, 6, 0) and "changed" not in again, again
+        assert again["said"] == ["Open purchase order lines: 6 lines of 3 orders merged by line into the orders kept "
+                                 "(none of the lines kept changed; 0 orders new)."], again  # fmt: skip
+        assert _orders_state(Store(db)) == kept, chunk
+    _po_load(folder, tmp_path / "whole.db", "--mode", "replace")
+    assert _orders_state(Store(tmp_path / "whole.db")) == kept
+
+
+def test_a_refresh_of_po_lines_kept_with_no_line_number_takes_them_out_of_the_orders_it_gives(tmp_path):
+    """Lines kept with no JD Edwards line number cannot be merged by line (F4311's key ends with the line number):
+    an order the refresh gives keeps the refresh's own such lines, not those kept beside them. Lines kept unnumbered
+    given again with their numbers leave the numbered lines alone; an order of both kinds has its numbered lines
+    merged by line (one changed, one not given kept) and its unnumbered as given; an order not given is untouched.
+    What the load says is what changed, the lines taken out said with how such a pull is loaded (B-3508)."""
+    db = tmp_path / "ap.db"
+    mixed = [("7413", "ZB", "1.000", "PAINT", "4", "12.60", "50.40"), ("7413", "ZB", "", "BRUSH", "5", "3.10", "15.50"),
+             ("7413", "ZB", "2.000", "ROLLER", "2", "6.75", "13.50")]  # fmt: skip
+    _po_load(_po_parts(tmp_path / "first", [_UNNUMBERED[0][:3] + _UNNUMBERED[1][:1] + mixed]), db)
+    before = {key: lines for key, _head, lines in _orders_state(Store(db))}
+    numbered = [("7410", "ZB", f"{n}.000", *line[3:]) for n, line in enumerate(_UNNUMBERED[0][:2] + _UNNUMBERED[1][:1],
+                                                                               1)]  # fmt: skip
+    refresh = [*numbered, ("7413", "ZB", "1.000", "PAINT", "6", "12.60", "75.60"),
+               ("7413", "ZB", "", "BRUSH", "8", "3.10", "24.80")]  # fmt: skip
+    said = _po_load(_po_parts(tmp_path / "refresh", [refresh]), db)
+    store = Store(db)
+    lines = {key: [(li["description"], li["erp_line"], li["amount"]) for li in store.purchase_order(key)["lines"]]
+             for key in ("00001-ZB-7410", "00001-ZB-7411", "00001-ZB-7413")}  # fmt: skip
+    assert lines == {
+        "00001-ZB-7410": [("SAND BAGS", "1.000", 124.5), ("STAKES", "2.000", 28.8), ("TARP 10X12", "3.000", 35.9)],
+        "00001-ZB-7411": [("ROPE", "", 42.5)],
+        "00001-ZB-7413": [("PAINT", "1.000", 75.6), ("BRUSH", "", 24.8), ("ROLLER", "2.000", 13.5)],
+    }, lines
+    assert {key: lines for key, _head, lines in _orders_state(store)}["00001-ZB-7411"] == before["00001-ZB-7411"]
+    assert said["changed"] == {"orders": 2, "lines": 8, "first": ["00001-ZB-7410", "00001-ZB-7413"]}, said
+    assert said["said"][0] == (
+        "Open purchase order lines: 5 lines of 2 orders merged by line into the orders kept (3 added, 2 changed, 0 "
+        "closed, 3 with no JD Edwards line number taken out, of 2 orders kept; 0 orders new)."
+    ), said
+    assert jde_loads.UNNUMBERED_TAKEN in said["said"], said
+    # It names the whole load both ways, the command's and the page's (B-3512).
+    assert "--mode replace" in jde_loads.UNNUMBERED_TAKEN and "as the whole pull" in jde_loads.UNNUMBERED_TAKEN
+    again = _po_load(tmp_path / "refresh", db)
+    assert "changed" not in again and jde_loads.UNNUMBERED_TAKEN not in again["said"], again
+
+
+def test_open_po_lines_whose_line_number_is_negative_are_each_kept_with_no_line_number(tmp_path):
+    """Two lines of one order with a negative line number ('-2' twice): `jde import` and card 6 kept one, the other
+    lost with nothing said and counted as loaded. JD Edwards' line numbers are never negative (one under 1, '.250', is
+    one): such a line has no JD Edwards line number, as one whose cell is 'x', each kept in its own place (B-3509)."""
+    import pandas as pd
+
+    lines = [("7430", "ZB", "-2", "CHAIN 3/8", "20", "5.65", "113.00"), ("7430", "ZB", "-2", "HOOKS", "4", "9.10",
+                                                                        "36.40"),
+             ("7430", "ZB", ".250", "SHACKLES", "6", "4.35", "26.10"), ("7430", "ZB", "2.000", "WIRE ROPE", "1",
+                                                                         "48.75", "48.75")]  # fmt: skip
+    wanted = [("CHAIN 3/8", "", 113.0), ("HOOKS", "", 36.4), ("SHACKLES", "0.250", 26.1), ("WIRE ROPE", "2.000", 48.75)]
+    said = _po_load(_po_parts(tmp_path / "pull", [lines]), tmp_path / "ap.db")
+    assert (said["read"], said["imported"], said["skipped"]) == (4, 4, 0), said
+    card = Store(tmp_path / "card.db")
+    frame = pd.read_csv(tmp_path / "pull" / "F4311_00001_P01.csv", dtype=str, keep_default_na=False)
+    jde_loads.load_orders(card, [frame], actor="test")
+    for store in (Store(tmp_path / "ap.db"), card):
+        kept = store.purchase_order("00001-ZB-7430")["lines"]
+        assert sorted((li["description"], li["erp_line"], li["amount"]) for li in kept) == wanted, kept
+        assert all(li["line_number"] > 0 for li in kept), kept
+
+
 def test_numbered_parts_of_one_table_in_two_file_types_are_said_so_not_as_a_part_missing(tmp_path):
     """G/L lines in two numbered parts, the first a CSV file and the second a workbook: `jde import` said
     "F0911_00001_P01.xlsx is missing" (the parts were told apart by file type), and a replace was refused for it. A
@@ -4706,6 +4782,43 @@ def test_numbered_parts_of_one_table_in_two_file_types_are_said_so_not_as_a_part
     (folder / "F0911_00001_P01.csv").rename(folder / "F0911_00001_P04.csv")
     code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
     assert "F0911_00001_P01.csv is missing" in out and "two file types" in out, out
+    # (the same part saved as both types beside the others, P01.csv and P01.xlsx beside P02.csv: a replace of them was
+    # loaded before, as two runs of parts each with none missing; it is refused now without --yes, as parts of two
+    # types are)
+    twice = _gl_parts(tmp_path / "twice", [_gl_rows(8661, 2), _gl_rows(8671, 2)])
+    import openpyxl
+
+    book = openpyxl.Workbook()
+    for row in [_GL_HEAD, *_gl_rows(8661, 2)]:
+        book.active.append(row)
+    book.save(twice / "F0911_00001_P01.xlsx")
+    code, out = _cli(str(twice), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "twice.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 1 and said["imported"] == 0, said
+    assert said["warnings"] == [
+        "journal: not loaded. F0911_00001_P01.xlsx to F0911_00001_P02.csv are numbered parts of one table in two file "
+        f"types (.csv and .xlsx): save them alike, all CSV files or all workbooks.{jde_import.MIXED_REFUSED}"
+    ], said
+    code, out = _cli(str(twice), "--only", "journal", "--mode", "replace", "--yes", "--json", db=tmp_path / "twice.db")
+    assert code == 0 and json.loads(out)["tables"]["journal"]["imported"] == 8, out
+
+
+def test_a_replace_refused_for_a_part_missing_and_parts_of_two_file_types_says_what_was_done_once(tmp_path):
+    """G/L lines in parts P01.csv, P02.xlsx and P04.csv: a replace is refused for both reasons, each said, but "With
+    --mode replace nothing of it was emptied or loaded" was said twice, once after each. It is said once, then what
+    to do of both (B-3510)."""
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8631, 2), _gl_rows(8641, 2), _gl_rows(8651, 2)], sheet=2)
+    (folder / "F0911_00001_P03.csv").rename(folder / "F0911_00001_P04.csv")
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 1 and said["imported"] == 0, said
+    assert said["warnings"] == [
+        "journal: not loaded. F0911_00001_P03.csv is missing: the pull's other parts are numbered 01, 02 and 04. "
+        "F0911_00001_P01.csv to F0911_00001_P04.csv are numbered parts of one table in two file types (.csv and "
+        ".xlsx): save them alike, all CSV files or all workbooks. With --mode replace nothing of it was emptied or "
+        "loaded. Copy the missing file in with the others and save the parts alike, then load them again, or give "
+        "--yes to replace it all the same."
+    ], said
 
 
 def test_the_same_pull_of_g_l_rows_left_out_loaded_again_counts_what_it_loaded_the_first_time(tmp_path):
@@ -4729,3 +4842,72 @@ def test_the_same_pull_of_g_l_rows_left_out_loaded_again_counts_what_it_loaded_t
     assert again["warnings"] == first["warnings"], again
     assert jde_import.journal.ledgers_said([("BA", 1), ("BU", 1)]) in again["said"], again
     assert _journal_rows(tmp_path / "ap.db") == kept
+
+
+def _saying_the_same(numbers: list[int], day: str, amount: str) -> list[list[str]]:
+    """G/L lines of documents that say the same (made up): each a cost and its payable, supplier 20001, on ``day``."""
+    rows = []
+    for number in numbers:
+        rows += [
+            [str(number), "ZP", "00001", day, "1", "1110.6300", amount, "20001", "RIDGEWAY", "", "AA"],
+            [str(number), "ZP", "00001", day, "2", "1000.4110", f"-{amount}", "20001", "RIDGEWAY", "", "AA"],
+        ]
+    return rows
+
+
+def _documents_counted(db: Path) -> list[str]:
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        return sorted(r[0] for r in conn.execute("SELECT document FROM journal_vouchers WHERE counted = 1"))
+
+
+def _learned_of_ridgeway(db: Path) -> tuple:
+    """What the suggestions for supplier 20001 weigh (``supplier_prior.prior_for``): its accounts with their lines
+    and vouchers, and its vouchers."""
+    from ap_coder.ai import supplier_prior
+
+    prior = supplier_prior.prior_for(Store(db), {"display_name": "RIDGEWAY", "erp_id": "20001"})
+    return prior.vouchers, [(u.account, u.lines, u.vouchers) for u in prior.accounts]
+
+
+def test_g_l_documents_that_say_the_same_are_counted_once_each_whatever_the_chunks_and_parts(tmp_path):
+    """A pull of G/L lines with two documents that say the same (type, company, G/L date, supplier and lines) and
+    three that say the same, each set cut across the pull's two numbered parts: at --chunk-rows 2 or 4 only one of
+    each set was counted and learned from, at 100 more, and the load said the others were "already there from another
+    file". Every document is counted once whatever the chunks and parts, the suggestions for the supplier weigh them
+    all, the same pull again and a replace change nothing, the dry run says what the load does, and a later refresh
+    of one of them with a changed line changes that one alone (B-3507)."""
+    first = (_saying_the_same([8901], "2026-09-21", "318.45") + _saying_the_same([8903, 8904], "2026-09-24", "92.10")
+             + _gl_rows(8911, 1))  # fmt: skip
+    second = (_saying_the_same([8902], "2026-09-21", "318.45") + _saying_the_same([8905], "2026-09-24", "92.10")
+              + _gl_rows(8912, 1))  # fmt: skip
+    folder = _gl_parts(tmp_path / "pull", [first, second])
+    every = ["8901", "8902", "8903", "8904", "8905", "8911", "8912"]
+    learned = {}
+    for chunk in ("2", "4", "100"):
+        db = tmp_path / f"{chunk}.db"
+        code, dry = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--dry-run", "--json", db=db)
+        code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--json", db=db)
+        said = json.loads(out)["tables"]["journal"]
+        assert code == 0 and (said["read"], said["imported"], said["skipped"]) == (14, 14, 0), said
+        assert json.loads(dry)["tables"]["journal"]["read"] == said["read"], dry
+        assert not any("already there" in line for line in said["said"]), said
+        assert _documents_counted(db) == every, chunk
+        assert sum(f["counted"] for f in Store(db).journal_files()) == 7 == Store(db).journal_voucher_count()
+        learned[chunk] = _learned_of_ridgeway(db)
+        kept = _journal_rows(db)
+        code, again = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--json", db=db)
+        assert "14 rows of chunks loaded before: nothing added." in json.loads(again)["tables"]["journal"]["said"]
+        assert _journal_rows(db) == kept, chunk
+        code, text = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--mode", "replace", db=db)
+        assert code == 0 and "already there" not in text and _documents_counted(db) == every, text
+    assert learned["2"] == learned["4"] == learned["100"] and learned["2"][0] == 7, learned
+    db = tmp_path / "2.db"
+    refresh = [["8904", "ZP", "00001", "2026-09-24", "1", "1110.6420", "92.10", "20001", "RIDGEWAY", "", "AA"]]
+    code, out = _cli(str(_gl_parts(tmp_path / "refresh", [refresh])), "--only", "journal", db=db)
+    assert code == 0 and "1 document kept before changed its lines: 8904." in out, out
+    assert _documents_counted(db) == every
+    with contextlib.closing(sqlite3.connect(db)) as conn:
+        accounts = conn.execute("SELECT v.document, l.account FROM journal_vouchers v JOIN journal_lines l ON "
+                                "l.voucher_id = v.id WHERE l.n = 1 AND v.document IN ('8903', '8904', '8905') "
+                                "ORDER BY v.document").fetchall()  # fmt: skip
+    assert accounts == [("8903", "1110.6300"), ("8904", "1110.6420"), ("8905", "1110.6300")], accounts

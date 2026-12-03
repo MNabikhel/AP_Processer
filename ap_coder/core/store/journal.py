@@ -18,9 +18,12 @@ remarks, a voucher at a time, keyed by the SUPPLIER NUMBER, with splits.
 Two files may cover the same months. A voucher has no document number in the report, so it is known by what it says
 (``voucher_identity``: document type, company, G/L date, supplier number and its lines), and the same voucher in two
 files is counted once: ``counted`` is 1 on the vouchers of the file that holds the most of them (the earliest loaded
-when they hold as many, so a later file replaces nothing), 0 on the others. Every read here is of the counted ones;
-the others wait, and take their place when the file that had it is forgotten. A file half written (the computer
-stopped) is never read: its vouchers are counted only once it is whole (``journal_files.done``).
+when they hold as many, so a later file replaces nothing), 0 on the others; and when each of those has a document
+number (the G/L lines', whose key is the document: J-29), 1 on the first kept copy of each other document that says
+the same too: two equal invoices keyed one after the other are two vouchers, whichever files or chunks hold them
+(``recount``). Every read here is of the counted ones; the others wait, and take their place when the file that had
+it is forgotten. A file half written (the computer stopped) is never read: its vouchers are counted only once it is
+whole (``journal_files.done``).
 
 A year is about 25,000 lines: written a few hundred vouchers a transaction (``VOUCHERS_A_WRITE``), so no other
 writer waits long (as the JD Edwards sync's vouchers, B-1918). ``journal_stamp`` counts the changes, for a caller
@@ -32,6 +35,7 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import itertools
 import json
 import sqlite3
 from collections import Counter
@@ -49,6 +53,9 @@ CODING, PAYABLE, TAX = "coding", "payable", "tax"  # a line's kind, as erp/journ
 SETTING_KEYS = {"trade": "journal_payable_trade", "intercompany": "journal_payable_intercompany",
                 "retainage": "journal_payable_retainage", "tax": "journal_tax_objects"}  # fmt: skip
 VERSION_KEY = "journal_version"
+# How the vouchers kept were last counted, a ``settings`` row: one counted by an older rule is counted again on opening
+# (``migrations._journal_counting``).
+COUNTING_KEY, COUNTING = "journal_counting", "by document where each copy has one"
 VOUCHERS_A_WRITE = 250  # vouchers written in one transaction, with their lines
 # A load not finished this long after it began stopped half way (a load takes seconds).
 STOPPED_AFTER = dt.timedelta(hours=1)
@@ -88,15 +95,14 @@ _SAME_COMPANY = "ltrim(x.company, '0') = upper(ltrim({v}.company, '0')) AND (x.c
 _VOIDED = f"""journal_vouchers.document != '' AND EXISTS (SELECT 1 FROM journal_voids x JOIN journal_files f
         ON f.id = x.file_id AND f.done = 1 WHERE x.document = journal_vouchers.document
         AND {_SAME_COMPANY.format(v="journal_vouchers")} AND x.doc_type = journal_vouchers.doc_type)"""
-# Which of a voucher's copies count: those of the finished file that holds the most of them, the earliest on a tie;
-# none of a document a finished file voids. Of the vouchers of file ? and of the documents it voids.
-_RECOUNT = f"""UPDATE journal_vouchers SET counted = CASE WHEN file_id = (
-        SELECT w.file_id FROM journal_vouchers w JOIN journal_files f ON f.id = w.file_id AND f.done = 1
-        WHERE w.identity = journal_vouchers.identity GROUP BY w.file_id ORDER BY COUNT(*) DESC, w.file_id LIMIT 1)
-        AND NOT ({_VOIDED})
-    THEN 1 ELSE 0 END
-    WHERE identity IN (SELECT identity FROM journal_vouchers WHERE file_id = ?1)
-        OR document IN (SELECT document FROM journal_voids WHERE file_id = ?1)"""
+# The vouchers whose ``counted`` ``recount`` works out: of each identity, every copy kept, the file's (done or not) and
+# whether it is voided.
+_RECOUNTED = f"""SELECT id, file_id, identity, company, doc_type, document, counted,
+    COALESCE((SELECT d.done FROM journal_files d WHERE d.id = journal_vouchers.file_id), 0) AS done,
+    {_VOIDED} AS voided FROM journal_vouchers"""
+# Of the identities of file ?1's vouchers and of the documents it voids (one copy voided changes no other copy's count).
+_OF_FILE = """ WHERE identity IN (SELECT identity FROM journal_vouchers WHERE file_id = ?1 UNION SELECT identity FROM
+    journal_vouchers WHERE document IN (SELECT document FROM journal_voids WHERE file_id = ?1))"""
 _VOUCHERS = """SELECT v.id, v.file_id, v.row, v.doc_type, v.company, v.gl_date, v.supplier_number, v.supplier_name,
     v.gross, v.tax, v.affiliate, v.credit, v.balanced, v.both_columns, v.coding_lines FROM journal_vouchers v
     WHERE v.counted = 1"""
@@ -199,6 +205,49 @@ def _flags(row: sqlite3.Row) -> dict[str, Any]:
 def _file(row: sqlite3.Row) -> dict[str, Any]:
     kept = {key: row[key] for key in row.keys() if key != "detail"}  # noqa: SIM118 (a Row)
     return {**json.loads(row["detail"] or "{}"), **kept}
+
+
+def _document_of(row: sqlite3.Row) -> tuple[str, str, str]:
+    """A kept voucher's G/L document: its company (as ``company_code`` compares it), type and number."""
+    return company_code(row["company"]), row["doc_type"], row["document"]
+
+
+def recount(conn: sqlite3.Connection, where: str = "", args: Sequence[Any] = (),
+            numbered: bool = False) -> tuple[int, int]:  # fmt: skip
+    """``counted`` worked out again for every copy of the identities (``voucher_identity``) of the vouchers ``where``
+    picks (an SQL ``WHERE`` of ``journal_vouchers``, ``args`` its parameters; "": every voucher kept). Of an identity's
+    copies in finished files (``journal_files.done``), counted are: those of the file that holds the most of them, the
+    earliest loaded on a tie (the same voucher in two files counts once, and a later file replaces nothing); and, when
+    each of those has a document number (the G/L lines', whose key is the document: J-29), the first kept copy of each
+    other document that says the same (two documents are two vouchers, whichever files hold them); none of a document
+    a finished file voids (B-3107), each copy judged alone. ``numbered``: only the copies with a document number are
+    changed (a printed copy left as it was counted), and none of an identity whose copies counted are the printed
+    journal's (a G/L document a refresh left beside a printed copy stays counted, as the load left it). Read an
+    identity at a time; only the changed are written. Returns (how many more are counted than before, how many
+    changed)."""
+    changed: list[tuple[int, int]] = []
+    rows = conn.execute(f"{_RECOUNTED}{where} ORDER BY identity, id", tuple(args))
+    for _identity, group in itertools.groupby(rows, key=lambda row: row["identity"]):
+        copies = list(group)
+        done = [row for row in copies if row["done"]]
+        files = Counter(row["file_id"] for row in done)
+        counted: set[int] = set()
+        if files:
+            most = min(files, key=lambda file_id: (-files[file_id], file_id))
+            theirs = [row for row in done if row["file_id"] == most]
+            counted = {row["id"] for row in theirs}
+            if numbered and not all(row["document"] for row in theirs):
+                continue
+            if all(row["document"] for row in theirs):
+                documents = {_document_of(row) for row in theirs}
+                for row in done:  # (by id: a document's first copy kept)
+                    if row["document"] and _document_of(row) not in documents:
+                        documents.add(_document_of(row))
+                        counted.add(row["id"])
+        changed += [(int(want), row["id"]) for row in copies if (row["document"] or not numbered)
+                    and (want := row["id"] in counted and not row["voided"]) != bool(row["counted"])]  # fmt: skip
+    conn.executemany("UPDATE journal_vouchers SET counted = ? WHERE id = ?", changed)
+    return sum(1 if want else -1 for want, _id in changed), len(changed)
 
 
 class JournalMixin:
@@ -494,13 +543,6 @@ class JournalMixin:
             ids = json.dumps(list(gone))
             conn.execute(f"DELETE FROM journal_lines WHERE {_in_list('voucher_id')}", (ids,))
             conn.execute(f"DELETE FROM journal_vouchers WHERE {_in_list('id')}", (ids,))
-        # (counted among the vouchers ``_RECOUNT`` may change alone: the whole table's count grew with every chunk)
-        count = (
-            "SELECT COUNT(*) FROM journal_vouchers WHERE counted = 1 AND id IN (SELECT id FROM journal_vouchers "
-            "WHERE identity IN (SELECT identity FROM journal_vouchers WHERE file_id = ?1) UNION SELECT id FROM "
-            "journal_vouchers WHERE document IN (SELECT document FROM journal_voids WHERE file_id = ?1))"
-        )
-        before = conn.execute(count, (file_id,)).fetchone()[0]
         unlearned = conn.execute(
             "SELECT COUNT(*) FROM journal_vouchers v WHERE v.counted = 1 AND v.document != '' AND EXISTS (SELECT 1 "
             f"FROM journal_voids x WHERE x.file_id = ? AND x.document = v.document AND {_SAME_COMPANY.format(v='v')} "
@@ -508,11 +550,12 @@ class JournalMixin:
         if not conn.execute("UPDATE journal_files SET done = 1 WHERE id = ? AND done = 0", (file_id,)).rowcount:
             self._forget_files(conn, [file_id])
             return None
-        conn.execute(_RECOUNT, (file_id,))
-        added = conn.execute(count, (file_id,)).fetchone()[0] - before + unlearned
+        # (only the identities of its own vouchers and of the documents it voids may change: never the whole table)
+        more, changed = recount(conn, _OF_FILE, (file_id,))
+        added = more + unlearned
         voided_before = conn.execute(f"SELECT COUNT(*) FROM journal_vouchers WHERE file_id = ? AND {_VOIDED}",
                                      (file_id,)).fetchone()[0]  # fmt: skip
-        if added or unlearned:
+        if changed:
             self._journal_changed(conn)
         return added, unlearned, voided_before
 
@@ -523,7 +566,7 @@ class JournalMixin:
         removed = 0
         for file_id in file_ids:
             conn.execute("UPDATE journal_files SET done = 0 WHERE id = ?", (file_id,))
-            conn.execute(_RECOUNT, (file_id,))  # (the file no longer finished: its copies count from another, and
+            recount(conn, _OF_FILE, (file_id,))  # (the file no longer finished: its copies count from another, and
             conn.execute("DELETE FROM journal_voids WHERE file_id = ?", (file_id,))  # what it voided counts again)
             conn.execute("DELETE FROM journal_lines WHERE voucher_id IN (SELECT id FROM journal_vouchers WHERE "
                          "file_id = ?)", (file_id,))  # fmt: skip
@@ -591,33 +634,43 @@ class JournalMixin:
 
     def journal_already(self, journal: Any) -> int:
         """How many of the vouchers of a journal as read (not loaded) are there already from the files loaded: what
-        loading it would keep with its file and not count again. Nothing is written."""
-        wanted = Counter(voucher_identity(voucher) for voucher in journal.vouchers)
+        loading it would keep with its file and not count again. Of one identity (``voucher_identity``), a voucher read
+        with a document number is there as a counted copy of that document, or of none (the printed journal's, which
+        may be any document that says the same), never as one of another document (another voucher, J-29); a voucher
+        read without one is there as any counted copy; never more than are counted. Nothing is written."""
+        wanted: dict[str, list[tuple[str, str, str] | None]] = {}
+        for voucher in journal.vouchers:
+            document = (company_code(voucher.company), voucher.doc_type, voucher.document) if voucher.document else None
+            wanted.setdefault(voucher_identity(voucher), []).append(document)
+        kept: dict[str, list[tuple[str, str, str] | None]] = {}
         with self._conn() as conn:
-            rows = conn.execute("SELECT identity, COUNT(*) AS n FROM journal_vouchers WHERE counted = 1 AND "
-                                f"{_in_list('identity')} GROUP BY identity", (json.dumps(list(wanted)),))  # fmt: skip
-            return sum(min(wanted[r["identity"]], r["n"]) for r in rows)
-
-    def journal_twins(self, file_ids: Iterable[int]) -> list[str]:
-        """The document numbers of the vouchers of these loaded files not counted because a voucher of another
-        document with the same ``voucher_identity`` is (two documents that say the same: learned from once), none
-        voided, in order."""
-        with self._conn() as conn:
-            rows = conn.execute(
-                "SELECT document FROM journal_vouchers WHERE counted = 0 AND document != '' AND "
-                f"{_in_list('file_id')} AND NOT ({_VOIDED}) AND EXISTS (SELECT 1 FROM journal_vouchers w WHERE "
-                "w.identity = journal_vouchers.identity AND w.counted = 1 AND w.document != '' AND "
-                "w.document != journal_vouchers.document) ORDER BY document",
-                (json.dumps(sorted(set(file_ids))),),
-            ).fetchall()
-        return [row["document"] for row in rows]
+            rows = conn.execute("SELECT identity, company, doc_type, document FROM journal_vouchers WHERE counted = 1 "
+                                f"AND {_in_list('identity')}", (json.dumps(list(wanted)),))  # fmt: skip
+            for row in rows:
+                kept.setdefault(row["identity"], []).append(_document_of(row) if row["document"] else None)
+        there = 0
+        for identity, copies in kept.items():
+            documents, plain = Counter(d for d in copies if d), copies.count(None)
+            read = wanted[identity]
+            for document in [d for d in read if d]:  # (by its document first, then as a printed copy)
+                if documents[document]:
+                    documents[document] -= 1
+                elif plain:
+                    plain -= 1
+                else:
+                    continue
+                there += 1
+            there += min(read.count(None), plain + documents.total())
+        return there
 
     def journal_holding(self, identities: Iterable[str]) -> dict[str, int]:
-        """The loaded file each of these voucher identities (``voucher_identity``) is counted in, by identity; those
-        no file holds are left out. Nothing is written."""
+        """The loaded file each of these voucher identities (``voucher_identity``) is counted in, by identity (of two
+        documents that say the same counted in two files, the earliest loaded); those no file holds are left out.
+        Nothing is written."""
         with self._conn() as conn:
-            rows = conn.execute(f"SELECT identity, file_id FROM journal_vouchers WHERE counted = 1 AND "
-                                f"{_in_list('identity')}", (json.dumps(list(set(identities))),))  # fmt: skip
+            rows = conn.execute(f"SELECT identity, MIN(file_id) AS file_id FROM journal_vouchers WHERE counted = 1 AND "
+                                f"{_in_list('identity')} GROUP BY identity",
+                                (json.dumps(list(set(identities))),))  # fmt: skip
             return {r["identity"]: r["file_id"] for r in rows}
 
     def journal_read_otherwise(self, file_id: int, journal: Any) -> int:

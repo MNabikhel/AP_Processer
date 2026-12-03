@@ -2119,3 +2119,62 @@ def test_each_of_the_open_po_cards_three_choices_does_what_jde_imports_matching_
             ]
     kept = Store(tmp_path / "webchanged.db").purchase_order(order_key(one.order, one.order_type, one.company))
     assert "Crushed stone - revised" in {li["description"] for li in kept["lines"]}
+
+
+def test_the_g_l_lines_card_counts_documents_that_say_the_same_in_two_uploads_once_each(client, store):
+    """Two G/L documents with the same type, company, G/L date, supplier and lines, uploaded on the card one after the
+    other (two equal invoices, the second pulled later): the second was kept and not counted, the card saying "0 in no
+    other file" of its upload. Each is counted once, as in one upload (B-3507)."""
+
+    def document(number: int) -> bytes:
+        rows = [(1, "1110.6300", "84.25", "tarp clips"), (2, "1000.4110", "-84.25", "")]
+        return _gl_lines(rows).replace(b"7301,", f"{number},".encode())
+
+    _load_gl(client, "gl_one.csv", document(7321))
+    _load_gl(client, "gl_two.csv", document(7322))
+    assert store.journal_voucher_count() == 2
+    assert [f["counted"] for f in store.journal_files()] == [1, 1]
+    assert "in no other file" not in client.get("/jde-files").text
+
+
+def test_the_open_po_card_and_load_all_given_the_same_lines_with_no_line_number_again_add_nothing(tmp_path):
+    """Open PO lines with no JD Edwards line number (blank, 'x') loaded twice by card 6, as the lines changed since
+    (merged by line) and as the whole pull (each order's lines replaced), and by Load all of a workbook (the whole
+    pull): the second load leaves the lines the first kept, none added beside them (B-3508)."""
+    from ap_coder.core.store import Store
+    from tests.webclient import client_for
+
+    rows = [["Order Number", "Or Ty", "Order Co", "Line Number", "Supplier Name", "Line Description",
+             "Quantity Ordered", "Unit Cost", "Original Ordered Amount", "Last Status", "Next Status"],
+            ["7420", "ZB", "00001", "", "SOUTHWIND", "CONCRETE MIX", "14", "8.35", "116.90", "220", "400"],
+            ["7420", "ZB", "00001", "x", "SOUTHWIND", "REBAR", "9", "11.20", "100.80", "220", "400"],
+            ["7421", "ZB", "00001", "", "SOUTHWIND", "FORM OIL", "2", "26.45", "52.90", "220", "400"]]  # fmt: skip
+    text = io.StringIO()
+    csv.writer(text, lineterminator="\r\n").writerows(rows)
+    book = openpyxl.Workbook()
+    for row in rows:
+        book.active.append(row)
+    saved = io.BytesIO()
+    book.save(saved)
+    for choice in ("changed", "whole"):
+        store = Store(tmp_path / f"{choice}.db")
+        client = client_for(store)
+        kept = []
+        for _ in range(2):
+            answer = client.post("/jde-files/orders/upload-table", files={"file": ("F4311.csv", text.getvalue())},
+                                 headers=PAGE)  # fmt: skip
+            token = re.search(r"orders=([^&#]+)", answer.json()["redirect"]).group(1)
+            follow(client, client.post("/jde-files/orders/load-table", headers=PAGE,
+                                       data={"token": token, "pull": choice}))  # fmt: skip
+            kept.append(_orders_kept(store))
+        assert len(kept[0]["po_lines"]) == 3 and kept[1] == kept[0], choice
+    store = Store(tmp_path / "workbook.db")
+    client = client_for(store)
+    kept = []
+    for _ in range(2):
+        answer = client.post("/jde-files/workbook/upload", files={"file": ("reports.xlsx", saved.getvalue())},
+                             headers=PAGE)  # fmt: skip
+        token = re.search(r"workbook=([^&#]+)", answer.json()["redirect"]).group(1)
+        follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+        kept.append(_orders_kept(store))
+    assert len(kept[0]["po_lines"]) == 3 and kept[1] == kept[0]

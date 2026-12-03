@@ -250,6 +250,10 @@ MIXED_REFUSED = (
     " With --mode replace nothing of it was emptied or loaded. Save the parts alike and load them again, or give "
     "--yes to replace it all the same."
 )
+BOTH_REFUSED = (  # (a part missing and parts of two file types: what was done said once, B-3510)
+    " With --mode replace nothing of it was emptied or loaded. Copy the missing file in with the others and save the "
+    "parts alike, then load them again, or give --yes to replace it all the same."
+)
 # (a CSV file that ends inside a quoted cell, a quote opened and never closed: copied or saved cut short, B-3380)
 CUT_SHORT = (
     "{name} ends inside a quoted cell (a quote opened and never closed): the file looks cut short. Nothing of this "
@@ -1396,7 +1400,6 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     # (what the reader left out besides, put together over the chunks and said once: B-3486)
     left: dict[str, Any] = {"voided": set(), "reversing": set(), "ledgers": Counter(), "titles_totals": [0, 0]}
     documents: dict[str, list[str]] = {"replaced": [], "kept_as_was": []}  # (what the pull changed of what was kept)
-    files: list[int] = []  # (the journal files this pull's chunks loaded)
     pull = journal_cmd.pull_objects(store, _gl_sample(run, text))  # (a line's kind whatever its chunk, B-3255)
     masters = journal_cmd.Masters()  # (the vendor master and the chart read once, again only when changed)
     for chunk in _chunks(run, "gl_lines", text):
@@ -1415,7 +1418,6 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         _journal_said(outcome, lines)
         for kind, numbers in loaded.get("documents", {}).items():
             documents[kind] += numbers
-        files += [loaded["file_id"]] if loaded.get("loaded") else []
         already += len(chunk) if outcome == journal_cmd.SAME_FILE else 0
         said += [] if outcome in (journal_cmd.SAME_FILE, journal_cmd.NOTHING_KEPT) else [lines[-1]]
         kept |= outcome != journal_cmd.NOTHING_KEPT
@@ -1439,11 +1441,6 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     run.notes += [journal.unreadable_said(unread, f"in {_label(text)}")] if unread else []
     run.notes += [journal.undated_said(undated, f"in {_label(text)}")] if undated else []
     said += _documents_said(run, documents)
-    if twins := store.journal_twins(files):  # (a voucher is known by what it says: learned from once, B-3499)
-        said.append(f"{plural(len(twins), 'voucher')} of other documents with the same document type, company, G/L "
-                    "date, supplier and lines (account, amount and remark) as a document loaded: kept, and learned "
-                    f"from once with it, as the same voucher in two files is (JD Edwards counts them apart): "
-                    f"{_first(twins)}.")  # fmt: skip
     if run.automatic.get("gl_lines"):  # (left out before the rows were chunked: J-90)
         said.append(journal.automatic_said(run.automatic["gl_lines"]))
     said += journal.left_out_said({**left, "ledgers": sorted(left["ledgers"].items())})
@@ -1638,7 +1635,7 @@ def _load_orders_streamed(run: Run, parts: list[Part]) -> tuple[int, list[str]]:
     columns = po.map_columns(names)
     amounts = jde_raw.Amounts.of(jde_raw.ORDERS, jde_settings.currencies_of(store))
     counts = {"orders": 0, "added": 0, "updated": 0, "lines": 0}
-    moved, changed, first, headers = {"added": 0, "changed": 0, "closed": 0}, 0, [], 0
+    moved, changed, first, headers = {"added": 0, "changed": 0, "closed": 0, "unnumbered": 0}, 0, [], 0
     lines = skipped = waiting = 0
     try:
         for chunk in _chunks(run, "purchase_orders", parts):
@@ -1945,8 +1942,8 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
             closes, note = _closes(work, key, mine)
             gap, mixed = _missing_parts(mine)
             if (gap or mixed) and mode == "replace" and not yes:
-                raise ValueError(" ".join(text + then for text, then in ((gap, GAP_REFUSED), (mixed, MIXED_REFUSED))
-                                          if text))  # fmt: skip
+                then = BOTH_REFUSED if gap and mixed else GAP_REFUSED if gap else MIXED_REFUSED
+                raise ValueError(" ".join(text for text in (gap, mixed) if text) + then)
             said["warnings"] += [text for text in (gap, mixed) if text]
             if refusal := _shrinks(work, label, key, table) or closes:
                 raise ValueError(refusal)

@@ -395,7 +395,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     whole key (`core/store/receipts.py`, a row loaded again replacing itself); a voucher of the G/L lines is the
     lines of one G/L document (`KCO`, `DCT`, `DOC` and `DGJ`: a pay item added later on another G/L date is a voucher
     of its own, which a later pull holding that date replaces alone, B-3182) and keeps its document number, so a void
-    in a later file finds it (B-3107). `jde import` cuts a pull's chunks only where a
+    in a later file finds it (B-3107); two documents that say the same (type, company, G/L date, supplier and lines)
+    are two vouchers, each counted once whatever files or chunks hold them (D-404, B-3507).
+    `jde import` cuts a pull's chunks only where a
     voucher (F0411 `KCO`, `DCT`, `DOC`) or a G/L document (F0911 `KCO`, `DCT`, `DOC`, `DGJ`) ends (D-365); rows of
     one that are apart in the pull (in two files) are put together before they are loaded (`ops/jde_import.py`
     `_chunks`, B-3272), a file without the rows' own key within it (`SFXE`, `JELN`) too, said, as a later pull of
@@ -444,7 +446,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     `--by-company`: the other companies' accounts kept, each company against its own, loaded all the same with
     `--yes`, B-3304); and the open PO lines by F4311's key (J-29), each line
     taking the place of its own on its order kept, the order's other lines kept, one the pull marks closed or
-    cancelled taken out (B-3279). A pull of only the open lines changed since cannot show a line closed since: the
+    cancelled taken out (B-3279); a line with no line number has no such key, so an order the pull gives keeps the
+    pull's own lines without one, not those kept before (B-3508).
+    A pull of only the open lines changed since cannot show a line closed since: the
     refresh of the PO lines is pulled without an open-only filter, and a whole pull with `--mode replace` closes what
     it no longer lists. Whether every change of a row sets `UPMJ` is a question in the JDE worksheet
     (`erp/jde_worksheet.py`, B-3364).
@@ -1014,7 +1018,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     Load all and `jde import` (each file whole, its CSV parts and chunks together), and said (`RAW_LINES`); an order
     with a line 1000 beside a line 1 (a formatted file of an order of a thousand lines) is read as written, and so is
     another ERP's file. So the keying sheet's line to key in Voucher Match is E1's own (1.000), and a file
-    written either way names each line alike (B-3227).
+    written either way names each line alike (B-3227). A line number that is not above 0 (a negative one) is taken as none, as one that
+    is not a number is: each such line kept in its own place, an invoice matched to it held for its line number
+    (B-3509; that E1 never writes one is not on Oracle's public pages, so taken as none it does no harm).
 
 ## Tax rules (F0022)
 

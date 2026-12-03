@@ -1121,3 +1121,45 @@ def test_load_all_meeting_a_database_busy_after_a_sheets_rows_were_saved_never_s
     assert "Loaded 2 sheets of refresh.xlsx." in page and "): not loaded" not in page, page
     assert jde_loads.DATES_NOT_KEPT in page and "database is locked" not in page
     assert store.jde_terms_table()["T07"]["net_days"] == 23 and store.erp_register_count() == 2
+
+
+def test_load_all_counts_g_l_documents_that_say_the_same_once_each_as_jde_import_does(tmp_path):
+    """G/L documents that say the same (type, company, G/L date, supplier and lines) in two sheets of a workbook and
+    in a second workbook loaded later: each document is counted once, as `jde import` counts the same rows in any
+    chunks, not one of each set (B-3507)."""
+    import csv
+
+    from ap_coder.ops import jde_import
+
+    head = ["Document Number", "Doc Type", "Doc Co", "G/L Date", "Line Number", "Account Number", "Amount",
+            "Supplier Number", "Supplier Name"]  # fmt: skip
+
+    def rows(*numbers):
+        return [
+            [str(n), "ZP", "00001", "2026-08-27", str(line), account, amount, "20001", "HARBOUR TARP CO"]
+            for n in numbers
+            for line, account, amount in ((1, "1110.6300", "57.35"), (2, "1000.4110", "-57.35"))
+        ]
+
+    def book(*sheets):
+        out, wb = io.BytesIO(), openpyxl.Workbook()
+        wb.remove(wb.active)
+        for n, sheet in enumerate(sheets, 1):
+            ws = wb.create_sheet(f"GL {n}")
+            for row in [head, *sheet]:
+                ws.append(row)
+        wb.save(out)
+        return out.getvalue()
+
+    store = Store(tmp_path / "ap.db")
+    with client_for(store) as client:
+        for data in (book(rows(7311, 7313), rows(7312)), book(rows(7314))):
+            token, _page = _upload(client, data, "gl.xlsx")
+            follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    pulled = Store(tmp_path / "pull.db")
+    (tmp_path / "pull").mkdir()
+    with (tmp_path / "pull" / "F0911_00001.csv").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows([head, *rows(7311, 7312, 7313, 7314)])
+    parts, _unknown = jde_import.discover([str(tmp_path / "pull")])
+    assert jde_import.run(pulled, parts, actor="test", chunk_rows=2)["ok"]
+    assert store.journal_voucher_count() == pulled.journal_voucher_count() == 4

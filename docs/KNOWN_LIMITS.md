@@ -65,14 +65,24 @@ pilot, Phase 1, with up to 10 people).
       unposted voucher, a pay item or a G/L line deleted stays as it was kept, and so does a change JD Edwards made
       without stamping the row's Date Updated (J-71). Only a `--mode replace` pull of the whole table shows them: run
       one from time to time (a month end). A voucher list without the pay item extension, or G/L lines without the
-      line number, can't be merged by row: the load says what it changed or kept as it was (B-3257, B-3259). A
+      line number, can't be merged by row: the load says what it changed or kept as it was (B-3257, B-3259). G/L
+      lines without the line number are replaced a document whole by `jde import`; loaded on the JD Edwards files
+      page (its card or Load all), on the Learning page or with `journal import`, a document whose lines changed
+      since an earlier file is kept beside the copy that file kept, and both are learned from, until the earlier
+      file is forgotten (`journal forget`) or the G/L lines are loaded whole with `--mode replace`: pull the line
+      number with the G/L lines (the build sheet lists it). A
       business unit deleted in JD Edwards stays until a `--mode replace` pull, or the page's load, of its company's
       whole list (B-3270), and so does an account deleted from the chart, or one a refresh's row now leaves out (a
       model account), until such a load of the chart (B-3278); a title account added or renamed by a refresh names the accounts
       under it that the refresh does not hold only after such a load (B-3288). A PO line deleted in JD Edwards stays
       on its order, and so does a line closed since when the refresh of the PO lines is filtered to open lines only:
       only a whole pull loaded with `--mode replace` (or the page's card ticked as the whole pull, or Load all) takes
-      it out (B-3279). A voucher the JD Edwards sync kept whole that is in fact voided whole, first seen voided in a
+      it out (B-3279); a refresh that gives only some of an order's lines with no line number leaves the order
+      without the others, the load saying how many it took out (B-3508). Two rows of one order with no line
+      number that say the same in every cell are kept as two lines, so one line given twice by overlapping files
+      or pages is kept twice, with nothing said (a row with its line number is kept once, as last read, and
+      said): pull the line number with the open PO lines (the build sheet lists it).
+      A voucher the JD Edwards sync kept whole that is in fact voided whole, first seen voided in a
       refresh, stays on the list of invoices already in JD Edwards until the next sync or a whole voucher list loaded
       with Replace (B-3458, B-3470).
     - A G/L document kept on a date a later pull does not list it on stays: a pull is never taken as whole between
@@ -87,15 +97,12 @@ pilot, Phase 1, with up to 10 people).
       `--mode replace` of the G/L lines or of the printed Transaction Journal with any row that cannot be read is
       refused unless `--yes` is given (B-3495), where its dry run said "would be loaded".
     - Two G/L documents with the same document type, company, G/L date, supplier and lines (account, amount and
-      remark), such as two equal invoices of a supplier on one day, are both kept; but when they land in two files
-      (each chunk of a pull is read as a file of its own, and two pulls are two files) they are learned from once, as
-      the same voucher loaded from two files is (D-403), so that coding weighs one voucher lighter in the
-      suggestions. The load names them (B-3499). The JD Edwards files page's card counts such a file's vouchers
-      "N of them in no other file", and What is loaded > Past coding shows the lines of the vouchers counted, so both
-      are lower than JD Edwards' own count by those vouchers. Nothing is lost from the tables. It is left because the
-      rule that counts a voucher once whatever file it came from is what keeps a voucher of two overlapping pulls, or
-      of the printed journal and the G/L lines, from counting twice; a pull loaded in one chunk (`--chunk-rows` above
-      its rows) counts both.
+      remark), such as two equal invoices of a supplier on one day, are two vouchers, each counted once whatever
+      chunks, parts or pulls hold them (D-404). The printed Transaction Journal has no document number, so beside it
+      a voucher is known by what it says alone and the file holding the most copies of it is counted: a printed
+      journal holding one such voucher, loaded before the two documents arrive in two files, counts one, as nothing
+      tells which document it is. Loading the G/L lines of those months without the printed journal (`journal
+      forget` it first) counts each document.
     - A row kept with a cell that is not a number or a date is loaded with nothing said, as each reader of the
       table (the page's card, Load all, `jde import` and its dry run) reads it its own way. On an open PO line, a
       quantity, unit cost or amount that is not a number is read as blank and worked out from the other two. With

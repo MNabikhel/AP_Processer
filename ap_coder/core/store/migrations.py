@@ -32,7 +32,7 @@ from . import dialect
 from ._base import SCHEMA_VERSION, _due, _forget_learning, _now
 from .chart import ACTIVE_KEY, HASH_KEY, _count, _lists, _lists_rule, _lists_worked_out
 from .folder import add_register_keys, fill_seen_files
-from .journal import JOURNAL_VOIDS, LINE_KEY
+from .journal import COUNTING, COUNTING_KEY, JOURNAL_VOIDS, LINE_KEY, JournalMixin, recount
 from .old_readings import reading_as_d89
 from .receipts import RECEIPTS
 from .register import RegisterMixin, add_jde_register, build_register_search, stale_pay_items
@@ -492,6 +492,22 @@ def _journal_line_numbers(store: Any, conn: sqlite3.Connection) -> None:
             dialect.add_column(conn, "journal_lines", column, "TEXT NOT NULL DEFAULT ''")
 
 
+def _journal_counting(store: Any, conn: sqlite3.Connection) -> None:
+    """The past coding counted by the rule of ``journal.recount`` (``COUNTING``): of G/L documents that say the same,
+    one of each document, wherever the files kept them; a database counted by an older rule (one of two such documents
+    kept in two files) is counted again, the whole table once, and the journal's stamp moved when any changed; a
+    printed copy (no document number) is left as it was counted, so one a refresh left beside the document it was a
+    copy of is not counted now, and so is every copy of an identity whose copies counted are a printed journal's, so a
+    G/L document a refresh left beside one stays counted. Read first: opening a database counted so writes nothing
+    (B-3062). No version of its own: an older AP Coder reads the flags as they are."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (COUNTING_KEY,)).fetchone()
+    if (row["value"] if row else "") == COUNTING:
+        return
+    if recount(conn, numbered=True)[1]:
+        JournalMixin._journal_changed(conn)
+    _put_setting(conn, COUNTING_KEY, COUNTING)
+
+
 def _register_pay_items(store: Any, conn: sqlite3.Connection) -> None:
     """The rows kept of each JD Edwards voucher (``erp_vouchers.items``, added with the register's columns) that an
     older AP Coder wrote over since, after a rollback, forgotten: the next pull takes that voucher whole."""
@@ -727,6 +743,7 @@ STEPS: tuple[tuple[int | None, Step], ...] = (
     (EVERY_TIME, _po_receipts),
     (EVERY_TIME, _register_pay_items),
     (EVERY_TIME, _journal_line_numbers),
+    (EVERY_TIME, _journal_counting),
     (EVERY_TIME, _offered_tax),
 )
 MIGRATIONS: dict[int, Step] = {number: step for number, step in STEPS if number is not EVERY_TIME}

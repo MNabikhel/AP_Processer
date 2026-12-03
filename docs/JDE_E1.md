@@ -1084,7 +1084,10 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   and their line number (F4311's key, J-29, B-3279): a refresh's line takes the place of its own line kept, the
   order's other lines stay, and a line it marks closed or cancelled (next status 999, or a closing last status in
   Settings) leaves its order, the order closed when none is left open; the order's hold code and retainage flag are
-  the refresh's rows', and it stays waiting for an approval while a line kept is on it (B-3287). Joined to their
+  the refresh's rows', and it stays waiting for an approval while a line kept is on it (B-3287). A line with no line
+  number (the pull has no such column, or its cell is blank or not a number) has no key to merge by: an order the
+  refresh gives keeps the refresh's own such lines, those kept before taken out (the load says how many), so a pull
+  without line numbers can be loaded whole, not refreshed line by line (B-3508). Joined to their
   header (F4301), pull the lines whose own Date Updated or whose header's is on or after the last pull: an order
   whose header alone changed (a hold put on or taken off, its retainage) then comes with every line, each merged by
   its key, the header's values taken, nothing doubled or counted as received again, and said as the header alone
