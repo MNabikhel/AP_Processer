@@ -32,6 +32,7 @@ STATE = {
     "ap_coder.capture.layout:_pruned": "one time a folder",
     "ap_coder.capture.layout:_written": "one count a folder",
     "ap_coder.core.config:_FROM_ENV_FILE": "the .env's settings",
+    "ap_coder.core.config:_LEFT_OUT": "the .env's settings that hold a null character, one line each (B-3561)",
     "ap_coder.core.import_lock:_holds": "one lock a database while its load runs, let go when it ends (D-399)",
     "ap_coder.core.paths:_kept_pruned": "one time a folder",
     "ap_coder.core.store._base:_RESTORING": "the databases being restored now",

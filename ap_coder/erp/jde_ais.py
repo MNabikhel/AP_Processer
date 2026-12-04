@@ -356,8 +356,10 @@ def save(store: Any, *, base_url: str, environment: str, role: str, username: st
     the one saved, unless the AIS address moved to another host: the saved password is then forgotten and asked for
     again. Raises ValueError, in plain words, for what can't be used. Switching a step on needs the address,
     environment, user and password."""
-    from ..core.envfile import one_line, write_env
+    from ..core.envfile import HIDDEN, hidden_character, one_line, write_env
 
+    if hidden_character(password or ""):
+        raise ValueError(f"The password: {HIDDEN}.")
     before = load(store)
     new = AisSettings.from_json(json.dumps({
         "base_url": clean_base_url(base_url), "environment": environment, "role": role or "*ALL",
@@ -423,10 +425,11 @@ def _where(url: str) -> tuple[str, int | None]:
         return url, None
 
 
-def status(cfg: AisSettings) -> tuple[bool, str]:
-    """(usable, plain-English state) for the settings page and ``jde status``."""
+def status(cfg: AisSettings, exports: str) -> tuple[bool, str]:
+    """(usable, plain-English state) for the settings page and ``jde status``; ``exports``: the export page's name in
+    the menu of the set-up in force (``web.core.page_meta``)."""
     if not cfg.on:
-        return False, "Off: AP Coder connects to nothing. JD Edwards gets the batch files (Exports), as before."
+        return False, f"Off: AP Coder connects to nothing. JD Edwards gets the batch files ({exports}), as before."
     for problem in (address_problem(cfg.base_url), "" if cfg.password else "No password saved."):
         if problem:
             return False, problem

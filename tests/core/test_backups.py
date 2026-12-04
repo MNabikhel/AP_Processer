@@ -1,5 +1,6 @@
 """Backups: consistent copies, once a day automatically, and a restore that can be undone."""
 
+import contextlib
 import os
 import re
 import shutil
@@ -1604,3 +1605,64 @@ def test_a_restore_when_the_lock_file_cannot_be_opened_is_refused_in_the_words_o
     lock.rmdir()
     store.restore_state(backup)
     assert store.list_invoices() == []
+
+
+_WAITING = b"QZ-WAITING-MARK-6614"  # a made-up marker of no real number or name
+
+
+def test_a_backup_holds_nothing_that_waits_a_short_while_and_the_upload_waits_on_for_its_load(tmp_path):
+    """A backup made while an upload waits for its Load holds none of what waits a short while (no row, no byte in
+    its free space); the database's own upload waits on for its Load; the backup restores, saying nothing more
+    (B-3537)."""
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    token = store.keep_ephemeral("upload:", b"suppliers.csv\0" + (_WAITING + b",V,C\r\n") * 600, 3600, keep=24)
+    store.keep_ephemeral("flash", b'["' + _WAITING + b'"]', 60)
+    for made in (store.backup_now("manual"), store.backup_to(tmp_path / "elsewhere" / "copy.db")):
+        assert _WAITING not in made.read_bytes(), made.name
+        with contextlib.closing(sqlite3.connect(made)) as conn:
+            assert conn.execute("SELECT count(*) FROM ephemeral").fetchone()[0] == 0
+        assert not made.with_name(made.name + "-wal").exists()
+    assert (store.ephemeral("upload:", token, any_of=True) or b"").startswith(b"suppliers.csv\0" + _WAITING)
+    done = store.restore_state(made)
+    assert done.loading == "" and store.ephemeral("upload:", token, any_of=True) is None
+
+
+def test_a_backup_an_earlier_build_made_while_things_waited_is_restored_without_them(tmp_path):
+    """A backup made by a build before B-3537 can hold what waited a short while when it was made: an upload, a
+    message, a Load's lease. Restored, they came back with it: the upload's bytes in the database again, and the lease
+    of a Load that was under way then answered a Load of that upload with "That file is being loaded now" for up to
+    ten minutes. A restore leaves them out of its copy as a backup does, before the copy becomes the database: the
+    upload is uploaded again (B-3545)."""
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    made = store.backup_now("manual")
+    with contextlib.closing(sqlite3.connect(made)) as conn, conn:  # (what an earlier build's backup can hold)
+        now = time.time()
+        conn.executemany("INSERT INTO ephemeral (kind, token, value, created_at, expires_at) VALUES (?, ?, ?, ?, ?)", [
+            ("upload:", "made-up", b"suppliers.csv\0" + _WAITING, now, now + 3600),
+            ("lease", "jde-files-loading:made-up", b"a load under way", now, now + 600),
+            ("flash", "made-up", b'["' + _WAITING + b'"]', now, now + 60)])  # fmt: skip
+    store.restore_state(made)
+    with contextlib.closing(sqlite3.connect(store.path)) as conn:
+        assert conn.execute("SELECT count(*) FROM ephemeral").fetchone()[0] == 0
+    assert store.take_lease("jde-files-loading:made-up", "a load now", 600)
+    assert not any(_WAITING in p.read_bytes() for p in store.path.parent.glob(store.path.name + "*"))
+
+
+def test_the_files_beside_a_copy_cut_short_go_with_it_a_day_later(tmp_path):
+    """A backup ended part way (the power lost, the process killed) leaves its unfinished copy ``.db.part`` and, when
+    ended inside SQLite's copy or once what waits was taken out of it, SQLite's files beside it (``-journal``, or
+    ``-wal`` and ``-shm``: seen when a backup was killed there). A backup a day or more later deleted the copy and left
+    those for good; they go with it now, and a copy still being written (another process's) is left alone (B-3553)."""
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    folder = store.backup_dir()
+    folder.mkdir(parents=True)
+    old = [folder / f"ap_coder-20260101-080000-manual.db.part{end}" for end in ("", "-journal", "-wal", "-shm")]
+    recent = [folder / f"ap_coder-20990101-080000-manual.db.part{end}" for end in ("", "-wal", "-shm")]
+    two_days_ago = time.time() - 2 * 86400
+    for leftover in old + recent:
+        leftover.write_bytes(b"cut short")
+    for leftover in old:
+        os.utime(leftover, (two_days_ago, two_days_ago))
+    store.backup_now("manual")
+    assert [p.name for p in old if p.exists()] == []
+    assert all(p.exists() for p in recent)

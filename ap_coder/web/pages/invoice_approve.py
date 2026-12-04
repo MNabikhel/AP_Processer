@@ -37,6 +37,7 @@ from ap_coder.web.core import (
     get_store,
     login,
     one_connection,
+    page_meta,
     posted_form,
     refuse,
     reviewer,
@@ -249,7 +250,7 @@ def undo_approve(request: Request, invoice_id: int) -> JSONResponse:
     if inv.get("export_batch"):
         how = "is on keying sheet" if inv["export_batch"] in keying_batches(store) else "was exported in batch"
         return refuse(f"It can't be undone now: it {how} {inv['export_batch']}. To correct it, undo "
-                      "the batch on the Exports page first.")  # fmt: skip
+                      f"the batch on the {page_meta(store, 'exports').title} page first.")  # fmt: skip
     if inv["status"] not in (APPROVED, PENDING):  # the real reason (B-803): rejected, parked, back in the queue
         now = {REVIEW: "it is back in the review queue already", REJECTED: "it was rejected since",
                PARKED: "it was parked since"}.get(inv["status"], "it is no longer approved")  # fmt: skip

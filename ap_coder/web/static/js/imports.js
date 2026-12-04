@@ -6,7 +6,8 @@
    message the address carries, moved into the part of the page it is about.
    A column picker (templates/_sheet.html) keeps its import's button closed, and names the needed fields still without
    a column, as its choices change: the server refuses the same (files.pick_refusal); and counts its optional columns
-   folded that have one. */
+   folded that have one. Its form is sent only by its button: Enter in one of its boxes (the browser's implicit
+   submission) loads nothing. */
 
 function kb(size) {
   return `${Math.max(1, Math.round(size / 1024)).toLocaleString()} KB`;
@@ -126,6 +127,13 @@ document.querySelectorAll("[data-imp-picker]").forEach((picker) => {
   };
   picker.addEventListener("change", update);
   update();
+  // A file is loaded only by its Load: Enter on a box of the form (Replace all…, a picker) is no Load nobody clicked.
+  form.addEventListener("keydown", (event) => {
+    const box = event.target;
+    if (event.key === "Enter" && box instanceof HTMLInputElement && !["submit", "button", "image"].includes(box.type)) {
+      event.preventDefault();
+    }
+  });
 });
 
 /* Where the page opened on what was just done: the address's #part when it is a result (a statement's comparison),

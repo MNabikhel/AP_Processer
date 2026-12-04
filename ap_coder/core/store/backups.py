@@ -33,6 +33,7 @@ from ._base import (
     _store_class,
 )
 from .backup_files import Retention
+from .ephemeral import without_waiting
 from .migrations import _answer_work
 from .postings import carry_postings, saved_postings
 from .sign_in import SIGN_IN
@@ -503,6 +504,7 @@ class BackupsMixin:
                 target = sqlite3.connect(part)
                 try:
                     source.backup(target)
+                    without_waiting(target)
                     with target:  # (a load under way before or after the copy: said when it is restored, B-3432)
                         target.execute("DELETE FROM settings WHERE key = ?", (LOADING_KEY,))
                         if loading := loading or _load_running(self.path):
@@ -574,7 +576,8 @@ class BackupsMixin:
         while dest.exists():  # never overwrite a backup made in the same second
             dest = self.backup_dir() / f"ap_coder-{stamp}{suffix or '-'}{n}.db"
             n += 1
-        for stale in self.backup_dir().glob("ap_coder-*.db.part"):  # left by a crash (B-453): gone after a day
+        for stale in self.backup_dir().glob("ap_coder-*.db.part*"):  # left by a crash, SQLite's files beside it too
+            # (-journal, -wal, -shm): gone after a day (B-453)
             try:
                 if time.time() - stale.stat().st_mtime > 86400:
                     stale.unlink()
@@ -905,6 +908,7 @@ class BackupsMixin:
         conn = sqlite3.connect(copy)
         conn.row_factory = sqlite3.Row
         try:
+            without_waiting(conn)  # (an earlier build's backup can hold an upload, a lease: none comes back, B-3545)
             with conn:
                 tables = dialect.table_names(conn)
                 if keep_accounts:

@@ -34,9 +34,10 @@ def test_help_lists_every_check_code_with_its_meaning_and_action(client, monkeyp
     monkeypatch.setenv("AP_ALLOW_INTERNET", "1")  # (offline, the Azure check's own checks are left out: B-514)
     text = page(client)
     plain = html.unescape(text)
+    names = menu_names(client.app.state.store)  # (each page under the name its menu shows: B-3630)
     for code, about in CHECKS.items():
         assert f'id="check-{code}"' in text, code
-        assert about.title in plain and about.meaning in plain and about.action in plain, code
+        assert names(about.title) in plain and names(about.meaning) in plain and names(about.action) in plain, code
     assert f"{len(CHECKS)} of {len(CHECKS)} checks" in text
 
 

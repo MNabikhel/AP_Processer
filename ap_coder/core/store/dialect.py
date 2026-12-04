@@ -133,8 +133,17 @@ ROWID = "rowid"
 
 def settle(conn: sqlite3.Connection) -> None:
     """A connection's settings once it is open: the write-ahead log (readers and the writer don't wait on each
-    other). PostgreSQL needs none."""
+    other), and what it deletes overwritten (``overwrite_deleted``). PostgreSQL needs none."""
     conn.execute("PRAGMA journal_mode=WAL")
+    overwrite_deleted(conn)
+
+
+def overwrite_deleted(conn: Any) -> None:
+    """What a write on ``conn`` deletes is overwritten with zeros, the pages it frees too (``PRAGMA secure_delete``:
+    without it SQLite leaves deleted bytes in the file's free space, and old copies of rows moved in their pages; a
+    load that replaces a whole table is no slower with it). PostgreSQL has nothing like it: a deleted row stays in its
+    table's pages until VACUUM lets the space be reused (``VACUUM FULL`` rewrites the table)."""
+    conn.execute("PRAGMA secure_delete = ON")
 
 
 def begin_write(conn: Any) -> None:
@@ -211,6 +220,20 @@ def checkpoint(conn: Any, mode: str = "PASSIVE") -> tuple[int, int, int]:
         raise ValueError(f"no such checkpoint: {mode}")
     busy, logged, written = conn.execute(f"PRAGMA wal_checkpoint({mode.upper()})").fetchone()
     return int(busy), int(logged), int(written)
+
+
+def empty_log(conn: Any) -> bool:
+    """The write-ahead log written into the database file and emptied (``PRAGMA wal_checkpoint(TRUNCATE)``: the log
+    is otherwise written over from its start, its older pages left in it until then), waiting for no other
+    connection: True when done; False when one was in the way (a reader of an older moment, a writer): as much as it
+    allowed was written into the file, the rest at a later try, or as the last connection closes. A database not in
+    WAL mode: True, nothing to do. Never inside a transaction under way. PostgreSQL: none (the server's log)."""
+    waits = busy_timeout(conn)
+    set_busy_timeout(conn, 0)
+    try:
+        return checkpoint(conn, "TRUNCATE")[0] == 0
+    finally:
+        set_busy_timeout(conn, waits)
 
 
 def table_names(conn: Any) -> set[str]:

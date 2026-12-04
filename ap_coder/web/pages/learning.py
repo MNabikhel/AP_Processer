@@ -53,6 +53,7 @@ from ap_coder.web.core import (
     get_settings,
     get_store,
     one_connection,
+    page_meta,
     page_router,
     posted_form,
     reference_or_none,
@@ -742,7 +743,8 @@ def supplier_hold(request: Request, key: str = Form(...), reason: str = Form("")
     if profile is None:
         return refuse("That vendor is no longer in AP Coder's supplier learning.", 404)
     name = profile["display_name"] or key
-    store.set_supplier_state(key, HELD, reviewer(), reason=reason.strip() or "kept supervised on the Learning page")
+    learning = page_meta(store, "learning").title
+    store.set_supplier_state(key, HELD, reviewer(), reason=reason.strip() or f"kept supervised on the {learning} page")
     return done(request, _suppliers_url(shown), f"{name} is kept supervised: every invoice is reviewed.")
 
 
@@ -755,7 +757,8 @@ def supplier_allow(request: Request, key: str = Form(...), shown: str = Form("")
     if profile is None:
         return refuse("That vendor is no longer in AP Coder's supplier learning.", 404)
     name = profile["display_name"] or key
-    store.set_supplier_state(key, SUPERVISED, reviewer(), reason="allowed again on the Learning page")
+    learning = page_meta(store, "learning").title
+    store.set_supplier_state(key, SUPERVISED, reviewer(), reason=f"allowed again on the {learning} page")
     return done(request, _suppliers_url(shown), f"{name} can skip review again once it meets the bar.")
 
 

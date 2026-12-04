@@ -1,5 +1,7 @@
 """The .env file as people on Windows leave it: saved by Notepad with a byte-order mark, a key set twice."""
 
+import os
+
 import pytest
 
 from ap_coder.core.config import Settings
@@ -152,3 +154,34 @@ def test_a_line_with_no_name_before_its_equals_sign_is_skipped(tmp_path, monkeyp
     assert read_env(env) == {"AP_REVIEW_THRESHOLD": "0.7"}
     monkeypatch.delenv("AP_REVIEW_THRESHOLD", raising=False)
     assert Settings.from_env(env).engine.review_threshold == 0.7
+
+
+@pytest.mark.parametrize("hidden", ["\x00", "\x1b", "\x7f", "\x85", " "])
+def test_a_value_with_an_invisible_control_character_is_refused_and_nothing_is_written(tmp_path, hidden):
+    # A NUL pasted into a box would stop every start: the environment can't hold one.
+    env = tmp_path / ".env"
+    env.write_text("AP_REVIEWER=Pat\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="invisible character"):
+        write_env(env, {"AP_LLM_BACKUP_URL": f"http://192.168.7.20{hidden}9:1234/v1"})
+    assert env.read_text(encoding="utf-8") == "AP_REVIEWER=Pat\n"
+    write_env(env, {"AP_REVIEWER": "Pat\tTremblay"})  # a tab is no control character a setting can't hold
+    assert read_env(env)["AP_REVIEWER"] == "Pat\tTremblay"
+
+
+def test_a_env_holding_a_null_character_still_starts_and_leaves_that_value_out(tmp_path, monkeypatch, caplog):
+    """A .env written by an older AP Coder with a NUL in one value: every start stopped on "embedded null byte". Now
+    that value is left out, said once, and every other setting is read (B-3561)."""
+    from ap_coder.core import config
+
+    env = tmp_path / ".env"
+    env.write_bytes(b"AP_LLM_BACKUP_URL=http://zq\x00k:1234/v1\nAP_REVIEW_THRESHOLD=0.77\n")
+    for name in ("AP_LLM_BACKUP_URL", "AP_REVIEW_THRESHOLD"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(config, "_LEFT_OUT", {})
+    with caplog.at_level("WARNING", logger="ap_coder.core.config"):
+        assert Settings.from_env(env).engine.review_threshold == 0.77
+        Settings.from_env(env)  # every page reads the file again: said once
+    assert "AP_LLM_BACKUP_URL" not in os.environ
+    said = [r.getMessage() for r in caplog.records if "AP_LLM_BACKUP_URL" in r.getMessage()]
+    assert len(said) == 1 and str(env) in said[0] and "left out" in said[0]
+    assert config.left_out() == [said[0]]

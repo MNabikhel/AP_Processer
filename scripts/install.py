@@ -482,10 +482,14 @@ def main(argv: list[str] | None = None, venv: str | None = None) -> int:
         if blocked:
             c.warn(blocked)
             return 1
+        previous = launch.previous_install(launch.load_state(), launch.identity(), launch.legacy_folders())
         changed = bring_up_to_date(c)
         changed = ensure_venv_and_packages(c, args, venv) or changed
         data = choose_data_dir(c, args)
-        too_new = launch.database_too_new(data, launch.identity()["version"])
+        # an update backs the database up before the checks open it, as the double-click does (B-3572)
+        too_new = launch.database_too_new(data, launch.identity()["version"]) or launch.backup_before_update(
+            previous is not None and not launch.server_mode()
+        )
         if too_new:
             c.warn(str(too_new))
             c.info(too_new.hint)

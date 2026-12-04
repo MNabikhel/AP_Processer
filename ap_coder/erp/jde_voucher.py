@@ -349,6 +349,17 @@ def accrues_use_tax(final: dict[str, Any], settings: JdeSettings) -> bool:
     return _code_b(final, settings) is True or _pst_use(final, settings)
 
 
+def jde_accrues(final: dict[str, Any], settings: JdeSettings) -> bool:
+    """Whether JD Edwards itself accrues the PST owed and not charged on this invoice's voucher: ``accrues_use_tax``
+    by the letter of its code, one beginning B (J-06, J-33) or the use tax code on the PST use tax area (J-35). Under
+    Settings' code for a self-assessed PST V or C, AP Coder would accrue it in the tax amount where JD Edwards accrues
+    none, and the voucher is held, to be keyed by hand and its PST booked from the Self-assessment report
+    (``accrued_not_b``, B-3578): that report and the dry run ask this, never to say JD Edwards accrues it (B-3613)."""
+    if _pst_use(final, settings):
+        return True
+    return _code_b(final, settings) is True and settings.self_assessed_code.strip().upper().startswith("B")
+
+
 def _pst_use(final: dict[str, Any], settings: JdeSettings) -> bool:
     """Whether a Canadian voucher goes with the use tax code on its province's PST use tax area (D-362)."""
     if settings.tax_on_gl or isinstance(final.get(COMPANY_TAX), dict) or not settings.pst_use_tax_areas:
@@ -375,19 +386,160 @@ def _code_b(final: dict[str, Any], settings: JdeSettings) -> bool | None:
     return _holds_pst(province, area, settings, _date(final.get("invoice_date")))
 
 
+def paid_twice(province: str, area: str, code: str) -> str:
+    """Why a voucher is held whose province's own provincial tax (the PST, Quebec's the QST) is charged while its
+    self-assessed code has JD Edwards accrue that tax itself on an area that holds it (J-33): paid to the supplier
+    and accrued again (B-3543). The code to give instead: the QST is VAT under V, recovered, and the area's sales tax
+    under C, in the expense (J-07, B-3548)."""
+    from ..coding.line_tax import tax_name
+
+    own = tax_name("QST" if province == "QC" else "PST", province)
+    if not code:  # (taken for the self-assessed one, that setting blank too: a blank code accrues nothing, B-3582)
+        return (f"the {own} is charged, but {province}'s code is blank, and so is Settings' code for a self-assessed "
+                f"PST: AP Coder can't tell whether the {own} is to be self-assessed. Give {province} a code that keeps "
+                f"the {own} charged in the expense (C or V) in Settings → JD Edwards E1 → tax areas, or set the code "
+                "for a self-assessed PST (B), or key the voucher by hand")  # fmt: skip
+    give = ("takes the QST as charged (V: recovered, or C: kept in the expense)" if province == "QC"
+            else f"keeps the {own} charged in the expense (C or V)")  # fmt: skip
+    return (f"the {own} is charged, but with code {code} tax area {area} has JD Edwards accrue the {own} itself "
+            f"(self-assessed, J-33), so it would be paid twice: give {province} a code that {give} in Settings → JD "
+            "Edwards E1 → tax areas, or key the voucher by hand")  # fmt: skip
+
+
+def b_by_letter(code: str, settings: JdeSettings) -> bool:
+    """Whether a voucher's code works as Oracle's B (J-06: one beginning B; another than B itself is held for that
+    alone, ``MAP_CODES``) while Settings' code for a self-assessed PST is another (blank, V or C): JD Edwards accrues
+    the area's PST under it all the same (J-33), where AP Coder keys it as that setting has it, so each hold that asks
+    whether JD Edwards would accrue a tax goes by the letter (B-3578)."""
+    code = code.strip().upper()
+    return code.startswith("B") and code in MAP_CODES and code != settings.self_assessed_code.strip().upper()
+
+
+# The check codes of a hold that already says a voucher's tax is not what its tax area works out, or that its
+# distribution doesn't balance for it: ``_check_under_b`` adds nothing to one of them.
+UNDER_B_SAID = frozenset({"JDE_TAX_AREA", "JDE_TAX_RATE", "JDE_GROSS_TAX", "JDE_UNBALANCED"})
+
+
+def worked_out(v: _Voucher, settings: JdeSettings) -> list[str]:
+    """The taxes JD Edwards works out at voucher ``v``'s tax area and explanation code: the area's (``_area_types``:
+    the GST or HST, the QST, and the PST with code V or C), its provincial tax (the PST, Quebec's the QST) only when
+    the area holds it on the invoice date (``_holds_pst``: as JD Edwards' tax areas as loaded say, else one shared
+    with other provinces holds the GST alone); none with the exempt code or no tax area."""
+    if settings.tax_on_gl or not v.tax_area:
+        return []
+    on = _date(v.final.get("invoice_date"))
+    types = _area_types(v.province, v.tax_code, on)
+    if not _holds_pst(v.province, v.tax_area, settings, on):
+        types = [t for t in types if t in ("GST", "HST")]
+    return types
+
+
+def kept_under_b(v: _Voucher, settings: JdeSettings, area: Iterable[str], own: Iterable[str]) -> str:
+    """Why a voucher is held whose code works as B while Settings' code for a self-assessed PST is another
+    (``b_by_letter``), on a tax area that works out the taxes ``area`` only, the provincial taxes ``own`` charged in
+    its tax amount: AP Coder keeps them out of a B voucher's tax amount only under that setting's code
+    (``_tax_amounts``), and under B JD Edwards works out only the taxes the area holds (J-07, J-33). Said of a voucher
+    match (``jde_match._code_holds``, B-3578) and of the voucher not matched to its order (``_check_under_b``,
+    B-3609) in the same words."""
+    from ..coding.line_tax import tax_name
+
+    def said(types: Iterable[str]) -> str:
+        return " and ".join(tax_name(t, v.province) for t in ORDER if t in types)
+
+    setting = settings.self_assessed_code.strip().upper() or "blank"
+    return (
+        f"tax area {v.tax_area} holds the {said(area) or 'no tax'} only, but with code {v.tax_code} this "
+        f"voucher's tax amount has the {said(own)} charged too, Settings' code for a self-assessed PST being "
+        f"{setting}, not {v.tax_code} (under B JD Edwards works out only the taxes the area holds: J-07, J-33): "
+        f"give {v.province} a code that keeps the {said(own)} in the expense (V) in Settings → JD Edwards E1 → "
+        f"tax areas, or set the code for a self-assessed PST to {v.tax_code} there, or key the voucher by hand"
+    )
+
+
+def _check_under_b(v: _Voucher, settings: JdeSettings) -> None:
+    """Under a code that works as B while Settings' code for a self-assessed PST is another (``b_by_letter``): held to
+    key by hand when a provincial tax the invoice charges (the PST; in Quebec the QST too) is in the pay item's tax
+    amount on an area that holds none, as its voucher match is (``kept_under_b``). ``_check_area_fits`` asks this
+    under V and C only, and ``_check_area_rate`` asks no rate of a credit and holds none that is no area's (a tax not
+    the law's to the cent, Quebec's tax on insurance premiums alone): such a voucher went ready, its tax amount
+    holding a tax the area doesn't (B-3609). Not one held already for its tax area, its rate or a distribution that
+    doesn't balance: said once."""
+    if settings.tax_on_gl or not v.tax_area or not b_by_letter(v.tax_code, settings):
+        return
+    if {code for code, _line in v.codes} & UNDER_B_SAID:
+        return
+    area = worked_out(v, settings)
+    apart = {t["tax_type"] for t in v.charged} - set(area)
+    own = (apart & ({"PST", "QST"} if v.province == "QC" else {"PST"})) - v.expensed
+    if own:
+        v.add(kept_under_b(v, settings, area, own), "JDE_TAX_AREA")
+        v.by_hand.append(v.problems[-1])
+
+
+def accrued_not_b(v: _Voucher) -> str:
+    """Why a voucher is held whose PST owed and not charged AP Coder would accrue in its tax amount under Settings'
+    code for a self-assessed PST, that code one not beginning B (V or C): JD Edwards accrues a PST itself only under B
+    (J-06, J-33), so it would accrue none, and take the PST in the tax amount as that code's tax (B-3578)."""
+    from ..coding.line_tax import tax_name
+
+    own = tax_name("PST", v.province)
+    return (f"the {own} owed and not charged would be accrued in this voucher's tax amount "
+            f"({v.accrued / 100:,.{v.decimals}f}), code {v.tax_code} being Settings' code for a self-assessed PST, but "
+            "JD Edwards accrues a PST itself only under a code beginning B (J-06, J-33), so it would accrue none. Set "
+            "the code for a self-assessed PST to B in Settings → JD Edwards E1, or key the voucher by hand and book "
+            f"the {own} from the Self-assessment report")  # fmt: skip
+
+
+def accrues_qst(v: _Voucher, settings: JdeSettings) -> bool:
+    """Whether JD Edwards would accrue the QST itself on voucher ``v``: a Quebec one whose code works as Oracle's B
+    (a code beginning B, J-06) on a tax area that holds the QST on the invoice date (J-33). By the code's letter, not
+    by Settings' code for a self-assessed PST: where that is another letter's (V or C, B not being used), JD Edwards
+    accrues nothing under it and Quebec goes as that code has it (B-3550)."""
+    return (v.province == "QC" and v.tax_code.startswith("B")
+            and _holds_pst(v.province, v.tax_area, settings, _date(v.final.get("invoice_date"))))  # fmt: skip
+
+
+def area_told(v: _Voucher, settings: JdeSettings) -> bool:
+    """Whether what voucher ``v``'s tax area holds on its invoice date can be told: JD Edwards' tax areas not loaded
+    (the tax map's rule), the GST-only tax area, or one of them with a row in force that day. Not: one they don't
+    have, or none in force, held for that alone (``_area_known``, ``_check_tax_area``), never also said to have JD
+    Edwards accrue the QST (``qst_accrued``, B-3582)."""
+    area = v.tax_area
+    if not settings.tax_areas or not area or area == settings.gst_only_area:
+        return True
+    row = settings.tax_areas.get(area.strip().upper())
+    on = _date(v.final.get("invoice_date")) or dt.date.today()
+    return isinstance(row, dict) and area_in_force(row, on) is not None
+
+
+def qst_accrued(charged: Any, area: str, code: str) -> str:
+    """Why a Quebec voucher keyed with a code that works as B on a tax area that holds the QST (``accrues_qst``) is
+    held, whatever it charges: there JD Edwards accrues the QST itself, as the area's use tax (J-33), and AP Coder
+    works out no QST accrual (``_accrued`` is the PST's; the Self-assessment report lists a QST not charged). With the
+    QST among the taxes ``charged`` it would be paid twice (``paid_twice``, B-3543); with any other (the GST alone,
+    Quebec's tax on insurance premiums), the tax amount and the G/L lines would be without the QST JD Edwards accrues
+    (B-3548)."""
+    if "QST" in charged:
+        return paid_twice("QC", area, code)
+    return (f"code {code} on tax area {area} has JD Edwards accrue the QST itself (self-assessed, J-33), but AP Coder "
+            "works out no QST accrual, so the tax amount and the G/L lines would not be the ones JD Edwards works "
+            "out: give QC a code that accrues none (V or C) in Settings → JD Edwards E1 → tax areas, or key the "
+            "voucher by hand")  # fmt: skip
+
+
 def _holds_pst(province: str, area: str, settings: JdeSettings, on: dt.date | None) -> bool:
-    """Whether a PST province's tax area holds its PST on ``on`` (the invoice date): the GST-only tax area set in
-    Settings holds none (D-368); with JD Edwards' tax areas loaded, what the area's row in force that day holds
-    (B-3185); else the tax map's rule: an area that province's supplies alone go to holds it, one shared with other
-    provinces (the prototype's GST-only area for AB, BC, MB, SK...) only the tax they have in common, the GST: their
-    PSTs differ, Alberta has none (D-227). The voucher, its Voucher Match rows (``jde_match.row_taxes``) and the
-    Self-assessment report all ask this one question."""
+    """Whether a province's tax area holds its own provincial tax on ``on`` (the invoice date): the PST, Quebec's the
+    QST. The GST-only tax area set in Settings holds none (D-368); with JD Edwards' tax areas loaded, what the area's
+    row in force that day holds (B-3185, B-3522); else the tax map's rule: an area that province's supplies alone go
+    to holds it, one shared with other provinces (the prototype's GST-only area for AB, BC, MB, SK...) only the tax
+    they have in common, the GST: their PSTs differ, Alberta has none (D-227). The voucher, its Voucher Match rows
+    (``jde_match.row_taxes``) and the Self-assessment report all ask this one question."""
     if area and area == settings.gst_only_area:
         return False
     if area and area.upper() in settings.tax_areas:
         held = area_taxes(area, province, on, settings, _rates())
         if held is not None and held.loaded:
-            return "PST" in held.taxes
+            return ("QST" if province == "QC" else "PST") in held.taxes
     return bool(area) and all(row.tax_area.strip() != area for p, row in settings.tax_map.items() if p != province)
 
 
@@ -428,6 +580,21 @@ PST_MIX = (
     "Check the lines' tax codes, or send it with the tax coded to G/L accounts and book the PST from the "
     "Self-assessment report"
 )
+
+
+def pst_mix(province: str, code: str) -> str:
+    """``PST_MIX`` as true of a voucher in ``province`` with ``code``: in Quebec of the QST, its own provincial tax;
+    under a code that does not work as B (J-06; V or C, Settings' code for a self-assessed PST), AP Coder's own rule,
+    as JD Edwards accrues nothing under it (B-3582)."""
+    own = "QST" if province == "QC" else "PST"
+    if code.startswith("B"):
+        return PST_MIX.replace("PST", own) if own != "PST" else PST_MIX
+    which = f"code {code} is" if code else "a blank code is, that setting blank too,"
+    return (f"{own} is owed on some lines and not on others (exempt): {which} Settings' code for a self-assessed PST, "
+            "which AP Coder keys only when every line owes it. Check the lines' tax codes, or send it with the tax "
+            f"coded to G/L accounts and book the {own} from the Self-assessment report")  # fmt: skip
+
+
 PST_MIX_USE = (
     "PST is owed on some lines and not on others (exempt): with code U JD Edwards would accrue PST on every line. "
     "Check the lines' tax codes, or key it by hand with the PST on the lines that owe it and book the rest from the "
@@ -652,16 +819,33 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
 
     if why := _held_back(v, final):
         add(why, HOLDBACK)
-    if accrues_use_tax(final, settings):  # (not on a PO-matched voucher: Voucher Match works it out on the rows)
+    if accrues_qst(v, settings):  # (the QST, which AP Coder accrues none of: B-3548)
+        if area_told(v, settings):  # (else held for its area alone: B-3582)
+            add(qst_accrued({t["tax_type"] for t in charged}, v.tax_area, v.tax_code), "JDE_TAX_AREA")
+            v.by_hand.append(v.problems[-1])
+    elif accrues_use_tax(final, settings):  # (not on a PO-matched voucher: Voucher Match works it out on the rows)
         base, v.accrued = _accrued(v, final)
         v.stam += v.accrued
         if not charged:  # code U: the taxable amount is what the PST is owed on (J-35)
             v.atxa = base
         else:
             _check_accrued_rate(v, final, settings)
-            if abs(base - v.atxa) > 10 ** (2 - v.decimals) and PST_MIX not in v.problems:  # B: E1 accrues on ATXA
+            mixed = pst_mix(v.province, v.tax_code) in v.problems
+            if abs(base - v.atxa) > 10 ** (2 - v.decimals) and not mixed:  # B: E1 accrues on ATXA
                 _check_accrued_base(v, final, base)
+        if v.accrued and not v.tax_code.startswith("B") and not _pst_use(final, settings):  # (B-3578)
+            add(accrued_not_b(v), "JDE_TAX_AREA")
+            v.by_hand.append(v.problems[-1])
+    elif (
+        b_by_letter(v.tax_code, settings)
+        and v.province != "QC"
+        and any(t["tax_type"] == "PST" for t in charged)
+        and _holds_pst(v.province, v.tax_area, settings, _date(final.get("invoice_date")))
+    ):  # (B, Settings' code for a self-assessed PST another: JD Edwards accrues the PST charged all the same, B-3578)
+        add(paid_twice(v.province, v.tax_area, v.tax_code), "JDE_TAX_AREA")
+        v.by_hand.append(v.problems[-1])
     _check_distribution(v, final, settings, dist, recoverable)
+    _check_under_b(v, settings)
     return v
 
 
@@ -861,7 +1045,7 @@ def _check_tax_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -
         and pst_owed(final) == SOME_OWED
         and _code_b(final, settings) is not False
     ):  # (an area with no PST accrues none: the report has it)
-        add(PST_MIX, "JDE_TAX_AREA")
+        add(pst_mix(v.province, v.tax_code), "JDE_TAX_AREA")
     elif use and pst_owed(final) == SOME_OWED:
         add(PST_MIX_USE, "JDE_TAX_AREA")
     elif (
@@ -872,8 +1056,9 @@ def _check_tax_area(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -
         and area_in_force(row, on) is None
     ):  # (whether JD Edwards accrues the PST is the row in force's to say: J-63)
         add(f"tax area {v.tax_area} has no row in force on {on} in JD Edwards' tax areas as loaded: JD Edwards takes "
-            "the area's rates from the row in force on the Service/Tax date, so whether it accrues the PST with code "
-            f"{v.tax_code} can't be told. Load the tax areas again, or key it by hand", "JDE_TAX_AREA")  # fmt: skip
+            "the area's rates from the row in force on the Service/Tax date, so whether it accrues the "
+            f"{'QST' if v.province == 'QC' else 'PST'} with code {v.tax_code} can't be told. Load the tax areas again, "
+            "or key it by hand", "JDE_TAX_AREA")  # fmt: skip
         v.by_hand.append(v.problems[-1])
     return charged
 

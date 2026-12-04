@@ -426,6 +426,23 @@ def test_when_ovisocr2_isnt_running_the_invoice_says_so(client, store, status):
     assert "can't be approved without a person until OvisOCR2 has read it" in shown
 
 
+def test_a_model_address_the_offline_build_does_not_contact_is_said_on_an_invoice_not_lm_studio_isnt_running(
+    client, store, status
+):
+    """The banner, which says why, gave way on an invoice to "LM Studio isn't running: a person approves it", for an
+    address this offline build never contacts (B-3592)."""
+    said = local_llm.refused_said("8.8.4.4:1234 is not on this computer or the office network: this offline build "
+                                  "does not contact it (AP_ALLOW_INTERNET=1 allows it)")  # fmt: skip
+    status.now = broken(lm_studio=False, refused=said, banner=reading._banner(broken(lm_studio=False, refused=said)))
+    invoice_id, _ = _invoice(store)
+    page = client.get(f"/review/{invoice_id}").text
+    shown = _text(page)
+    assert said in shown and "a person approves it" in shown
+    assert "LM Studio isn't running" not in shown and "LM Studio isn't running" not in page
+    status.now = broken(lm_studio=False, banner=reading._banner(broken(lm_studio=False)))  # not running: as before
+    assert "LM Studio isn't running: a person approves it" in _text(client.get(f"/review/{invoice_id}").text)
+
+
 def test_when_ovisocr2_couldnt_read_it_a_person_decides(client, store, status):
     invoice_id, _ = _invoice(store)
     store.next_page_read(invoice_id)
@@ -578,9 +595,74 @@ def test_a_backup_address_is_saved_only_on_the_company_network_and_never_the_mai
     assert cleared.status_code == 200 and read_env(env).get("AP_LLM_BACKUP_URL", "") == ""
 
 
+def test_a_backup_address_with_an_invisible_control_character_is_refused_and_nothing_is_saved(
+    client, store, status, tmp_path
+):
+    """A NUL pasted with an address was written to the .env, and then every page and every start stopped (B-3561)."""
+    from ap_coder.core.envfile import read_env
+    from ap_coder.web.pages import settings as settings_page
+
+    env = tmp_path / "private" / ".env"
+    answer = post(client, "/settings/reading/servers", {"chat_backup": "http://zq\x00k:1234",
+                                                         "pages_backup": "192.168.1.99"})  # fmt: skip
+    assert answer.status_code == 400 and "invisible character" in answer.json()["error"]
+    assert answer.json()["error"].startswith("The chat model's backup server")
+    assert read_env(env) == {} and not any(e["action"] == "settings_changed" for e in store.events())
+    assert client.get("/settings/reading").status_code == 200
+    with pytest.raises(ValueError, match="invisible character"):  # every Settings form's way to the .env
+        settings_page.save_env(store, {"AZURE_OPENAI_DEPLOYMENT": "made\x1bup"})
+    assert read_env(env) == {} and not any(e["action"] == "settings_changed" for e in store.events())
+
+
+def test_a_model_address_the_offline_build_refuses_is_said_on_settings_and_add_invoices_not_start_lm_studio(
+    client, status, monkeypatch
+):
+    """Its address in the .env on the internet: Settings → Reading and Add invoices said LM Studio wasn't running and
+    to start it, though it was never asked (B-3565)."""
+    said = local_llm.refused_said("8.8.4.4:1234 is not on this computer or the office network: this offline build "
+                                  "does not contact it (AP_ALLOW_INTERNET=1 allows it)")  # fmt: skip
+    status.now = broken(lm_studio=False, refused=said, banner=reading._banner(broken(lm_studio=False, refused=said)))
+    down = _reader_status("down", model="")
+    down.note = down.refused = said
+    monkeypatch.setattr(page_reader, "reader_status", lambda settings, use_cache=True: down)
+    monkeypatch.setattr(page_reader, "lm_studio_models", lambda settings, use_cache=True: None)
+    page = _text(client.get("/settings/reading").text)
+    assert said in page and "LM Studio: address not contacted" in page
+    for phrase in ("LM Studio: not running", "isn't answering", "Start server"):
+        assert phrase not in page, page[max(page.find(phrase) - 300, 0) : page.find(phrase) + 100]
+    shown = _text(client.get("/process").text)
+    assert "does not contact it" in shown and "AP_LLM_BASE_URL in the .env" in shown
+    assert "LM Studio isn't running" not in shown and "Start server" not in shown
+    checked = _text(follow(client, post(client, "/settings/reading/check")))
+    assert "Checked again just now: 8.8.4.4:1234 is not on this computer" in checked
+    assert "still isn't running" not in checked
+
+
 def test_a_chat_model_not_trusted_yet_is_said_on_the_reviewer_s_card(client, status, monkeypatch):
     """D-180: a chat model other than the one AP Coder was qualified with: the person sees why the AI reviewer waits."""
     why = "the chat model is now qwen/qwen3.5-9b, not gemma-4-12b-it, which AP Coder was qualified with"
     monkeypatch.setattr(page_worker, "chat_untrusted", lambda settings, store: why)
     page = _text(client.get("/settings/reading").text)
     assert "The AI reviewer waits: " + why in page and "no invoice is approved without a person" in page
+
+
+def test_the_developer_azure_test_judges_the_taxes_as_the_doctor_does(tmp_path, monkeypatch):
+    """B-3616: the developer build's Azure test ran the doctor's checks without the taxes JD Edwards posts itself from
+    the voucher's pay item, so on a folder set up for JD Edwards it said the GST and HST "will error" where the
+    doctor passes them."""
+    from ap_coder.bench import jde_exports
+    from ap_coder.ops import chart_cmd, doctor
+    from ap_coder.web.core import first_run
+    from tests.webclient import client_for
+
+    monkeypatch.setenv("AP_ENV_FILE", str(tmp_path / "none.env"))
+    store = first_run(tmp_path / "ap_coder.db", server=False)  # set up for JD Edwards keying
+    jde_exports.write_all(tmp_path / "jde")
+    chart_cmd.import_files(store, tmp_path / "jde" / jde_exports.CHART_FILE, tmp_path / "jde" / jde_exports.UNITS_FILE)
+    seen: dict = {}
+    monkeypatch.setattr(doctor, "run_checks", lambda settings, reference, **kwargs: seen.update(kwargs) or [])
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "1")
+    client = client_for(store)
+    assert post(client, "/settings/reading/azure-test").json()["ok"] is True
+    assert client.app.state.jobs.get(settings_reading.DOCTOR_JOB).wait(60)
+    assert seen.get("erp_posts") == doctor.taxes_jde_posts(store) and {"GST", "HST"} <= seen["erp_posts"], seen

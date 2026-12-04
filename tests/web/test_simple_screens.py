@@ -102,9 +102,9 @@ def test_settings_about_names_the_short_menus_pages_as_the_menu_shows_them(clien
     invoice, What was learned, then Setup and Help", without Rules (in the short menu since D-217), and counted
     Activity, which is under Setup there, among the pages only Everything shows."""
     page = client.get("/settings/about").text
-    simple, everything = (" ".join(re.sub(r"<[^>]+>", " ", part).split()) for part in
+    simple, everything = (" ".join(re.sub(r"<[^>]+>", " ", part.split("</label>", 1)[0]).split()) for part in
                           page.split('value="simple"', 1)[1].split('value="everything"', 1))  # fmt: skip
-    everything = everything.split("</label>", 1)[0].lower()
+    everything = everything.lower()  # (each label's own words: the page below them names pages too, B-3597)
     assert all(name in simple for name in SIMPLE_MENU[:6]), simple
     assert not any(name.lower() in everything for name in SIMPLE_MENU if name not in ("Settings", "Help")), everything
 

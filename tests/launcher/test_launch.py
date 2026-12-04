@@ -988,12 +988,12 @@ def test_the_start_says_no_gl_accounts_were_imported_yet(launch, monkeypatch):
 
 def test_the_start_runs_the_doctors_setup_checks(launch, monkeypatch):
     """GL accounts, tax mapping and settings: one line when all is well, each problem in the doctor's words."""
-    from ap_coder.ops import doctor
+    from ap_coder.ops import cli, doctor
 
     monkeypatch.setenv("AP_REFERENCE_DIR", str(ROOT / "data"))  # GL accounts of its own, not the bundled sample
     lines = launch.setup_check_lines()
     assert len(lines) == 1 and lines[0][0] == "ok" and lines[0][1].startswith("Setup checks: all ")
-    real = doctor.run_checks
+    real = cli.run_checks  # (run as the doctor runs them: ``cli.setup_checks``)
 
     def with_problems(*args, **kwargs):
         return [*real(*args, **kwargs), doctor.Check("tax PST", doctor.WARN, "no GL account mapped yet"),
@@ -1002,11 +1002,93 @@ def test_the_start_runs_the_doctors_setup_checks(launch, monkeypatch):
                 doctor.Check("OCR", doctor.WARN, "said by the OCR line"),
                 doctor.Check("package numpy", doctor.FAIL, "said by the packages line")]  # fmt: skip
 
-    monkeypatch.setattr(doctor, "run_checks", with_problems)
+    monkeypatch.setattr(cli, "run_checks", with_problems)
     assert launch.setup_check_lines() == [("warn", "tax PST: no GL account mapped yet"),
                                           ("fail", "GL accounts: none imported")]  # fmt: skip
-    monkeypatch.setattr(doctor, "run_checks", lambda *a, **k: 1 / 0)
+    monkeypatch.setattr(cli, "run_checks", lambda *a, **k: 1 / 0)
     assert launch.setup_check_lines()[0][1].startswith("Setup checks: not run (ZeroDivisionError")
+
+
+def test_the_start_summary_says_of_the_taxes_what_the_doctor_says(launch, tmp_path, monkeypatch, capsys):
+    """B-3616: the start window's summary warned "tax GST: recoverable but no GL account mapped yet (invoices with it
+    will error)", and the same of the HST, on a new laptop folder with JD Edwards' chart loaded, where `python -m
+    ap_coder doctor` passes them: JD Edwards posts them itself from the voucher's pay item. The summary ran the
+    doctor's checks without the taxes JD Edwards posts."""
+    from dataclasses import replace
+
+    from ap_coder.bench import jde_exports
+    from ap_coder.erp import jde_settings
+    from ap_coder.ops import chart_cmd, cli
+    from ap_coder.web.core import first_run
+
+    data = tmp_path / "data"
+    data.mkdir()
+    db = data / "ap_coder.db"
+    store = first_run(db, server=False)  # a new laptop folder: set up for JD Edwards keying
+    jde_exports.write_all(tmp_path / "jde")
+    chart_cmd.import_files(store, tmp_path / "jde" / jde_exports.CHART_FILE, tmp_path / "jde" / jde_exports.UNITS_FILE)
+    none = tmp_path / "none.env"
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_DB_PATH", raising=False)
+    monkeypatch.delenv("AP_REFERENCE_DIR", raising=False)
+    monkeypatch.setenv("AP_ENV_FILE", str(none))
+
+    def doctors_tax_problems():
+        cli.main(["--env-file", str(none), "doctor"])
+        found = [re.match(r"\[(\w+)\] (tax \w+)\s+(.*)", line) for line in capsys.readouterr().out.splitlines()]
+        return [("fail" if m[1] == "FAIL" else "warn", f"{m[2]}: {m[3]}") for m in found if m and m[1] != "PASS"]
+
+    def summarys_taxes():
+        return [(level, text) for level, text in launch.setup_check_lines() if text.startswith("tax ")]
+
+    summary = summarys_taxes()
+    assert not any("will error" in text for _level, text in summary), summary
+    assert summary == doctors_tax_problems() == []
+    store.set_setting(jde_settings.SHOW_SETTING, "0")  # JD Edwards not in use: an account of ours is asked
+    summary = summarys_taxes()
+    assert [text.split(":")[0] for _level, text in summary] == ["tax GST", "tax HST"]
+    assert summary == doctors_tax_problems()
+    store.set_setting(jde_settings.SHOW_SETTING, "1")
+    settings = jde_settings.load(store)  # the tax coded to G/L lines: JD Edwards posts none of it itself
+    jde_settings.save(store, replace(settings, amount_mode=jde_settings.AMOUNT_GL))
+    summary = summarys_taxes()
+    assert [text.split(":")[0] for _level, text in summary] == ["tax GST", "tax HST"]
+    assert summary == doctors_tax_problems()
+
+
+def test_the_start_summary_tells_the_folders_own_tax_setup_before_gl_accounts_are_imported(
+    launch, tmp_path, monkeypatch, capsys
+):
+    """B-3606 told the doctor's tax lines from the data folder's own Tax setup until GL accounts are imported, not the
+    bundled sample's, and left the start window's summary on the sample's: on a new laptop folder with JD Edwards
+    hidden the doctor warned of the GST and HST with no GL account while the summary said "all 7 passed (tax
+    mapping, ...)". The summary runs the doctor's own checks (B-3616), so it tells that Tax setup too (B-3617)."""
+    from ap_coder.erp import jde_settings
+    from ap_coder.ops import cli
+    from ap_coder.web.core import first_run
+
+    data = tmp_path / "data"
+    data.mkdir()
+    store = first_run(data / "ap_coder.db", server=False)  # a new laptop folder, nothing imported
+    none = tmp_path / "none.env"
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_DB_PATH", raising=False)
+    monkeypatch.delenv("AP_REFERENCE_DIR", raising=False)
+    monkeypatch.setenv("AP_ENV_FILE", str(none))
+
+    def doctors_tax_problems():
+        cli.main(["--env-file", str(none), "doctor"])
+        found = [re.match(r"\[(\w+)\] (tax \w+)\s+(.*)", line) for line in capsys.readouterr().out.splitlines()]
+        return [("fail" if m[1] == "FAIL" else "warn", f"{m[2]}: {m[3]}") for m in found if m and m[1] != "PASS"]
+
+    def summarys_taxes():
+        return [(level, text) for level, text in launch.setup_check_lines() if text.startswith("tax ")]
+
+    assert summarys_taxes() == doctors_tax_problems() == []  # JD Edwards posts the GST and HST itself
+    store.set_setting(jde_settings.SHOW_SETTING, "0")  # JD Edwards not in use: the folder's Tax setup has no account
+    summary = summarys_taxes()
+    assert [text.split(":")[0] for _level, text in summary] == ["tax GST", "tax HST"]
+    assert summary == doctors_tax_problems()
 
 
 def test_marks_fall_back_to_ascii(launch, monkeypatch):
@@ -1666,6 +1748,15 @@ def test_a_moved_folder_with_every_package_starts_when_the_package_site_cant_be_
     assert commands == []
 
 
+def test_the_network_map_lists_the_check_of_the_package_site_with_its_gate(launch):
+    """B-3589: the first setup from GitHub's ZIP asks pypi.org's index (``index_problem``, D-231) before pip
+    downloads, but docs/HOW_IT_RUNS.md's table of every place AP Coder touches the network had no row for it."""
+    table = (ROOT / "docs" / "HOW_IT_RUNS.md").read_text(encoding="utf-8").split("## 10. ", 1)[1].split("\n## ", 1)[0]
+    rows = [row for row in table.splitlines() if "`scripts/launch.py:index_problem`" in row]
+    assert len(rows) == 1 and f"`{launch.PACKAGE_INDEX}`" in rows[0] and f"{launch.INDEX_TIMEOUT:g} seconds" in rows[0]
+    assert "the code alone" in rows[0] and "AP_ALLOW_INTERNET=0" in rows[0] and "offline bundle" in rows[0]
+
+
 def test_the_first_setup_says_which_models_it_downloads_from_where(launch, no_models, monkeypatch, capsys):
     fetch_models, downloads = no_models
     monkeypatch.setattr(launch, "plain_download", lambda: True)  # GitHub's ZIP
@@ -1783,6 +1874,54 @@ def test_a_package_site_that_answers_goes_on_to_make_the_venv(launch, company_ne
     company_network["answer"] = _Answer("https://wifi.example/login")  # a network that asks to sign in first
     company_network["venv"].clear()
     assert launch.bootstrap([]) == 1 and company_network["venv"] == []
+
+
+def test_the_network_map_says_how_often_and_when_the_package_site_is_asked(launch, company_network, monkeypatch):
+    """B-3594: the map's row for the check of the package site said "one HEAD" on a first setup, though each of the
+    two phases asks it (before .venv is made, then again before pip installs), and left out a folder that is moved or
+    renamed: every package in .venv, nothing to download, and the second phase asks all the same, at each start until
+    the folder is registered (B-2381)."""
+    company_network["answer"] = _Answer(launch.PACKAGE_INDEX)
+    assert launch.bootstrap([]) == 0  # the first phase of a first setup: asked before .venv is made
+    _record_pip(launch, monkeypatch)
+    monkeypatch.setattr(launch, "refresh_registration", lambda: None)
+    monkeypatch.setattr(launch, "missing_packages", lambda extras: (["fastapi>=0.115,<1"], "not installed"))
+    with pytest.raises(launch.SetupError):  # (its second phase: pip, a stand-in here, installs nothing)
+        launch.ensure_packages({})
+    first_setup = len(company_network["asked"])
+    company_network["asked"].clear()
+    monkeypatch.setattr(launch, "missing_packages", lambda extras: ([], "registered for another folder"))
+    with pytest.raises(launch.SetupError):  # a moved folder's start (registering it fails here: pip is a stand-in)
+        launch.ensure_packages({})
+    assert (first_setup, len(company_network["asked"])) == (2, 1)
+    table = (ROOT / "docs" / "HOW_IT_RUNS.md").read_text(encoding="utf-8").split("## 10. ", 1)[1].split("\n## ", 1)[0]
+    row = next(row for row in table.splitlines() if "`scripts/launch.py:index_problem`" in row)
+    assert "one HEAD" not in row and "twice on a first setup" in row and "moved or renamed" in row
+
+
+def test_the_network_map_says_an_offline_bundle_that_does_not_fit_asks_the_package_site_once(
+    launch, company_network, monkeypatch, tmp_path
+):
+    """The map's row said each phase about to install from PyPI asks the package site, "so twice on a first setup",
+    and counted in an offline bundle whose wheelhouse doesn't fit this computer (AP_ALLOW_INTERNET=1): its first phase
+    asks before .venv is made, its second goes to PyPI without asking (B-3627)."""
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "1")
+    (tmp_path / "bundle_manifest.json").write_text("{}", encoding="utf-8")
+    (tmp_path / "wheelhouse").mkdir()
+    (tmp_path / "wheelhouse" / "fastapi-0.115.0-py3-none-any.whl").write_text("", encoding="utf-8")
+    monkeypatch.setattr(launch, "wheelhouse_misfit", lambda: "This offline bundle was built for another computer")
+    company_network["answer"] = _Answer(launch.PACKAGE_INDEX)
+    assert launch.bootstrap([]) == 0 and len(company_network["asked"]) == 1  # the first phase: asked
+    company_network["asked"].clear()
+    _record_pip(launch, monkeypatch)
+    monkeypatch.setattr(launch, "refresh_registration", lambda: None)
+    monkeypatch.setattr(launch, "missing_packages", lambda extras: (["fastapi>=0.115,<1"], "not installed"))
+    with pytest.raises(launch.SetupError):  # (the second phase: pip, a stand-in here, installs nothing)
+        launch.ensure_packages({})
+    assert company_network["asked"] == []  # the second phase: not asked
+    table = (ROOT / "docs" / "HOW_IT_RUNS.md").read_text(encoding="utf-8").split("## 10. ", 1)[1].split("\n## ", 1)[0]
+    row = next(row for row in table.splitlines() if "`scripts/launch.py:index_problem`" in row)
+    assert "wheelhouse doesn't fit this computer, only before `.venv` is made" in row
 
 
 def test_the_computers_proxy_is_given_to_pip_and_said_without_its_password(launch, company_network, monkeypatch,

@@ -139,6 +139,7 @@ def _quiet_setup(launch, monkeypatch, installed=False, self_check_ok=True):
     monkeypatch.setattr(launch.running, "take_over", lambda *a, **k: ("clear", None))
     monkeypatch.setattr(launch, "ensure_packages", lambda state: ("ok", "Packages: all 13 in place", installed))
     monkeypatch.setattr(launch, "ensure_models", lambda first, state: None)
+    monkeypatch.setattr(launch, "backup_before_update", lambda taking_over=False: None)  # (test_releases.py's own)
     monkeypatch.setattr(launch, "ensure_shortcut", lambda: "")
     monkeypatch.setattr(launch, "lm_studio_line", lambda status=None: ("info", "LM Studio: not running"))
     monkeypatch.setattr(launch, "page_reader_line", lambda: ("info", "Page reader: -"))

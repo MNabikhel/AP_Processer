@@ -154,6 +154,11 @@ pilot, Phase 1, with up to 10 people).
       while a load runs; the store's own transaction keeps it whole, and a load that writes the same row afterwards
       replaces it, as a later load would. The put-back that recovers a server update cut short (a power cut) takes no
       lock of a load of JD Edwards' files: it is not refused while one runs, as the update and going back are (B-3461).
+    - On a laptop, AP Coder started while a load in another window (`jde import` from the command line) holds the
+      database for more than 30 seconds does not open: after about 30 seconds its window says "sqlite3.OperationalError:
+      database is locked" and "Application startup failed. Exiting.", then "AP Coder stopped on its own", and no
+      browser opens. A load that holds it for less only makes the start that much slower. Wait until that load has
+      ended, then start AP Coder again (B-3538, B-3547).
 13. **Going back to an older build can drop newer JD Edwards settings.** After an update, a rollback to the older
     build and any save of the JD Edwards settings there (Settings → JD Edwards E1, a supplier added with its JD
     Edwards address number on the review screen, or the company number taken on Setup → JD Edwards files), the
@@ -177,15 +182,77 @@ pilot, Phase 1, with up to 10 people).
       bank account number titled in another language is not recognised, and a file in titles no reader knows, with a
       title line above them as wide as they are, is read at that line, its bank columns under it not seen (B-3460,
       B-3464).
+    - A supplier list uploaded on a page (the JD Edwards files page's suppliers card or Load all, the Vendors page's
+      supplier master) waits whole in the database file (`ap_coder.db`, its table of what waits a short while) until
+      its Load, an hour at most, with a person's tax number and an employee's row in it, which the Load leaves out: a
+      workbook as its ZIP, Load all's CSV files in a ZIP of their own, the vendor information list as read (its first
+      rows as in the file, and the digits of each tax number it drops). It is erased when it goes (D-405): at its
+      Load, or its hour over, within 30 seconds or as AP Coder starts again (sooner when anything else is kept a short
+      while: another upload, the message shown after a change is saved on any page; later while another load writes),
+      never while its Load runs; overwritten in the file and its write-ahead log at once or, a report being read at
+      that moment, at the first look after it ends, every 30 seconds (B-3535, B-3536, B-3538, B-3539). No backup
+      holds it: a backup or an update's safety copy made while it waits leaves it out, and it waits on for its Load
+      (B-3537). A backup cut part way with no warning (the power lost, AP Coder ended in Task Manager) can leave
+      its unfinished copy in the backups folder, `ap_coder-<time>-<label>.db.part`, holding what waited at that
+      moment: it is no backup, nothing lists or restores it, and the first backup made a day or more later deletes
+      it; delete it by hand sooner (B-3552). What remains: a data folder into which a supplier list was uploaded on
+      a page with an earlier build than this one can still hold its bytes in the free space of `ap_coder.db`, and in
+      the backups made with that build and since (a backup copies the file's free space). Only SQLite's VACUUM
+      clears the file (a year's data: under a second, with as much free disk space again as the file and its log);
+      AP Coder never runs it by itself.
+      `jde import` reads the files where they lie: none of it is in the database after (N-258).
+    - The Vendors page's supplier master import tells an employee's row (search type E) only by the column picked as
+      Search type, which the page picks for JD Edwards' *Sch Typ* by itself: a person who picks only the name and the
+      number loads every row of the file as a supplier, employees too (D-349). Leave Search type as the page guesses
+      it, or load the report on the JD Edwards files page.
     - A province's tax area saved before this build, or typed, whose description names another province is warned of
       on Settings → JD Edwards E1 only when its box is changed and saved, not when the page is opened (B-3459).
     - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`
       before it finds out whether the backup can be read: when both are damaged, an empty database is left in place
       and the damaged one is in the backups folder, nothing deleted (B-2389, B-3475).
-    - On the JD Edwards files page, Load all of a pull's CSV files loads as the folder command does and says two
-      of its refusals in the command's words: of open PO lines given without their line numbers for orders kept
-      with them, *... or load the whole pull with --mode replace ...* (on the page: load that file on card 6 as
-      "The whole pull", B-3519; lines in several files, put each in a sheet of one workbook and Load all it, as card
-      6 takes one file and closes the orders that file doesn't list); and of a database busy part way, *Run the
-      command again in a minute.* (load the files, or the workbook, again in a minute), which the G/L lines or the
-      voucher list given in two sheets of a workbook say too.
+16. **A province's tax area before JD Edwards' tax areas are loaded (Quebec, British Columbia, Saskatchewan,
+    Manitoba).** With the Tax setup alone (JD Edwards' tax areas not loaded on the JD Edwards files page), AP Coder
+    can't tell whether a province's own tax area holds its provincial tax as well as the GST. So a voucher not
+    matched to its order whose tax amount is the GST alone goes ready on the province's GST + provincial tax area,
+    with the GST as its whole tax amount: in Quebec under code V or C (the QST kept in the expense, or the GST alone
+    charged), and in British Columbia, Saskatchewan and Manitoba under code V (the PST kept in the expense). A credit
+    note goes the same way. JD Edwards may share that amount out between the area's two taxes, losing part of the
+    credit (J-39). With the tax areas loaded it is held. Load JD Edwards' tax areas before the first invoice from
+    these provinces, and choose a GST-only tax area (B-3583, B-3635).
+17. **Sales tax on a JD Edwards voucher: what to know before keying.**
+    - A credit note's tax is not checked against its tax area's rates: it goes ready with its tax as printed. An
+      Ontario credit note with the HST, Ontario on the GST-only tax area, went ready at 13% on an area of 5%. An
+      Ontario credit note that also carried a QST (the QST kept in the expense), Ontario on code B, went ready with
+      the QST in the voucher's tax amount though Ontario's area holds no QST (J-33), on every choice of "Code for
+      self-assessed PST"; only with that setting B and JD Edwards' tax areas loaded did the QST stay in the lines.
+      Otherwise the same two invoices, not credits and not matched to their orders, were held for their rate. An
+      invoice matched to its order is not held for its rate either (JD Edwards works the tax out on a voucher
+      match's rows, J-74): the first of the two, matched to its order, went ready at 13% on the area of 5%, with no
+      warning. Read a credit note's taxes on the review screen before approving it: each tax its province's, at the
+      rate of the tax area it goes on. On a voucher match, check the tax JD Edwards shows against the invoice before
+      saving the voucher (B-3635, B-3637).
+    - Settings → JD Edwards E1 "Code for self-assessed PST" set to C. British Columbia, Saskatchewan or Manitoba on
+      code B, the PST charged and kept in the expense (GL accounts & tax): the voucher is held with "give BC a code
+      that keeps the PST charged in the expense (C or V)". Matched to its order, neither code then makes it ready
+      (under C it is held as paid twice, as it is with the province already on code C; under V because a voucher
+      match would recover the PST). Not matched to its order, code C is held too, and code V makes it ready only on
+      a GST-only tax area, once JD Edwards' tax areas are loaded and one is chosen: the GST alone is its tax amount,
+      the PST in the expense (loaded with none chosen it is held; not loaded, it is item 16's voucher). Putting the
+      setting back to B alone does not make it ready either. What works: "Code for self-assessed PST" back to B and
+      the province on code C, or keying the voucher by hand. That setting V with the PST recovered (GL accounts &
+      tax) is the same the other way round: neither C nor V makes the voucher ready, the setting back to B with the
+      province on code V does (B-3578, J-33, B-3635, B-3638).
+    - Settings → JD Edwards E1 → Amounts on "Gross amount only", "Code for self-assessed PST" not B (V, say), and
+      Quebec on code B with a GST-only tax area: a Quebec invoice with the QST kept in the expense is held with
+      "with code B this voucher's tax amount has the QST charged too", though with the gross amount only no tax
+      amount is sent. Following either of its remedies (Quebec on code V, or that setting B) leads to another hold:
+      "with the gross amount only JD Edwards works the tax out of the whole amount, that tax included. Code the tax
+      to G/L accounts or send tax amounts". What works: Amounts on "Taxable / non-taxable / tax amounts" with Quebec
+      on code V, or keying the voucher by hand (B-3609, J-08, B-3635).
+    - The Self-assessment report goes by "Code for self-assessed PST" as it is set now, not by the code a voucher
+      was exported with. A British Columbia invoice charging the GST alone, exported with that setting B, is listed
+      with "JD Edwards accrues this one (its tax explanation code): don't book it again from this report"; after the
+      setting is changed to V, the same month's report lists its PST to book and its tile counts it, so it would be
+      booked as well as accrued (J-33). Changed the other way, a PST that was to be booked is said to be JD Edwards'
+      and leaves the tile. Set it once, before the first export; if it must change, book the past months from the
+      report first (B-3613, B-3635).

@@ -37,7 +37,7 @@ from ..core.store.journal import supplier_key
 from ..core.ui import plural
 from ..erp import jde_settings
 from ..erp import journal as jr
-from .pilot_score import FOLDER, ExportError
+from .pilot_score import FOLDER, NO_FILE, ExportError
 
 REPORT, MISSES, FIGURES = "journal_score.md", "journal_score_misses.csv", "journal_score.json"
 HOLD_OUT_MONTHS = measure.HOLD_OUT_MONTHS
@@ -85,6 +85,8 @@ def journal_file(store: Any, path: str | Path) -> jr.Journal:
     path = Path(path)
     try:
         data = path.read_bytes()
+    except FileNotFoundError as exc:
+        raise ExportError(NO_FILE.format(path=path)) from exc
     except OSError as exc:
         raise ExportError(f"{path}: {exc}") from exc
     seen = journal_cmd.look(store, data, path.name)

@@ -210,6 +210,30 @@ images, and how many). They use strict Structured Outputs, and every check after
 installer asks no cloud questions. There is nothing else to choose: the older settings `AP_PAGE_READER`,
 `AP_PAGE_READER_SCOPE` and `AP_LLM_PROVIDER` are no longer needed.
 
+### Settings for developers, the benchmark and the server's own processes
+
+No page sets these and a pilot needs none of them; each is read from the environment or the .env. A test
+(`tests/ops/test_config_and_cli.py`) checks that every setting the code reads is named in a guide.
+
+| Setting | Who it is for | What it does |
+| --- | --- | --- |
+| `AP_PAGE_READER_MODEL` | developers | names the model that reads pages instead of finding OvisOCR2 by itself (one that can see pictures; a general model reads pages only when named here). Remove the line to go back to the automatic choice |
+| `AP_DEVELOPER_TOOLS` | developers | `1` shows the developers' pages on this computer (Learning → Readers, the training data, What's new for developers), as the switch on Settings → About does; shown as on there, never saved |
+| `AP_ENV_FILE` | the dashboard, set by `--env-file` | the .env the dashboard reads again for every page; else the data folder's, then the current folder's, then the project's |
+| `AP_DEMO` | `scripts/demo.bat` | `1` with `AP_PRIVATE_DIR` naming a folder of its own: a presenter's demo folder opens without signing in (never the laptop's own folder) |
+| `AP_READ_PAGES` | the benchmark, developers | how many pages of a file are read on this computer (default 60: the first ones and the last five) |
+| `AP_OCR_ENGINE` | the benchmark | forces the OCR engine (`ppocrv4` or `ppocrv5`); default: PP-OCRv4 when its models are there |
+| `AP_OCR_CACHE` | the benchmark | a folder where each scan's OCR reading is kept between runs (never pruned) |
+| `AP_STACK_DUMP_SECONDS` | the benchmark | every that many seconds, the background process's threads written to `logs/background-stacks.log` (unset: never) |
+| `AP_FAILOVER_SHARED` | the benchmark | `0`: each of the server's processes keeps its own record of which model server answers (D-180), to measure what sharing it gives |
+| `AP_LLM_SLOTS_DIR` | the company server, set by `serve --server` | the folder of the model servers' slot locks and failover state its processes share (D-111); never set by hand |
+| `AP_SHARED` | a laptop shared with colleagues, set by `share` | `1` for the server `share` starts: a browser that reached it under a name it does not know is told the share's own way to add the name, not the service's (B-3574), and Settings → About says how the laptop is updated, not the server's way (B-3611); never set by hand |
+| `AP_CAPTURE_NUMBER` | the company server, set for each capture process | which capture process it is, for its log (D-168); never set by hand |
+| `AZURE_DOCUMENT_INTELLIGENCE_LOCALE`, `AZURE_DOCUMENT_INTELLIGENCE_PAGES` | developers (`AP_ALLOW_INTERNET=1`) | the cloud reading's language hint and the pages sent (`1-3`; default all) |
+| `AZURE_OPENAI_TEMPERATURE`, `AZURE_OPENAI_SEED`, `AZURE_OPENAI_REASONING_EFFORT` | developers (`AP_ALLOW_INTERNET=1`) | the cloud coding's sampling: 0 (`none` sends none), 42, the reasoning effort (unset: the model's own) |
+| `AZURE_OPENAI_MAX_OUTPUT_TOKENS`, `AZURE_OPENAI_TIMEOUT_SECONDS`, `AZURE_OPENAI_MAX_RETRIES` | developers (`AP_ALLOW_INTERNET=1`) | the cloud coding's answer length, wait and retries: 8000, 120, 5 |
+| `AZURE_OPENAI_SUPPORTS_VISION` | developers (`AP_ALLOW_INTERNET=1`) | whether the deployment can be sent page images (unset: worked out from the model) |
+
 ### Page reader: OvisOCR2 reads every invoice as a second reader
 
 OCR misreads digits on phone photos and poor scans. The page reader, OvisOCR2, is a small vision model that
@@ -470,7 +494,9 @@ scripts/             launch.py (the launcher: set up, start the dashboard, open 
                      and stops a running AP Coder), upgrade.py (updates over an older install), first_run.py,
                      check_deps.py, fetch_models.py (launcher steps), pilot_check.py, build_offline_bundle.py,
                      sample invoice generator; ci/old_versions.py (installs each older version and checks the
-                     update over it); release_proof.py (a release's update test in one command, Linux or a Mac:
+                     update over it); ci/perf_timing.py (a stopwatch, not a test, run by hand before and after a
+                     speed-up: times /review, an invoice's page, a bulk approval and find_by_hash on a made-up
+                     database of about 3,000 invoices; --invoices, --bulk, --repeat); release_proof.py (a release's update test in one command, Linux or a Mac:
                      an older build unzipped and used, "Update now?" answered in its window, the data compared
                      table by table; --from OLD --to NEW, each a release tag or a ZIP; AP_ALLOW_INTERNET=1)
 APProcessor.bat      the one-click launcher (Mac/Linux: APProcessor.command)
@@ -488,8 +514,8 @@ tests/               offline test suite (Azure clients and LM Studio mocked)
 ```
 
 Check a change with `python scripts/check.py` (ruff on the changed files, then their tests: a minute or two).
-`pytest` runs all but the slow tests: about 7,800 tests in about 15 minutes. `pytest -m ""` runs everything, as CI does:
-about 8,800 tests in about 37 minutes, the browser tests skipping as they do without Playwright and Chromium; with them
+`pytest` runs all but the slow tests: about 9,000 tests in about 15 minutes. `pytest -m ""` runs everything, as CI does:
+about 10,000 tests in about 37 minutes, the browser tests skipping as they do without Playwright and Chromium; with them
 they run too, about 13 minutes more (CI runs them in a job of their own). Both serially on a quiet 4-core machine
 (November 2026: the sums of tests/test_times.json, which CI measures every night: `python -m tests.times pull`, D-339,
 brings them in); beside other runs on the same cores, about one and a half times that. CI splits the whole suite

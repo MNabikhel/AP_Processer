@@ -586,6 +586,55 @@ def test_settings_finance_hub_refuses_what_it_cannot_use(store):
     assert answer.status_code == 400
 
 
+def test_settings_finance_hub_refuses_a_client_secret_with_an_invisible_control_character(store):
+    from ap_coder.core.envfile import read_env
+    from ap_coder.erp.hub.run import env_file
+
+    client = client_for(store)
+    answer = post(client, "/settings/hub", {"mode": "folder", "folder": "", "every_hours": "4",
+                                            "client_secret": "s3cr\x00et-made-up"})  # fmt: skip
+    assert answer.status_code == 400 and "invisible character" in answer.json()["error"]
+    assert "AP_HUB_CLIENT_SECRET" not in read_env(env_file(store)) and HubConfig.load(store).every_hours != 4
+
+
+def test_settings_finance_hub_refuses_a_client_secret_with_a_line_break_in_words_and_saves_nothing(store):
+    """A client secret with a line break inside, posted to the Finance hub tab, answered 500 ("a setting cannot contain
+    a line break", from the .env's writer) after the tab's other settings were saved: it is refused in words like any
+    other control character, nothing saved (B-3622)."""
+    from ap_coder.core.envfile import read_env
+    from ap_coder.erp.hub.run import env_file
+
+    client = client_for(store)
+    for broken in ("made\nup-s3cret", "made\r\nup-s3cret"):
+        answer = post(client, "/settings/hub", {"mode": "folder", "folder": "", "every_hours": "4",
+                                                "client_secret": broken})  # fmt: skip
+        assert answer.status_code == 400 and "invisible character" in answer.json()["error"], answer.text
+        assert "AP_HUB_CLIENT_SECRET" not in read_env(env_file(store)) and HubConfig.load(store).every_hours != 4
+
+
+def test_the_schedule_looking_while_the_feed_is_turned_on_never_runs_on_half_the_settings(store, tmp_path):
+    """Saving the Finance hub tab is itself a page served, which lets the schedule look on a thread of its own while
+    the settings are written one by one: it saw the feed on with the folder not yet saved and logged a run "Not sent:
+    Choose the folder ...", on a feed set to run only by hand. The settings are saved together, and the schedule reads
+    whether the feed is on first, so it sees the settings before or after the save, never half of each (B-3625)."""
+    saved = store.set_setting
+    looked = []
+
+    def set_setting(key, value, *args, **kwargs):
+        saved(key, value, *args, **kwargs)
+        if key == run.KEYS["enabled"]:  # (the schedule's look, on its own thread, just after this key is written)
+            look = threading.Thread(target=run.HubSchedule(store)._run)
+            look.start()
+            look.join()
+            looked.append(key)
+
+    store.set_setting = set_setting
+    config = HubConfig(enabled=True, folder=str(tmp_path / "share"), every_hours=0, format=CSV)
+    run.save_config(store, config, actor="Jane")
+    assert looked and not store.events(actions=["hub_export"]), store.events(actions=["hub_export"])
+    assert HubConfig.load(store).folder == str(tmp_path / "share")
+
+
 def test_the_finance_hub_is_an_admins_and_records_who_ran_it_on_the_server(store, tmp_path):
     from fastapi.testclient import TestClient
 

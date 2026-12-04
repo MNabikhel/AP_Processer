@@ -8,12 +8,15 @@
 {# What the load just made said: the line that says what was done, the next file to load, the rest folded. #}
 {% macro what_was_said(card) %}
 {% if said and said.card == card %}
-<div class="flash ok imp-done" role="status" id="{{ card }}-said"><span class="ms" aria-hidden="true">task_alt</span>
+{% set warned = said.left or said.again %}
+<div class="flash {{ 'warn' if warned else 'ok' }} imp-done" role="status" id="{{ card }}-said"><span class="ms" aria-hidden="true">{{ 'warning' if warned else 'task_alt' }}</span>
   <div class="stack">
     <p class="imp-done-head"><b>{{ said.head }}</b></p>
     {% if said.aai %}<p class="imp-next" id="{{ card }}-aai">{{ said.aai }} <a href="#aai">11. AAIs</a></p>{% endif %}
-    <p class="imp-next">{% if said.next %}Next: <a href="#{{ said.next.card }}">{{ said.next.name }}</a>{% else %}Every file is loaded.{% if can("/process", "GET") %} Next: <a href="/process">import your first invoices</a>.{% endif %}{% endif %}</p>
-    {% if said.more %}<details class="imp-more"><summary>All it said ({{ said.more | length | plural("more line") }})</summary>
+    {% if said.left %}<p class="imp-next" id="{{ card }}-left">{{ said.left | join(", ") }}: not loaded (why is said below).</p>{% endif %}
+    {% for line in said.again %}<p class="imp-next">{{ line }}</p>{% endfor %}
+    {% if said.next or not warned %}<p class="imp-next">{% if said.next %}Next: <a href="#{{ said.next.card }}">{{ said.next.name }}</a>{% else %}Every file is loaded.{% if can("/process", "GET") %} Next: <a href="/process">import your first invoices</a>.{% endif %}{% endif %}</p>{% endif %}
+    {% if said.more %}<details class="imp-more"{% if said.left %} open{% endif %}><summary>All it said ({{ said.more | length | plural("more line") }})</summary>
       <ul class="imp-said">{% for line in said.more %}<li>{{ line }}</li>{% endfor %}</ul></details>{% endif %}
   </div></div>
 {% endif %}
@@ -105,7 +108,7 @@
           <td>{% if sheet.report %}{{ sheet.report }}{% if sheet.card %}<br><span class="apc-muted">{{ sheet.card }}</span>{% endif %}{% else %}<span class="apc-muted">Not recognised</span>{% endif %}</td>
           <td class="r">{{ sheet.rows | num }}{% if sheet.by_company %}<br><span class="apc-muted">by company: {{ sheet.by_company }}</span>{% endif %}</td>
           <td>{% if sheet.found %}{{ sheet.found | length }} found{% endif %}{% if sheet.missing %}<br><span class="imp-tag bad">missing: {{ sheet.missing | join(", ") }}</span>{% endif %}
-            {% if sheet.problem %}<br>{{ ui.pill("Not loaded", "warn", "warning") }} {{ sheet.problem }}{% else %}<br>{{ ui.pill("Loads", "ok", "check") }}{% endif %}</td></tr>
+            {% if sheet.problem %}<br>{{ ui.pill("Not loaded", "warn", "warning") }} {{ sheet.problem }}{% else %}<br>{{ ui.pill("Loads", "ok", "check") }}{% if sheet.note %} {{ sheet.note }}{% endif %}{% endif %}</td></tr>
       {% endfor %}</tbody>
     </table></div>
     {% if book.closes and book.loads %}<ul class="imp-said"><li>Load all closes {{ book.closes | plural("open order") }} of the purchase order sheets' companies and order types that they no longer list, as they are the whole pull.{% if book.ask %} That is more than the {{ book.listed | plural("order") }} they list, so a part of the pull may be missing: they are closed only if you tick Close them all the same.{% endif %}</li></ul>{% endif %}
@@ -328,7 +331,7 @@
   {% if loaded.suppliers %}<p class="muted" id="suppliers-tax-ids">{% if tax_ids %}The vendor information list is loaded for {{ tax_ids | plural("supplier") }}: picking a supplier on the review screen fills its tax ID, and a tax ID typed there finds its supplier.{% else %}The vendor information list is not loaded yet: no tax ID is filled or compared from it.{% endif %}</p>{% endif %}
   <details class="imp-more"><summary>More about loading suppliers</summary><p class="muted">Each row goes to the supplier of its number, and
     loading one never removes what only the other gives. A newer list adds the new suppliers and updates the others.
-    Holds, notes and each supplier's details are on <a href="/vendors">Vendors</a>.</p></details>
+    Holds, notes and each supplier's details are on <a href="/vendors">{{ page_title("vendors") }}</a>.</p></details>
   <div class="imp-two">
     {% for spec in specs.suppliers %}{{ report(spec, named=true) }}{% endfor %}
   </div>
@@ -396,7 +399,7 @@
         {% if journal.read and journal.state not in ("same_file", "refused") %}
         <button class="btn primary" type="submit" data-load="journal"><span class="ms" aria-hidden="true">school</span>{{ load.journal.button or "Load this journal" }}</button>
         {% endif %}
-        {% if journal.read %}<a class="btn" href="/learning?journal={{ journal.token }}#history">Change the payable or tax objects on Learning</a>{% endif %}
+        {% if journal.read %}<a class="btn" href="/learning?journal={{ journal.token }}#history">Change the payable or tax objects on {{ page_title("learning") }}</a>{% endif %}
         {{ cancel("journal") }}
       </div>
     </form>
@@ -423,7 +426,7 @@
     {% endfor %}</tbody>
   </table></div>
   {% endif %}
-  <p class="muted">What was learned from it is on <a href="/learning#history">Learning</a>.</p>
+  <p class="muted">What was learned from it is on <a href="/learning#history">{{ page_title("learning") }}</a>.</p>
 </section>
 
 <section class="card stack" id="vouchers">
@@ -454,7 +457,7 @@
   {% elif can("/jde-files/vouchers/upload") %}
   {{ imp.file_box("/jde-files/vouchers/upload", specs.vouchers[0].accept, "The supplier ledger inquiry's grid, an Excel workbook (.xlsx)", "Reading…") }}
   {% endif %}
-  <p class="muted">The list is cleared on <a href="/exports#register">Exports, under Invoices already in JD Edwards</a>.</p>
+  <p class="muted">The list is cleared on <a href="/exports#register">{{ page_title("exports") }}, under Invoices already in JD Edwards</a>.</p>
 </section>
 
 {% call table_card(6, "orders", "shopping_cart", "The open purchase order lines, an Excel workbook (.xlsx) or CSV", "/imports/template/") %}

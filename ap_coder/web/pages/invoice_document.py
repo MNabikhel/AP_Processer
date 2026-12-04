@@ -90,6 +90,13 @@ LM_STUDIO_OFF = ("LM Studio isn't running: a person approves it; OvisOCR2 and th
                  "runs.")  # fmt: skip
 
 
+def lm_studio_off_said(status: Any) -> str:
+    """The note over an invoice while LM Studio is off (:func:`lm_studio_off`): its address this offline build doesn't
+    contact said with why and what to set (B-3592), else :data:`LM_STUDIO_OFF`."""
+    refused = getattr(status, "refused", "")
+    return f"{refused} Until then a person approves it." if refused else LM_STUDIO_OFF
+
+
 def lm_studio_off(status: Any) -> bool:
     """LM Studio itself isn't running (not: OvisOCR2 missing, testing itself or failed, which keep their notes)."""
     return (status is not None and not getattr(status, "page_reader_ready", True)

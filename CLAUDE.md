@@ -83,7 +83,7 @@ A package's map is its `__init__.py` docstring: read it before searching.
 - Fully offline at run time: nothing connects to the internet unless `AP_ALLOW_INTERNET=1` (developers, the bundle
   builder). Two exceptions, both the launcher's, only from GitHub's ZIP or a checkout (never the offline bundle,
   never with `AP_ALLOW_INTERNET=0`): the first setup downloads packages and OCR models once, saying so first (D-94);
-  and each start asks GitHub's releases for a newer tested build, downloading it only when the person answers yes to
+  and each start asks GitHub's releases for a newer tested build, downloading it only on a yes (or `--yes`) to
   "Update now?" (D-247; `--no-update` or `AP_UPDATE_CHECK=0` switch it off). Azure Document Intelligence, the
   company's own resource, may be enabled by an Admin: only its saved endpoint (D-245). A named internal system may be
   enabled by an Admin: JD Edwards' AIS Server, only its saved address on the company network (D-104).
@@ -125,7 +125,7 @@ Every step re-reads the whole conversation, so fewer, fuller steps cost less:
 - Check a change: `python scripts/check.py`: ruff, the tests of the changed files and functions (on 4 cores) and the
   whole tree's rules (D-329); a module no test is picked for fails it. A page, its words, `docs/PROTOTYPE.md` or the
   launcher changed: it walks the first day too; `--fast`, `--serial`, `--no-walk`.
-- Test: `python -m pytest -q`: all but slow tests, about 7,800 in 15 min serially; `-m ""`: all 8,800 in 37 min on 4
+- Test: `python -m pytest -q`: all but slow tests, about 9,000 in 15 min serially; `-m ""`: all 10,000 in 37 min on 4
   quiet cores, the browser tests skipping (with Chromium, 13 min more), 1.5 times that beside other runs
   (docs/REFERENCE.md; in the background: timeout 7,200,000 ms). CI (Ubuntu 3.11 and 3.12, Windows 3.12 and 3.14; every
   Python and the Mac jobs on main after a merge and nightly, D-334): a pull request about 23 min, main 35. Leave it to

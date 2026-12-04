@@ -6,6 +6,7 @@ to days that tell (the 25th) or do not (the 4th). B-3273, J-73."""
 
 from __future__ import annotations
 
+import csv
 import datetime as dt
 import re
 from typing import Any
@@ -332,3 +333,44 @@ def test_the_order_of_dates_is_told_in_the_pass_that_counts_the_rows_not_in_one_
     words = said(refused)
     assert not refused["ok"] and "show month first" in words and "come again" not in words, words
     assert dates_of(store, pull[2]) == before
+
+
+@pytest.mark.parametrize(
+    "name, rows",
+    [
+        (
+            "F4008_00001_P01.csv",
+            [
+                ["Tax Rate/Area", "Description", "Tax Authority 1", "Tax Rate 1", "Effective Date", "Expired Date"],
+                ["ZGST", "Made-up GST", "9001", "5.000", "02/03/2027", "11/10/2040"],
+            ],
+        ),
+        (
+            "F0008_00001_P01.csv",
+            [
+                ["Date Pattern", "Fiscal Year Begins", "Period 1 End", "Period 2 End"],
+                ["R", "01/05/2027", "02/05/2027", "03/05/2027"],
+            ],
+        ),
+        (
+            "F0010_00001_P01.csv",
+            [
+                ["Company", "Company Name", "Currency Code", "Country", "Date Pattern", "Fiscal Year Begins"],
+                ["00001", "Made-up Holdings", "CAD", "CA", "R", "05/01/2027"],
+            ],
+        ),
+    ],
+)
+def test_a_set_up_table_whose_dates_read_two_ways_never_says_they_were_read_as_before(tmp_path, name, rows):
+    """The tax areas, the fiscal date patterns and the companies with dates that read two ways (no day after the 12th),
+    no order kept or chosen: none of their readers guesses such a date (the tax areas and the fiscal date patterns say
+    so and ask for the file again; the companies keep no day), yet the load also said "Dates that read two ways (...)
+    were read as before", as the receipts did (B-3564). Each table now says it once, and never "read as before"
+    (B-3621)."""
+    folder = tmp_path / "pull"
+    folder.mkdir()
+    with (folder / name).open("w", encoding="utf-8-sig", newline="") as f:
+        csv.writer(f).writerows(rows)
+    lines = jde_import.report_lines(run(Store(tmp_path / "ap.db"), folder))
+    assert sum("read two ways" in line for line in lines) == 1, lines
+    assert not any("read as before" in line for line in lines), lines

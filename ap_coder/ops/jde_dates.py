@@ -45,7 +45,11 @@ ISO_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 # The tables with dates a reader reads, as each is said
 TABLES = {"vouchers": "the voucher list", "gl_lines": "the G/L lines", "receivers": "the receipts",
           "tax_areas": "the tax areas", "companies": "the companies", "fiscal": "the fiscal date patterns"}  # fmt: skip
-AS_BEFORE = {"gl_lines": "read month first, as before", "vouchers": "kept as written, as before"}
+AS_BEFORE = {"gl_lines": "read month first, as before", "vouchers": "kept as written, as before",
+             "companies": "not read as dates, kept blank"}  # fmt: skip
+# (the tables whose own load says what it kept of such dates and what to do: ``receipts.dates_said``,
+# ``jde_settings.tax_area_dates_said``, ``companies.fiscal_unread``)
+SAID_BY_ITS_LOAD = ("receivers", "tax_areas", "fiscal")
 CLI_ANYWAY = " Check the file, or give --yes to load it all the same (its order is then kept for this table)."
 PAGE_ANYWAY = (" Check the file. If it is right, choose how dates read under Dates on this page (that forgets what the "
                "earlier loads showed) and load it again.")  # fmt: skip
@@ -198,7 +202,7 @@ class Seen:
                    else WHERE[dates.chosen] if by == "choice" else "")  # fmt: skip
             if order is not None:
                 dates.said.append(f"Dates that read two ways ({text}) read {ORDERS[order]}, {why}.")
-            else:
+            elif table not in SAID_BY_ITS_LOAD:
                 dates.said.append(f"Dates that read two ways ({text}) were {AS_BEFORE.get(table, 'read as before')}: "
                                   "no date of this pull tells the order, no earlier pull of this table showed it, "
                                   "and none is chosen (the Dates setting on the JD Edwards files page, or jde import "

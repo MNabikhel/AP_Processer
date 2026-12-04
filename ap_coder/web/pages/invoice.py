@@ -72,10 +72,10 @@ from ap_coder.web.pages import invoice_lines  # noqa: F401 (the actions on the l
 from ap_coder.web.pages.invoice_approve import NOTE_ACTIONS, UNDONE, history
 from ap_coder.web.pages.invoice_check import _keep_checked, _shown_live
 from ap_coder.web.pages.invoice_document import (
-    LM_STUDIO_OFF,
     PAGE_READER_POLL_SECONDS,
     _document,
     lm_studio_off,
+    lm_studio_off_said,
     reader_tag,
 )
 from ap_coder.web.pages.invoice_drafts import (
@@ -171,7 +171,8 @@ def invoice_page(request: Request, invoice_id: int) -> Any:
     except (TypeError, ValueError):
         computed = None
     if lm_studio_off(status):  # one short note in the top row: the queue's banner says the rest (B-467)
-        context["lm_off"], context["banner"] = LM_STUDIO_OFF, ""
+        context["lm_off"], context["banner"] = lm_studio_off_said(status), ""
+        context["lm_off_refused"] = bool(getattr(status, "refused", ""))  # its dot's label (B-3592)
     header = {**draft.header, **analysis.filled}  # as its check puts it: a date as YYYY-MM-DD
     page = render(
         request, "invoice.html", "review", mode="review", reading_status=status, **context,
@@ -219,13 +220,28 @@ def _mode(inv: dict[str, Any]) -> str:
             FAILED: "failed"}.get(inv["status"], "other")  # fmt: skip
 
 
+def _closed_posting(store: Store, reference: ReferenceData | None, doc: dict[str, Any]) -> dict[str, Any]:
+    """The read-only screen's GL posting card, as the review screen draws it (``invoice_view.analyse``): with JD
+    Edwards the export in use, a tax JD Edwards posts itself from the voucher's pay item is said so. A stored document
+    the voucher's rule cannot judge (an older build's, a failed reading's) is drawn without it, as before."""
+    from ap_coder.erp import jde_settings
+
+    if jde_settings.in_use(store):
+        try:
+            js = jde_settings.for_voucher(doc, jde_settings.load(store))
+            return invoice_totals.distribution(doc, reference, js)
+        except (ValueError, TypeError, AttributeError, LookupError):  # (pydantic's ValidationError is a ValueError)
+            pass
+    return invoice_totals.distribution(doc, reference)
+
+
 def _closed(store: Store, reference: ReferenceData | None, inv: dict[str, Any]) -> dict[str, Any]:
     """What the read-only screen shows for an invoice that is not being reviewed."""
     doc = inv.get("final_output") or inv.get("ai_output") or {}
     out: dict[str, Any] = {"stored": invoice_totals.stored_summary(inv, doc), "posting": None, "edits": "",
                            "same": False}  # fmt: skip
     if doc.get("gl_distribution"):
-        out["posting"] = invoice_totals.distribution(doc, reference)
+        out["posting"] = _closed_posting(store, reference, doc)
     if inv["status"] in (APPROVED, PENDING):
         edits = inv.get("edits") or []
         changed = [e for e in edits if e != "line_coded"]

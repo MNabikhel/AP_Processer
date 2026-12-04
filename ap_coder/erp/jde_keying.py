@@ -534,13 +534,17 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
                      f"distribute, not {(goods + v.accrued) / 100:,.2f}, it has added the PST itself: don't key it "
                      "again, key the lines without it.")  # fmt: skip
     # Code B on an area with no PST: E1 accrues none (B-2343); none owed (charged on every line): nothing to say
+    # (Quebec's the QST, as the Self-assessment report lists it, said where the PST's note was, never more: not on a
+    # tax on insurance premiums alone, which bears no QST, T-26; B-3582)
+    own, lines = "QST" if v.province == "QC" else "PST", v.final.get("line_items") or []
     if (
         jde_voucher.self_assessed_pst(v.final, settings)
-        and abs(base := self_assessed_base(v.final, v.final.get("line_items") or [], "PST")) >= 0.005
+        and abs(self_assessed_base(v.final, lines, "PST")) >= 0.005
+        and abs(base := self_assessed_base(v.final, lines, own)) >= 0.005
     ):
         what, on = ("self-assessed to take back", f"a credit of {-base:,.2f}") if credit else ("to self-assess",
                                                                                          f"{base:,.2f}")  # fmt: skip
-        notes.append(f"PST {what}: {v.province} PST on {on}. Tax area {v.tax_area} holds no PST, so "
+        notes.append(f"{own} {what}: {v.province} {own} on {on}. Tax area {v.tax_area} holds no {own}, so "
                      f"code {v.tax_code} has JD Edwards accrue none: book it from AP Coder's Self-assessment report, "
                      "which lists it.")  # fmt: skip
     exempt, pst = settings.exempt_code.strip().upper() or "E", any(t["tax_type"] == "PST" for t in v.charged)

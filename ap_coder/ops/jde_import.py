@@ -196,6 +196,9 @@ NO_ROW_FIRST = ("Its files have no row under their column names, and nothing of 
                 "is no earlier pull it could leave unchanged: nothing was loaded. Check the report's data selection "
                 "and pull it again.")  # fmt: skip
 NO_ROW_NONE = "Its files have no row under their column names: none to load, and none was loaded before."
+# (the reports whose loads take such a file as nothing to load themselves, said in the same words when it is the only
+# report of its table in the pull: the suppliers are never replaced, an upsert never closes or deletes)
+NO_ROW_TAKEN = ("supplier_master", "vouchers", "journal", "gl_lines")
 MAY_HAVE_NONE = ("purchase_orders", "receivers")
 # (a replace of under half what is kept: a CSV pull has no totals row for the page's cut-short guard to read, B-2434;
 # D-369)
@@ -564,34 +567,37 @@ def _name_order(path: Path) -> tuple[Any, ...]:
 
 def _missing_parts(parts: Sequence[Part]) -> tuple[str, str]:
     """(what is said of a gap in a report's numbered parts, of its parts of two file types: "" for none): files named
-    alike but for their last number and their file type (a gap told over every type, B-3503),
+    alike but for their last number and their file type (a gap told over every type, B-3503; .csv and .CSV are one
+    type, B-3523),
     a running number of parts named as parts (``PART_MARKER``: "_P02", "part 2"; below ``PART_NUMBER_BELOW``, written
     in fewer than five digits: five are a company's, J-29), whose numbers skip one (1 and 3) name the files missing
     between them, and a run starting above 1 its missing first ones, alone as well (B-3219). A missing last part is
     not guessed, and numbers with no part marker are not checked: a month's or a company's need not run one after
     another."""
-    runs: dict[tuple[str, ...], dict[int, tuple[str, str]]] = {}  # (by name: each number's digits and file type)
+    runs: dict[tuple[str, ...], dict[int, tuple]] = {}  # (by name: each number's digits, type, file, name as written)
     for path in dict.fromkeys(part.path for part in parts):
         bits = re.split(r"(\d+)", path.name)
         if len(bits) > 1:
             rest, dot, kind = bits[-1].rpartition(".")
-            runs.setdefault((*bits[:-2], rest if dot else bits[-1]), {})[int(bits[-2])] = (bits[-2], dot + kind)
+            shape = (*bits[:-2], rest if dot else bits[-1])  # (p01 and P02 one run, as on Windows: B-3541)
+            numbers = runs.setdefault(tuple(bit.casefold() for bit in shape), {})
+            numbers[int(bits[-2])] = (bits[-2], dot + kind, path.name, shape)
     said, mixed = [], []
-    for shape, numbers in runs.items():
+    for folded, numbers in runs.items():
         width = len(numbers[min(numbers)][0])
-        if max(numbers) >= PART_NUMBER_BELOW or width >= 5 or not PART_MARKER.search(shape[-2]):
+        if max(numbers) >= PART_NUMBER_BELOW or width >= 5 or not PART_MARKER.search(folded[-2]):
             continue
-        types = Counter(numbers[n][1] for n in sorted(numbers))  # (a part missing named as most parts are)
+        written = Counter((numbers[n][3], numbers[n][1]) for n in sorted(numbers))  # (a part missing named as most
+        types = {kind.lower() for _, kind in written}  # parts are; .csv and .CSV are one type: B-3523)
         gone = [n for n in range(1, max(numbers)) if n not in numbers]
         if gone:
-            most = types.most_common(1)[0][0]
+            shape, most = written.most_common(1)[0][0]
             named = [f"{''.join(shape[:-1])}{str(n).zfill(width)}{shape[-1]}{most}" for n in gone[:5]]
             named += [f"{plural(len(gone) - 5, 'other')} between them"] if len(gone) > 5 else []
             said.append(GAP.format(missing=_listed(named), verb="is" if len(gone) == 1 else "are",
                                    around=_listed([numbers[n][0] for n in sorted(numbers)])))  # fmt: skip
         if len(types) > 1:
-            first, last = ("".join((*shape[:-1], *numbers[n][:1], shape[-1], numbers[n][1]))
-                           for n in (min(numbers), max(numbers)))  # fmt: skip
+            first, last = (numbers[n][2] for n in (min(numbers), max(numbers)))
             mixed.append(MIXED.format(first=first, last=last, types=_listed(sorted(types))))
     return " ".join(said), " ".join(mixed)
 
@@ -1479,7 +1485,7 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     if unread and run.mode == "replace" and not run.yes:  # (undone in its one transaction: B-3495)
         raise ValueError(UNREAD_REPLACE.format(rows=plural(unread, "row"), where=_label(text)))
     if already:
-        said.append(f"{plural(already, 'row')} of chunks loaded before: nothing added.")
+        said.append(f"{plural(already, 'row')} loaded before, by an earlier load of the same pull: nothing added.")
     run.notes += [journal.unreadable_said(unread, f"in {_label(text)}")] if unread else []
     run.notes += [journal.undated_said(undated, f"in {_label(text)}")] if undated else []
     said += _documents_said(run, documents)
@@ -1834,8 +1840,20 @@ def _nothing_changed(said: dict[str, Any], key: str, table: str, loaded: list[st
     loaded += [] if table in loaded else [table]
 
 
+def _none_read(work: Run, key: str, table: list[Part], said: dict[str, Any], kept: Store | None) -> None:
+    """Say a report of ``NO_ROW_TAKEN`` whose files have no row, loaded as nothing, as the other tables say theirs:
+    nothing changed since the last pull, or none loaded before; not when another report of its table is in the pull,
+    nor of files whose rows were all left out as JD Edwards' automatic entries (B-3610)."""
+    if work.read or work.automatic.get(key) or key not in NO_ROW_TAKEN or work.mode == "replace":
+        return
+    if {p.key for p in table} != {key}:
+        return
+    said["said"].append(NO_ROW_CHANGED if _holds(kept, key) else NO_ROW_NONE)
+
+
 def _holds(kept: Store | None, key: str) -> bool:
-    """Whether ``kept`` holds rows of the table of ``key`` (one of ``NO_ROW_REFUSED``) already, loaded before."""
+    """Whether ``kept`` holds rows of the table of ``key`` (one of ``NO_ROW_REFUSED`` or ``NO_ROW_TAKEN``) already,
+    loaded before."""
     if kept is None:
         return False
     if key in WHOLE_CARDS:
@@ -1844,6 +1862,12 @@ def _holds(kept: Store | None, key: str) -> bool:
         return kept.has_chart()
     if key == "units":
         return bool(kept.business_units())
+    if key == "supplier_master":
+        return kept.has_vendor_master()
+    if key == "vouchers":
+        return kept.erp_voucher_count() > 0
+    if key in ("journal", "gl_lines"):
+        return kept.journal_voucher_count() > 0
     return kept.has_purchase_orders() if key == "purchase_orders" else kept.receipt_count() > 0
 
 
@@ -1946,6 +1970,14 @@ def _dry_run_said(work: Run, key: str, mine: list[Part], said: dict[str, Any], n
                                                   and kept.receipt_count() > 0))  # fmt: skip
 
 
+def _wholes(store: Store, work: Run) -> None:
+    """What the past coding and the chart give as wholes, worked out once a load is done."""
+    work.forget()  # (the last table's documents let go first)
+    journal_cmd.learned(store)
+    if (pairs := store.account_pairs()) is not None:
+        pairs.offered_codes()
+
+
 @import_lock.loading  # (the whole run, unless a dry run: D-399)
 def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), only: Iterable[str] = (),
         mode: str = "upsert", by_company: bool = False, chunk_rows: int = CHUNK_ROWS, actor: str = ACTOR,
@@ -1999,7 +2031,9 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
             decide = functools.partial(_decided, work, key, dated, said["said"], kept, dates,
                                        anyway) if dated is not None else None  # fmt: skip
             work.read = _count(work, label, key, mine, dated, decide)
-            said["read"] += work.read
+            # (JD Edwards' automatic entries, left out before the rows are counted: read and skipped all the same)
+            said["read"] += work.read + work.automatic.get(key, 0)
+            said["skipped"] += work.automatic.get(key, 0)
             if not work.read and key in NO_ROW_REFUSED and mode != "replace":  # (nothing changed: B-3472)
                 _nothing_changed(said, key, report.table, loaded, kept)
                 continue
@@ -2013,6 +2047,7 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
                 raise ValueError(refusal)
             if dry_run:
                 _dry_run_said(work, key, mine, said, note, kept)
+                _none_read(work, key, table, said, kept)
                 said["loaded"] = not said["failed"]
                 continue
             with store.transaction() if single else contextlib.nullcontext():  # type: ignore[union-attr]
@@ -2037,6 +2072,7 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
         said["imported"] += imported
         said["skipped"] += max(0, work.read - imported)
         said["said"] += lines + (_amounts_said(work, key, mine) if key in STREAMED_AMOUNTS else [])
+        _none_read(work, key, table, said, store)
         _banks_said(mine, said["said"])
         if work.apart.get(key) and _keyed(key, mine[0].headers):  # (put together without the rows' key: B-3257)
             said["said"].append(LOOSE[key])
@@ -2058,11 +2094,8 @@ def run(store: Store | None, parts: list[Part], *, unknown: Sequence[str] = (), 
             said["warnings"].append(DATES_BUSY)
         if report.table not in loaded:
             loaded.append(report.table)
-    if store is not None and not dry_run and result["tables"]:  # (what the past coding and the chart give as wholes)
-        work.forget()  # (the last table's documents let go first)
-        journal_cmd.learned(store)
-        if (pairs := store.account_pairs()) is not None:
-            pairs.offered_codes()
+    if store is not None and not dry_run and result["tables"]:
+        _wholes(store, work)
     result["ok"] = result["ok"] and bool(result["tables"]) and all(t["loaded"] for t in result["tables"].values())
     return result
 
@@ -2151,20 +2184,25 @@ def main(store_path: str, paths: list[str], *, only: Sequence[str] = (), mode: s
     the lock (``wait``: minutes waited for it first), nothing loaded."""
     import json
 
+    def refused(words: str, unknown: Sequence[str] = ()) -> int:  # (with --json, JSON as the busy refusal's)
+        if as_json:
+            write_line(json.dumps({"ok": False, "tables": {}, "unknown": list(unknown), "busy": "", "stopped": words},
+                                  indent=2))  # fmt: skip
+            return 2
+        for line in unknown:
+            write_line(f"Not loaded: {line}")
+        write_line(words)
+        return 2
+
     if by_company and mode != "replace":
-        write_line("--by-company goes with --mode replace: it says which companies' rows a replace takes off.")
-        return 2
+        return refused("--by-company goes with --mode replace: it says which companies' rows a replace takes off.")
     if not paths:
-        write_line("Name the pull's files or its folder: python -m ap_coder jde import FOLDER")
-        return 2
+        return refused("Name the pull's files or its folder: python -m ap_coder jde import FOLDER")
     parts, unknown = discover(paths)
     if wanted := set(only):
         parts = [p for p in parts if REPORTS[p.key].table in wanted]
     if not parts:
-        for line in unknown:
-            write_line(f"Not loaded: {line}")
-        write_line("No file is one of JD Edwards' reports this command loads: nothing was loaded.")
-        return 2
+        return refused("No file is one of JD Edwards' reports this command loads: nothing was loaded.", unknown)
     # (a dry run opens the database only to compare a replace with what is kept, and only one up to date: never
     # brought up to date, which would write)
     current = database_schema(Path(store_path)) == SCHEMA_VERSION

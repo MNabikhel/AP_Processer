@@ -227,7 +227,7 @@ Key: `accuracy_id`. Changes: compared row by row with what was sent (a fingerpri
 | `field` | string | The field: invoice_number, invoice_date, grand_total..., or gl_account, cost_center. |
 | `proposed` | string | What AP Coder proposed. |
 | `approved` | string | What AP approved. |
-| `correct` | boolean | AP Coder had it right. None when it proposed nothing, or nobody looked (a bulk approval): left out of the accuracy, as on Learning & accuracy. |
+| `correct` | boolean | AP Coder had it right. None when it proposed nothing, or nobody looked (a bulk approval): left out of the accuracy, as on What was learned. |
 | `source` | string | review (checked by a person), audit (a touchless invoice checked by a person), computed (worked out from the invoice for one approved without that record), lines (a line's coding). |
 | `recorded_at` | timestamp | When it was recorded (the approval). |
 

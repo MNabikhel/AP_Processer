@@ -248,6 +248,7 @@ class ReaderStatus:
     candidates: list[str] = field(default_factory=list)  # every model that can see (keys), document readers first
     note: str = ""  # plain-English why, or what to do
     base_url: str = ""
+    refused: str = ""  # this offline build doesn't contact the address: why, and what to set (the note too)
     context: int = 0  # the context the model is loaded with now (LM Studio; 0: not loaded, or not said)
 
     @property
@@ -287,6 +288,9 @@ def reader_status(settings: Settings, *, use_cache: bool = True) -> ReaderStatus
             seeing.append(status.model)
         out.candidates = sorted(seeing, key=lambda m: not document_reader(m))
     if not status.reachable:
+        if getattr(status, "refused", ""):  # never asked: not "start LM Studio", which may well be running
+            out.refused = out.note = local_llm.refused_said(status.refused, local_llm.address_setting(settings, base))
+            return out
         out.note = f"Nothing answered at {base}: start LM Studio's server (Developer tab → Start server)."
         return out
     named = settings.page_reader.model.strip()

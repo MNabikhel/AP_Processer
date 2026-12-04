@@ -246,7 +246,7 @@ ACCURACY = Table(
             "correct",
             BOOL,
             "AP Coder had it right. None when it proposed nothing, or nobody looked (a bulk "
-            "approval): left out of the accuracy, as on Learning & accuracy.",
+            "approval): left out of the accuracy, as on What was learned.",
         ),
         _c(
             "source",

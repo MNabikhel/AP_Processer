@@ -50,7 +50,9 @@ advice: a company's tax team has the last word.
     ZONH) are company practice, read from its loaded F4008 with each row's dates, the row in force on a day compared
     with these rates (`erp/jde_settings.py` `tax_areas_compared`, D-342; JDE_E1_FACTS.md, J-01). A rate line two
     taxes of a province share on the day (Saskatchewan's 5% before 23 March 2017) is read as the GST, the first in
-    `erp/jde_tax_areas.py` `ORDER`, on every run (B-3167).
+    `erp/jde_tax_areas.py` `ORDER`, on every run (B-3167). Which province charges which tax is read from the same
+    table: whether JD Edwards posts a recovered tax itself (no GL account asked) is judged on the tax explanation
+    codes of the provinces that charge it, the QST on Quebec's alone (`ops/doctor.py` `taxes_jde_posts`).
 - **T-03** · confirmed · From 14 December 2024 to 15 February 2025, restaurant and catered food and drinks (beer and
   wine within limits, no spirits) were zero-rated when paid for and provided in that window. Optional tips are not
   taxable; a mandatory one follows the supply.

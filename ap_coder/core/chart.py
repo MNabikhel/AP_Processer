@@ -685,6 +685,8 @@ def account_lists(
 # --- Which pairs exist and may be posted to ----------------------------------------------------------------------
 
 OK, NOT_IN_CHART, NOT_POSTABLE, BU_INACTIVE, RESERVED = "ok", "not_in_chart", "not_postable", "bu_inactive", "reserved"
+# (why an account that may be posted to is never offered, for what ``chart show`` says of the total: ``held_for``)
+HELD_LIST, HELD_CONTROL, HELD_UNITS, HELD_COMPANIES = "list", "control", "units", "companies"
 BU_UNKNOWN = "bu_unknown"  # its business unit is not in the business units report, with one loaded (D-272)
 
 

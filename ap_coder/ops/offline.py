@@ -401,6 +401,20 @@ def dashboard_address() -> str:
 DEFAULT_PORT = 8501
 
 
+def port_number(text: str) -> int:
+    """A port typed on the command line (``serve --port``, ``service install --port``): from 1 to 65535, else said
+    in words before anything starts (argparse's refusal, exit code 2), never the socket's OverflowError."""
+    import argparse
+
+    try:
+        port = int(text)
+    except ValueError:
+        port = 0
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("The port must be from 1 to 65535")
+    return port
+
+
 def listening(port: int, host: str = "127.0.0.1") -> bool:
     """Something accepts connections on ``port`` here. A short timeout: on Windows a refused connection to a closed
     port is retried for about a second, a listening one answers at once."""

@@ -32,7 +32,7 @@ from ap_coder.ai import lessons
 from ap_coder.coding import companies
 from ap_coder.coding.tax import PROVINCE_NAMES
 from ap_coder.core import paths, ui
-from ap_coder.core.envfile import one_line, read_env, write_env
+from ap_coder.core.envfile import HIDDEN, hidden_character, one_line, read_env, write_env
 from ap_coder.core.store import APPROVAL_CONTROLS, Store, backup_files, tiny_fx_rates, unread_fx_text
 from ap_coder.core.store.backups import (
     BACKUP_AT,
@@ -118,9 +118,12 @@ def env_path() -> Path:
 
 def save_env(store: Store, updates: dict[str, str]) -> list[str]:
     """Write changed values to the .env and apply them to this running dashboard (it reads its settings from the
-    environment). Logged as ``settings_changed``; a reviewer name change records both names. Returns changed keys."""
+    environment). Logged as ``settings_changed``; a reviewer name change records both names. Returns changed keys.
+    Raises ValueError, in words, for a value with an invisible control character (nothing saved)."""
     current = read_env(env_path())
     updates = {k: one_line(v) for k, v in updates.items()}
+    if any(hidden_character(v) for v in updates.values()):  # refused before anything is logged or written
+        raise ValueError(f"Not saved: {HIDDEN}.")
     changed = {k: v for k, v in updates.items() if v != current.get(k, "")}
     if changed:
         detail: dict[str, object] = {"keys": sorted(changed)}
@@ -170,7 +173,7 @@ def settings_tab(request: Request, tab: str) -> HTMLResponse:
     if tab == "data":
         return render_tab(request, tab, **data_context(get_store(request), request.query_params.get("restore", ""),
                                                        server=server_mode(request)))  # fmt: skip
-    return render_tab(request, tab, **about_context(get_store(request)))
+    return render_tab(request, tab, **about_context(get_store(request), server=server_mode(request)))
 
 
 # --- Review --------------------------------------------------------------------------------------------------------
@@ -725,9 +728,22 @@ def build_version() -> str:
     return paths.build_label(paths.install_identity(paths.PROJECT_DIR))
 
 
-def about_context(store: Store) -> dict[str, Any]:
+def install_kind(folder: Path | None = None) -> str:
+    """How the code ``folder`` (this one's: None) came, for what About says of updating it: "bundle" (the offline
+    bundle: its bundle_manifest.json or wheelhouse folder, as the launcher tells it), "checkout" (git), else "zip"
+    (GitHub's ZIP: the code alone, offered a newer tested build at a start, D-247)."""
+    folder = folder or paths.PROJECT_DIR
+    if (folder / "bundle_manifest.json").exists() or (folder / "wheelhouse").is_dir():
+        return "bundle"
+    return "checkout" if (folder / ".git").exists() else "zip"
+
+
+def about_context(store: Store, server: bool = False) -> dict[str, Any]:
     build = build_version()
     return {
+        # (a laptop shared with colleagues serves as the server but is updated as the laptop it is: ops/share.py
+        # SHARED_ENV, docs/SERVER.md section 16; B-3611)
+        "install": "server" if server and os.environ.get("AP_SHARED") != "1" else install_kind(),
         "about": [
             ("Version", __version__ + (f" · {build}" if build else ""), False),
             ("Code folder", str(paths.PROJECT_DIR), True),

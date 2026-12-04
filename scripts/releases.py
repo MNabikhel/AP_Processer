@@ -131,8 +131,11 @@ def _read_releases() -> list:
 
 def newest() -> Release | None:
     """The newest tested release (a build tag with its ZIP and SHA256SUMS; drafts, pre-releases and the pilot
-    releases' offline bundles left out), or None. Raises when GitHub could not be asked (any error)."""
+    releases' offline bundles left out): the highest version, then the latest commit time, wherever GitHub lists it
+    (it lists one day's builds by tag name); one whose notes give no time comes last of its version. None when there
+    is none. Raises when GitHub could not be asked (any error)."""
     found = _within(CHECK_SECONDS, _read_releases)
+    tested: list[Release] = []
     for item in found if isinstance(found, list) else []:
         if not isinstance(item, dict) or item.get("draft") or item.get("prerelease"):
             continue
@@ -144,11 +147,11 @@ def newest() -> Release | None:
             continue
         notes = str(item.get("body") or "")
         built = BUILT.search(notes)
-        return Release(tag=tag.group(0), version=tag.group(1), commit=tag.group(2),
-                       committed=paths._utc(built.group(2)) if built else "",
-                       published=str(item.get("published_at") or "")[:10], notes=notes, zip_name=zips[0],
-                       zip_url=assets[zips[0]], sums_url=assets[SUMS])  # fmt: skip
-    return None
+        tested.append(Release(tag=tag.group(0), version=tag.group(1), commit=tag.group(2),
+                              committed=paths._utc(built.group(2)) if built else "",
+                              published=str(item.get("published_at") or "")[:10], notes=notes, zip_name=zips[0],
+                              zip_url=assets[zips[0]], sums_url=assets[SUMS]))  # fmt: skip
+    return max(tested, key=lambda r: (paths.version_key(r.version), r.committed), default=None)
 
 
 def is_newer(release: Release, mine: dict) -> bool:

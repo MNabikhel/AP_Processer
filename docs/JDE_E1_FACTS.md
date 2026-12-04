@@ -118,7 +118,13 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   - AP Coder: reads no offsets; which accounts E1's tax lines post to is E1's own set-up. Since each area's tax goes
     to its own authorities, the tax areas card's one-click buttons beside a province's boxes are its own areas first and
     never one holding a PST, the QST or an HST whose description names another province only (a GST-only area is,
-    its one authority the same); such an area typed is saved with a warning (B-3459).
+    its one authority the same); such an area typed is saved with a warning (B-3459). A tax E1 posts so from the
+    voucher's pay item is asked no account of AP Coder's (`erp/jde_review.py` `taxes_e1_posts`, B-2259), and the
+    review screen's Rates and GL accounts says it is "posted by JD Edwards" (B-3603), when the Tax setup recovers it:
+    one kept in the expense or on its own account says so there, whatever the voucher's code (B-3615). The Tax rows
+    of the GL posting preview and the spend bar above it ask the same rule, so the three say one thing
+    (`web/invoice_totals.py` `distribution`, `spend_split`, B-3631), as does the GL posting card of an invoice's
+    read-only page once it is approved or rejected (B-3640).
 - **J-63** · confirmed · A voucher's Service/Tax date (`DSVJ`, F0411Z1 `VLDSVJ`) is the date matched against the tax
   area's effective dates: the area's row in force on it gives the rates. Left blank, the G/L date is used.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/fields-required-for-processing-tax-information-on-batch-invoices.html>;
@@ -166,7 +172,10 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/understanding-tax-explanation-codes.html>;
     <https://docs.oracle.com/cd/E16582_01/doc.91/e15153/taxinfo_on_order_transactns.htm>
   - AP Coder: holds a voucher whose distribution is not the gross less the tax its code posts
-    (`erp/jde_voucher.py` `_check_distribution`: `POSTING_UNBALANCED`); see J-31 to J-37 for each code.
+    (`erp/jde_voucher.py` `_check_distribution`: `POSTING_UNBALANCED`); see J-31 to J-37 for each code. A recovered
+    tax needs no GL account of AP Coder's only when every code its vouchers go with posts it, in each province that
+    charges it (T-02): the doctor, Getting started and the Sales tax accounts tab ask `ops/doctor.py`
+    `taxes_jde_posts`.
 - **J-08** · confirmed · On F0411Z1, a blank tax amount (`VLSTAM`) has E1 work the tax out from the taxable amount,
   the code and the area. For S, V, C and E the taxable, non-taxable and tax amounts add up to the gross; for U and B
   the gross leaves the use tax out (J-33, J-35). A blank gross (`VLAG`) has E1 work it out from the taxable and
@@ -221,7 +230,23 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     what to do if it does. On a GST-only area (the prototype's) the tax amount is the GST alone (B-2343): a tax
     charged that code B doesn't recover (a QST on a supply in BC, T-14) stays in the G/L lines and the non-taxable
     amount, as under V (`jde_voucher._tax_amounts`); on an area that holds the PST such a voucher is held, its tax
-    not the area's rate (JDE_TAX_RATE). With JD
+    not the area's rate (JDE_TAX_RATE). The province's own tax charged under B on an area that holds it (the PST, or
+    Quebec's QST given B) would be paid to the supplier and accrued again: held, matched to its order or not
+    (`jde_voucher.paid_twice`, B-3543), by the letter of the voucher's code (B) whatever Settings' code for a
+    self-assessed PST is (`jde_voucher.b_by_letter`, B-3578); with that setting another (blank, V or C) a
+    provincial tax charged under B on an area that holds none stays in the pay item's tax amount, so a voucher match
+    is held for it, and its twin too when not held already for its rate (a credit, a tax that is no area's rate:
+    `jde_voucher._check_under_b`, B-3609), and a PST owed and not charged that AP Coder would accrue
+    under that setting's V or C, where JD Edwards accrues none, is held (`jde_voucher.accrued_not_b`, B-3578). AP
+    Coder works out the PST's accrual only: Quebec
+    given B on an area that
+    holds the QST, where JD Edwards would accrue the QST as the area's second tax, is held to key by hand whatever
+    the invoice charges (the GST alone, Quebec's tax on insurance premiums), matched to its order or not
+    (`jde_voucher.qst_accrued`, B-3548), by the letter of its voucher's code (one beginning B, J-06) whatever
+    Settings' code for a self-assessed PST is: where that is V or C, Quebec under it goes as V or C has it
+    (`accrues_qst`, B-3550), and where it is blank Quebec under a blank code goes as with any other setting, a
+    blank code not being one that begins with B (B-3556; J-74 for the code JD Edwards offers from the supplier
+    when none is keyed); a QST not charged stays the Self-assessment report's. With JD
     Edwards' tax areas loaded, whether an area holds the PST is what its row in force on the invoice date holds, so a
     province's own area they say holds the GST alone accrues none, and the Self-assessment report lists the PST
     (`jde_voucher._code_b`, B-3185); an area they have with no row in force that day is held to key by hand (J-63,
@@ -239,7 +264,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   - AP Coder: a B voucher on an area that holds the PST has the goods and the use tax on its G/L lines, the use tax
     shared over the lines that owe it (`erp/jde_voucher.py` `_spread_accrued`, `_check_distribution`). Its
     Self-assessment report marks such a voucher as accrued by JD Edwards (`coding/taxreturn.py` `JDE_ACCRUES`,
-    `erp/jde_voucher.py` `accrues_use_tax`), and with the AAIs loaded names the object of the AAI PT the post
+    `erp/jde_voucher.py` `jde_accrues`: by the letter of its code, never under Settings' code for a self-assessed
+    PST when that is V or C, where JD Edwards accrues none, B-3613), and with the AAIs loaded names the object of
+    the AAI PT the post
     credits it to, the voucher's company's or else company 00000's (J-45), a note only (D-385).
 - **J-35** · confirmed · Code U is Oracle's code for a Canadian PST the buyer self-assesses ("Use (PST in Canada)"):
   the gross is the goods, the tax amount the use tax, credited to AAI PT. Nothing in E1 limits U to US companies.
@@ -296,12 +323,19 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     with B (the PST owed on every line) or the exempt code with the GST on its own G/L line (B-922). On an area that
     holds no PST (one shared with other provinces) there is nothing to share it into: the tax map's code V or C is
     kept, the GST on the pay item (B-3128); with JD Edwards' tax areas loaded, whether an area holds the PST is what
-    its row in force on the invoice date holds, for a voucher and its Voucher Match rows alike (B-3241). On a voucher
-    match under C, a PST charged on an area that holds none is held, as the voucher not matched to its order is.
+    its row in force on the invoice date holds, for a voucher and its Voucher Match rows alike (B-3241); Quebec's area
+    is asked for the QST, its own provincial tax, which under V is VAT JD Edwards works out on the rows (J-07,
+    B-3522). On a voucher
+    match under C, a PST charged on an area that holds none is held, as the voucher not matched to its order is
+    (in Quebec the QST too, when it is in the pay item's tax amount: the area's sales tax there under C, B-3549,
+    B-3550), and
+    so is a tax the Tax setup recovers that the code keeps in the expense (the QST under C, B-3530).
     Under V or C, a tax area that holds a tax the pay item doesn't carry, or
     none of one it carries, holds the voucher back (`erp/jde_voucher.py` `_check_area_fits`, check code
     JDE_TAX_AREA, B-3129; what an area holds: `erp/jde_tax_areas.py`, D-367); with a GST-only tax area set
-    (`gst_only_area`, D-368), a pay item of the GST alone goes there with code V. A pay item one of whose taxes the
+    (`gst_only_area`, D-368), a pay item of the GST alone goes there with code V. "Use JD Edwards' tax areas" says
+    so when it leaves Quebec on an area of the GST and the QST under V, the QST kept in the expense and that box
+    blank (`erp/jde_tax_areas.py` `_quebec_held`, B-3575). A pay item one of whose taxes the
     area holds is charged on part of its taxable amount only (BC's PST on some lines under C) is held to key by hand
     (`erp/jde_voucher.py` `_check_one_base`, B-3173): with a tax amount JD Edwards works each tax of the area out on
     the one taxable amount (J-08); a tax kept in the expense on an area that doesn't hold it is never held for it.
@@ -439,8 +473,8 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     balance), so a pull of only the rows changed since keeps each voucher and document whole; each load says the
     vouchers whose gross and the documents whose lines it changed. `jde import`'s default mode merges the business
     units by their code (F0006's key, J-29), none removed (B-3270); a load that makes a file its companies' whole
-    list (`--mode replace`, the page's card, Load all) is refused when it would leave a company under half its units,
-    unless confirmed; and the chart's accounts by their business unit, object and subsidiary (F0901's key, J-29), none
+    list (`--mode replace`, the page's card, Load all of a workbook) is refused when it would leave a company under
+    half its units, unless confirmed; and the chart's accounts by their business unit, object and subsidiary (F0901's key, J-29), none
     removed, only the GL accounts and cost centers of the accounts it holds worked out again (B-3278); the cut-short
     guard stays for a load that makes a file its companies' whole chart (`--mode replace`, with or without
     `--by-company`: the other companies' accounts kept, each company against its own, loaded all the same with
@@ -469,8 +503,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     changed, how many are new and how many stayed. A tax area's rows by their expiry date (`erp/jde_settings.py`
     `merged_area`; item rows are not told apart, J-01). F0008's rows are kept by the pattern and the day the year
     begins: the obsolete quarter is not read, and a whole load keeps one row of the two the same. A load that takes
-    the place of the table loaded (`--mode replace`, the table's card, Load all) is refused when the file lists under
-    half the rows loaded, with both counts, unless `--yes` (the card: Replace them all the same; Load all: never).
+    the place of the table loaded (`--mode replace`, the table's card, Load all of a workbook) is refused when the
+    file lists under half the rows loaded, with both counts, unless `--yes` (the card: Replace them all the same; Load
+    all: never); Load all of a pull's CSV files merges them by key, as `jde import`'s default does.
     With `--by-company`, the two tables keyed by company (F0010, F0012) replace only the rows of the pull's
     companies, each against its own rows kept, the other companies' rows kept (company 00000's AAIs too, J-62, unless
     the pull has them); the three without a company are replaced whole.

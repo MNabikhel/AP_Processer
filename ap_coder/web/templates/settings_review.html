@@ -91,7 +91,7 @@
       <input type="number" name="why_after" min="1" max="20" step="1" value="{{ why_after }}"
              title="When AP corrects the same thing for a vendor this many times, AP Coder asks why before saving, once; the AI reads the reason."></label>
     <p class="muted">When you correct the same thing for a vendor this many times, AP Coder asks you once why, and keeps
-      your reason with that lesson (Learning &amp; accuracy → Lessons).</p>
+      your reason with that lesson ({{ page_title("learning") }} → Lessons).</p>
     <input type="hidden" name="why_shown" value="1">
     <label class="check"><input type="checkbox" name="why_surprise" value="1"{% if why_surprise %} checked{% endif %}>
       Ask why after a surprising correction</label>

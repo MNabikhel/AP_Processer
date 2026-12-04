@@ -43,6 +43,7 @@ import contextlib
 import dataclasses
 import json
 import secrets
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -72,7 +73,7 @@ from ap_coder.core.store.vendor_master import (
     listed,
     name_marker,
 )
-from ap_coder.erp import import_specs, jde_aai, jde_raw, jde_settings, jde_tax_areas, journal, registers
+from ap_coder.erp import import_specs, jde_aai, jde_raw, jde_settings, jde_tax_areas, journal, registers, statements
 from ap_coder.erp.import_specs import SPECS, ImportSpec
 from ap_coder.erp.journal import looks_like_journal
 from ap_coder.ops import chart_cmd, jde_dates, journal_cmd
@@ -106,7 +107,17 @@ from ap_coder.ops.jde_loads import (
 )
 from ap_coder.web import errors, files
 from ap_coder.web.access import has
-from ap_coder.web.core import current_store, done, get_store, one_connection, page_router, refuse, render, reviewer
+from ap_coder.web.core import (
+    current_store,
+    done,
+    get_store,
+    one_connection,
+    page_meta,
+    page_router,
+    refuse,
+    render,
+    reviewer,
+)
 from ap_coder.web.files import (
     EMPTY,
     NO_ROWS,
@@ -171,9 +182,10 @@ def _shown(card: str, token: str) -> str:
     return f"{HERE}?{card}={token}#{card}-summary"
 
 
-def _said(request: Request, card: str, lines: list[str]) -> JSONResponse:
-    """Go back to ``card`` showing what its load said, a line each."""
-    kept = json.dumps({"card": card, "lines": lines}).encode("utf-8")
+def _said(request: Request, card: str, lines: list[str], left: Sequence[str] = ()) -> JSONResponse:
+    """Go back to ``card`` showing what its load said, a line each; ``left``: what of it was not loaded (Load all's
+    sheets or files), said so in a warning's colours, never as every file loaded."""
+    kept = json.dumps({"card": card, "lines": lines, **({"left": list(left)} if left else {})}).encode("utf-8")
     return done(request, _url(card, said=current_store().keep_ephemeral(SAID_KIND, kept, SAID_TTL, keep=8)))
 
 
@@ -744,7 +756,7 @@ def _load_words(card: str, look: dict[str, Any] | None, loaded: int, by_hand: in
 def _said_view(said: dict[str, Any], loaded: dict[str, int]) -> dict[str, Any]:
     """What a load said, as its card shows it: the line that says what was done first (``head``; the journal's
     "Loaded …", the voucher list's count), the rest folded under it (``more``), and the next card still to load
-    (``next``: None once every file is loaded)."""
+    (``next``: None once every file is loaded), and what must be loaded again (``again``)."""
     lines, card = said["lines"], said["card"]
     at = 0
     if card == "journal":
@@ -762,8 +774,12 @@ def _said_view(said: dict[str, Any], loaded: dict[str, int]) -> dict[str, Any]:
         aai = "No tax object is known: load JD Edwards' AAIs, then forget this file and load it again:"
     elif card == "journal" and any(journal_cmd.NOT_SAVED in line for line in lines):
         aai = "A tax object is not among those saved: add it on the AAIs' card,"
-    return {**said, "head": lines[at] if lines else "", "more": lines[:at] + lines[at + 1 :], "next": shown,
-            "aai": aai}  # fmt: skip
+    more = lines[:at] + lines[at + 1 :]
+    # (dates kept as written, not read as dates: a table to load again once Dates is chosen, said unfolded, in a
+    # warning's colours, never under "Every file is loaded.")
+    again = [line for line in more if statements.NOT_GUESSED in line]
+    return {**said, "head": lines[at] if lines else "", "more": [line for line in more if line not in again],
+            "next": shown, "aai": aai, "again": again}  # fmt: skip
 
 
 def _attention(card: str, look: dict[str, Any] | None, loaded: int, store: Store, tax_ids: int) -> str:
@@ -1300,8 +1316,8 @@ def aai_use(request: Request, kind: str = Form(""), object: str = Form("")) -> J
     jde_aai.use(store, offer.kind, [offer.object], actor=reviewer())
     return _said(request, "aai", [f"Object {offer.object} ({', '.join(offer.items)}) is saved among the "
                                   f"{offer.words} objects: it is never suggested for a coding line, and the past "
-                                  "coding's lines to it are read as JD Edwards' own. Learning lists the objects "
-                                  "saved."])  # fmt: skip
+                                  "coding's lines to it are read as JD Edwards' own. "
+                                  f"{page_meta(store, 'learning').title} lists the objects saved."])  # fmt: skip
 
 
 @router.post(HERE + "/aai/intercompany")
@@ -1314,8 +1330,9 @@ def aai_intercompany(request: Request, offset: list[str] = Form([])) -> JSONResp
         return refuse("Tick the G/L offsets of the companies of your group the AAIs list: nothing was changed.")
     objects = list(dict.fromkeys(obj for code in offset for obj in others[code]))
     jde_aai.use(store, jde_aai.INTERCOMPANY, objects, actor=reviewer())
+    learning = page_meta(store, "learning").title
     return _said(request, "aai", [f"Object {', '.join(objects)} of G/L offset {', '.join(offset)} saved among the "
-                                  "intercompany payable objects. Learning lists the objects saved."])  # fmt: skip
+                                  f"intercompany payable objects. {learning} lists the objects saved."])  # fmt: skip
 
 
 # --- 12: each company's open period, from its fiscal date pattern (D-301), with one click ----------------------------

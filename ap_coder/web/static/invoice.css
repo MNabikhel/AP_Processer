@@ -688,6 +688,13 @@ html:has(.inv-actionbar) {scroll-padding-bottom: 104px; scroll-padding-top: 12px
 @container card (max-width: 420px) {.rvw-gl .c-kind {width: 46px;} .rvw-gl .c-amt {width: 112px;}
   .rvw-gl .c-jde {width: 100px;} .rvw-gl th, .rvw-gl td {padding-left: 6px; padding-right: 6px;}}
 @container card (max-width: 340px) {.rvw-gl .c-jde, .rvw-gl .c-cc {display: none;}}
+/* An invoice no longer in review: its card is the narrow one beside the document, and with JD Edwards in use it has
+   the JDE account column too (B-3640). Its GL account keeps its number and the start of its name: beside the cost
+   center and the JDE account, Net and non-recoverable tax are left out sooner, then the cost center (the JDE account
+   starts with the business unit the line is keyed on) (B-3642). The page in review's preview, drawn inside
+   [data-live=posting], is not this one. */
+@container card (max-width: 700px) {.inv-posting > .rvw-gl table:has(.c-jde):has(.c-cc) .c-net {display: none;}}
+@container card (max-width: 520px) {.inv-posting > .rvw-gl table:has(.c-jde) .c-cc {display: none;}}
 /* The lines at 1920: the description the widest column, the GL account next (its title says it in full) (B-824). */
 @container lines (min-width: 640px) {
   .inv-lines-grid {--cols: 40px minmax(150px, 1.3fr) minmax(150px, 1fr) 90px 116px 36px;}

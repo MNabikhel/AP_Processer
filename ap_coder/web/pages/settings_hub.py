@@ -15,6 +15,7 @@ from fastapi import Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
+from ap_coder.core.envfile import HIDDEN, hidden_character
 from ap_coder.erp.hub import landing, onelake
 from ap_coder.erp.hub.run import (
     EVERY_HOURS,
@@ -97,6 +98,8 @@ def _save_hub(request: Request, form: Any) -> JSONResponse:
         push_opt_in=_on(form, "push_opt_in"),
     )  # fmt: skip
     secret = str(form.get("client_secret") or "").strip() or None
+    if secret and (hidden_character(secret) or "\n" in secret or "\r" in secret):  # (kept in the .env: one line)
+        return refuse(f"The client secret: {HIDDEN}.")
     if not _web_address(config.link_base):
         return refuse("The address people open AP Coder at must start with http:// or https://, e.g. "
                       "https://<the server's name>.")  # fmt: skip

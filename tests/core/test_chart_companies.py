@@ -88,7 +88,7 @@ def test_a_chart_saved_as_csv_is_streamed_from_disk_a_company_at_a_time(store, t
     second = tmp_path / "chart_00310.csv"
     second.write_text(header + "00310,3100101,5110,0100,Labour,8,U\n", encoding="utf-8")
     said = chart_cmd.import_files(store, second)
-    assert "Chart of accounts (company 00310's; the other companies' kept): 1 rows added, 0 changed, 0 removed." in said
+    assert "Chart of accounts (company 00310's; the other companies' kept): 1 row added, 0 changed, 0 removed." in said
     assert store.account_pairs().status("3100101", "5110.0100") == chart.OK and len(store.account_pairs()) == 6
 
 
@@ -164,7 +164,7 @@ def test_a_refresh_with_far_fewer_accounts_of_a_company_is_refused_unless_asked(
     with pytest.raises(ValueError, match=r"less than half the accounts loaded now of company 00210 \(4 accounts, 10 "
                                          r"now\).*--anyway"):  # fmt: skip
         store.import_chart(_rows("00210", "2100101", "5100", "5101", "5102", "5103"))
-    with pytest.raises(ValueError, match="the file has 1 accounts, less than half the 14 loaded now"):
+    with pytest.raises(ValueError, match="the file has 1 account, less than half the 14 loaded now"):
         store.import_chart(_rows("", "2100101", "5100"), whole=True)
     assert (_accounts(store), store.chart_version()) == (before, version)
     store.import_chart(_rows("00210", "2100101", "5100", "5101", "5102", "5103", "5104"))  # (half: loaded)

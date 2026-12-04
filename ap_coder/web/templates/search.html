@@ -97,7 +97,7 @@
   <div class="pad muted" id="by-rule">Only the invoices with a line coded by the rule {{ by_rule.text }}.
     {% if by_rule.other %}<a class="link" href="/search?{{ by_rule.other_url }}#directory">{{ by_rule.other }}</a> · {% endif %}
     <a class="link" href="/search?{{ query.query_string(rule=0, page=1) }}#directory">Show every invoice</a>{% if can("/rules", "GET") %}
-    · <a class="link" href="/rules">Coding rules</a>{% endif %}</div>
+    · <a class="link" href="/rules">{{ page_title("rules") }}</a>{% endif %}</div>
   {% endif %}
 
   <form id="dir-columns" method="get" action="/search#directory" hidden>{{ hidden_except(["col"]) }}</form>
@@ -197,7 +197,7 @@
 {% if erp %}
 <section class="card" id="erp">
   <h5>In the ERP's invoice register</h5>
-  <p class="muted">Imported on the Exports page: these were not processed by AP Coder.</p>
+  <p class="muted">Imported on the {{ page_title("exports") }} page: these were not processed by AP Coder.</p>
   {% for h in erp %}
   <div class="hit-body">
     <div class="row"><b>{{ h.vendor }}</b>{{ ui.pill(*h.pill) }}</div>

@@ -9,9 +9,11 @@ import http.server
 import io
 import json
 import os
+import re
 import threading
 import time
 import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -231,6 +233,31 @@ def test_the_same_version_built_later_is_newer():
     assert not releases.is_newer(release, {"version": "0.3.0", "commit": "", "commit_time": ""})  # (can't be told)
 
 
+def test_the_newest_build_is_offered_whatever_its_place_in_githubs_list(launch, github):
+    """GitHub lists the builds of one day by tag name, not by time: the newest is the one committed last (in the
+    highest version), wherever it is listed; one whose notes give no time never beats one that gives it (B-3570)."""
+    item = github.releases[1]
+
+    def build(commit: str, committed: str, version: str = "0.3.1") -> dict:
+        body = f"- #150 Something\n\nBuild {commit}, committed {committed}" if committed else "- #150 Something"
+        return {**item, "tag_name": f"v{version}-build.{commit}", "body": body}
+
+    github.releases = [
+        github.releases[0],
+        build("f9f9f9f", "2026-11-25T08:10:00Z"),  # the older of the day, its name sorting higher: listed first
+        build("e8e8e8e", ""),  # no time in its notes
+        build("1d1d1d1", "2026-11-25T17:45:00Z"),  # the newest, listed last of its day
+        build("c7c7c7c", "2026-11-24T22:00:00Z"),
+        build("0a0a0a0", "2026-11-01T09:00:00Z", version="0.3.0"),
+    ]
+    found = launch.releases.newest()
+    assert (found.tag, found.committed) == ("v0.3.1-build.1d1d1d1", "2026-11-25T17:45:00")
+    github.releases = [github.releases[0], build("e8e8e8e", ""), build("c7c7c7c", "2026-11-24T22:00:00Z")]
+    assert launch.releases.newest().tag == "v0.3.1-build.c7c7c7c"
+    github.releases = [build("0a0a0a0", "2026-11-26T09:00:00Z", version="0.3.0"), build("e8e8e8e", "")]
+    assert launch.releases.newest().tag == "v0.3.1-build.e8e8e8e"  # a higher version first, with or without a time
+
+
 @pytest.mark.parametrize("how", ["no answer", "too slow"])
 def test_github_not_answering_is_one_line_and_this_version_starts(launch, github, monkeypatch, capsys, how):
     # Both within the check's own time (made short here): Windows takes about 2 s to give up on a refused
@@ -312,6 +339,40 @@ def test_with_nobody_at_the_window_the_release_is_said_and_not_taken(launch, git
 def test_yes_takes_it_without_asking(launch, github, monkeypatch):
     asked = _answer(launch, monkeypatch, "n")
     assert _offer(launch, ["--yes"]) == 0 and asked == [] and launch.handed[0][0].name == TOP
+
+
+def test_the_guides_and_the_help_say_that_yes_takes_a_newer_release_without_asking(launch, capsys):
+    """B-3588: --yes takes a newer tested release with no question (D-247, the test above), but PILOT.md said AP Coder
+    "never updates by itself, never with nobody at the window", HOW_IT_RUNS.md the download came "only after" the
+    question, and GETTING_STARTED.md and the launcher's --help said only "no questions". Each says it now, and how to
+    leave it (--no-update)."""
+    docs = Path(__file__).resolve().parents[2] / "docs"
+    pilot = (docs / "PILOT.md").read_text(encoding="utf-8").split("## Updating AP Coder\n\n", 1)[1].split("\n\n")[0]
+    rows = (docs / "HOW_IT_RUNS.md").read_text(encoding="utf-8").splitlines()
+    options = (docs / "GETTING_STARTED.md").read_text(encoding="utf-8").splitlines()
+    with pytest.raises(SystemExit):
+        launch.parse(["--help"])
+    shown = " ".join(capsys.readouterr().out.split())
+    said = {"PILOT.md": pilot, "HOW_IT_RUNS.md": next(r for r in rows if r.startswith("| 21 |")),
+            "GETTING_STARTED.md": next(r for r in options if r.startswith("| `--yes` |")),
+            "--help": shown.split("options:", 1)[1].split("--yes", 1)[1].split("--check", 1)[0]}  # fmt: skip
+    for where, words in said.items():
+        assert "without asking" in words and "--no-update" in words, where
+    assert "never updates by itself," not in pilot
+
+
+def test_the_guides_quote_the_update_question_as_the_window_asks_it(launch, github, monkeypatch):
+    """B-3590: four guides quoted the question as *Update now? [Y/n]*, shorter than the window asks it, as if it were
+    the whole question. Each quote is now the whole question, or its first words only (*Update now?*)."""
+    asked = _answer(launch, monkeypatch, "n")
+    _offer(launch)
+    root = Path(__file__).resolve().parents[2]
+    history = ("BUGS.md", "decisions.md")  # (what was said then)
+    guides = [root / "README.md", *(p for p in sorted((root / "docs").glob("*.md")) if p.name not in history)]
+    found = {(p.name, q) for p in guides for q in re.findall(r"\*(Update now\?[^*]*)\*", p.read_text(encoding="utf-8"))}
+    quotes = {(name, " ".join(quote.split())) for name, quote in found}  # (a quote may wrap onto the next line)
+    whole = asked[0].strip()
+    assert len(quotes) > 4 and {q for _, q in quotes} == {"Update now?", whole}, sorted(quotes)
 
 
 def test_a_laptop_shared_with_share_is_asked_too(launch):
@@ -488,6 +549,104 @@ def test_the_new_folder_backs_the_database_up_before_anything_opens_it(launch, t
     settle()
     assert made[0] == [] and len(made[1]) == 1 and made[1][0].endswith("-before-update-0.3.0.db")
     assert "Backed up the database and its files before the update" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("how", ["unzipped over", "unzipped beside", "no data yet", "the same build again",
+                                 "the server's own set-up"])  # fmt: skip
+def test_an_update_by_hand_backs_the_database_up_before_anything_opens_it(launch, tmp_path, monkeypatch, capsys,
+                                                                          how):  # fmt: skip
+    """A newer AP Coder unzipped over the older one, or beside it, and double-clicked asks "... (a backup is made
+    first)" too: the same backup as a yes to "Update now?", once, even when the database's version stays the same.
+    None with no database yet, on the same build started again, or in the set-up server-update runs (it makes its
+    own, B-3572)."""
+    from ap_coder.core.store import Store
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_DB_PATH", raising=False)
+    if how != "no data yet":
+        Store(data / "ap_coder.db")
+    monkeypatch.setattr(launch, "ensure_data_folder", lambda: data)
+    monkeypatch.setattr(launch, "settle_settings", lambda data, version: [])
+    monkeypatch.setattr(launch, "database_too_new", lambda data, version: None)
+    monkeypatch.setattr(launch, "server_mode", lambda: how == "the server's own set-up")
+
+    def next_step(first, state):  # (what follows the backup: stops the test there)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(launch, "ensure_models", next_step)
+    ident = launch.identity()
+    older = {"version": "0.2.9", "build": "", "commit": "0f0f0f0", "folder": str(tmp_path / "installs" / "older")}
+    monkeypatch.setattr(launch.upgrade, "previous_versions", lambda root, legacy: [older])
+    state = {"fingerprint": ident["fingerprint"], "version": ident["version"], "build": ident["build"]}
+    if how in ("unzipped over", "the server's own set-up"):
+        state = {**state, "fingerprint": "an older one", "version": "0.2.9"}
+    elif how in ("unzipped beside", "no data yet"):
+        state = {}
+    previous = launch.previous_install(state, ident, [])
+    assert (previous is None) == (how == "the same build again")
+    args = launch.parse(["--no-start", "--yes"] if how == "the server's own set-up" else [])[0]
+    with pytest.raises(KeyboardInterrupt):
+        launch.settle_and_check(args, state, ident, False, previous, [], ("ok", "", False), launch.Step())
+    made = sorted(p.name for p in (data / "backups").glob("ap_coder-*.db")) if (data / "backups").is_dir() else []
+    if how in ("unzipped over", "unzipped beside"):
+        assert len(made) == 1 and made[0].endswith("-before-update-0.3.0.db")
+        assert "Backed up the database and its files before the update" in capsys.readouterr().out
+    else:
+        assert made == []
+
+
+def test_a_backup_folder_that_cant_be_written_to_is_said_so_not_a_full_disk(launch, tmp_path, monkeypatch):
+    """An update by hand whose backup could not be made because the backups folder is read-only said "... (Permission
+    denied: ...) ... Free some space on the disk, then start AP Coder again": the remedy of a full disk, whatever the
+    cause. A full disk still says to free space; any other cause names the folder to let AP Coder write to (B-3628)."""
+    from ap_coder.core.store import Store
+    from ap_coder.ops import server_update
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_DB_PATH", raising=False)
+    Store(data / "ap_coder.db")
+    for error, remedy in ((OSError(28, "No space left on device"), "Free some space on the disk"),
+                          (PermissionError(13, "Permission denied"), str(data / "backups"))):  # fmt: skip
+
+        def refused(db, label, error=error):
+            raise error
+
+        monkeypatch.setattr(server_update, "safety_copy", refused)
+        blocked = launch.backup_before_update(taking_over=True)
+        assert blocked is not None and remedy in blocked.hint, (error, blocked.hint)
+        if error.errno != 28:
+            assert "space" not in blocked.hint, blocked.hint
+
+
+def test_a_backup_another_backup_holds_up_says_to_wait_for_it(launch, tmp_path, monkeypatch):
+    """A before-update backup refused because another backup or a restore was under way on the data folder (the older
+    AP Coder's daily backup, a backup from the command line) said "(a backup is being made or restored just now: try
+    again once it is done) ... Let AP Coder write to its backups folder (...: not read-only, not open in another
+    program)": a folder that can be written to, sent to be made writable. It says to wait for that backup, then start
+    again; the start still stops, the database untouched (B-3636)."""
+    from ap_coder.core.store import Store
+    from ap_coder.core.store.backup_files import BUSY, Busy
+    from ap_coder.ops import server_update
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_DB_PATH", raising=False)
+    Store(data / "ap_coder.db")
+    before = (data / "ap_coder.db").read_bytes()
+
+    def held_up(db, label):
+        raise Busy(BUSY)
+
+    monkeypatch.setattr(server_update, "safety_copy", held_up)
+    blocked = launch.backup_before_update(taking_over=True)
+    assert blocked is not None and "Wait for that backup" in blocked.hint, blocked.hint
+    assert "write to its backups folder" not in blocked.hint and "space" not in blocked.hint, blocked.hint
+    assert (data / "ap_coder.db").read_bytes() == before
 
 
 def test_a_backup_that_cant_be_made_stops_the_takeover_before_the_database_is_opened(launch, tmp_path, monkeypatch,

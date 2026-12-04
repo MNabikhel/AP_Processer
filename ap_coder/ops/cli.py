@@ -30,7 +30,7 @@ from ..ai.pipeline import (
     output_stems,
     write_outputs,
 )
-from ..coding.tax import TaxSetup, load_tax_mapping
+from ..coding.tax import TaxRateTable, TaxSetup, load_tax_mapping
 from ..core import import_lock, ui
 from ..core.config import Settings
 from ..core.paths import PROJECT_DIR, env_path
@@ -41,8 +41,9 @@ from ..core.store.folder import read_file
 from ..core.store.imports import IMPORT_LEASE_SECONDS
 from ..intake.imports import Reader, owner_id, pick_up
 from ..intake.mailbox import EMAIL_EXTENSIONS, emails_in, pickup_lock, unpack, unpack_folder, wait_for_pickup
-from . import server_update, service, share
-from .doctor import FAIL, Check, exit_code, format_checks, run_checks
+from . import console, server_update, service, share
+from .doctor import FAIL, Check, exit_code, format_checks, run_checks, without_addresses
+from .offline import port_number
 from .share_report import build_share_report
 
 _REFERENCE_FILES = {
@@ -223,7 +224,7 @@ def _add_serve_commands(sub: Any) -> None:
     for name, text in (("serve", "Open the review dashboard in your browser (runs on this computer)"),
                        ("dashboard", "The same as serve")):  # fmt: skip
         p = sub.add_parser(name, help=text)
-        p.add_argument("--port", type=int, default=None, help="Default: 8501, or the next free port")
+        p.add_argument("--port", type=port_number, default=None, help="Default: 8501, or the next free port")
         p.add_argument(
             "--host", "--address", dest="host", default=None,
             help="Address to listen on. Default 127.0.0.1 (this computer only), or AP_DASHBOARD_ADDRESS; "
@@ -421,6 +422,32 @@ def _taxes_jde_posts(args: argparse.Namespace) -> frozenset[str]:
         return frozenset()
 
 
+def _own_tax_setup(args: argparse.Namespace) -> TaxSetup | None:
+    """The Tax setup the doctor tells before GL accounts are imported in place of the bundled sample's: the mapping
+    given on the command line (``--tax-mapping``, '' for none: the one checked, as with GL accounts imported,
+    B-3614), else the data folder's own (GL accounts & tax); None with neither: no database yet, or one that cannot
+    be opened."""
+    given = getattr(args, "tax_mapping", None)
+    db = Path(getattr(args, "db", None) or default_db_path())
+    try:
+        if given is not None:
+            return TaxSetup(TaxRateTable.load(), load_tax_mapping(given) if given else {})
+        return TaxSetup(TaxRateTable.load(), Store(db).tax_treatments()) if db.exists() else None
+    except Exception:  # noqa: BLE001 - a damaged database, or a file that can't be read: the doctor's own line says so
+        return None
+
+
+def setup_checks(args: argparse.Namespace, settings: Settings, online: bool = False,
+                 llm_checks: bool = True) -> list[Check]:  # fmt: skip
+    """The doctor's checks (``run_checks``) of the set-up in the database ``args`` names: its reference data, whether
+    that is the bundled sample, the taxes JD Edwards posts itself and the data folder's own Tax setup (B-3606).
+    ``python -m ap_coder doctor`` and the launcher's start summary both run them here, so the two say the same of each
+    tax (B-3616)."""
+    return run_checks(settings, lambda: _load_reference(args), online=online, llm_checks=llm_checks,
+                      bundled=bundled_reference(args), erp_posts=_taxes_jde_posts(args),
+                      tax=_own_tax_setup(args))  # fmt: skip
+
+
 def cmd_doctor(args: argparse.Namespace, settings: Settings) -> int:
     checks, source = doctor_checks(args, settings)
     if getattr(args, "json", False):  # (a caller of its own may give none)
@@ -446,8 +473,7 @@ def doctor_checks(args: argparse.Namespace, settings: Settings) -> tuple[list[Ch
 
     if is_server_here(private_dir()):  # from a console on the company server: its model servers as its dashboard's
         settings = as_the_server(settings, private_dir())
-    checks = run_checks(settings, lambda: _load_reference(args), online=args.online, bundled=bundled_reference(args),
-                        erp_posts=_taxes_jde_posts(args))  # fmt: skip
+    checks = setup_checks(args, settings, online=args.online)
     try:
         source = reference_source(args)
     except Exception as exc:  # noqa: BLE001 - a damaged database file: the doctor reports it, it never crashes
@@ -464,7 +490,8 @@ def doctor_checks(args: argparse.Namespace, settings: Settings) -> tuple[list[Ch
             store = Store(db)
             checks.extend(store_checks(store, server))
             checks.extend(azure_checks(store, settings, online=args.online))
-    return checks, source
+            return without_addresses(checks, settings, store), source
+    return without_addresses(checks, settings), source
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
@@ -981,7 +1008,7 @@ def _read_pages(args: argparse.Namespace, settings: Settings, store: Store) -> i
         _say_test(tested)
     model, why = ready(settings, store)
     if not model:
-        print(f"Nothing read: {why}.", file=sys.stderr)
+        print(f"Nothing read: {why.rstrip('.')}.", file=sys.stderr)
         return 1
     if args.invoice is not None:
         release_interrupted(store)
@@ -1494,6 +1521,13 @@ def main(argv: list[str] | None = None) -> int:
     # An administrator's commands on the company server read no .env: the service's account can write the data
     # folder's (D-109). They need none of its settings.
     admin = args.command in ("server-update", "backup") or (args.command == "service" and args.action != "run")
+    if args.env_file and not admin and not Path(args.env_file).is_file():
+        if args.command in ("serve", "dashboard"):  # (on the defaults it could open another data folder)
+            print(f"There is no settings file {args.env_file}: the dashboard was not started. Name a .env that is "
+                  "there, or leave --env-file out to use the data folder's.", file=sys.stderr)  # fmt: skip
+            return 2
+        print(f"There is no settings file {args.env_file}: no .env is read, so this command uses the defaults (and "
+              "what is set in this window).", file=sys.stderr)  # fmt: skip
     settings = Settings() if admin else Settings.from_env(args.env_file)
     commands = {
         "serve": lambda: cmd_serve(args),
@@ -1521,7 +1555,10 @@ def main(argv: list[str] | None = None) -> int:
         "hub": lambda: cmd_hub(args),
     }
     try:
-        return commands[args.command]()
+        code = commands[args.command]()
+        if sys.stdout is not None:  # (None with no standard output at all: pythonw.exe, a task given no handles)
+            sys.stdout.flush()  # (here, where a reader gone is let go of, not in Python's flush at exit)
+        return code
     except import_lock.Busy as exc:  # another load of JD Edwards' files holds the lock: nothing loaded (D-399)
         print(exc, file=sys.stderr)
         return import_lock.EXIT
@@ -1533,6 +1570,10 @@ def main(argv: list[str] | None = None) -> int:
     except DatabaseTooNew as exc:  # (said in one line, as any other refusal: no traceback, B-2557)
         print(exc, file=sys.stderr)
         return 1
+    except OSError as exc:  # its output's reader gone (| head -1): ended there, exit code 1, no traceback
+        if console.reader_gone(exc):
+            return 1
+        raise
 
 
 if __name__ == "__main__":

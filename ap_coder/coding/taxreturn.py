@@ -510,7 +510,7 @@ def _jde_accruing(store: Store) -> Any:
     def note(batch: Any, doc: Any) -> str:  # ``doc``: the coding, read when it is needed
         if batch in batches or batch is None and pending:
             final = doc()
-            if jde_voucher.accrues_use_tax(final, settings):
+            if jde_voucher.jde_accrues(final, settings):  # (by its code's letter: B-3613)
                 return (JDE_ACCRUES if batch in batches else JDE_WILL_ACCRUE) + credited(final)
         return ""
 

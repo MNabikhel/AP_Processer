@@ -476,8 +476,9 @@ def open_folder(path: Path) -> bool:
 def folder_on_the_server(request: Request, folder: Path) -> JSONResponse:
     """Open folder on the company server (D-99): nothing opens on the server's screen. An Admin is told where the
     folder is; everyone else that it is on the server. Both are pointed to the downloads."""
-    downloads = ("use the downloads instead: each invoice's file on its review screen, the exports on the Exports "
-                 "page and the backups under Settings, Data & backups")  # fmt: skip
+    exports = page_meta(get_store(request), "exports").title
+    downloads = ("use the downloads instead: each invoice's file on its review screen, the exports on the "
+                 f"{exports} page and the backups under Settings, Data & backups")  # fmt: skip
     if is_admin(request):
         return message(f"This folder is on the server: {folder}. To get a file from it here, {downloads}.", "info")
     return message(f"This folder is on the server, so it does not open here. To get a file, {downloads}.", "info")
@@ -877,8 +878,8 @@ def page_meta(store: Store, key: str) -> Any:
     JD Edwards shown, and in Simple screens, the menu of coding invoices to JD Edwards; None for a page not in the
     menu."""
     found = BY_KEY.get(key)
-    if found is not None and key in JDE_TITLES and jde_words(store):
-        return dataclasses.replace(found, title=JDE_TITLES[key])
+    if found is not None and key in JDE_TITLES and jde_words(store):  # (its line under the title in those words too)
+        return dataclasses.replace(found, title=JDE_TITLES[key], subtitle=our_words(store)(found.subtitle))
     return found
 
 
@@ -1018,6 +1019,7 @@ def render(request: Request, template: str, page: str, status_code: int = 200, *
         "admin_link": signs_in(request) and identity.signed_in() is not None and can(request, "/admin", "GET"),
         "can": functools.partial(can, request),
         "our_words": our_words(store),  # "supplier" for vendor with JD Edwards' words: the ``words`` filter (D-252)
+        "page_title": lambda key: page_meta(store, key).title,  # a page's name as the menu shows it now
     }
     base.update(context)
     response = templates.TemplateResponse(request, template, base, status_code=status_code)

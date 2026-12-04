@@ -88,15 +88,15 @@ def _left_out(skipped: dict[str, int]) -> list[str]:
 
 
 def _changed(name: str, result: dict[str, Any], rows: str = "") -> str:
-    """What an import changed; ``rows``: what it counts, when its rows are not all the thing named (the chart's are
-    its accounts and each business unit's title row)."""
+    """What an import changed; ``rows``: what it counts ("row", said with its number), when its rows are not all the
+    thing named (the chart's are its accounts and each business unit's title row)."""
     named = result.get("companies") or []
     whose = (f" (company {', '.join(named)}'s; the other companies' kept)" if len(named) == 1 else
              f" (companies {', '.join(named)}; the other companies' kept)") if named else ""  # fmt: skip
     if not (result["added"] or result["updated"] or result["removed"]):
         return f"{name}: the same as already imported{whose}."
-    return (f"{name}{whose}: {result['added']:,} {rows}added, {result['updated']:,} changed, {result['removed']:,} "
-            "removed.")  # fmt: skip
+    added = plural(result["added"], rows) if rows else f"{result['added']:,}"
+    return f"{name}{whose}: {added} added, {result['updated']:,} changed, {result['removed']:,} removed."
 
 
 def _units_read(read: chart.Rows) -> list[str]:
@@ -232,13 +232,34 @@ def tally_lines(store: Store) -> list[str]:
         said.append(f"  Never offered: business unit {bu}, whose name says {word}.")
     if len(named) > SHOWN:
         said.append(f"  Never offered: {len(named) - SHOWN:,} more business units, for their name.")
-    if pairs.settings.never_offered:
+    settings = pairs.settings
+    if settings.never_offered:
         said.append("  Never offered: the accounts on the never-offered list "
-                    f"({', '.join(pairs.settings.never_offered)}).")  # fmt: skip
+                    f"({', '.join(settings.never_offered)}).")  # fmt: skip
+    # (the control accounts, held back as the list's are: said as a reason of their own, B-3604)
+    control = [(obj, what) for obj, what in settings.control if obj not in settings.never_offered]
+    if control:
+        said.append(
+            "  Never offered: the control accounts "
+            f"({'; '.join(f'{obj}, {what}' for obj, what in control)}): JD Edwards posts to them itself."
+        )
     if tally[chart.RESERVED]:
+        # (only the reasons that hold back an account, not every one set: B-3612)
+        held = pairs.held_for()
+        why = [
+            reason
+            for reason, key in (
+                ("the never-offered list", chart.HELD_LIST),
+                ("control accounts", chart.HELD_CONTROL),
+                ("business units held back for their name", chart.HELD_UNITS),
+                ("companies not offered", chart.HELD_COMPANIES),
+            )
+            if key in held
+        ]
         said.append(f"  In all, {plural(tally[chart.RESERVED], 'account')} may be posted to but "
-                    f"{'is' if tally[chart.RESERVED] == 1 else 'are'} never offered: a line coded to one by hand is "
-                    "flagged for a person to confirm.")  # fmt: skip
+                    f"{'is' if tally[chart.RESERVED] == 1 else 'are'} never offered"
+                    f"{' (' + ', '.join(why) + ')' if why else ''}: a line coded to one by hand is flagged for a "
+                    "person to confirm.")  # fmt: skip
     return said + chart.without_lines(store.chart_without())  # a column the export did not have: said every time
 
 
@@ -250,7 +271,7 @@ def settings_lines(store: Store) -> list[str]:
     name = pairs.name_of(home) if pairs is not None and home else ""
     return [
         f"Posting edit codes AP may post to: blank {'and ' + ', '.join(more) if more else 'only'}.",
-        f"Never offered: {', '.join(settings.never_offered) or 'none'}.",
+        f"The never-offered list (accounts a person named): {', '.join(settings.never_offered) or 'none'}.",
         f"Skip words: {', '.join(settings.skip_words)}.",
         f"Home business unit: {home + (f' ({name})' if name else '') if home else 'not set'}.",
         f"The three parts of an account are called: {', '.join(settings.account_labels)}.",
@@ -343,7 +364,7 @@ def import_files(store: Store, chart_source: str | Path | bytes | None = None,
                     results.append({**store.swap_chart(staged, actor=actor, without=without, whole=whole,
                                                        anyway=anyway or short, summary=read_said, merge=merge),
                                     "kept": staged.kept})  # fmt: skip
-                    said += [*read_said, _changed("Chart of accounts", results[-1], "rows ")]
+                    said += [*read_said, _changed("Chart of accounts", results[-1], "row")]
         except ChartRefused as exc:
             exc.said = read_said
             raise

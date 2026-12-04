@@ -29,7 +29,7 @@
         data-confirm="Remove the {{ demo_count | plural('demo invoice') }}? Only the demo invoices go: your own invoices and settings stay.">
     <input type="hidden" name="sure" value="1">
     <input type="hidden" name="back" value="/review">
-    <span>The {{ demo_count | plural("demo invoice") }} of the earlier AP Coder are still in the queue and on Exports.</span>
+    <span>The {{ demo_count | plural("demo invoice") }} of the earlier AP Coder are still in the queue and on {{ page_title("exports") }}.</span>
     <button class="btn" type="submit"><span class="ms" aria-hidden="true">delete_sweep</span>Remove the {{ demo_count | plural("demo invoice") }} only</button>
   </form>
   <p class="muted">Only the demo invoices go, with the sample purchase orders and vendors loaded with them and what was

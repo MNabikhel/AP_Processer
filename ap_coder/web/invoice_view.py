@@ -95,6 +95,7 @@ from ap_coder.web.invoice_totals import (
     tax_check,
     tax_marks,
 )
+from ap_coder.web.pages.help import menu_names
 
 
 @dataclass
@@ -371,7 +372,7 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
         "summary": summary(coding, report, errors, warnings, default_days, terms, reference.tax,
                            canadian=COMPANY_TAX not in output),
         "checks": checks_summary(report, errors, warnings, taxes is not None),
-        "details": checks_details(report),
+        "details": checks_details(report, menu_names(store)),  # the hints' pages named as the menu shows them
         "rules_applied": [rules.describe(c) for c in meta.get("rules_applied") or []],
         "rule_changes": {
             "numbers": ", ".join(str(c["line_number"]) for c in rule_changes),
@@ -381,10 +382,10 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
         "reasons": reasons(coding, ai, report, reference),
         "suggestions": suggestions(store, reference, coding),
         "po": po_section(store, coding, inv["id"], po_match),
-        "tax_check": tax_check(coding, reference, canadian=COMPANY_TAX not in output),
+        "tax_check": tax_check(coding, reference, COMPANY_TAX not in output, output, js),
         "math": (math := math_check(coding, reference.tax)),
         "tax_marks": tax_marks(math, report.issues),
-        "split": spend_split(output, reference),
+        "split": spend_split(output, reference, js),
         # each line's account as its company's voucher keys it (its own default business unit, D-301)
         "posting": {**distribution(output, reference, js and jde_settings.for_voucher(output, js)),
                     "note": posting_note(coding, reference)},

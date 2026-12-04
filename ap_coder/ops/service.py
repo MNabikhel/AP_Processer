@@ -928,6 +928,8 @@ def doctor_checks(data: Path, env: dict | None = None, *, windows: bool | None =
 
 
 def add_parser(sub: Any) -> None:
+    from .offline import port_number
+
     p = sub.add_parser("service", help="The company server: run AP Coder as a Windows scheduled task, a Mac's "
                        "LaunchDaemon or a Linux systemd unit (docs/SERVER.md)")  # fmt: skip
     p.add_argument("action", choices=["install", "remove", "start", "stop", "status", "run"],
@@ -937,7 +939,7 @@ def add_parser(sub: Any) -> None:
     p.add_argument("--task-name", default=None, help=f'The scheduled task\'s name (default "{TASK_NAME}"); on a Mac '
                    "the LaunchDaemon's label (default com.apcoder.server), on Linux the unit's name (apcoder.service) "
                    "is made from it")  # fmt: skip
-    p.add_argument("--port", type=int, default=None, help=f"Default {DEFAULT_PORT}")
+    p.add_argument("--port", type=port_number, default=None, help=f"Default {DEFAULT_PORT}")
     p.add_argument("--host", default=None, help=f"Address to listen on (default {DEFAULT_HOST}: every network)")
     p.add_argument("--certfile", default=None, help="The HTTPS certificate (PEM)")
     p.add_argument("--keyfile", default=None, help="Its private key (PEM)")

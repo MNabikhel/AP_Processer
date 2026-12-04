@@ -237,8 +237,11 @@ recorded or pointed here; No changes nothing. `--yes`, `AP_NO_PAUSE=1` or no ter
 
 **A newer tested release** (`scripts/launch.py:offer_update`, `scripts/releases.py`, D-247): right after that, in
 phase 1, AP Coder from GitHub's ZIP or a checkout asks GitHub's releases for the newest tested build (tag
-`v<version>-build.<commit>`, made by `.github/workflows/builds.yml` once CI passed on main). Newer than this folder (a
-higher version, or the same one committed later): said with its notes, then *Update now? [Y/n]*. Yes: its ZIP is
+`v<version>-build.<commit>`, made by `.github/workflows/builds.yml` once CI passed on main): the highest version, then
+the latest commit time of its notes' build line, wherever GitHub lists it (one day's builds are listed by tag name, not
+by time). Newer than this folder (a
+higher version, or the same one committed later): said with its notes, then *Update now? Your invoices and
+settings are kept (a backup is made first). [Y/n]*. Yes: its ZIP is
 downloaded beside this folder, checked against its SHA256SUMS, unzipped into a new folder beside this one (a name that
 would land outside it refuses the ZIP), and that folder's own `APProcessor` is run in this window
 (`launch.handover`, this start's lock let go; `AP_UPDATE_FROM` tells it the takeover was said yes to), which takes over
@@ -290,6 +293,13 @@ an older folder (its `private/` invoices, its `samples/` demo invoices) is point
 file is copied into `data/invoices/`, in one transaction after a backup (`_backed_up`:
 `backups/ap_coder-<date>-before-update-file-paths.db`). While the database still needs a file it could not copy,
 the older folder is kept.
+
+**The backup before an update** (`scripts/launch.py:backup_before_update`, D-143, B-3572): a start that takes over
+from an older AP Coder (a yes to *Update now?*, or `previous_install`: unzipped over or beside it) backs the database
+and the data folder's files up (`backups/ap_coder-<date>-before-update-<version>.db`, `server_update.safety_copy`)
+before anything opens them, whatever the database's version; the installer (`--installer`, `scripts/install.py`
+`main`) too, before its checks open the database (it records this version, so no later start would); not
+`server-update`'s set-up (it makes its own). One that can't be made stops the start, the database untouched.
 
 **The database** (`ap_coder/core/store/_base.py:StoreCore._before_migrating`, `_migrate`): `settings.schema_version`
 (now `SCHEMA_VERSION = 25`). Older: backed up first (`backups/ap_coder-<date>-before-update-from-schema-<n>.db`), then
@@ -561,7 +571,7 @@ launcher.
   pill; a vendor's details and the imports wait as before: `ap_coder/core/store/reports.py:as_anywhere`). A laptop
   works each out in the request, as before.
 
-  **The invoices folder listed once for every process** (D-176): Import invoices on the server shows the folder's
+  **The invoices folder listed once for every process** (D-176): Add invoices on the server shows the folder's
   latest listing, kept in `folder_listings` (`core/store/folder.py`): a pick-up's (the Process button, a scheduled
   watch), or one a thread of whichever worker found it due made (`process.list_for_all`, the lease
   `folder-listing:<place>`: once the folder changed and the listing is 20 s old, or 45 s old whatever changed). Each
@@ -607,7 +617,7 @@ can corrupt an open SQLite database).
 | (deleted) | files an older version left (`prune_stale`); `private/` and `.env` (moved to the data folder) | `upgrade` |
 | **Data folder** `ap_coder.db` (`-wal`, `-shm`) | the database (`AP_DB_PATH` overrides) | `Store` |
 | `invoices/`, `invoices/deleted/`, `invoices/from-<folder>/` | invoice files; deleted ones; files copied out of an older folder | dashboard, `upgrade.repoint_files` |
-| `backups/ap_coder-YYYYMMDD-HHMMSS.db` | daily backup at its set time (Settings → Data & backups; at the next start when AP Coder was not running then), newest 14 kept (on the server also one a week for 8 weeks and one a month for 12: `backup_files.kept_dailies`, D-187); `-manual`; `-before-update-from-schema-<n>`; `-before-update-file-paths` | `Store.auto_backup`, `backup_now`, `_before_migrating`, `upgrade._backed_up` |
+| `backups/ap_coder-YYYYMMDD-HHMMSS.db` | daily backup at its set time (Settings → Data & backups; at the next start when AP Coder was not running then), newest 14 kept (on the server also one a week for 8 weeks and one a month for 12: `backup_files.kept_dailies`, D-187); `-manual`; `-before-update-<version>`; `-before-update-from-schema-<n>`; `-before-update-file-paths` | `Store.auto_backup`, `backup_now`, `_before_migrating`, `upgrade._backed_up` |
 | `backups/ap_coder-<stamp>.files.json` | each backup's list of files: each one's place in the data folder, size, time and SHA-256, and the database's size and SHA-256 | `backup_files.snapshot` |
 | `backups/files/<2>/<sha256>` | the files of every backup, each content kept once, named by its SHA-256; one no backup kept lists is removed | `backup_files.snapshot`, `backup_files.prune` |
 | `backups/set-aside-<stamp>/` | the files a restore found that were not there at that backup (moved here, never deleted) | `backup_files.restore_files` |
@@ -673,7 +683,8 @@ messages, so it stays on the computer like the data. The dashboard's Activity pa
 | 18 | `ap_coder/erp/hub/run.py:export` | the finance hub feed: a shared folder, or OneLake (`ap_coder/erp/hub/onelake.py:push_allowed`) | off until an Admin turns it on (Settings → Finance hub); OneLake only with `AP_ALLOW_INTERNET=1` |
 | 19 | `ap_coder/erp/jde_ais.py:internal_address` | the company's JD Edwards AIS Server, its saved address only | off until an Admin sets it up (Settings → JD Edwards E1); a named internal system (D-104): an address on the internet is refused unless `AP_ALLOW_INTERNET=1` |
 | 20 | server mode (`ap_coder/web/server.py:serve`) | listens on every network card, over HTTPS (inbound) | only on a server set up for it (`AP_SERVER_MODE=1`, [SERVER.md](SERVER.md)) |
-| 21 | `scripts/releases.py:newest`, `take` (from `scripts/launch.py:offer_update`) | api.github.com: one GET of the repository's releases (no identifier sent); once the person says yes, the release's ZIP and SHA256SUMS from github.com and the hosts it redirects to (objects / release-assets.githubusercontent.com), every redirect checked | only the launcher of the code alone, GitHub's ZIP or a checkout (`plain_download`: never the offline bundle, never with `AP_ALLOW_INTERNET=0`), not with `--no-update`, `AP_UPDATE_CHECK=0`, `--no-start`, server mode or a demo; 5 seconds at most; the download only after *Update now? [Y/n]* (D-247) |
+| 21 | `scripts/releases.py:newest`, `take` (from `scripts/launch.py:offer_update`) | api.github.com: one GET of the repository's releases (no identifier sent); once the person says yes, the release's ZIP and SHA256SUMS from github.com and the hosts it redirects to (objects / release-assets.githubusercontent.com), every redirect checked | only the launcher of the code alone, GitHub's ZIP or a checkout (`plain_download`: never the offline bundle, never with `AP_ALLOW_INTERNET=0`), not with `--no-update`, `AP_UPDATE_CHECK=0`, `--no-start`, server mode or a demo; 5 seconds at most; the download only after a yes to *Update now? Your invoices and settings are kept (a backup is made first). [Y/n]*, or started with `--yes`, which takes it without asking (`--no-update` leaves it; D-247) |
+| 22 | `scripts/launch.py:index_problem` (from `unreachable_index`) | pypi.org: a HEAD of `https://pypi.org/simple/pip/` (no identifier sent) by each phase about to install from PyPI, so twice on a first setup (before `.venv` is made, then before pip runs), through this computer's proxy when it has one, so a network that blocks it is said before anything is installed (D-231, B-2376) | only when pip is about to install from PyPI: a first setup (or `.venv` made again, or a package missing, or the folder moved or renamed, to be registered in `.venv` again: at each start until it is, B-2381) of the code alone, GitHub's ZIP or a checkout, or with `AP_ALLOW_INTERNET=1` (`scripts/launch.py:setup_online`; then an offline bundle whose wheelhouse doesn't fit this computer, only before `.venv` is made: its second phase installs from PyPI without asking); never from the offline bundle otherwise, never with `AP_ALLOW_INTERNET=0`; 10 seconds at most; asked before the first-setup notice says what is downloaded (`scripts/launch.py:say_downloads`) |
 
 Tests: `tests/offline/test_offline*.py`, `tests/offline/test_network_gates.py`, and a web test that fails if a page connects out.
 

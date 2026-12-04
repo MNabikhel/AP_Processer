@@ -8,7 +8,9 @@ import copy
 import datetime as dt
 import importlib
 import json
+import re
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -360,6 +362,450 @@ def test_the_getting_started_guide_names_the_sample_button_as_the_app_does():
     accounts = (root / "ap_coder" / "web" / "templates" / "accounts.html").read_text(encoding="utf-8")
     assert "Load sample setup" not in guide
     assert "*Use the sample GL accounts*" in guide and ">Use the sample GL accounts</button>" in accounts
+
+
+def test_the_getting_started_guide_says_how_a_new_laptop_folder_approves_the_samples(tmp_path):
+    """On a new laptop folder (set up for JD Edwards keying) no sample could be approved: its made-up suppliers have
+    no supplier number and the sample GL accounts no JD Edwards account, and the guide's samples steps never said so.
+    It says to untick Settings → About's "Show JD Edwards settings" first: with that done, a sample is approved
+    (B-3555)."""
+    from pathlib import Path
+
+    from ap_coder.web.core import first_run
+    from tests.web.test_web_invoice import form_of
+    from tests.webclient import add_clean, client_for, post
+
+    root = Path(__file__).resolve().parents[2]
+    guide = (root / "docs" / "GETTING_STARTED.md").read_text(encoding="utf-8")
+    about = (root / "ap_coder" / "web" / "templates" / "settings_about.html").read_text(encoding="utf-8")
+    step = guide.split("## Step 4", 1)[1].split("**Fastest: the demo.**", 1)[0]  # said before the demo (B-3587)
+    samples = guide.split("**Reading the samples for real:**", 1)[1].split("\n1. ", 1)[0]
+    assert "**Settings** → **About**, untick *Show JD Edwards settings*" in step and "tick it again" in step
+    assert "hide JD Edwards as the start of this step says" in " ".join(samples.split())
+    assert "Show JD Edwards settings (a Settings tab" in about and 'name="show_jde"' in about
+
+    store = first_run(tmp_path / "new" / "ap_coder.db", server=False)
+    client = client_for(store)
+    assert post(client, "/accounts/sample").json()["ok"]
+    invoice_id = add_clean(store)
+    refused = post(client, f"/review/{invoice_id}/approve", form_of(store, invoice_id)).json()
+    assert not refused["ok"] and "no supplier number (AN8)" in refused["error"]
+    assert post(client, "/settings/about/show", {"screens": "simple"}).json()["ok"]  # the box unticked, saved
+    assert post(client, f"/review/{invoice_id}/approve", form_of(store, invoice_id)).json()["ok"]
+
+
+def test_the_getting_started_guide_hides_jd_edwards_before_the_demo_it_says_to_approve_too(tmp_path):
+    """The guide's Step 4 says to approve a few demo invoices before it reaches the samples, but said to untick Show JD
+    Edwards settings only at the samples: on a new laptop folder no demo invoice could be approved either (its sample
+    GL accounts have no JD Edwards account). The step says it before the demo; with that done, a demo invoice is
+    approved (B-3587)."""
+    from pathlib import Path
+
+    from ap_coder.web.core import first_run
+    from tests.web.test_web_invoice import form_of
+    from tests.webclient import client_for, post
+
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "GETTING_STARTED.md").read_text(encoding="utf-8")
+    before = guide.split("## Step 4", 1)[1].split("**Fastest: the demo.**", 1)[0]
+    assert "**Settings** → **About**, untick *Show JD Edwards settings*" in before and "tick it again" in before
+
+    store = first_run(tmp_path / "new" / "ap_coder.db", server=False)
+    client = client_for(store)
+    assert post(client, "/demo/load").json()["ok"]
+    waiting = [i for i in store.list_invoices() if i["file_name"] == "northwind_ON_HST_CN-2026-0047.pdf"]
+    assert len(waiting) == 1 and waiting[0]["status"] == REVIEW
+    invoice_id = waiting[0]["id"]
+    refused = post(client, f"/review/{invoice_id}/approve", form_of(store, invoice_id)).json()
+    assert not refused["ok"] and "no JDE account (BU.Object.Subsidiary)" in refused["error"]
+    assert post(client, "/settings/about/show", {"screens": "simple"}).json()["ok"]  # the box unticked, saved
+    assert post(client, f"/review/{invoice_id}/approve", form_of(store, invoice_id)).json()["ok"]
+
+
+# The guides a person follows, and how they name a page: in bold or italics, alone (**To review**) or as the start of
+# a path (**Settings** → **About**, *Settings → Reading*).
+GUIDES = ("README.md", "docs/GETTING_STARTED.md", "docs/QUICK_START.md", "docs/PROTOTYPE.md", "docs/PILOT.md",
+          "docs/PILOT_PLAN.md", "docs/JDE_E1.md", "docs/SERVER.md", "docs/UPGRADING.md", "docs/HOW_IT_RUNS.md",
+          "docs/KNOWN_LIMITS.md", "docs/MAILBOX_SETUP.md", "docs/LM_STUDIO.md")  # fmt: skip
+EMPHASIS = re.compile(r"(?<![*\w])(\*\*?)(?!\s)([^*\n]+?)(?<!\s)\1(?![*\w])")
+# Names the menu had for a page, before the page was renamed.
+FORMER_PAGES = ("Review queue", "Import invoices", "Process invoices", "Invoice directory", "Learning & accuracy",
+                "Coding rules")  # fmt: skip
+# What a path in the guides starts with that is not a page of the menu: another program's screens, a button or field
+# on a page, and the Admin panel (drawn by base.html, not from PAGES).
+NOT_PAGES = {"Code", "Customize installation", "Developer", "My Models", "Models in LM Studio", "Properties",
+             "More info", "Advanced", "System Settings", "General", "Windows Defender Firewall", "Park", "Province",
+             "Load GL accounts from CSV or Excel", "CSV, one row per GL line", "Admin", "Users"}  # fmt: skip
+
+
+def guide_prose(name: str) -> str:
+    from tests.conftest import ROOT
+    from tests.meta.test_doc_links import prose
+
+    return prose((ROOT / name).read_text(encoding="utf-8"))
+
+
+def menu_names() -> set[str]:
+    from ap_coder.web.pages import JDE_TITLES
+
+    return {p.title for p in PAGES} | set(JDE_TITLES.values()) | {"More", "Setup"}
+
+
+def test_the_guides_name_no_page_by_a_name_the_menu_no_longer_has():
+    """docs/GETTING_STARTED.md and other guides still sent the pilot tester to the Review queue, Import invoices,
+    Learning & accuracy, the Invoice directory and Coding rules, names the menu no longer shows (B-3593)."""
+    found = [(guide, old) for guide in GUIDES for old in FORMER_PAGES if old in guide_prose(guide)]
+    assert not found, found
+
+
+# The guides followed on a new laptop data folder or with JD Edwards shown, where the menu speaks JD Edwards' words in
+# both sets of screens (D-252). Getting Started has its own tests below.
+JDE_WORDS_GUIDES = ("docs/QUICK_START.md", "docs/PROTOTYPE.md", "docs/PILOT.md", "docs/PILOT_PLAN.md",
+                    "docs/JDE_E1.md", "docs/MAILBOX_SETUP.md")  # fmt: skip
+
+
+def test_the_guides_followed_in_jd_edwards_words_name_each_page_as_that_menu_does(tmp_path):
+    """docs/JDE_E1.md, the pilot's guides and the mailbox guide sent people to Exports, the Vendors page and the
+    Statements page, where a new laptop folder's menu says To key into JDE, Suppliers and Supplier statements: the
+    other tests let a title through that the menu shows only with JD Edwards hidden in the Everything screens. Such a
+    title is said only where the guide says so, and "the ... page" names a page of that menu (B-3598)."""
+    from ap_coder.web.core import first_run, page_meta
+
+    store = first_run(tmp_path / "new" / "ap_coder.db", server=False)
+    menu = {page_meta(store, p.key).title for p in PAGES}
+    hidden = {p.title for p in PAGES} - menu  # what the menu says only with JD Edwards hidden
+    assert "To key into JDE" in menu and "Exports" in hidden
+    wrong = []
+    for guide in JDE_WORDS_GUIDES:
+        for paragraph in re.split(r"\n\s*\n|\n- |\n\d+\. |\n\|", guide_prose(guide)):
+            if "JD Edwards hidden" in paragraph:
+                continue
+            wrong += [(guide, name) for name in hidden if re.search(rf"\b{re.escape(name)}\b", paragraph)]
+            named = re.finditer(r"\bthe\s+([A-Z][\w&]*(?:\s[\w&]+){0,2}?)\s+pages?\b", paragraph)
+            wrong += [(guide, m.group(1)) for m in named if " ".join(m.group(1).split()) not in menu]
+    assert not wrong, wrong
+
+
+def test_every_path_in_the_guides_starts_at_a_page_the_menu_has():
+    """A path the guides give (**Settings** → **About**) starts at a page of the menu, under one of its names (the
+    whole menu's, or JD Edwards' words: D-252): a page renamed fails here until the guides say its new name. A path
+    that starts elsewhere (another program, a button) is in ``NOT_PAGES`` (B-3593)."""
+    menu, wrong = menu_names(), []
+    for guide in GUIDES:
+        text = guide_prose(guide)
+        for m in EMPHASIS.finditer(text):
+            inner, before, after = m.group(2), text[: m.start()].rstrip(), text[m.end() :]
+            if before.endswith("→") or not (" → " in inner or after.startswith(" →")):
+                continue  # not a path, or not its start
+            head = inner.split(" → ")[0]
+            if head not in menu and head not in NOT_PAGES:
+                wrong.append((guide, head))
+    assert not wrong, wrong
+
+
+def test_getting_started_names_each_page_as_a_new_laptop_folder_shows_it(tmp_path):
+    """Getting Started is followed on a new laptop data folder: the Simple screens, in JD Edwards' words. Each page it
+    names in bold is in that folder's menu under that name, with Show JD Edwards settings ticked (as made) and
+    unticked (as Step 4 says); a page only the Everything screens show is said so in the same paragraph (B-3593)."""
+    from ap_coder.web.core import first_run, rail
+    from tests.webclient import client_for, post
+
+    store = first_run(tmp_path / "new" / "ap_coder.db", server=False)
+    shown = []
+    for screens in ({}, {"screens": "simple"}):  # as made, then with Show JD Edwards settings unticked
+        if screens:
+            assert post(client_for(store), "/settings/about/show", screens).json()["ok"]
+        shown.append({item["page"].title for group in rail(store).values() for item in group} | {"Setup"})
+    assert shown[0] == shown[1]
+    menu, missing = menu_names(), []
+    for paragraph in re.split(r"\n\s*\n|\n- |\n\d+\. ", guide_prose("docs/GETTING_STARTED.md")):
+        for m in EMPHASIS.finditer(paragraph):
+            for name in m.group(2).split(" → ")[:1]:
+                if name in menu and name not in shown[0] and "Everything" not in paragraph:
+                    missing.append(name)
+    assert not missing, missing
+
+
+def test_the_pages_name_no_page_by_a_name_the_menu_no_longer_has(client):
+    """The app's own words sent people to Learning & accuracy, the Invoice directory, the Review queue and Coding
+    rules after the menu renamed them: a template's words, a link, a message a page shows. No template, script or
+    string of the dashboard's code (its docstrings aside) names a page by a former name; each says the page's title
+    through the code (``page_title`` in a template). Help puts its own texts in the menu's names (``menu_names``,
+    B-3597)."""
+    import ast
+    import html
+
+    from tests.conftest import ROOT
+
+    web, found = ROOT / "ap_coder" / "web", []
+    for path in sorted((web / "templates").glob("*.html")):
+        text = re.sub(r"\{#.*?#\}|<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
+        found += [(path.name, old) for old in FORMER_PAGES if old in html.unescape(text)]
+    for path in sorted((web / "static" / "js").glob("*.js")):
+        text = re.sub(r"/\*.*?\*/|^\s*//.*$", "", path.read_text(encoding="utf-8"), flags=re.S | re.M)
+        found += [(path.name, old) for old in FORMER_PAGES if old in text]
+    for path in sorted(web.rglob("*.py")):
+        tree, skip = ast.parse(path.read_text(encoding="utf-8")), set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+                skip.add(id(body[0].value))  # a docstring
+            if isinstance(node, ast.AnnAssign) and getattr(node.target, "id", "") == "FORMER_TITLES":
+                skip |= {id(n) for n in ast.walk(node)}  # Help's map of the former names to the menu's
+        strings = [n.value for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+                   and id(n) not in skip]  # fmt: skip
+        found += [(path.name, old) for old in FORMER_PAGES for s in strings if old in s]
+    assert not found, found
+
+    about = html.unescape(client.get("/settings/about").text)
+    assert "Show developer tools (What was learned → Readers" in about
+
+
+# Pages a text names that are not in the menu: the Admin panel's Users and a person's own password page (server mode),
+# and AP Coder's pages as a whole ("Use the AP Coder page for this").
+OFF_THE_MENU = {"Users", "Your password", "AP Coder"}
+# The four set-ups of the menu: the Simple or the Everything screens, JD Edwards shown ("1") or hidden ("0").
+SETUPS = [(screens, shown) for screens in ("simple", "everything") for shown in ("1", "0")]
+
+
+def set_up(store: Store, screens: str, shown: str) -> set[str]:
+    """``store`` put in one set-up; the titles its menu gives the pages (``page_meta``)."""
+    from ap_coder.web.core import SCREENS, SHOW_JDE, page_meta
+
+    store.set_setting(SCREENS, screens)
+    store.set_setting(SHOW_JDE, shown)
+    return {page_meta(store, p.key).title for p in PAGES}
+
+
+# Short names texts gave pages, which no menu has (B-3630, B-3641).
+SHORT_NAMES = {"Learning", "Statements"}
+
+
+def pages_named(text: str, titles: set[str], menu: set[str]) -> list[str]:
+    """The pages ``text`` names by one of ``titles``: "on Exports", "the Vendors page", "Exports →", "(Exports)"; and
+    "the ... page" of a name not in ``menu``."""
+    found = []
+    for title in titles:
+        name = re.escape(title)
+        on = (rf"\b(?:on|to|from|in|at|under|the|see|open)\s+{name}\b|\b{name}\s+(?:page|tab)s?\b|\b{name}\s*→"
+              rf"|→\s*{name}\b|\({name}\)")  # fmt: skip
+        found += [title] if re.search(on, text) else []
+    named = re.finditer(r"\bthe\s+([A-Z][\w&]*(?:\s[\w&]+){0,2}?)\s+pages?\b", text)
+    return found + [m.group(1) for m in named if " ".join(m.group(1).split()) not in menu | OFF_THE_MENU]
+
+
+def dashboard_texts() -> list[tuple[str, str]]:
+    """Every text the dashboard's code holds that a page may show: each template's words and links (an expression
+    ``{{ ... }}`` said "…", its quoted strings kept), each script's, each string of its Python (docstrings aside), and
+    of the Python that writes the doctor's lines, the Activity's, the exports' and their files' (B-3641)."""
+    import ast
+    import html
+
+    from tests.conftest import ROOT
+
+    web, texts = ROOT / "ap_coder" / "web", []
+    paths = {p.path: p for p in PAGES}
+    for path in sorted((web / "templates").glob("*.html")):
+        text = re.sub(r"\{#.*?#\}|<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.S)
+        texts += [(path.name, m.group(2)) for m in re.finditer(r"(['\"])(.*?)\1", " ".join(
+            re.findall(r"\{[{%].*?[%}]\}", text, flags=re.S)))]  # fmt: skip
+        text = html.unescape(re.sub(r"\{\{.*?\}\}", " … ", re.sub(r"\{%.*?%\}", "\n", text, flags=re.S), flags=re.S))
+        texts.append((path.name, re.sub(r"<[^>]+>", " ", text)))
+        for m in re.finditer(r"<a\b[^>]*href=\"(/[\w-]*)[^\"]*\"[^>]*>(.*?)</a>", text, flags=re.S):
+            said = re.sub(r"<span class=\"ms\"[^>]*>.*?</span>|<[^>]+>", " ", m.group(2), flags=re.S)
+            if m.group(1) in paths:  # a link to a page: its words (each branch's) name it
+                texts += [(path.name, f"on {' '.join(words.split())}") for words in said.split("\n")]
+    for path in sorted((web / "static" / "js").glob("*.js")):
+        texts.append(
+            (path.name, re.sub(r"/\*.*?\*/|^\s*//.*$", "", path.read_text(encoding="utf-8"), flags=re.S | re.M))
+        )
+    code = ROOT / "ap_coder"
+    for path in sorted([*web.rglob("*.py"), *(code / "erp").rglob("*.py"), code / "ops" / "doctor.py",
+                        code / "core" / "audit.py"]):  # fmt: skip
+        tree, skip = ast.parse(path.read_text(encoding="utf-8")), set()
+        for node in ast.walk(tree):
+            body = getattr(node, "body", None)
+            if isinstance(body, list) and body and isinstance(body[0], ast.Expr):
+                skip.add(id(body[0].value))  # a docstring
+        texts += [(path.name, n.value) for n in ast.walk(tree)
+                  if isinstance(n, ast.Constant) and isinstance(n.value, str) and id(n) not in skip]  # fmt: skip
+    return texts
+
+
+def test_the_pages_name_each_page_as_the_menu_of_their_set_up_does(client, store):
+    """The app named the export, suppliers and statements pages Exports, Vendors and Statements whatever the set-up:
+    the review queue's button, "undo the batch on the Exports page", the JD Edwards files page, Find an invoice, the
+    audit link, Settings → JD Edwards E1, and the check hints of the review screen ("lift the hold on the Vendors
+    page"), where a new laptop folder's menu, and any with JD Edwards shown, says To key into JDE and Suppliers. In
+    each of the four set-ups, no template, no message a page shows and no hint of the review screen names a page by a
+    title that set-up's menu does not show: a template says it through ``page_title``, Python through ``page_meta``
+    and the hints through Help's ``menu_names`` (B-3608)."""
+    import html
+
+    from ap_coder.coding.validation import WARNING, Issue
+    from ap_coder.core.memory import vendor_key
+    from ap_coder.ops.help import CHECKS
+    from ap_coder.web.invoice_findings import checks_details
+    from ap_coder.web.pages.help import menu_names
+
+    menus = {setup: set_up(store, *setup) for setup in SETUPS}
+    every = set.union(*menus.values())
+    always = set.intersection(*menus.values())
+    wrong = []
+    for name, text in dashboard_texts():  # a template's words are shown in every set-up
+        wrong += [(name, title) for menu in menus.values()
+                  for title in pages_named(text, (every - menu) | SHORT_NAMES, always)]  # fmt: skip
+
+    report = SimpleNamespace(requires_review=False, adjusted_confidence=0.97, review_threshold=0.85, checks={},
+                             issues=[Issue(WARNING, code, "a finding") for code in CHECKS])  # fmt: skip
+    held = store.list_invoices(REVIEW)[0]
+    store.save_vendor(vendor_key(held["vendor_name"]), held["vendor_name"], "on_hold")
+    for setup in SETUPS:
+        menu = set_up(store, *setup)
+        hints = " ".join(d["hint"] for d in checks_details(report, menu_names(store)))
+        shown = [html.unescape(client.get(path).text) for path in ("/review", f"/review/{held['id']}", "/activity")]
+        assert "lift the hold on the" in shown[1]
+        wrong += [(setup, title) for text in (hints, *shown) for title in pages_named(text, every - menu, menu)]
+    assert not wrong, sorted(set(wrong), key=str)
+
+
+# Words that named a page by a name no menu has, or not every set-up's (B-3630): (the words, the name)
+PAGE_WORDS = (("the Learning page", "Learning"), ("is on Learning", "Learning"),
+              ("statements to Statements", "Statements"), ("batch files (Exports)", "Exports"))  # fmt: skip
+
+
+def test_help_the_jde_files_page_and_the_setup_report_name_no_page_by_a_word_no_menu_has(client, store):
+    """Help said "(the Learning page)" of the past invoice coding (a check hint, on the review screen too) and
+    "statements to Statements", the JD Edwards files page "What was learned from it is on Learning", and the setup
+    report on Help → Report a problem "JD Edwards gets the batch files (Exports)" where the menu says To key into JDE:
+    names no menu has, or not in that set-up, which Help's renaming (``menu_names``) did not cover. Each is said as
+    the menu of the set-up in force names the page (B-3630)."""
+    import html
+
+    from ap_coder.coding.validation import WARNING, Issue
+    from ap_coder.web.invoice_findings import checks_details
+    from ap_coder.web.pages.help import menu_names
+
+    report = SimpleNamespace(requires_review=False, adjusted_confidence=0.97, review_threshold=0.85, checks={},
+                             issues=[Issue(WARNING, "ACCOUNT_CONTROL", "a finding")])  # fmt: skip
+    wrong = []
+    for setup in SETUPS:
+        menu = set_up(store, *setup)
+        hints = " ".join(d["hint"] for d in checks_details(report, menu_names(store)))
+        pages = ("/help", "/jde-files", "/help/report/setup", "/help/report")
+        for path, text in [("hint", hints), *((p, html.unescape(client.get(p).text)) for p in pages)]:
+            text = " ".join(re.sub(r"<[^>]+>", " ", text).split())
+            for said, title in PAGE_WORDS:
+                if title not in menu and said in text:
+                    wrong.append((setup, path, said))
+    assert not wrong, wrong
+
+
+def test_the_jde_settings_files_doctor_batch_emails_and_hub_name_learning_and_exports_as_the_menu_does(
+    client, store, monkeypatch
+):
+    """Settings → JD Edwards E1 said "change them on Learning" and "(Learning)" of the control accounts and "JD
+    Edwards gets the batch files (Exports)" on its API card, the JD Edwards files page "Change the payable or tax
+    objects on Learning" and "Learning lists the objects saved", the doctor "(Exports → the batch → JD Edwards API)",
+    a JD Edwards batch's README.txt "Exports → Past batches → Undo this batch", an email's line and the Activity "to
+    Statements", and the finance hub's data dictionary "as on Learning & accuracy": names no menu has, or not with
+    JD Edwards shown, where it says What was learned and To key into JDE. In each of the four set-ups each names the
+    page as that set-up's menu does (the Activity says "kept as statements"); without JD Edwards the export page's
+    sentences read as before (B-3641)."""
+    import html
+    import io
+    import zipfile
+
+    from ap_coder.core.audit import describe
+    from ap_coder.erp import jde_ais, jde_post, jde_settings
+    from ap_coder.erp.hub.tables import TABLES
+    from ap_coder.ops.doctor import store_checks
+    from ap_coder.web.core import page_meta
+    from ap_coder.web.pages.exports import jde_file
+    from ap_coder.web.pages.process import email_line
+    from tests.web.test_web_jde_workbook import _aai_csv, _card, _token
+    from tests.webclient import follow
+
+    rows = [["PC", f"0000{n}", "", f"412{n}", "", "Trade", str(n + 1)] for n in range(len(SETUPS))]
+    _card(client, "aai", "aai/upload-table", "aai/load-table", _aai_csv(rows), "F0012.csv")
+    lines = ("Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number,"
+             "Supplier Name\r\n5302,ZP,00001,2026-08-11,1,1110.6300,96.40,gravel,20001,STONEBANK GRAVEL\r\n"
+             "5302,ZP,00001,2026-08-11,2,1000.4120,-96.40,,20001,STONEBANK GRAVEL\r\n")  # fmt: skip
+    answer = client.post("/jde-files/journal/upload", files={"file": ("gl.csv", lines.encode())}, headers=PAGE)
+    journal = _token(answer, "journal")
+    held = store.list_invoices(REVIEW)[0]
+    store.approve_invoice(held["id"], store.get_invoice(held["id"])["ai_output"], "Jane")
+    batch = store.create_export_batch([held["id"]], jde_settings.FORMAT)
+    monkeypatch.setattr(jde_post, "waiting", lambda _store: [{"invoice_id": held["id"]}])
+    mail = SimpleNamespace(error="", triage=None, saved=[], statements=["s.pdf"], held=[], skipped=[], email="a.eml")
+    sorted_mail = {"action": "email_sorted", "detail": {"label": "Statement", "subject": "June", "statements": 1}}
+    hub = " ".join(c.meaning for table in TABLES.values() for c in table.columns)
+    every, wrong, said = set.union(*(set_up(store, *setup) for setup in SETUPS)), [], {}
+    for n, setup in enumerate(SETUPS):
+        menu = set_up(store, *setup)
+        learning, exports = page_meta(store, "learning").title, page_meta(store, "exports").title
+        texts = [client.get(path).text for path in ("/settings/jde", f"/jde-files?journal={journal}")]
+        texts.append(follow(client, client.post("/jde-files/aai/use", data={"kind": "trade", "object": f"412{n}"},
+                                                headers=PAGE)))  # fmt: skip
+        texts.append(client.get("/settings/jde").text)  # (a payable object saved: the control accounts listed)
+        store.set_setting(jde_ais.SETTING_KEY, json.dumps({"base_url": "https://jde.example.local:9300", "step2": 1}))
+        texts += [check.detail for check in store_checks(store, False) if check.area.startswith("JD Edwards API")]
+        store.set_setting(jde_ais.SETTING_KEY, "")
+        texts.append(zipfile.ZipFile(io.BytesIO(jde_file(store, batch)[0])).read("README.txt").decode())
+        texts += [email_line(mail, statements=page_meta(store, "statements").title)[0], describe(sorted_mail), hub]
+        texts = [" ".join(re.sub(r"<[^>]+>", " ", html.unescape(text)).split()) for text in texts]
+        wrong += [(setup, title) for text in texts for title in pages_named(text, SHORT_NAMES | (every - menu), menu)]
+        assert f"change them on {learning}" in texts[3] and f"{learning} lists the objects saved" in texts[2]
+        assert f"Change the payable or tax objects on {learning}" in texts[1]
+        assert "1 kept as statements" in texts[-2] and f"as on {learning}." in texts[-1]
+        said[setup] = [next(t for t in texts if phrase in t) for phrase in ("batch files (", "to be sent (",
+                                                                             "If the load fails")]  # fmt: skip
+        assert all(exports in text for text in said[setup]), said[setup]
+    plain = said[("everything", "0")]
+    assert "Off: AP Coder connects to nothing. JD Edwards gets the batch files (Exports), as before." in plain[0]
+    assert "1 voucher(s) waiting to be sent (Exports → the batch → JD Edwards API)" in plain[1]
+    assert "in AP Coder, Exports → Past batches → Undo this batch, fix, and export again." in plain[2]
+    assert not wrong, sorted(set(wrong), key=str)
+
+
+def test_getting_started_lists_the_menu_of_a_new_laptop_folder(tmp_path):
+    """Getting Started's paragraph *The menu.* lists a new laptop folder's menu in its order, then every other page as
+    one of the Everything screens: a page renamed or added fails here until the guide says its name. The tests above
+    caught a renamed page only where a path starts at it (a renamed Find an invoice or Rules passed, B-3595)."""
+    from ap_coder.web.core import first_run, rail
+    from ap_coder.web.pages import SIMPLE_KEYS
+
+    groups = rail(first_run(tmp_path / "new" / "ap_coder.db", server=False))
+    menu = [*(i["page"].title for i in groups["main"]), "Setup", *(i["page"].title for i in groups["setup"])]
+    menu += [i["page"].title for i in groups["more"] + groups["pinned"]]
+    paragraph = next(p for p in re.split(r"\n\s*\n", guide_prose("docs/GETTING_STARTED.md")) if "**The menu.**" in p)
+    simple, others = re.split(r"The other\s+pages", paragraph, maxsplit=1)
+    assert [m.group(2) for m in EMPHASIS.finditer(simple)] == ["The menu.", *menu]
+    named = [m.group(2) for m in EMPHASIS.finditer(others.partition(")")[0])]
+    assert sorted(named) == sorted(p.title for p in PAGES if p.key not in SIMPLE_KEYS)
+
+
+def test_the_getting_started_guide_says_the_samples_need_the_sample_gl_accounts_again_once_the_demo_is_removed(
+    tmp_path,
+):
+    """Getting Started's Step 4 said that removing the demo keeps the sample GL accounts and tax setup, and that the
+    samples' first step (Use the sample GL accounts) may be skipped after the demo; but removing the demo puts back
+    the setup it loaded (B-146), so a new laptop folder has no GL accounts again and Process stays greyed out
+    (B-3626)."""
+    from pathlib import Path
+
+    from ap_coder.web.core import first_run
+    from tests.webclient import client_for, post
+
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "GETTING_STARTED.md").read_text(encoding="utf-8")
+    step = " ".join(guide.split("## Step 4", 1)[1].split("## Step 5", 1)[0].split())
+    store = first_run(tmp_path / "new" / "ap_coder.db", server=False)
+    client = client_for(store)
+    assert post(client, "/demo/load").json()["ok"] and store.list_accounts("gl_accounts")
+    assert post(client, "/demo/remove", {"sure": "1"}).json()["ok"]
+    assert store.list_accounts("gl_accounts") == []  # the sample setup the demo loaded went with it
+    assert "skip this if you tried the demo" not in step and "The sample GL accounts and tax setup stay" not in step
+    assert "*Use the sample GL accounts* (also after the demo" in step
+    assert post(client, "/accounts/sample").json()["ok"]  # what the guide's first step does: then the samples are read
 
 
 def test_a_batch_just_made_offers_download_not_download_again(client, store):

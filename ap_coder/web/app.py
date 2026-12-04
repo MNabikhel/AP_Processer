@@ -156,7 +156,10 @@ class DailyBackup:
 
     def check(self, look: bool = False) -> None:
         """``look``: a check of the clock's own (``watch``, the server's background process), which may read the
-        time set; one made for a page asked for goes by the time as last read."""
+        time set; one made for a page asked for goes by the time as last read. Each look first removes and erases what
+        waits a short while past its time (``forget_expired``)."""
+        if look:
+            forget_expired(self.store)
         now = self.monotonic()
         with self._lock:
             if self.thread is not None and self.thread.is_alive():
@@ -236,6 +239,19 @@ class DailyBackup:
                                    at=self.store.backup_at(), started=started)  # fmt: skip
         except Exception:  # noqa: BLE001 - a backup problem must never reach a page
             logging.getLogger(__name__).warning("the daily backup was not made", exc_info=True)
+
+
+def forget_expired(store: Store) -> None:
+    """What waits a short while past its time (an upload never loaded, its hour over) removed and erased
+    (``Store.forget_expired``), unless a Load of an uploaded file is under way (its lease, ``jde_files.LOADING``: the
+    next look removes it): as the dashboard starts, and at each look of ``DailyBackup`` (every 30 seconds). A problem
+    is logged, never raised: a busy database is looked at again 30 seconds later."""
+    from ap_coder.web.pages.jde_files import LOADING
+
+    try:
+        store.forget_expired(unless_lease=LOADING)
+    except Exception:  # noqa: BLE001 - never stops the start or the backup's clock
+        logging.getLogger(__name__).warning("what waits a short while past its time was not removed", exc_info=True)
 
 
 class BackupCheck:
@@ -415,6 +431,7 @@ def _lifespan(store: Store, settings_factory: Callable[[], Settings], *, server:
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        forget_expired(store)  # (an upload past its hour left by the last run: erased, B-3536)
         if server:  # this event loop's thread pool: the plain handlers, sessions looked up, files sent
             anyio.to_thread.current_default_thread_limiter().total_tokens = worker_threads()
         if background:  # once a day, when the dashboard starts, on its own thread: it never holds up the start

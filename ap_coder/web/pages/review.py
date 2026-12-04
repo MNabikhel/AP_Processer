@@ -64,6 +64,7 @@ from ap_coder.web.core import (
     login,
     money,
     one_connection,
+    page_meta,
     page_router,
     posted_form,
     reference_or_none,
@@ -372,7 +373,7 @@ def today_pills(store: Store, invoices: list[dict[str, Any]], may_second: bool =
         (f"{follow_ups} parked to follow up", "warn") if follow_ups else None,
         (f"{second} waiting for your second approval", "info") if second else None,
         (f"{to_export} approved, ready to export", "gray") if to_export else None,
-        (f"{ui.plural(len(late), 'regular invoice')} late (Vendors page): "
+        (f"{ui.plural(len(late), 'regular invoice')} late ({page_meta(store, 'vendors').title} page): "
          + ", ".join(late[:2]) + ("…" if len(late) > 2 else ""), "gray") if late else None,
     ]  # fmt: skip
     return [p for p in pills if p]
@@ -563,7 +564,7 @@ def _getting_started(request: Request, store: Store, counts: dict[str, int]) -> 
 
     steps, done_steps, needed = first_steps(store, get_settings(request), bool(counts))  # as Add invoices counts
     named = step_state(steps, "Your name") == "ok"  # (before it, first_name() is the login: "Good morning, root")
-    steps, coming, links = shown_setup(request, steps, next_step(steps))
+    steps, coming, links = shown_setup(request, steps, next_step(steps, store))
     return render(
         request, "review_welcome.html", "review",
         greeting=f"{ui.greeting()}, {first_name()}" if named else ui.greeting(),
@@ -593,9 +594,10 @@ def exported_reason(store: Store, inv: dict[str, Any] | None) -> str:
         return f"it was posted to JD Edwards (batch {batch}): it stays approved in AP Coder"
     from ap_coder.erp import jde_keying
 
+    undo = f"undo the batch on the {page_meta(store, 'exports').title} page first"
     if batch in jde_keying.keying_batches(store):  # to type by hand: not in JD Edwards until someone has
-        return f"it is on keying sheet {batch}: undo the batch on the Exports page first"
-    return f"it was exported in batch {batch}: undo the batch on the Exports page first"
+        return f"it is on keying sheet {batch}: {undo}"
+    return f"it was exported in batch {batch}: {undo}"
 
 
 def changed_meanwhile(request: Request, exc: Exception, back: str = "/review",

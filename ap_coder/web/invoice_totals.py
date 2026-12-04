@@ -20,6 +20,7 @@ from ap_coder.coding.tax import (
     OUTSIDE_CANADA,
     PROVINCE_NAMES,
     PROVINCES,
+    RECOVERABLE,
     currency_places,
     lawful_other_rate,
     place_of_supply,
@@ -145,9 +146,15 @@ def stored_summary(inv: dict[str, Any], doc: dict[str, Any]) -> dict[str, Any]:
 # --- The Tax check ------------------------------------------------------------------------------------------------
 
 
-def tax_check(coding: InvoiceCoding, reference: ReferenceData, canadian: bool = True) -> list[dict[str, Any]]:
+def tax_check(coding: InvoiceCoding, reference: ReferenceData, canadian: bool = True,
+              output: dict[str, Any] | None = None, js: Any = None) -> list[dict[str, Any]]:  # fmt: skip
     """Each tax line's rate against the official rate, its arithmetic, and the account it posts to. ``canadian``:
-    False for a company not checked for Canadian tax (D-267): its rate is not held against Canada's (B-2873)."""
+    False for a company not checked for Canadian tax (D-267): its rate is not held against Canada's (B-2873). ``js``:
+    the JD Edwards settings when it is the export in use, with the invoice's ``output``: a tax JD Edwards posts itself
+    from its voucher's pay item (``jde_review.taxes_e1_posts``, the checks asking no account for it, B-2259) is
+    "posted by JD Edwards", as the GL posting preview says (B-3603): only one the Tax setup recovers, the voucher's
+    code having no say of a row of 0.00, nor of a tax kept in the expense or on its own account (B-3615)."""
+    jde_posts = _jde_posts(output, js) if output is not None else frozenset()
     try:
         on = dt.date.fromisoformat(coding.invoice_date)
     except ValueError:
@@ -167,7 +174,8 @@ def tax_check(coding: InvoiceCoding, reference: ReferenceData, canadian: bool = 
             official = t.rate  # BC's PST on a stay, on liquor (T-22), as the checks take it (B-3242)
         stay = stay_tax_name(coding, supply, on, t)  # an MRDT or a lodging tax: no foreign tax (T-22, T-28, T-29)
         treat = reference.tax.treatment(t.tax_type)
-        gl = treat.gl_code if treat.needs_gl else "expense lines"
+        by_jde = t.tax_type in jde_posts and treat.treatment == RECOVERABLE
+        gl = JDE_POSTS if by_jde else treat.gl_code if treat.needs_gl else "expense lines"
         rows.append({
             "tax": TAX_LABELS.get(t.tax_type, t.tax_type), "province": t.province,
             "rate_ok": ((bool(stay) or official is not None and abs(official - t.rate) < 1e-6)
@@ -201,6 +209,25 @@ def tax_marks(math: dict[str, Any], issues: list[Any]) -> dict[int, str]:
 
 # --- The GL posting -----------------------------------------------------------------------------------------------
 
+JDE_POSTS = "posted by JD Edwards"
+
+
+def _jde_posts(output: dict[str, Any], js: Any) -> frozenset[str]:
+    """The taxes of this invoice JD Edwards posts itself from its voucher's pay item (``jde_review.taxes_e1_posts``),
+    with ``js`` the JD Edwards settings when it is the export in use: the one rule Rates and GL accounts, the GL
+    posting preview and the spend bar say where a tax goes by (B-3603, B-3615)."""
+    from ap_coder.erp import jde_review
+
+    return jde_review.taxes_e1_posts(output, js) if js is not None else frozenset()
+
+
+def _by_jde(e: dict[str, Any], posts: frozenset[str]) -> bool:
+    """Whether a G/L distribution line is a recovered tax JD Edwards posts itself (its tax: the description's first
+    word, "GST 5% (recoverable)"), so no account of AP Coder's is posted to for it."""
+    words = str(e.get("description") or "").split()
+    recovered = e["kind"] == "tax" and abs(float(e.get("non_recoverable_tax") or 0)) < 0.005
+    return recovered and bool(words) and words[0].upper() in posts
+
 
 def posting_note(coding: InvoiceCoding, reference: ReferenceData) -> str:
     """A word over the GL posting preview when a non-recoverable tax (PST) is spread over the lines marked with it
@@ -216,13 +243,20 @@ def posting_note(coding: InvoiceCoding, reference: ReferenceData) -> str:
     )
 
 
-def spend_split(output: dict[str, Any], reference: ReferenceData) -> list[dict[str, Any]]:
+def spend_split(output: dict[str, Any], reference: ReferenceData, js: Any = None) -> list[dict[str, Any]]:
     """Where the money goes: expense GLs (incl. non-recoverable tax) and recoverable tax accounts (a credit note:
-    nothing to draw)."""
+    nothing to draw). ``js``: the JD Edwards settings when it is the export in use: a tax JD Edwards posts itself is
+    said so, one needing an account of AP Coder's and having none "⚠ not mapped", as the preview says."""
     by_gl: dict[str, float] = {}
+    posts = _jde_posts(output, js)
     for e in output.get("gl_distribution") or []:
         name = gl_name(reference, e["gl_code"])
-        if e["kind"] != "expense":
+        tax = (str(e.get("description") or "").split() or [""])[0]
+        if js is not None and _by_jde(e, posts):
+            label = f"{tax} {JDE_POSTS}"
+        elif js is not None and e["kind"] != "expense" and not e["gl_code"]:
+            label = f"{tax} ⚠ not mapped"
+        elif e["kind"] != "expense":
             label = f"{name or e['gl_code'] or 'Unmapped'} (tax)"
         elif e["gl_code"] == UNASSIGNED or not e["gl_code"]:
             label = "No GL account yet"
@@ -245,20 +279,20 @@ def distribution(output: dict[str, Any], reference: ReferenceData | None, js: An
     from ap_coder.erp import jde_accounts
 
     rows = []
+    posts = _jde_posts(output, js)
     for e in output.get("gl_distribution") or []:
         account = None
-        if js is not None:  # a recoverable tax line is posted by E1 itself (its tax AAIs): no account of ours,
-            # except with the tax coded to G/L accounts, where it goes to its tax account (D-93, B-1022)
-            recoverable = e["kind"] == "tax" and abs(float(e.get("non_recoverable_tax") or 0)) < 0.005
-            recoverable = recoverable and not getattr(js, "tax_on_gl", False)
+        by_jde = js is not None and _by_jde(e, posts)
+        if js is not None:  # a tax recovered on the voucher's pay item is posted by E1 itself (its tax AAIs): no
+            # account of ours; any other (code E, the tax coded to G/L accounts...) goes to its account (D-93, B-1022)
             mapped = jde_accounts.account_text(e["gl_code"] or "", e.get("cost_center") or "", js)
-            account = "posted by JD Edwards" if recoverable else mapped or "not mapped"
+            account = JDE_POSTS if by_jde else mapped or "not mapped"
         rows.append({
             "account": account,
             "kind": "Tax" if e["kind"] == "tax" else f"Line {e['line_number']}",
-            "gl": gl_display(e["gl_code"]) if e["gl_code"] else "⚠ not mapped",
-            "gl_name": gl_name(reference, e["gl_code"]),
-            "todo": e["gl_code"] in (UNASSIGNED, ""),
+            "gl": JDE_POSTS if by_jde else gl_display(e["gl_code"]) if e["gl_code"] else "⚠ not mapped",
+            "gl_name": "" if by_jde else gl_name(reference, e["gl_code"]),
+            "todo": not by_jde and e["gl_code"] in (UNASSIGNED, ""),
             "cc": cc_display(e.get("cost_center")),
             "description": e.get("description") or "",
             "net": signed(e["net_amount"]) if e["kind"] == "expense" else "",

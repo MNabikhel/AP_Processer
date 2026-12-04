@@ -174,11 +174,12 @@ def date_orders(records: list[dict[str, Any]], columns: dict[str, str]) -> dict[
 
 
 def dates_said(records: list[dict[str, Any]], columns: dict[str, str], orders: dict[str, bool | None]) -> list[str]:
-    """What a date column that reads two ways says (``statements.two_ways``): [] when there is none."""
+    """What a date column that reads two ways says (``statements.two_ways``), its dates kept as written (``read_date``
+    of no order): [] when there is none."""
     from ..erp.statements import two_ways, two_ways_said
 
     unread = two_ways(records, columns, orders)
-    return [two_ways_said(unread, "the receipts")] if unread else []
+    return [two_ways_said(unread, "the receipts", ": kept as written, not read as dates")] if unread else []
 
 
 def _currencies(store: Store) -> Any:

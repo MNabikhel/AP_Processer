@@ -76,6 +76,7 @@ class ModelStatus:
     lm_studio: bool = False  # LM Studio's own route answered (it says which models are loaded and which can see)
     pinned: bool = False  # AP_LLM_MODEL names the model
     error: str = ""
+    refused: str = ""  # why this offline build doesn't contact the address (refused_address): nothing was asked
 
     @property
     def active(self) -> bool:
@@ -98,6 +99,8 @@ class ModelStatus:
             return f"Connected to {self.server} · {self.model} · {sees}"
         if self.reachable:
             return f"{self.server_title} is running but no model is loaded. Load one in LM Studio."
+        if self.refused:
+            return refused_said(self.refused)
         return f"Not running: nothing answered at {self.base_url}."
 
 
@@ -125,6 +128,24 @@ def refused_address(url: str) -> str:
                 f"({INTERNET_ENV}=1, for developers, allows any server)")  # fmt: skip
     return (f"{name} is not on this computer or the office network: this offline build does not contact it "
             f"({INTERNET_ENV}=1 allows it)")  # fmt: skip
+
+
+def refused_said(refused: str, setting: str = "AP_LLM_BASE_URL") -> str:
+    """What a person reads of a model server's address this offline build doesn't contact (``refused``, from
+    :func:`refused_address`): why, and what to set (``setting``, the .env's line the address comes from), so nobody
+    is sent to start an LM Studio that may well be running."""
+    return (f"{refused.rstrip('.')}. It is LM Studio's address ({setting} in the .env): set it to one on this computer "
+            "or the office network.")  # fmt: skip
+
+
+def address_setting(settings: Settings, base_url: str) -> str:
+    """The .env setting a model server's ``base_url`` comes from (the chat model's or the page reader's, or a
+    backup's), to name it to a person; the chat model's when none matches."""
+    llm, pages = settings.llm, settings.page_reader
+    given = {"AP_LLM_BASE_URL": llm.base_url, "AP_PAGE_READER_BASE_URL": pages.base_url,
+             "AP_LLM_BACKUP_URL": llm.backup_url, "AP_PAGE_READER_BACKUP_URL": pages.backup_url}  # fmt: skip
+    found = [name for name, url in given.items() if url and url.rstrip("/") == base_url.rstrip("/")]
+    return found[0] if found else "AP_LLM_BASE_URL"
 
 
 def refuse_internet(url: str) -> bool:
@@ -391,7 +412,7 @@ def check_server(llm: LocalLLMSettings, *, timeout: float = DETECT_TIMEOUT, use_
         status.model = pick_model(llm.model, ids, status.loaded, lm_studio=status.lm_studio)
         status.vision = status.model in seeing if status.lm_studio else looks_like_vision(status.model)
     except PermissionError as exc:  # the offline build's refusal (refused_address): whole, it says what to set
-        status.error = str(exc)
+        status.error = status.refused = str(exc)
     except (OSError, ValueError, AttributeError, TypeError) as exc:
         status.error = _short_error(exc)
     with _lock:

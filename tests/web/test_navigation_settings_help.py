@@ -86,6 +86,25 @@ def test_the_breadcrumb_is_the_menu_group_and_with_jd_edwards_a_vendor_is_a_supp
     assert crumbs("/process") == ["AP Coder"]
 
 
+def test_with_jd_edwards_words_no_text_on_the_suppliers_or_statements_page_says_vendor(demo_store):
+    """With JD Edwards' words the Suppliers page still said "Vendors who bill on a regular rhythm" and, in its notes,
+    paragraphs, pills and a supplier's own section, "vendor"; so did Supplier statements (B-3571)."""
+    from ap_coder.web import core
+
+    store = demo_store
+    client = TestClient(create_app(web_settings(), store, start_reader=False), base_url="http://localhost")
+    key = store.vendor_key_for(store.list_invoices()[0]["vendor_name"])
+    store.set_setting(core.SHOW_JDE, "1")
+    for path in ("/vendors", f"/vendors?open={key}#vendor", f"/vendors?open={key}&lang=fr#ask", "/statements"):
+        page = client.get(path).text
+        # (the import's own report names a file's columns as an ERP's export heads them, "Vendor ID": not page words)
+        page = re.sub(r'<div class="imp-report">.*?Download a blank template.*?</div>', " ", page, flags=re.S)
+        shown = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S))
+        shown += " ".join(re.findall(r'(?:title|placeholder|aria-label)="([^"]*)"', page))
+        said = [shown[max(m.start() - 60, 0) : m.end() + 40] for m in re.finditer(r"\b[Vv]endors?\b", shown)]
+        assert said == [], (path, said)
+
+
 def test_with_jd_edwards_words_the_pages_say_supplier_and_vendor_without_them(demo_store):
     """D3, finished (D-252): with JD Edwards shown (and in Simple screens) the menu said Suppliers, but the queue's
     column and search box, the Suppliers page's own labels, the review screen's vendor box, the setup checklist and
@@ -506,6 +525,13 @@ def test_report_a_problem_summarises_the_latest_invoices(client, store, monkeypa
     page = html.unescape(client.get("/help/report").text)
     assert "- invoices: the latest 2 of 3 (ok 2, failed 0)" in page and "over the latest\n        2 at most:" in page
     assert f"| doc-{ids[0]:02d} |" not in page and all(f"| doc-{n:02d} |" in page for n in ids[1:])
+
+
+def test_report_a_problem_says_the_logs_can_hold_file_and_supplier_names_before_they_are_sent(client):
+    """It said only "Attach them if you are asked to": nothing told the tester to look through them first (B-3573)."""
+    page = re.sub(r"\s+", " ", client.get("/help/report").text)
+    said = page.split("on this computer. Attach them if you are asked to.", 1)[1][:200]
+    assert said.startswith(" They can hold file names and supplier names: look through them before you send them.")
 
 
 def test_the_offline_doctor_report_has_no_cloud_lines(monkeypatch):

@@ -135,11 +135,11 @@ not taken yet. A tool that saves `.msg` files (Option 2): `*.msg` in place of `*
 
 | The email is | Its attachments go to | A person sees it on |
 |---|---|---|
-| An invoice or credit note | the review queue (next to the email in the invoices folder) | Review queue |
-| A statement of account | `statements\` | Statements → *Statements received by email* (counted on Import invoices; *Read as invoice* sends one to the review queue) |
-| A payment reminder (no invoice attached) | `emails\needs a person\` | Import invoices → *Emails that need a person* |
-| A bank-detail change request | `emails\needs a person\`, flagged as **possible fraud** | Import invoices (in red) and the Activity log |
-| Not for AP (quote, PO, packing slip, remittance advice, out-of-office, newsletter, a portal link) | `emails\needs a person\` | Import invoices |
+| An invoice or credit note | the review queue (next to the email in the invoices folder) | To review |
+| A statement of account | `statements\` | Supplier statements (in the Everything screens) → *Statements received by email* (counted on Add invoices; *Read as invoice* sends one to the review queue) |
+| A payment reminder (no invoice attached) | `emails\needs a person\` | Add invoices → *Emails that need a person* |
+| A bank-detail change request | `emails\needs a person\`, flagged as **possible fraud** | Add invoices (in red) and the Activity log |
+| Not for AP (quote, PO, packing slip, remittance advice, out-of-office, newsletter, a portal link) | `emails\needs a person\` | Add invoices |
 
 An invoice attached to a reminder or to a bank-change email is still read into the review queue (the duplicate check
 says if AP already has it); a document that does not say what it is goes to the review queue too, and so does one that calls itself an invoice before it says *statement* (a statement of work in its lines), or a quote, PO, packing
@@ -153,6 +153,6 @@ reason are kept in `emails\triage.jsonl`.
 ## Checking the setup (10 minutes)
 
 Send three test emails to the AP mailbox: one with a PDF invoice, one with a vendor statement, and one saying "please
-note our new bank details". Within a few minutes, with AP Coder's folder pick-up running (*Import invoices → Process*,
+note our new bank details". Within a few minutes, with AP Coder's folder pick-up running (*Add invoices → Process*,
 or the scheduled `python -m ap_coder watch --once`), the invoice is in the review queue, the statement on the
-Statements page and the bank-detail email in red under *Emails that need a person*.
+Supplier statements page (in the Everything screens) and the bank-detail email in red under *Emails that need a person*.

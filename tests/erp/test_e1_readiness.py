@@ -251,6 +251,27 @@ def matched_order() -> dict:
                    po_number=ORDER)  # fmt: skip
 
 
+QUEBEC_ORDER = "4500041"
+
+
+def a_quebec_order(store: Store) -> None:
+    """Order 4500041 (OP, company 00001): line 1.000, 48 EA at 26.50, on Quebec's tax area ZQCGQ (the GST and the
+    QST) with code V."""
+    store.import_purchase_orders([
+        {"po_number": QUEBEC_ORDER, "vendor_name": "Acme Ltd", "supplier_number": SUPPLIER, "order_type": "OP",
+         "order_company": "00001", "line_number": 1, "erp_line": "1.000", "description": "Shelf brackets",
+         "quantity": 48, "unit_price": 26.5, "amount": 1272.0, "open_quantity": 48, "uom": "EA", "gl_code": "6010",
+         "cost_center": "HQ", "status": "open", "tax_flag": "Y", "tax_code": "V", "tax_area": "ZQCGQ",
+         "currency": "CAD"}])  # fmt: skip
+
+
+def quebec_matched_order() -> dict:
+    """48 shelf brackets at 26.50 on order 4500041, billed in Quebec: 1,272.00 + GST 63.60 + QST 126.88."""
+    brackets = {**line(1, 1272.0, "6010", ["GST", "QST"], desc="Shelf brackets"), "quantity": 48, "unit_price": 26.5}
+    return invoice([brackets], [tl("GST", "", 0.05, 1272.0, 63.60), tl("QST", "QC", 0.09975, 1272.0, 126.88)],
+                   prov="QC", po_number=QUEBEC_ORDER, qst_registration_number="1234567890TQ0001")  # fmt: skip
+
+
 def progress_billing(gst: float) -> dict:
     """A progress billing on subcontract 4500023: 12,400.00 of work, 1,240.00 held back, and its GST."""
     inv = invoice([line(1, 12400.0, "6010", ["GST"], desc="Site servicing progress")],
@@ -315,6 +336,11 @@ CASES = [
          ("V", "ZGST", 99.50, 1990.0, [], "1,990.00 + 99.50 = 2,089.50: balanced"), store=an_order,
          more=lambda got: match_rows(got, [(True, "1.000", 1905.0, "HQ.6010"), (False, "", 85.0, "HQ.5410")],
                                      [("1.000", 190500), ("", 8500)])),
+    Case("a_po_matched_voucher_in_quebec_on_its_own_gst_and_qst_area", quebec_matched_order,
+         lambda: company(po_matched=True), "PO",
+         {**v("V", "ZQCGQ", None, 127200, 0, 19048), **PV, "VLPO": QUEBEC_ORDER, "VLPDCT": "OP"}, None,
+         ("V", "ZQCGQ", 190.48, 1272.0, [], "1,272.00 + 190.48 = 1,462.48: balanced"), store=a_quebec_order,
+         more=lambda got: match_rows(got, [(True, "1.000", 1272.0, "HQ.6010")], [("1.000", 127200)])),
     Case("nova_scotia_hst_at_15_before_the_rate_change", lambda: ns_hst("2025-03-20", 351.0), company, "V",
          {**v("V", "ZNSH", None, 234000, 0, 35100), **PV}, 234000,
          ("V", "ZNSH", 351.0, 2340.0, [2340.0], "2,340.00 + 351.00 = 2,691.00: balanced"),

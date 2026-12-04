@@ -74,15 +74,16 @@ def add_parser(sub: Any) -> None:
                    "every company's, and replace only their rows of the companies and the AAIs (the chart and the "
                    "business units are replaced by company anyway; the past coding can't be: refused)")  # fmt: skip
     p.add_argument("--yes", action="store_true",
-                   help="import: load all the same what is refused to keep from a mistake: with --mode replace, a "
-                   "pull with fewer than half the vouchers, documents or receipts kept now for its companies, "
-                   "payment terms, tax areas, companies, AAIs or fiscal date patterns listing under half of those "
-                   "loaded, under half the accounts of a company in the chart, one that would leave a company under "
-                   "half its business units or close more open purchase orders than it lists, the G/L lines or a "
-                   "printed Transaction Journal some rows of which cannot be read (the past coding replaced without "
-                   "them), or a table whose numbered parts skip one (P01 and P03 without P02) or are saved in two "
-                   "file types (P01.csv beside P02.xlsx, or one part saved as both); in any mode, a table whose dates "
-                   "show the other order (day or month first) than its earlier loads showed")  # fmt: skip
+                   help="import: load all the same what is refused to keep from a mistake. With --mode replace: a "
+                   "pull with fewer than half the vouchers, documents or receipts kept now for the companies it "
+                   "covers; a file of the payment terms, tax areas, companies, AAIs or fiscal date patterns listing "
+                   "under half of those loaded; under half the accounts of a company in the chart; one that would "
+                   "leave a company under half its business units or close more open purchase orders than it lists; "
+                   "the G/L lines or a printed Transaction Journal some rows of which cannot be read (the past coding "
+                   "replaced without them); or a table whose numbered parts skip one (P01 and P03 without P02) or are "
+                   "saved in two file types (P01.csv beside P02.xlsx, or one part saved as both). In any mode: a "
+                   "table whose dates show the other order (day or month first) than its earlier loads "
+                   "showed")  # fmt: skip
     p.add_argument("--dates", choices=("month-first", "day-first"),
                    help="import: how dates that read two ways (03/04/2026) are read when the pull does not show it "
                    "and no earlier pull of the table did (kept for the next pulls, as the JD Edwards files page's "
@@ -93,9 +94,10 @@ def add_parser(sub: Any) -> None:
                    "found loaded), tables (each table's files, read, imported, skipped, warnings and said: what its "
                    "load says beside them, as printed; and changed, only when its load changed what was kept), "
                    "unknown (the files that are none of the reports), busy (who is loading when refused because "
-                   "another load runs, else empty) and, only when the order of dates given with --dates could not be "
-                   "kept, stopped (why; nothing loaded) (a large table's start is said on standard error; without "
-                   "--json each table's lines are printed as it is done)")  # fmt: skip
+                   "another load runs, else empty) and, only when nothing was loaded for want of the order of dates "
+                   "given with --dates or because the command was refused (exit code 2: no file of a report it "
+                   "loads, options that do not go together), stopped (why) (a large table's start is said on "
+                   "standard error; without --json each table's lines are printed as it is done)")  # fmt: skip
     p.add_argument("--wait", type=float, default=0, metavar="MINUTES",
                    help="import: when another load of JD Edwards' files is running (a command, or the JD Edwards "
                    "files page), wait up to this many minutes for it to finish (a scheduled task's choice); without "
@@ -142,7 +144,9 @@ def main(args: argparse.Namespace) -> int:
         for line in jde_sync.report_lines(report, shown=50):
             write_line(line)
         return 0 if report["ok"] else 1
-    _, note = jde_ais.status(cfg)
+    from ..web.core import page_meta
+
+    _, note = jde_ais.status(cfg, page_meta(store, "exports").title)
     print(f"JD Edwards API: {note}")
     if cfg.base_url:
         print(f"AIS address: {cfg.base_url} · environment {cfg.environment or '(none)'} · user "

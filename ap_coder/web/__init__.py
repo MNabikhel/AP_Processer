@@ -40,10 +40,10 @@ Adding a page
 -------------
 1. Write ``ap_coder/web/pages/<name>.py`` with an ``APIRouter`` called ``router``::
 
-       from fastapi import Form, Request
+       from fastapi import Request
        from fastapi.responses import HTMLResponse, JSONResponse
 
-       from ap_coder.web.core import done, get_store, page_router, render
+       from ap_coder.web.core import done, get_store, page_router, render, reviewer
 
        router = page_router()  # each plain handler's store calls share one connection a request
 
@@ -51,10 +51,10 @@ Adding a page
        def vendors_page(request: Request) -> HTMLResponse:
            return render(request, "vendors.html", "vendors", vendors=get_store(request).vendor_summaries())
 
-       @router.post("/vendors/{key}/terms")
-       def save_terms(request: Request, key: str, terms: str = Form("")) -> JSONResponse:
-           get_store(request).set_vendor_terms(key, terms)
-           return done(request, "/vendors", "Terms saved.")
+       @router.post("/vendors/{key}/remove")
+       def remove_vendor(request: Request, key: str) -> JSONResponse:
+           get_store(request).delete_vendors([key], actor=reviewer())
+           return done(request, "/vendors", "Vendor removed.")
 
 2. Write ``templates/<name>.html``::
 
@@ -63,13 +63,16 @@ Adding a page
        <section class="card">
          <h4>Vendors</h4>
          {% for v in vendors %}<div>{{ v.vendor_name }} {{ ui.pill("Touchless", "ok") }}</div>{% endfor %}
-         <form method="post" action="/vendors/abc/terms"><input name="terms"><button class="btn">Save</button></form>
+         <form method="post" action="/vendors/abc/remove"><button class="btn">Remove</button></form>
        </section>
        {% endblock %}
 
    The header (breadcrumb, title, the subtitle from ``PAGES``) comes from base.html; override the blocks
    ``heading``, ``subtitle`` or ``aside`` (right of the title) when needed, and ``scripts`` for a page script.
-3. In ``pages/__init__.py`` set ``module="<name>"`` on the page's entry. That's all: the rail already lists it.
+3. In ``pages/__init__.py`` set ``module="<name>"`` on the page's entry: the rail lists it.
+4. Give each new route its rule in ``roles.py`` (``RULES``: the permission it needs, such as ``VIEW`` for the page
+   and ``SETUP`` for removing a vendor). In server mode a route with no rule needs everything an Admin may do, and
+   tests/web/test_roles.py fails until it has one.
 
 Rules
 -----
@@ -80,8 +83,10 @@ Rules
 * Text from invoices and files is escaped (Jinja autoescape). Never use ``|safe`` or ``Markup`` on it; the ``ui``
   helpers (``{{ ui.pill(...) }}``, ``ui.status``, ``ui.step``, ``ui.empty_note``...) escape what they are given.
 * Work that takes more than a few seconds runs as a job: ``jobs(request).get("name").start(work)``, and the page
-  polls its status (``pollJob`` in app.js). Today that is reading invoices, the settings doctor and the Azure test;
-  backups, exports and the other downloads run inside the request.
+  polls its status (``pollJob`` in app.js). Today, by name: ``process`` (reading invoices), ``settings-doctor``,
+  ``azure-test``, ``jde-api`` (vouchers sent through JD Edwards' API), ``jde-sync`` and ``spend-data`` (Spend's
+  workbook on the company server). On the company server the long downloads are made by its background process
+  (``pages/downloads.py``); backups and the other downloads run inside the request.
 * Tests: ``TestClient(create_app(settings, store), base_url="http://localhost")`` (the Host check refuses the
   default "testserver"), and ``headers={"X-AP-Coder": "1"}`` on POSTs. See tests/web/test_web_*.py.
 """

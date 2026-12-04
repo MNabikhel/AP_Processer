@@ -63,6 +63,7 @@ class ReadingStatus:
     figures_count: int = 0  # figures behind ``figures_agree``
     banner: str = ""  # a one-line warning for every page ("" when all is well)
     lm_studio: bool = False  # LM Studio (or another local model server) answers
+    refused: str = ""  # its address isn't contacted by this offline build: why, and what to set
     gl_model: str = ""  # the chat model that suggests GL accounts ("" when none answers)
 
     def reader(self, name: str) -> ReaderLine | None:
@@ -183,8 +184,12 @@ def _page_reader(settings: Any, store: Any, use_cache: bool, out: ReadingStatus)
 
         status = reader_status(settings, use_cache=use_cache)
         out.lm_studio = bool(status.reachable)
+        out.refused = getattr(status, "refused", "")
         if not status.usable:
             out.self_test, out.self_test_detail = "no model", status.note or "OvisOCR2 isn't running in LM Studio."
+            if out.refused:  # never asked: its address isn't on this computer or the office network
+                return ReaderLine(PAGE_READER, WARN, f"{out.refused} Meanwhile invoices are read by OCR and wait "
+                                                     "for a person.")  # fmt: skip
             if not status.reachable:  # nothing broken: LM Studio isn't started yet (B-510)
                 said = f"Runs in LM Studio, which isn't running. {START_LM_STUDIO} Meanwhile invoices are read by OCR"
                 return ReaderLine(PAGE_READER, WAITING, f"{said} and wait for a person.")
@@ -210,7 +215,7 @@ def _page_reader(settings: Any, store: Any, use_cache: bool, out: ReadingStatus)
 
 def _gl_model(settings: Any, use_cache: bool, out: ReadingStatus) -> ReaderLine:
     """The LM Studio chat model that suggests accounts for lines AP's history doesn't cover (optional)."""
-    from .local_llm import check_server, resolve_provider
+    from .local_llm import address_setting, check_server, refused_said, resolve_provider
 
     provider = resolve_provider(settings)
     if provider == "azure":
@@ -228,6 +233,10 @@ def _gl_model(settings: Any, use_cache: bool, out: ReadingStatus) -> ReaderLine:
             detail += (" It can see pages, so it also reads each invoice's header from the page images (after the page "
                        "reader, in the background) as one more reader.")  # fmt: skip
         return ReaderLine(GL_MODEL, OK, detail)
+    if getattr(status, "refused", ""):  # never asked: why, and what to set
+        said = refused_said(status.refused, address_setting(settings, status.base_url))
+        out.refused = out.refused or said
+        return ReaderLine(GL_MODEL, WARN, f"{said} Meanwhile GL accounts come from AP's history and coding rules.")
     return ReaderLine(GL_MODEL, OPTIONAL, "Optional, not running: GL accounts come from AP's history and coding "
                                           "rules; a line nothing was learned for is left for AP to code.")  # fmt: skip
 
@@ -250,6 +259,9 @@ def _reviewer(store: Any, out: ReadingStatus) -> ReaderLine:
     how = (f"Checks every invoice against its pages with the chat model, thinking first, asked again until it is sure "
            f"(up to {cfg.rounds} rounds and {cfg.minutes:g} min an invoice); no invoice is approved without a person "
            "until it agrees.")  # fmt: skip
+    if not out.gl_model and not out.lm_studio and out.refused:  # its address isn't contacted (said above)
+        said = "Uses the chat model in LM Studio, whose address this offline build does not contact (see above)."
+        return ReaderLine(REVIEWER, WARN, f"{said} Until then invoices wait for a person.{tally}")
     if not out.gl_model and not out.lm_studio:  # nothing broken: LM Studio isn't started yet (B-510)
         said = f"Uses the chat model in LM Studio, which isn't running. {START_LM_STUDIO}"
         return ReaderLine(REVIEWER, WAITING, f"{said} Until then invoices wait for a person.{tally}")
@@ -281,6 +293,8 @@ def _banner(out: ReadingStatus) -> str:
     if out.page_reader_ready:
         return ""
     if out.self_test == "no model":
+        if not out.lm_studio and out.refused:
+            return f"{out.refused} Until then invoices are read by OCR only and wait for a person."
         if not out.lm_studio:
             return "LM Studio isn't running: invoices are read by OCR only and wait for a person."
         return "OvisOCR2 isn't running in LM Studio: invoices are read by OCR only and wait for a person."

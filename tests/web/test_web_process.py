@@ -893,3 +893,148 @@ def test_getting_started_counts_each_companys_own_default_business_unit(store):
     save({"00210": own["00210"]})  # 00220 without one of its own
     state, text = step()
     assert state == "todo" and "no JD Edwards business unit for company 00220: set a Default BU" in text, text
+
+
+def test_a_tax_jd_edwards_posts_in_the_provinces_that_charge_it_is_asked_no_account_anywhere(
+    chart_company, chart_company_client, tmp_path
+):
+    """B-3605: with BC on code C (its GST+PST area) and Quebec on V, the QST recovered was said to need a GL account:
+    the doctor warned "tax QST recoverable but no GL account mapped yet (invoices with it will error)", Getting started
+    said "Sales tax accounts 4 of 5 set" with its "Set up the sales tax accounts" card, the Sales tax accounts tab
+    asked a QST account and Help's quick start said to pick one, while a Quebec invoice's voucher keys the QST on the
+    pay item. Each tax is judged on the provinces that charge it (``doctor.taxes_jde_posts``); every place asks the
+    one function."""
+    import html
+
+    from ap_coder.core.tax_setup import EXPENSE_TO_LINE, RECOVERABLE, TAX_TYPES
+    from ap_coder.erp import jde_settings
+    from ap_coder.ops.doctor import run_checks, taxes_jde_posts
+    from ap_coder.ops.help import JDE_TAX_ON_GL, JDE_TAX_POSTED
+    from ap_coder.web.core import using_store
+    from ap_coder.web.pages.process import TAX_STEP, next_step, tax_types_mapped
+    from tests.ops.test_setup_gate_and_doctor import _keyed_jde
+
+    store = chart_company.store
+    env = Settings.from_env(tmp_path / "none.env")
+
+    def seen() -> dict:
+        with using_store(store):
+            mapped = tax_types_mapped(store)
+        state = "ok" if mapped == len(TAX_TYPES) else "todo"
+        steps = [("ok", "Your name", ""), ("ok", "GL accounts", ""), (state, TAX_STEP, ""),
+                 ("todo", "Process your first invoices", "")]  # fmt: skip
+        doctor = {c.area.split()[1]: f"[{c.status}] {c.detail}"
+                  for c in run_checks(env, store.reference_data, llm_checks=False, erp_posts=taxes_jde_posts(store))
+                  if c.area.startswith("tax ")}  # fmt: skip
+        page = html.unescape(re.sub(r"\s+", " ", chart_company_client.get("/accounts?tab=tax").text))
+        help_page = html.unescape(re.sub(r"\s+", " ", chart_company_client.get("/help").text))
+        return {"mapped": mapped, "card": next_step(steps)["title"], "doctor": doctor,
+                "asked": [t for t in TAX_TYPES if f'aria-label="{t} GL account"' in page],
+                "quick start": JDE_TAX_POSTED in help_page, "pick one": JDE_TAX_ON_GL in help_page}  # fmt: skip
+
+    for tax in ("GST", "HST", "QST", "PST"):
+        store.set_tax_treatment(tax, RECOVERABLE if tax != "PST" else EXPENSE_TO_LINE, "")
+    posted = "[PASS] recoverable on the voucher's pay item: JD Edwards posts it itself, no GL account needed"
+    unmapped = "[WARN] recoverable but no GL account mapped yet (invoices with it will error)"
+    # (the PST's box, hidden while it is added to the expense lines, is asked where code C keeps it off the pay item)
+    for name, changes, asked in [("every province on V", (), ["OTHER"]),
+                                 ("BC on C, Quebec on V", [("BC", "ZBCGP", "C")], ["PST", "OTHER"])]:  # fmt: skip
+        _keyed_jde(store, changes, "ZGST")
+        now = seen()
+        assert now["doctor"]["QST"] == now["doctor"]["GST"] == posted, name
+        assert (now["mapped"], now["asked"], now["quick start"]) == (5, asked, True), name
+        assert now["card"] == "Add your first invoices", name
+    for code in ("C", "B"):  # Quebec on a code that keeps the QST off the pay item: its account is asked
+        _keyed_jde(store, [("QC", "ZQCGQ", code)], "ZGST")
+        now = seen()
+        assert now["doctor"]["QST"] == unmapped and now["doctor"]["GST"] == posted, code
+        assert (now["mapped"], now["card"]) == (4, "Set up the sales tax accounts") and "QST" in now["asked"]
+        assert (now["quick start"], now["pick one"]) == (False, True), code
+    store.set_tax_treatment("PST", RECOVERABLE, "")  # (a PST recovered: on code V only)
+    for code, said in (("V", posted), ("C", unmapped)):
+        _keyed_jde(store, [("SK", "ZSKGP", code)], "ZGST")
+        assert seen()["doctor"]["PST"] == said, code
+    store.set_tax_treatment("PST", EXPENSE_TO_LINE, "")
+    _keyed_jde(store, [("BC", "ZBCGP", "C")], "ZGST", on_gl=True)  # the tax on G/L lines: each asked its account
+    now = seen()
+    assert now["doctor"]["GST"] == now["doctor"]["QST"] == unmapped and now["mapped"] == 2
+    assert now["asked"] == list(TAX_TYPES) and now["pick one"]
+    jde_settings.show(store, False)  # JD Edwards not in use
+    now = seen()
+    assert now["doctor"]["GST"] == unmapped and now["asked"] == list(TAX_TYPES)
+
+
+def test_the_sales_tax_card_names_the_taxes_not_set_and_the_gst_only_tax_area_with_jd_edwards(chart_company, tmp_path):
+    """B-3633: with JD Edwards in use the "Set up the sales tax accounts" card always said "GST, HST and QST each need
+    a GL account", also where only the GST was counted not set (a PST province's area on code C with no GST-only tax
+    area chosen: its invoices of the GST alone go with the exempt code, the GST on a G/L line of its own), and named
+    only the Sales tax accounts tab. It now names the taxes the Setup step counts as not set and, for the GST with no
+    GST-only tax area chosen, that other way out with its place. Without JD Edwards, its words as before."""
+    from ap_coder.core.tax_setup import EXPENSE_TO_LINE, RECOVERABLE
+    from ap_coder.erp import jde_settings
+    from ap_coder.web.core import using_store
+    from ap_coder.web.pages.process import TAX_STEP, next_step, tax_types_mapped
+    from tests.ops.test_setup_gate_and_doctor import _keyed_jde
+
+    store = chart_company.store
+    steps = [("ok", "Your name", ""), ("ok", "GL accounts", ""), ("todo", TAX_STEP, ""),
+             ("todo", "Process your first invoices", "")]  # fmt: skip
+    before = ("GST, HST and QST each need a GL account (PST is added to each expense line, so it needs none), so "
+              "approved invoices can be posted. Then Save tax setup.")  # fmt: skip
+    gst_only = 'Settings → JD Edwards E1, the card "GST alone: a GST-only tax area"'
+
+    def card() -> tuple[int, str]:
+        with using_store(store):
+            return tax_types_mapped(store), next_step(steps, store)["text"]
+
+    for tax in ("GST", "HST", "QST", "PST"):
+        store.set_tax_treatment(tax, RECOVERABLE if tax != "PST" else EXPENSE_TO_LINE, "")
+    jde_settings.show(store, False)
+    assert card()[1] == next_step(steps)["text"] == before  # JD Edwards not in use: as before
+    _keyed_jde(store, [("BC", "ZBCGP", "C")], "")
+    mapped, text = card()
+    assert mapped == 4 and text.startswith("The GST needs a GL account") and gst_only in text, text
+    assert "HST" not in text and "QST" not in text
+    _keyed_jde(store, [("QC", "ZQCGQ", "C")], "ZGST")  # the QST kept off the pay item: its account asked
+    mapped, text = card()
+    assert mapped == 4 and text.startswith("The QST needs a GL account") and gst_only not in text, text
+    _keyed_jde(store, [("BC", "ZBCGP", "C"), ("QC", "ZQCGQ", "C")], "")
+    mapped, text = card()
+    assert mapped == 3 and text.startswith("The GST and QST each need a GL account") and gst_only in text, text
+
+
+def test_add_invoices_and_the_welcome_page_draw_the_sales_tax_card_of_the_jd_edwards_set_up(tmp_path, monkeypatch):
+    """B-3633, on the two pages that draw the card (each hands its data to ``next_step``): a laptop's folder keyed the
+    department's way, British Columbia put on code C with no GST-only tax area, counts 4 of 5 set, and the card on Add
+    invoices and on the welcome page names the GST alone with the GST-only tax area's card as the other way out; that
+    area chosen, the step is set and the card is gone."""
+    import html
+
+    from ap_coder.core.tax_setup import EXPENSE_TO_LINE, RECOVERABLE
+    from ap_coder.web.core import first_run
+    from ap_coder.web.pages import process
+    from tests.ops.test_setup_gate_and_doctor import _keyed_jde
+    from tests.webclient import client_for
+
+    monkeypatch.setenv("AP_REVIEWER", "Pat Tester")
+    monkeypatch.setattr(process, "lm_studio_step", lambda store, settings: ("ok", process.LM_STUDIO, "ready"))
+    store = first_run(tmp_path / "laptop" / "ap_coder.db", server=False)
+    load_sample_setup(store)
+    for tax in ("GST", "HST", "QST", "PST"):
+        store.set_tax_treatment(tax, RECOVERABLE if tax != "PST" else EXPENSE_TO_LINE, "")
+    client = client_for(store)
+
+    def said(url: str) -> str:
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", client.get(url).text)).split())
+
+    _keyed_jde(store, [("BC", "ZBCGP", "C")], "")
+    for url in ("/process", "/review"):
+        page = said(url)
+        assert "4 of 5 set" in page, url
+        assert "Set up the sales tax accounts The GST needs a GL account, so approved invoices" in page, url
+        assert 'Settings → JD Edwards E1, the card "GST alone: a GST-only tax area"' in page, url
+        assert "GST, HST and QST each need a GL account" not in page, url
+    _keyed_jde(store, [("BC", "ZBCGP", "C")], "ZGST")
+    for url in ("/process", "/review"):
+        page = said(url)
+        assert "5 of 5 set" in page and "Set up the sales tax accounts" not in page, url

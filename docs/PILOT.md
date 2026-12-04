@@ -164,7 +164,7 @@ server; then press Check again in AP Coder's Settings → Reading (no need to re
    OvisOCR2 reads a scan of a sample invoice whose answers are known, field by field. This takes 10 to 20
    minutes on a laptop the first time (once per model). *Settings → Reading* shows its progress and, after,
    what it read on the test invoice. Until it has passed, invoices are read by OCR and wait for a person; a
-   banner on the Import invoices and Review pages says so.
+   banner on the Add invoices and To review pages says so.
 
 There is nothing to choose and nothing to link: every invoice is read the same way. A failed self-test is
 tried again a day later, or at once with *Run the self-test again* in *Settings → Reading*.
@@ -235,16 +235,16 @@ bundle with the internet cut off, on Windows and on a Mac that has only Python 3
    close it to stop AP Coder. Double-clicking again while it runs just brings the running dashboard back
    up in the browser; it never starts a second copy. Each page has its own address, so a page or an
    invoice (`/review/<number>`) can be bookmarked or opened in a second tab.
-2. **Bring in invoices:** drop PDFs, scans or photos in the **invoices folder** (Import invoices →
-   *Open folder*), or upload them on the *Import invoices* page.
-3. **Review (the clerk's job):** open each invoice in the *Review queue*, check the fields marked
+2. **Bring in invoices:** drop PDFs, scans or photos in the **invoices folder** (Add invoices →
+   *Open folder*), or upload them on the *Add invoices* page.
+3. **Review (the clerk's job):** open each invoice on *To review*, check the fields marked
    *Check*, the GL split and the tax lines, correct what is wrong and click **Approve & teach** (or park /
    reject). Each corrected field is recorded for that vendor and updates its template; the confirmation
-   says what was learned and how far the vendor is from touchless. *Learning & accuracy → Supplier
+   says what was learned and how far the vendor is from touchless. *What was learned → Supplier
    learning* shows each vendor's training. Bulk approvals nobody opened don't count toward touchless.
 4. **Export:** on a laptop, to Excel or CSV (for anyone without JD Edwards; the company's pilot writes pending
-   batches to JD Edwards instead, which AP approves and posts in E1): *Exports* → pick the approved invoices →
-   *Excel workbook* (the first time) or *CSV, one row per GL line* → download the batch and import it into the ERP. Exports opens
+   batches to JD Edwards instead, which AP approves and posts in E1): *To key into JDE* → pick the approved invoices →
+   *Excel workbook* (the first time) or *CSV, one row per GL line* → download the batch and import it into the ERP. The page opens
    on the format used last. **JD Edwards E1** (a ZIP of F0411Z1 / F0911Z1 CSVs to load with R04110ZA) is hidden
    on a laptop: *Settings → About → Show JD Edwards settings* shows its settings tab and export format again
    ([JDE_E1.md](JDE_E1.md)). With it on, each vendor needs its address number (AN8) before its invoices can be
@@ -337,7 +337,7 @@ so.
 
 Touchless processing is **off** by default, and stays off for the pilot and until the company's AI team
 has done its model-risk review (D-144): every invoice is approved by a person. Let the clerks review,
-correct and *Approve & teach*, and watch **Learning & accuracy → Supplier learning**: it shows, vendor by
+correct and *Approve & teach*, and watch **What was learned → Supplier learning**: it shows, vendor by
 vendor, how often a field was corrected and how far each one is from the bar.
 
 Once that review allows it, and several of your regular vendors are close to the bar with the corrections
@@ -351,7 +351,7 @@ log with their name). From then on, a vendor that meets the bar goes touchless b
 - the last 10 with no correction at all.
 
 5% of touchless invoices still go to a person as an audit. One correction, or a touchless invoice
-reopened, suspends the vendor until the invoices since show 99% again (about 21 without a correction). *Keep supervised* (Learning & accuracy)
+reopened, suspends the vendor until the invoices since show 99% again (about 21 without a correction). *Keep supervised* (What was learned)
 keeps one vendor with a person whatever its record. Some invoices always go to a person: a changed bank
 account or GST/HST number, any sign of a duplicate, an unusual amount, a vendor not in the vendor master
 or on hold, a credit note, a total above *Largest invoice approved without a person* (5,000.00 CAD by
@@ -394,11 +394,13 @@ whole data folder.
 
 **From GitHub's ZIP, AP Coder asks for you** (D-247). Each time you start it, it asks GitHub (one request, nothing
 about you or this computer sent) whether a newer *tested* version is out: one that passed all of AP Coder's checks on
-GitHub. When there is one, the window says which, with what is new, and asks *Update now? [Y/n]*. Enter (or *y*)
+GitHub. When there is one, the window says which, with what is new, and asks *Update now? Your invoices and settings
+are kept (a backup is made first). [Y/n]*. Enter (or *y*)
 downloads it from GitHub, checks it is the file GitHub lists, unzips it into a new folder beside this one, and
 starts it: it takes over as below. *n* starts this version and does not ask about that one again
-(`APProcessor.bat --update` asks again). It never updates by itself, never with nobody at the window, and never from
-the offline bundle (IT's bundle asks nothing: IT gives you the next one). When GitHub can't be reached, the window says
+(`APProcessor.bat --update` asks again). It updates only on a yes, never with nobody at the window, and never from
+the offline bundle (IT's bundle asks nothing: IT gives you the next one). One exception: started with `--yes` (no
+questions), it takes a newer tested version without asking; add `--no-update` to leave it. When GitHub can't be reached, the window says
 *Couldn't check for a newer version of AP Coder; starting this one*, within 5 seconds. To switch the question off:
 start with `--no-update` once, or set `AP_UPDATE_CHECK=0` (e.g. `setx AP_UPDATE_CHECK 0`).
 
@@ -421,7 +423,9 @@ That is all. The new version takes over:
   *Replaced AP Coder X with an older build, Y*. The old window, if it was still open, simply ends when it is 0.2.0
   (this update); from 0.3.0 on it says *A newer AP Coder took over; you can close this window.*
 - **Your data is kept.** The data folder (`C:\Users\<you>\APCoder`) is never replaced. Before the new version
-  brings the database up to date, it copies it to the `backups` folder
+  opens the database, it copies it and the data folder's files to the `backups` folder
+  (`ap_coder-<date>-before-update-<version>.db`), whether you said yes to *Update now?* or unzipped it yourself;
+  when it also brings the database up to date, it copies it again just before
   (`ap_coder-<date>-before-update-from-schema-<n>.db`). Data an older version kept inside its own folder
   (`private\`) and a `.env` left there move into the data folder (when the data folder already has data of
   its own, they go, whole, to `backups\from-<folder>-<date>`: nothing is merged). Settings that are no longer

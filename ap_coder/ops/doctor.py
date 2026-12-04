@@ -21,9 +21,10 @@ from ..ai.extraction import ExtractionResult, build_credential
 from ..ai.inference import CodingError, InvoiceCoder, ModelProfile
 from ..ai.local_llm import check_server, resolve_provider
 from ..coding.tax import TAX_TYPES
-from ..core.config import Settings, _on_this_network
+from ..core.config import Settings, _on_this_network, left_out
 from ..core.reference_data import ReferenceData
 from ..core.schema import line_gl_codes, plan_code_enums
+from ..core.tax_setup import TaxSetup
 from .offline import internet_allowed
 
 PASS, WARN, FAIL, SKIP = "PASS", "WARN", "FAIL", "SKIP"
@@ -120,11 +121,14 @@ def run_checks(
     llm_checks: bool = True,
     bundled: bool = False,
     erp_posts: frozenset[str] = frozenset(),
+    tax: TaxSetup | None = None,
 ) -> list[Check]:
     """Every check, in order. ``llm_checks=False`` leaves out the two that ask LM Studio (the chat model and the page
     reader): the launcher's summary has its own lines for them, from one question to LM Studio. ``bundled``: the
     reference data is the sample bundled in data/, nothing imported yet (said on its lines, B-1194). ``erp_posts``:
-    the recovered taxes JD Edwards posts itself from the pay item (``taxes_jde_posts``): they need no GL account."""
+    the recovered taxes JD Edwards posts itself from the pay item (``taxes_jde_posts``): they need no GL account.
+    ``tax``: the Tax setup the tax lines tell instead of the bundled sample's (``bundled``): the data folder's own, or
+    a mapping given on the command line; with none, those lines say they are the sample's."""
     checks: list[Check] = []
 
     def add(area: str, status: str, detail: str) -> None:
@@ -137,7 +141,7 @@ def run_checks(
     # --- Configuration ----------------------------------------------------------
     provider = _configuration_checks(settings, add, llm_checks)
     # --- Reference data -----------------------------------------------------------
-    reference = _reference_checks(settings, load_reference, add, bundled, erp_posts)
+    reference = _reference_checks(settings, load_reference, add, bundled, erp_posts, tax)
 
     # --- Live connectivity ------------------------------------------------------------
     if not online:
@@ -195,6 +199,8 @@ def _offline_checks(add: Callable[[str, str, str], None]) -> None:
 def _configuration_checks(settings: Settings, add: Callable[[str, str, str], None], llm_checks: bool) -> str:
     """Azure (off in the offline build), the AI model and the engine's settings; the model's provider."""
     di, oai, eng = settings.document_intelligence, settings.openai, settings.engine
+    for said in left_out():  # a .env value no setting can hold, left out so AP Coder starts
+        add("settings file", WARN, said)
     if di.endpoint and internet_allowed():
         add("DI endpoint", PASS, "set")
         add("DI auth", PASS, "API key" if di.api_key else "Entra ID (DefaultAzureCredential)")
@@ -236,7 +242,8 @@ def _configuration_checks(settings: Settings, add: Callable[[str, str, str], Non
 
 def _reference_checks(settings: Settings, load_reference: Callable[[], ReferenceData],
                       add: Callable[[str, str, str], None], bundled: bool,
-                      erp_posts: frozenset[str] = frozenset()) -> ReferenceData | None:  # fmt: skip
+                      erp_posts: frozenset[str] = frozenset(),
+                      own_tax: TaxSetup | None = None) -> ReferenceData | None:  # fmt: skip
     """The GL accounts, cost centers, tax set-up, policy notes and the prompt they make; the reference data."""
     eng = settings.engine
     reference: ReferenceData | None = None
@@ -272,21 +279,24 @@ def _reference_checks(settings: Settings, load_reference: Callable[[], Reference
             add(label, status, detail)
 
         known = set(reference.chart_of_accounts.codes)
+        # Before GL accounts are imported, the data folder's own Tax setup where there is one (or the mapping given on
+        # the command line), else the sample's, said
+        tax = own_tax if bundled and own_tax is not None else reference.tax
+        sample = " (bundled sample shown)" if bundled and own_tax is None else ""
         for tax_type in TAX_TYPES:
-            t = reference.tax.treatment(tax_type)
+            t = tax.treatment(tax_type)
             if not t.needs_gl:
-                add(f"tax {tax_type}", PASS, f"{t.treatment} (added to each expense line's GL)")
+                status, detail = PASS, f"{t.treatment} (added to each expense line's GL)"
             elif not t.gl_code and tax_type in erp_posts:
-                add(f"tax {tax_type}", PASS, f"{t.treatment} on the voucher's pay item: JD Edwards posts it itself, no "
-                    "GL account needed")  # fmt: skip
+                status, detail = PASS, (f"{t.treatment} on the voucher's pay item: JD Edwards posts it itself, no GL "
+                                        "account needed")  # fmt: skip
             elif not t.gl_code:
-                add(
-                    f"tax {tax_type}", WARN, f"{t.treatment} but no GL account mapped yet (invoices with it will error)"
-                )
+                status, detail = WARN, f"{t.treatment} but no GL account mapped yet (invoices with it will error)"
             elif t.gl_code not in known:
-                add(f"tax {tax_type}", FAIL, "mapped GL account is not in the GL accounts list")
+                status, detail = FAIL, "mapped GL account is not in the GL accounts list"
             else:
-                add(f"tax {tax_type}", PASS, f"{t.treatment} -> mapped GL account")
+                status, detail = PASS, f"{t.treatment} -> mapped GL account"
+            add(f"tax {tax_type}", status, detail + sample)
         add("policy notes", PASS if reference.notes else WARN, f"{len(reference.notes)} rule(s)")
 
         coder = InvoiceCoder(settings, reference, client=object())
@@ -334,10 +344,15 @@ def _live_checks(settings: Settings, provider: str, reference: ReferenceData | N
 
 
 def taxes_jde_posts(store: Any) -> frozenset[str]:
-    """The recovered taxes JD Edwards posts itself from the voucher's pay item whatever the province (JD Edwards in
-    use, the tax not coded to G/L lines, every province's tax explanation code recovering it): no sales-tax GL account
-    of AP Coder's is posted to for them (B-2259, B-2315)."""
-    from ..coding.tax import PROVINCES
+    """The recovered taxes JD Edwards posts itself from the voucher's pay item (JD Edwards in use, the tax not coded
+    to G/L lines): no sales-tax GL account of AP Coder's is posted to for them (B-2259, B-2315). Each tax is judged on
+    the provinces that charge it, by the rate table (T-02: the GST in every province, the HST in the HST provinces,
+    the PST in BC, Saskatchewan and Manitoba, the QST in Quebec): every code its vouchers there go with must recover
+    it (J-07). A province's box with no tax area counts by its code: under V, C or B its vouchers are held for a
+    person (``JDE_TAX_AREA``), none posted to an account of ours; under E or none the tax is ours to post. A tax no
+    province charges (OTHER) is never JD Edwards', nor one the Tax setup posts to an expense account of its own (it
+    stays in the G/L lines)."""
+    from ..core.tax_setup import EXPENSE_SEPARATE, PROVINCES, TaxRateTable
     from ..erp import jde_settings
     from ..erp.jde_voucher import RECOVERABLE_BY_CODE
 
@@ -346,11 +361,70 @@ def taxes_jde_posts(store: Any) -> frozenset[str]:
     settings = jde_settings.load(store)
     if settings.tax_on_gl:
         return frozenset()
-    posts = frozenset(TAX_TYPES)
-    for province in PROVINCES:
-        area = settings.tax_map.get(province)
-        posts &= RECOVERABLE_BY_CODE.get(area.code.strip().upper() if area else "", frozenset())
-    return posts
+    charged_in: dict[str, set[str]] = {}
+    for rate in TaxRateTable.load().in_force():
+        charged_in.setdefault(rate.tax_type, set()).update([rate.province] if rate.province else PROVINCES)
+    separate = {tax for tax, t in store.tax_treatments().items() if t.treatment == EXPENSE_SEPARATE}
+    return frozenset(
+        tax for tax, provinces in charged_in.items()
+        if tax not in separate and all(tax in RECOVERABLE_BY_CODE.get(code, frozenset())
+               for province in provinces for code in _codes_charging(province, tax, settings))
+    )  # fmt: skip
+
+
+def _codes_charging(province: str, tax: str, settings: Any) -> list[str]:
+    """The tax explanation codes the vouchers of a supply in ``province`` that charge ``tax`` go with
+    (``jde_voucher._tax_area_code``): the tax map's, and for the GST or the HST charged in a PST province without
+    its PST, the self-assessed code (the PST owed), V on the GST-only tax area, or the exempt code (none owed, on an
+    area that holds the PST: the GST on its own G/L line, B-922)."""
+    from ..erp.jde_settings import PST_PROVINCES, TaxArea
+    from ..erp.jde_voucher import _holds_pst
+
+    row = settings.tax_map.get(province) or TaxArea("", "")
+    code = row.code.strip().upper()
+    codes = [code]
+    if province in PST_PROVINCES and tax in ("GST", "HST"):
+        codes.append(settings.self_assessed_code.strip().upper())
+        holds = _holds_pst(province, row.tax_area.strip(), settings, None)
+        if settings.gst_only_area and holds:
+            codes.append("V")
+        elif code not in ("V", "C") or holds:
+            codes.append(settings.exempt_code.strip().upper())
+    return codes
+
+
+def _keying_not_set_up(store: Any) -> str:
+    """What to say of a laptop's data folder whose JD Edwards keying was never set up the department's way
+    (``web.core.keying_to_set_up``) while JD Edwards is in question (its chart loaded, or JD Edwards in use): its
+    database was made by a command or an earlier AP Coder, not by a start (``first_run``). Said with what sets it up
+    there: the launcher's question (``older_folder_start``), the To review card (``screens_to_choose``) or Settings →
+    About's Screens. "" when it is set up, or for a demo (scripts/demo.bat, AP_DEMO=1: the launcher asks nothing)."""
+    from ..erp import jde_settings
+    from ..web.core import ASK_SIMPLE, EVERYTHING, PILOT_SETUP, SCREENS, SIMPLE, keying_to_set_up
+    from ..web.pages import PAGES
+
+    if os.environ.get("AP_DEMO", "").strip() == "1" or not keying_to_set_up(store):
+        return ""
+    if not store.has_chart() and not jde_settings.in_use(store):
+        return ""
+    screens = store.get_setting(SCREENS)
+    question = ASK_SIMPLE.split("?")[0] + "?"
+    queue = next(page.title for page in PAGES if page.key == "review")
+    ways = []
+    if not store.get_setting(PILOT_SETUP) and screens in (None, "", SIMPLE):
+        ways.append(f"start AP Coder from its launcher with someone at the window, and answer yes if it asks "
+                    f"“{question}”")  # fmt: skip
+    if not screens:
+        ways.append(f"open {queue} and press “Use the simple screens” on its card")
+    if screens == EVERYTHING:
+        ways.append("in Settings → About, choose Simple under Screens and press Save")
+    if not ways:
+        ways.append("in Settings → About, choose Everything under Screens and press Save, then Simple and Save")
+    return (
+        "not set up on this data folder (a start sets it up on a new data folder only, and this one's database was "
+        "made by a command or an earlier AP Coder): no keying sheet, the tax not keyed on the voucher's pay item. "
+        "To set it up, " + ", or ".join(ways) + "."
+    )
 
 
 def store_checks(store: Any, server: bool) -> list[Check]:
@@ -366,6 +440,8 @@ def store_checks(store: Any, server: bool) -> list[Check]:
     checks: list[Check] = []
     if not server and store.get_setting("sign_in") == "laptop":  # (core/store/sign_in.py's words, D-243)
         checks.append(_laptop_sign_in(store))
+    if not server and (said := _keying_not_set_up(store)):
+        checks.append(Check("JD Edwards keying", WARN, said))
     if server:
         checks.append(_server_accounts(store))
         from .health import store_rows
@@ -374,10 +450,13 @@ def store_checks(store: Any, server: bool) -> list[Check]:
     if jde_settings.receipts_none(store):
         checks.append(Check("JD Edwards receipts", WARN, jde_settings.receipts_none_said()))
     cfg = jde_ais.load(store)
+    from ..web.core import page_meta  # (the page as the menu of this set-up names it, B-3630)
+
+    exports = page_meta(store, "exports").title
     if not cfg.on:
-        checks.append(Check("JD Edwards API", SKIP, "off: JD Edwards gets the batch files (Exports)"))
+        checks.append(Check("JD Edwards API", SKIP, f"off: JD Edwards gets the batch files ({exports})"))
     else:
-        usable, state = jde_ais.status(cfg)
+        usable, state = jde_ais.status(cfg, exports)
         detail = state if usable else f"on, but: {state} (Settings → JD Edwards E1 → API connection)"
         checks.append(Check("JD Edwards API", PASS if usable else FAIL, detail))
         tested = jde_ais.last_test(store)
@@ -391,7 +470,7 @@ def store_checks(store: Any, server: bool) -> list[Check]:
             checks.append(Check("JD Edwards API test", WARN, f"failed {tested.get('at', '')}: {error}"))
         queue = jde_post.waiting(store)
         checks.append(Check("JD Edwards API queue", WARN if queue else PASS,
-                            f"{len(queue)} voucher(s) waiting to be sent (Exports → the batch → JD Edwards API)"
+                            f"{len(queue)} voucher(s) waiting to be sent ({exports} → the batch → JD Edwards API)"
                             if queue else "nothing waiting"))  # fmt: skip
     hub = HubConfig.load(store)
     if not hub.enabled:
@@ -530,6 +609,12 @@ def _local_check(settings: Settings, provider: str) -> tuple[str, str, str]:
             WARN,
             f"{status.server_title} is running but no model is loaded",
         )
+    if getattr(
+        status, "refused", ""
+    ):  # nothing asked: why, and what to set (the report names no address off this network)
+        name = urlparse(status.base_url).netloc.rsplit("@", 1)[-1]
+        said = local_llm.refused_said(status.refused, local_llm.address_setting(settings, status.base_url))
+        return "local model", WARN, said.replace(name, "its address", 1) + " Meanwhile accounts come from AP's history."
     detail = (f"not running at {where} (optional: accounts come from AP's history meanwhile; LM Studio: Developer "
               "tab -> Start server)")  # fmt: skip
     return "local model", WARN, detail
@@ -665,6 +750,77 @@ def for_this_build(checks: list[Check]) -> list[Check]:
         )
         if c.area == "package openai" and c.status == PASS:
             detail += " (LM Studio's client)"
+        out.append(Check(c.area, c.status, detail))
+    return out
+
+
+AIS_ADDRESS, AIS_AREA = "the AIS Server's address", "JD Edwards API"  # (its lines' areas begin so)
+
+
+def _endpoints(settings: Settings, store: Any = None) -> list[tuple[str, str]]:
+    """(address, what the report says instead) for each server AP Coder may contact: the model servers and their
+    backups, Azure's endpoints, and with the database the AIS Server, the finance hub's OneLake and Azure Document
+    Intelligence's endpoint as its check reads it."""
+    llm, pages = settings.llm, settings.page_reader
+    named = [(llm.base_url, "AP_LLM_BASE_URL"), (pages.base_url, "AP_PAGE_READER_BASE_URL"),
+             (llm.backup_url, "AP_LLM_BACKUP_URL"), (pages.backup_url, "AP_PAGE_READER_BACKUP_URL"),
+             (settings.document_intelligence.endpoint, "AZURE_DOCUMENT_INTELLIGENCE_ENDPOINT"),
+             (settings.openai.endpoint, "AZURE_OPENAI_ENDPOINT")]  # fmt: skip
+    if store is not None:
+        from ..ai import azure_check
+        from ..erp import jde_ais
+        from ..erp.hub.run import HubConfig
+
+        named += [(azure_check.load_settings(store, settings).endpoint, azure_check.ENDPOINT_ENV),
+                  (jde_ais.load(store).base_url, AIS_ADDRESS),
+                  (HubConfig.load(store).onelake_url, "(the address in Settings → Finance hub)")]  # fmt: skip
+    return [(url.strip(), name) for url, name in named if url and url.strip()]
+
+
+def without_addresses(checks: list[Check], settings: Settings, store: Any = None) -> list[Check]:
+    """The checks with every server's address in their words (a URL, its host and port, a host off this computer)
+    replaced by the setting it comes from: the report says "no secrets or endpoint URLs included", and is pasted
+    into messages that leave the company."""
+    import ipaddress
+    import re
+
+    def loopback(host: str) -> bool:
+        try:
+            return host == "localhost" or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            return False
+
+    swaps: list[tuple] = []  # (pattern, setting[, the areas of the lines it is replaced in])
+    for url, name in _endpoints(settings, store):
+        parts = urlparse(url if "//" in url else f"https://{url}")
+        netloc, host = parts.netloc, parts.hostname or ""
+        if not netloc:
+            continue
+        # The URL with whatever path follows it (its last full stop or colon left to the sentence), its host and
+        # port, and a host that is not this computer's (as a whole name, never inside another). A host of one word
+        # (a server named "server") alone is a word of the report's too ("Start server"): only its URL and host:port go.
+        dotted = "." in host or ":" in host
+        # An AIS Server named by an ordinary word (server, ais, jde) is never one in its lines' own words ("is the
+        # AIS Server running", "check the AIS address", "python -m ap_coder jde test", "https://<server>:<port>")
+        # nor in what replaced it, "the AIS Server's address" (B-3634).
+        ais_word = name == AIS_ADDRESS and not dotted
+        own = (r"(?<!AIS )(?<!ap_coder )(?<!<)", r"(?!\s+(?:Server|address)\b)(?!>)")
+        before, after = own if ais_word else ("", "")
+        swaps.append((re.compile(rf"\w+://{re.escape(netloc)}(?:[^\s,;)]*[^\s,;).:])?", re.IGNORECASE), name))
+        for found in dict.fromkeys((netloc, netloc.rsplit("@", 1)[-1])):
+            swaps.append((re.compile(rf"(?<![\w.-]){before}{re.escape(found)}(?![\w-]|\.\w){after}", re.IGNORECASE),
+                          name))  # fmt: skip
+        # The JD Edwards API lines name the AIS Server by its host alone, of one word too on a company network: in
+        # them it is the address whatever it spells (B-3620), of three letters too (B-3634).
+        if (dotted and len(host) >= 4 or ais_word and len(host) >= 3) and not loopback(host):
+            alone = re.compile(rf"(?<![\w.-]){before}{re.escape(host)}(?![\w-]|\.\w){after}", re.IGNORECASE)
+            swaps.append((alone, name) if dotted else (alone, name, AIS_AREA))
+    out = []
+    for c in checks:
+        detail = c.detail
+        for pattern, name, *area in swaps:
+            if not area or c.area.startswith(area[0]):
+                detail = pattern.sub(name, detail)
         out.append(Check(c.area, c.status, detail))
     return out
 

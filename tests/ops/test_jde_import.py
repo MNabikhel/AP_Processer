@@ -388,6 +388,27 @@ def test_a_file_that_is_none_of_the_reports_is_said_and_nothing_found_is_exit_co
     assert code == 2 and "notes.csv" in out and "none of JD Edwards' reports" in out
 
 
+def test_with_json_each_refusal_that_ends_with_exit_code_2_is_json(tmp_path):
+    """With --json, whose help says JSON is the only output on standard output, the refusals that end with exit code
+    2 (a folder that is not there, no file of a report the command loads, --by-company without --mode replace, no
+    file named) wrote plain words: a scheduled task's parser stopped on them. Each is now JSON of the shape the busy
+    and dates refusals have, its words in "stopped"; without --json the words are as before (B-3580)."""
+    (tmp_path / "notes.csv").write_text("Note,Who\nfirst,me\n", encoding="utf-8")
+    db = tmp_path / "ap.db"
+    for given, words in (([str(tmp_path / "no-such-pull")], "nothing was loaded"),
+                         ([str(tmp_path / "notes.csv")], "nothing was loaded"),
+                         ([str(tmp_path), "--by-company"], "--by-company goes with --mode replace"),
+                         ([], "Name the pull's files or its folder")):  # fmt: skip
+        code, plain = _cli(*given, db=db)
+        assert code == 2 and words in plain and not plain.lstrip().startswith("{"), plain
+        code, out = _cli(*given, "--json", db=db)
+        said = json.loads(out)
+        assert code == 2 and said["ok"] is False and said["tables"] == {} and said["busy"] == "", out
+        assert words in said["stopped"] and set(said) == {"ok", "tables", "unknown", "busy", "stopped"}, out
+        if given and given[0].endswith(("no-such-pull", "notes.csv")):
+            assert said["unknown"] and Path(given[0]).name in said["unknown"][0], out
+
+
 @pytest.mark.slow
 def test_a_60000_row_gl_file_loads_in_chunks_of_at_most_5000_rows_with_memory_bounded(tmp_path, monkeypatch):
     """A made-up F0911 of 10,000 vouchers of 6 lines each in one CSV file: loaded chunk by chunk, each chunk cut where
@@ -1674,6 +1695,40 @@ def test_jd_edwards_automatic_entries_in_a_g_l_pull_are_left_out_wherever_they_a
     assert _kept_all(store) == stores["without"][0]
 
 
+def test_the_rows_read_of_a_g_l_pull_count_jd_edwards_automatic_entries_left_out_as_read_and_skipped(tmp_path, truth):
+    """A G/L pull of 1 voucher line and 1 automatic entry (document type AE, J-90) a voucher said "1 row read, 1
+    loaded" beside "1 row of JD Edwards' automatic entries ... left out": a person reading the files' rows found more
+    than were read. Rows read are now every row of the files, those left out counted as skipped (as B-3486 counts the
+    other rows the reader leaves out), in the dry run too; what is kept is as it was (B-3390, B-3562)."""
+    fields = [name for name, _title in made.BUILD_SHEET["gl_lines"]]
+    at = {name: fields.index(name) for name in ("GLDOC", "GLDCT", "GLJELN", "GLANI", "GLAA", "GLEXR")}
+    rows = made.pull_rows(truth)["gl_lines"]
+    with_entries = []
+    for document in dict.fromkeys(str(row[at["GLDOC"]]) for row in rows):
+        lines = [row for row in rows if str(row[at["GLDOC"]]) == document]
+        entry = list(lines[0])
+        entry[at["GLDCT"]], entry[at["GLJELN"]] = "AE", 1.0
+        entry[at["GLANI"]] = str(entry[at["GLANI"]]).split(".")[0] + ".2110"
+        entry[at["GLAA"]], entry[at["GLEXR"]] = -round(sum(float(li[at["GLAA"]]) for li in lines), 2), ""
+        with_entries += [*lines, entry]
+    entries = len(with_entries) - len(rows)
+    folder = tmp_path / "pull"
+    made.write_pull(folder, "gl_lines", with_entries, "00210")
+    plain = tmp_path / "plain"
+    made.write_pull(plain, "gl_lines", rows, "00210")
+    kept = _run(Store(tmp_path / "plain.db"), plain)["tables"]["journal"]
+    dry = _run(None, folder, dry_run=True)["tables"]["journal"]
+    store = Store(tmp_path / "ap.db")
+    result = _run(store, folder)
+    table = result["tables"]["journal"]
+    assert result["ok"] and table["read"] == len(with_entries) == dry["read"], (table, dry)
+    assert table["imported"] == kept["imported"] and table["skipped"] == kept["skipped"] + entries, (table, kept)
+    assert table["read"] == table["imported"] + table["skipped"], table
+    line = jde_import.table_lines("journal", table)[0]
+    assert f"{len(with_entries):,} rows read, {kept['imported']:,} loaded." in line, line
+    assert jde_import.journal.automatic_said(entries) in table["said"], table["said"]
+
+
 def test_a_month_end_replace_then_refreshes_by_date_updated_keep_what_one_whole_load_of_each_day_keeps(tmp_path, truth):
     """Every table loaded with --mode replace at month end, then three refreshes of only the rows changed since (new
     vouchers with GST lines, a pay item paid, a remark changed and a PO line partly received; a voucher voided whole
@@ -2058,7 +2113,7 @@ def test_a_refresh_of_some_chart_accounts_merges_them_by_their_account_and_remov
     assert pairs.status(unit, renamed[2]) == NOT_POSTABLE and pairs.status(unit, "6999.41") == OK
     said = result["tables"]["chart"]
     assert said["changed"] == {"accounts": 2, "first": [f"{unit}.{renamed[2]}", f"{unit}.6999.41"]}
-    assert any("1 rows added, 1 changed, 0 removed" in line for line in said["said"]), said["said"]
+    assert any("1 row added, 1 changed, 0 removed" in line for line in said["said"]), said["said"]
     again = _run(store, tmp_path / "refresh")
     assert again["ok"] and "changed" not in again["tables"]["chart"] and store.chart_accounts() == list(now.values())
     refused = _run(store, tmp_path / "refresh", mode="replace")
@@ -2188,6 +2243,19 @@ def test_the_help_of_yes_and_the_guide_name_every_refusal_that_says_give_yes():
     for help_said, guide_said in named.values():
         assert help_said in helped, (help_said, helped)
         assert guide_said in guide, guide_said
+
+
+def test_the_help_of_yes_names_the_companies_a_pull_covers_apart_from_the_companies_table():
+    """The help of --yes said "kept now for its companies, payment terms, tax areas, companies, AAIs or fiscal date
+    patterns listing under half": "companies" twice, the companies a pull covers read as the first of the set-up
+    tables. Each refusal is now its own clause, the companies a pull covers named so (B-3528)."""
+    import argparse
+
+    jde = next(a for a in cli.build_parser()._actions if isinstance(a, argparse._SubParsersAction)).choices["jde"]
+    (yes,) = [a for a in jde._actions if "--yes" in a.option_strings]
+    helped = " ".join(yes.help.split())
+    assert "for its companies, payment terms" not in helped, helped
+    assert "kept now for the companies it covers; a file of the payment terms, tax areas, companies, AAIs or" in helped
 
 
 _PO = [name for name, _title in made.BUILD_SHEET["purchase_orders"]]
@@ -3466,10 +3534,63 @@ def test_a_refresh_whose_files_have_no_row_changes_nothing_and_ends_with_exit_co
     code, said = _cli(str(refresh), db=db)
     assert code == 0, (said["warnings"], said["said"])
     told = [key for key in made.pull_rows(truth) if key in jde_import.NO_ROW_REFUSED]  # (the others load it so)
-    assert "not loaded" not in said and said.count(jde_import.NO_ROW_CHANGED) == len(told) == 8, said
+    taken = [key for key in made.pull_rows(truth) if key in jde_import.NO_ROW_TAKEN]  # (said so too)
+    assert len(told) == 8 and len(taken) == 3, (told, taken)
+    assert "not loaded" not in said and said.count(jde_import.NO_ROW_CHANGED) == len(told) + len(taken), said
     assert _counts(store) == before
     code, said = _cli(str(refresh), "--mode", "replace", db=db)
     assert code == 1 and "not loaded" in said and _counts(store) == before
+
+
+def _under(said: str, table: str) -> list[str]:
+    """The lines ``jde import`` printed under ``table``'s own line, up to the next table's."""
+    lines = said.splitlines()
+    start = next(n for n, line in enumerate(lines) if line.startswith(f"{table}: "))
+    return [line.strip() for line in itertools.takewhile(lambda line: line.startswith(" "), lines[start + 1 :])]
+
+
+def test_a_supplier_voucher_or_gl_lines_file_of_no_row_is_said_as_the_other_tables_say_it(tmp_path, truth, pull):
+    """A refresh's supplier list, voucher list and G/L lines of column titles alone were loaded as nothing (nothing
+    added, nothing removed: the suppliers are never replaced, an upsert never closes or deletes) but printed
+    "suppliers: 1 file, 0 rows read, 0 loaded." with no line under it, where every other table of titles only says
+    "nothing changed since the last pull, nothing to load". They now say it too, and a first load of such a file,
+    nothing of its table kept yet, says there was none to load (B-3601)."""
+    db = tmp_path / "ap.db"
+    refresh = tmp_path / "refresh"
+    for key in ("supplier_master", "vouchers", "gl_lines"):
+        made.write_pull(refresh, key, [], truth.company.number)
+    code, said = _cli(str(refresh), db=tmp_path / "first.db")
+    assert code == 0, said
+    for table in ("suppliers", "vouchers", "journal"):
+        assert jde_import.NO_ROW_NONE in _under(said, table), said
+    assert _cli(str(pull), db=db)[0] == 0
+    for dry in (("--dry-run",), ()):
+        code, said = _cli(str(refresh), *dry, db=db)
+        assert code == 0, said
+        for table in ("suppliers", "vouchers", "journal"):
+            assert jde_import.NO_ROW_CHANGED in _under(said, table), said
+
+
+def test_a_g_l_lines_file_of_jd_edwards_automatic_entries_alone_is_not_said_to_have_no_row(tmp_path, truth, pull):
+    """A G/L lines file whose rows are all JD Edwards' automatic entries (document type AE, J-90) has rows, all left
+    out: "journal: 1 file, 2 rows read, 0 loaded." and the line that says they were left out. B-3601 said under them
+    "Its files have no row under their column names" too, in the load and the dry run, which the file contradicts. It
+    is said only of a file with no row at all (B-3610)."""
+    fields = [name for name, _title in made.BUILD_SHEET["gl_lines"]]
+    at = {name: fields.index(name) for name in ("GLDCT", "GLJELN", "GLANI")}
+    entries = [list(row) for row in made.pull_rows(truth)["gl_lines"][:2]]
+    for entry in entries:
+        entry[at["GLDCT"]], entry[at["GLJELN"]] = "AE", 1.0
+        entry[at["GLANI"]] = f"{str(entry[at['GLANI']]).split('.')[0]}.2110"
+    made.write_pull(tmp_path / "refresh", "gl_lines", entries, truth.company.number)
+    db = tmp_path / "ap.db"
+    assert _cli(str(pull), db=db)[0] == 0
+    for dry in (("--dry-run",), ()):
+        code, said = _cli(str(tmp_path / "refresh"), *dry, db=db)
+        assert code == 0, said
+        under = _under(said, "journal")
+        assert jde_import.journal.automatic_said(2) in under, said
+        assert jde_import.NO_ROW_CHANGED not in under and jde_import.NO_ROW_NONE not in under, said
 
 
 def test_a_first_load_of_a_table_whose_files_have_no_row_is_not_said_as_nothing_changed(tmp_path, truth):
@@ -4096,7 +4217,7 @@ def _piped(*argv: str, db: Path, read: bool = True) -> tuple[int, str, str]:
 
 
 def test_a_load_whose_reader_stops_reading_loads_to_its_end_with_no_traceback(tmp_path, truth, pull):
-    """B-3465: with its output piped to a program that stopped reading (``| head -1``, a console window closed), the
+    """B-3465: with its output piped to a program that stopped reading (``| head -1``, ``| more`` quit early), the
     next line printed raised BrokenPipeError: the command ended in a traceback with exit code 1 and the load stopped
     part way. It now stops printing and loads on to its end, its exit code the load's own."""
     code, first, errors = _piped(str(pull), db=tmp_path / "piped.db")
@@ -4119,6 +4240,84 @@ def test_a_dry_run_whose_json_no_one_reads_ends_as_its_text_does(tmp_path, pull)
     assert code == 1 and errors == "", (code, errors)
     code, _, errors = _piped(str(pull), "--json", db=tmp_path / "ap.db", read=False)  # (a load: its own code)
     assert code == 0 and errors == "" and Store(tmp_path / "ap.db").master_vendor_count(), (code, errors)
+
+
+def _hung_up(*argv: str, db: Path, at: int) -> tuple[int, str]:
+    """``jde import ARGV`` sent SIGHUP, as closing its terminal window does, as it starts writing its ``at``-th chunk
+    of the G/L lines (``journal_cmd.load``): (its exit code, what it said on standard error)."""
+    import os
+    import subprocess
+    import sys
+
+    root = Path(__file__).resolve().parents[2]
+    code = (  # (SIGHUP as a terminal's command has it, whatever this run inherited: nohup ignores it, B-3540)
+        "import os, signal, sys\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
+        "from ap_coder.ops import cli, journal_cmd\n"
+        "load, calls = journal_cmd.load, []\n"
+        "def hung_up(*args, **options):\n"
+        "    calls.append(1)\n"
+        f"    if len(calls) == {at}:\n"
+        "        os.kill(os.getpid(), signal.SIGHUP)\n"
+        "    return load(*args, **options)\n"
+        "journal_cmd.load = hung_up\n"
+        "sys.exit(cli.main(sys.argv[1:]))\n"
+    )
+    env = {**os.environ, "PYTHONPATH": str(root)}
+    command = [sys.executable, "-c", code, "--db", str(db), "jde", "import", *argv]
+    done = subprocess.run(command, cwd=root, env=env, capture_output=True, text=True, timeout=300)
+    return done.returncode, done.stderr
+
+
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="Windows has no SIGHUP: closing a console "
+                    "window there sends CTRL_CLOSE_EVENT, which ends the process within 5 seconds (Microsoft's "
+                    "HandlerRoutine), and a test cannot close a console window")  # fmt: skip
+def test_a_load_whose_window_is_closed_ends_keeping_what_a_kill_keeps(tmp_path, pull):
+    """B-3524: a load whose terminal window is closed (SIGHUP) ends there, as a kill does, whatever docs/JDE_E1.md
+    and B-3465 said: no traceback of its own; a replace cut short keeps what was kept before it, a default load the
+    chunks it had written; the same command run again ends where a clean load ends."""
+    import signal
+
+    only = ("--only", "journal", "--chunk-rows", "50")
+    store = _store_of(tmp_path / "ap.db", pull)
+    before = _journal_files(store)
+    code, errors = _hung_up(str(pull), *only, "--mode", "replace", "--yes", db=store.path, at=3)
+    assert code == -signal.SIGHUP and "Traceback" not in errors, (code, errors)
+    assert _journal_files(store) == before
+    clean = Store(tmp_path / "clean.db")
+    assert _cli(str(pull), *only, db=clean.path)[0] == 0
+    cut = Store(tmp_path / "cut.db")
+    code, errors = _hung_up(str(pull), *only, db=cut.path, at=3)
+    assert code == -signal.SIGHUP and "Traceback" not in errors, (code, errors)
+    assert _journal_files(cut) == _journal_files(clean)[:2]  # (the two chunks written before it ended)
+    assert _cli(str(pull), *only, db=cut.path)[0] == 0
+    assert _journal_files(cut) == _journal_files(clean) and _counts(cut) == _counts(clean)
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8")
+    assert "a console window closed)" not in guide and "**Its window closed** ends the command" in guide
+
+
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="Windows has no SIGHUP: closing a console "
+                    "window there sends CTRL_CLOSE_EVENT, which ends the process within 5 seconds (Microsoft's "
+                    "HandlerRoutine), and a test cannot close a console window")  # fmt: skip
+def test_a_replace_of_several_tables_whose_window_is_closed_keeps_the_tables_it_had_replaced(tmp_path, pull):
+    """A `--mode replace` of the chart and the G/L lines whose window is closed while it replaces the G/L lines: the
+    G/L lines are kept as before it, but the chart it had replaced first stays replaced. docs/JDE_E1.md said a replace
+    cut so "keeps what was kept before it", as if nothing of it were done. It now says the table it was replacing
+    keeps what was kept before, and the tables replaced before it stay replaced (B-3542)."""
+    import signal
+
+    store = _store_of(tmp_path / "ap.db", pull)
+    accounts, before = len(store.chart_accounts()), _journal_files(store)
+    chart = next(pull.glob("F0901_*"))
+    rows = chart.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+    chart.write_text("".join(rows[:-1]), encoding="utf-8-sig")  # (an account fewer: told apart once replaced)
+    only = ("--only", "chart", "journal", "--chunk-rows", "50", "--mode", "replace", "--yes")
+    code, errors = _hung_up(str(pull), *only, db=store.path, at=3)
+    assert code == -signal.SIGHUP and "Traceback" not in errors, (code, errors)
+    assert _journal_files(store) == before and len(store.chart_accounts()) == accounts - 1
+    guide = " ".join((Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8").split())
+    assert "a `--mode replace` keeps what was kept before it," not in guide, "the guide says nothing of it was done"
+    assert "the tables it had replaced before it stay replaced" in guide
 
 
 def test_only_a_write_to_a_stream_whose_reader_is_gone_is_let_go():
@@ -4929,7 +5128,7 @@ def test_a_refresh_without_line_numbers_of_orders_kept_with_them_is_refused_not_
     assert code == 1 and refused in out, out
     assert _po_tables(db) == before
     said = _po_load(folder, db, "--mode", "replace")
-    assert said["said"][0] == "Open purchase order lines: 1 added, 3 updated (4 orders with 9 lines).", said
+    assert said["said"][0] == "Open purchase orders: 1 added, 3 updated (4 orders with 9 lines).", said
     lines = _po_tables(db)[1]
     assert len(lines) == 9 and not any(row[11] for row in lines), lines  # (erp_line: none)
     assert round(sum(row[5] for row in lines), 2) == 537.30, lines
@@ -5043,6 +5242,45 @@ def test_numbered_parts_of_one_table_in_two_file_types_are_said_so_not_as_a_part
     assert code == 0 and json.loads(out)["tables"]["journal"]["imported"] == 8, out
 
 
+def test_numbered_parts_whose_file_types_differ_only_in_capitals_are_one_file_type(tmp_path):
+    """G/L lines in parts P01.csv and P02.CSV (renamed by hand, where Windows makes nothing of the capitals): both are
+    CSV files, but `jde import` said they were "in two file types (.CSV and .csv)" and refused a replace of them
+    without --yes. They are one type: loaded with nothing said, a replace too; a part missing among them is named
+    with the file type most parts are written with (B-3523)."""
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8701, 2), _gl_rows(8711, 2)])
+    (folder / "F0911_00001_P02.csv").rename(folder / "F0911_00001_P02.CSV")
+    code, out = _cli(str(folder), "--only", "journal", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    with (folder / "F0911_00001_P04.CSV").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *_gl_rows(8721, 2)])
+    code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
+    assert "F0911_00001_P03.CSV is missing" in out and "two file types" not in out, out
+
+
+def test_numbered_parts_whose_names_differ_only_in_capitals_are_one_run_of_parts(tmp_path):
+    """G/L lines in parts p01.csv and P02.csv (one renamed by hand, where Windows makes nothing of the capitals): both
+    loaded, yet `jde import` said "F0911_00001_P01.csv is missing: the pull's other parts are numbered 02." of the part
+    it had just read, and refused a replace of them without --yes. They are one run of parts: loaded with nothing
+    said, a replace too; a part truly missing among them is still named (B-3541)."""
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8731, 2), _gl_rows(8741, 2)])
+    (folder / "F0911_00001_P01.csv").rename(folder / "F0911_00001_p01.csv")
+    code, out = _cli(str(folder), "--only", "journal", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    with (folder / "F0911_00001_P04.csv").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *_gl_rows(8751, 2)])
+    code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
+    assert "P03.csv is missing: the pull's other parts are numbered 01, 02 and 04." in out, out
+    assert "P01.csv is missing" not in out and "P02.csv is missing" not in out, out
+
+
 def test_a_replace_refused_for_a_part_missing_and_parts_of_two_file_types_says_what_was_done_once(tmp_path):
     """G/L lines in parts P01.csv, P02.xlsx and P04.csv: a replace is refused for both reasons, each said, but "With
     --mode replace nothing of it was emptied or loaded" was said twice, once after each. It is said once, then what
@@ -5088,7 +5326,7 @@ def test_the_rows_of_chunks_loaded_before_are_counted_as_the_loads_line_counts_t
     """The same G/L file loaded again, two of its rows unreadable: its line said "8 rows read, 6 loaded" (as the first
     load, B-3504) and under it "8 rows of chunks loaded before: nothing added.", the rows read, beside 6 loaded. The
     rows of chunks loaded before are counted as the line counts the rows loaded; a first load says no such line
-    (B-3517)."""
+    (B-3517). They are said in the guides' words, loaded before by an earlier load of the same pull (B-3562)."""
     rows = _gl_rows(8801, 4)
     rows[1][6] = "abc"  # (8801's payable line)
     rows[6][0] = ""  # (8804's cost: no document)
@@ -5098,12 +5336,11 @@ def test_the_rows_of_chunks_loaded_before_are_counted_as_the_loads_line_counts_t
     code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", db=tmp_path / "ap.db")
     lines = out.splitlines()
     assert code == 0 and lines[0] == "journal: 1 file, 8 rows read, 6 loaded.", out
-    assert "  6 rows of chunks loaded before: nothing added." in lines, out
+    assert "  6 rows loaded before, by an earlier load of the same pull: nothing added." in lines, out
     code, out = _cli(str(folder), "--only", "journal", "--chunk-rows", "3", "--json", db=tmp_path / "ap.db")
     said = json.loads(out)["tables"]["journal"]
-    assert (said["read"], said["imported"]) == (8, 6) and "6 rows of chunks loaded before: nothing added." in said[
-        "said"
-    ], said
+    assert (said["read"], said["imported"]) == (8, 6), said
+    assert "6 rows loaded before, by an earlier load of the same pull: nothing added." in said["said"], said
 
 
 def _saying_the_same(numbers: list[int], day: str, amount: str) -> list[list[str]]:
@@ -5201,7 +5438,10 @@ def test_g_l_documents_that_say_the_same_are_counted_once_each_whatever_the_chun
         learned[chunk] = _learned_of_ridgeway(db)
         kept = _journal_rows(db)
         code, again = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--json", db=db)
-        assert "14 rows of chunks loaded before: nothing added." in json.loads(again)["tables"]["journal"]["said"]
+        assert (
+            "14 rows loaded before, by an earlier load of the same pull: nothing added."
+            in json.loads(again)["tables"]["journal"]["said"]
+        )
         assert _journal_rows(db) == kept, chunk
         code, text = _cli(str(folder), "--only", "journal", "--chunk-rows", chunk, "--mode", "replace", db=db)
         assert code == 0 and "already there" not in text and _documents_counted(db) == every, text

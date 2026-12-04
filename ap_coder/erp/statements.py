@@ -147,12 +147,16 @@ def two_ways(records: list[dict[str, Any]], columns: dict[str, str], orders: dic
     return ""
 
 
-def two_ways_said(unread: str, what: str = "the file") -> str:
-    """What a column of dates that read two ways says (``two_ways``; ``what``: the file it is in): first the choice
-    that reads the same file as it is (``ops/jde_dates``: the JD Edwards files page's Dates, ``jde import --dates``,
-    B-3273), then an export that tells by itself."""
+# (said by a load that kept such dates: told by the JD Edwards files page, which shows it as to load again)
+NOT_GUESSED = "they are not guessed"
+
+
+def two_ways_said(unread: str, what: str = "the file", kept: str = "") -> str:
+    """What a column of dates that read two ways says (``two_ways``; ``what``: the file it is in; ``kept``: what was
+    kept of them): first the choice that reads the same file as it is (``ops/jde_dates``: the JD Edwards files page's
+    Dates, ``jde import --dates``, B-3273), then an export that tells by itself."""
     return (f"The dates of {unread} read two ways, day/month/year or month/day/year, and no date of the file "
-            "tells which: they are not guessed. Choose how such dates read under Dates on the JD Edwards files page "
+            f"tells which: {NOT_GUESSED}{kept}. Choose how such dates read under Dates on the JD Edwards files page "
             f"(or give jde import --dates month-first or --dates day-first) and load {what} again: the same file is "
             "then read as it is. Or export the dates as year-month-day (2025-04-01).")  # fmt: skip
 

@@ -50,6 +50,7 @@ from ap_coder.web.core import (
     get_store,
     jobs,
     one_connection,
+    page_meta,
     page_router,
     posted_form,
     refuse,
@@ -191,18 +192,22 @@ def filled_areas(store: Store, js: jde_settings.JdeSettings) -> jde_tax_areas.Ar
 
 def placeholder_areas(js: jde_settings.JdeSettings, fill: jde_tax_areas.AreasFilled | None) -> list[str]:
     """The provinces whose tax area in the boxes (``fill``'s when it fills one) is still the name a new set-up starts
-    with (``jde_settings.default_tax_map``): only they are said to be placeholders (B-3404)."""
+    with (``jde_settings.default_tax_map``): only they are said to be placeholders (B-3404); never one of JD Edwards'
+    tax areas as loaded, which is the company's own (B-3577)."""
     first = jde_settings.default_tax_map()
     shown = {p: fill.tax_map.get(p, area.tax_area) if fill else area.tax_area for p, area in js.tax_map.items()}
-    return [p for p in PROVINCES if p in shown and p in first and shown[p] == first[p].tax_area]
+    return [p for p in PROVINCES if p in shown and p in first and shown[p] == first[p].tax_area
+            and shown[p].strip().upper() not in js.tax_areas]  # fmt: skip
 
 
 def area_offers(js: jde_settings.JdeSettings) -> dict[str, Any]:
     """The areas of JD Edwards' tax areas as loaded offered beside each box of the tax areas card: a province's and
     its PST use box's, its own first and never another province's (``jde_tax_areas.own_first``)."""
-    offers = jde_tax_areas.offered_areas(js)
+    on = dt.date.today()
+    eras = jde_tax_areas.in_force(js, on)  # (each area's dates read once for both: B-3531)
+    offers = jde_tax_areas.offered_areas(js, on, eras=eras)
     offers["use"] = jde_tax_areas.own_first(offers["use"], js)
-    return {**offers, "province": jde_tax_areas.own_first(jde_tax_areas.province_offers(js), js)}
+    return {**offers, "province": jde_tax_areas.own_first(jde_tax_areas.province_offers(js, on, eras=eras), js)}
 
 
 ELSEWHERE_SAVED = ("{where}: {area}'s description in JD Edwards' tax areas names {named}, not {province}: JD Edwards "
@@ -408,7 +413,7 @@ def _company_values(form: Any) -> dict[str, dict[str, Any]] | str:
 def api_context(store: Store) -> dict[str, Any]:
     """What the API connection card shows (never the password)."""
     cfg = jde_ais.load(store)
-    usable, note = jde_ais.status(cfg)
+    usable, note = jde_ais.status(cfg, page_meta(store, "exports").title)
     synced = jde_sync.state(store)
     own, copy_path = jde_ais.mapping_paths()
     return {
@@ -963,7 +968,7 @@ def _save_api(request: Request, form: Any) -> JSONResponse:
     except ValueError as exc:
         return refuse(str(exc))
     jde_sync.forget_cache()
-    _, note = jde_ais.status(jde_ais.load(store))
+    _, note = jde_ais.status(jde_ais.load(store), page_meta(store, "exports").title)
     return done(request, API_URL, f"API connection saved ({', '.join(changed)}). {note}" if changed
                 else "Nothing changed.")  # fmt: skip
 

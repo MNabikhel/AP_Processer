@@ -36,7 +36,7 @@ Each item ends with something a person can check. The company's IT and the JDE t
 - [ ] **The AP inbox:** a Power Automate flow saves the AP mailbox's emails into AP Coder's invoices folder
       ([MAILBOX_SETUP.md](MAILBOX_SETUP.md); on a Linux or Mac server through a file share it mounts at boot).
       AP Coder never holds the mailbox's password. Check *Emails that
-      need a person* on Import invoices each day.
+      need a person* on Add invoices each day.
 - [ ] **Set up AP Coder's logins and authenticator codes for the pilot team** (D-146): an Admin adds the pilot
       tester and each clerk on *Users*; each signs in with the temporary password, chooses their own password and
       sets up an authenticator app on their phone (Microsoft Authenticator, Google Authenticator or any other), then
@@ -50,7 +50,7 @@ Each item ends with something a person can check. The company's IT and the JDE t
 - [ ] **Job costing** (job, cost code, cost type on a line): built in AP Coder, about 3 to 4 weeks of work.
 - [ ] **The company's master data:** the GL accounts and cost centers, how each sales tax posts, the vendor list
       with each vendor's address number (AN8), open POs, bank accounts, and the posted AP lines of past invoices
-      (*Learning & accuracy → Teach from past coding*), so each vendor is coded from its first invoice. Imported on
+      (*What was learned → Teach from past coding*), so each vendor is coded from its first invoice. Imported on
       the pilot's machine as soon as it is set up, before job costing ([HANDOFF.md](HANDOFF.md) section 8, step 2).
 - [ ] **A security review** by the company's IT security team (to OWASP ASVS Level 2), and **a penetration test if
       IT requires one.** They are needed before AP Coder gets *production* write access only: read access and the
@@ -84,11 +84,12 @@ Up to 10 people, the pilot tester and AP clerks, on real invoices from the AP in
       totals tie.
 - [ ] Each week the pilot tester blind re-codes about 50 invoices (codes them without seeing AP Coder's coding),
       for the gate's missed errors.
-- [ ] Each Friday: **Learning & accuracy** (the coding as proposed) and **Insights**.
+- [ ] Each Friday: **What was learned** (the coding as proposed) and **Insights**.
 - [ ] Mid-way: an interim report.
 - [ ] After week 4: the gate, scored on live weeks 2 to 4, then the go/no-go.
 
-Exports to Excel or CSV stay on the **Exports** page for anyone who doesn't use JD Edwards.
+Excel and CSV exports stay on the **To key into JDE** page (**Exports** in the Everything screens with JD Edwards hidden) for
+anyone who doesn't use JD Edwards.
 
 ## The go/no-go gate
 

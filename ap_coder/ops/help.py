@@ -221,7 +221,14 @@ CHECKS: dict[str, CheckHelp] = {
         "item's taxable amount only (BC's PST on some lines: JD Edwards would work it out on all of it), or the PST use"
         " tax area set for the province holds more than its PST, or the PST at another rate than the law's that day, or"
         " the tax area of a self-assessed PST (code B) holds the PST at another rate than the law's (JD Edwards would "
-        "accrue the PST wrong). Or, with JD Edwards' tax areas loaded, the voucher's tax area (Settings → JD Edwards "
+        "accrue the PST wrong), or Quebec is given the self-assessed code (B) on an area that holds the QST (JD "
+        "Edwards would accrue the QST itself there, and AP Coder works out no QST accrual; a QST the invoice charges "
+        "would be paid twice), or a PST the invoice charges is keyed with a code beginning B on an area that holds the"
+        " PST, whatever Settings' code for a self-assessed PST is (JD Edwards would accrue it again: paid twice), or "
+        "that code is not one beginning B (JD Edwards accrues a PST owed only under B), or a PST or QST the invoice "
+        "charges is in the tax amount under a code beginning B on an area that holds none, Settings' code for a "
+        "self-assessed PST being another code (under B JD Edwards works out only the taxes the area holds). Or,"
+        " with JD Edwards' tax areas loaded, the voucher's tax area (Settings → JD Edwards "
         "E1 → tax areas: its province's, or the GST-only tax area for the GST alone) is not one of JD Edwards' tax "
         "areas as loaded: JD Edwards would not take it. That is a set-up step to finish, not a voucher to key by hand.",
         "An area that is not one of JD Edwards' tax areas: fix the tax areas first, in this order: Settings → JD "
@@ -231,7 +238,11 @@ CHECKS: dict[str, CheckHelp] = {
         "it is right, ask the pilot tester to set the tax area in Settings → JD Edwards E1. A tax area that doesn't "
         "fit is said as TAX_AREA_BY_HAND: for a tax on part of the taxable "
         "amount, check the lines' tax codes, or key it by hand as a pay item for each set of lines that carry the "
-        "same taxes. For two rates, check each line's tax "
+        "same taxes; for Quebec given the self-assessed code, ask the pilot tester to give Quebec a code that accrues "
+        "none (V or C) in Settings → JD Edwards E1 → tax areas, and for a PST paid twice, the province a code that "
+        "keeps it in the expense (C or V); for a PST or QST charged under a code beginning B on an area that holds "
+        "none, a code that keeps it in the expense (V), or Settings' code for a self-assessed PST set to the "
+        "province's code. For two rates, check each line's tax "
         "code. If they are right, the invoice can't be approved in AP "
         "Coder, not even with Approve anyway: key the voucher by hand in JD Edwards as the pay items the finding "
         "spells out (each one's tax area, taxable and tax amounts), then reject it in AP Coder with the reason that "
@@ -246,7 +257,14 @@ CHECKS: dict[str, CheckHelp] = {
         "doesn't hold (a QST on a GST-only area), or one of the area's taxes is charged on part of the pay item's "
         "taxable amount only (BC's PST on some lines: JD Edwards works each tax out on the one taxable amount), or "
         "the PST use tax area set for the province holds more than its PST, or the PST at another rate, or the tax "
-        "area of a self-assessed PST (code B) holds the PST at another rate than the law's. Or, with JD Edwards' tax "
+        "area of a self-assessed PST (code B) holds the PST at another rate than the law's, or Quebec is given the "
+        "self-assessed code (B) on an area that holds the QST (JD Edwards would accrue the QST itself there, and AP "
+        "Coder works out no QST accrual; a QST the invoice charges would be paid twice), or a PST the invoice charges "
+        "is keyed with a code beginning B on an area that holds the PST, whatever Settings' code for a self-assessed "
+        "PST is (JD Edwards would accrue it again: paid twice), or that code is not one beginning B (JD Edwards "
+        "accrues a PST owed only under B), or a PST or QST the invoice charges is in the tax amount under a code "
+        "beginning B on an area that holds none, Settings' code for a self-assessed PST being another code (under B "
+        "JD Edwards works out only the taxes the area holds). Or, with JD Edwards' tax "
         "areas loaded, the voucher's tax area has no row in force on the invoice date: JD Edwards would not take it. "
         "So the voucher can't go to JD Edwards from AP Coder: on the Exports page it is greyed out in Ready to "
         "export, its "
@@ -255,7 +273,12 @@ CHECKS: dict[str, CheckHelp] = {
         "Ask the pilot tester to set a GST-only tax area in Settings → JD Edwards E1, or to give the province an area "
         "that holds its taxes (a PST use tax area: its PST alone, at the law's rate), then check the invoice again. "
         "For a tax on part of the taxable amount, check the lines' "
-        "tax codes. Or approve it anyway, with a reason, and key it in JD Edwards by hand: for a tax on part of the "
+        "tax codes. For Quebec given the self-assessed code, ask the pilot tester to give Quebec a code that accrues "
+        "none (V or C) in Settings → JD Edwards E1 → tax areas; for a PST paid twice, a code that keeps the PST "
+        "charged in the expense (C or V); for a PST or QST charged under a code beginning B on an area that holds "
+        "none, a code that keeps it in the expense (V), or Settings' code for a self-assessed PST set to the "
+        "province's code. "
+        "Or approve it anyway, with a reason, and key it in JD Edwards by hand: for a tax on part of the "
         "taxable amount, a pay item for each set of lines that carry the same taxes. For an area with no row on the "
         "invoice date: load the tax areas again if JD Edwards has one now, or give the province another of JD "
         "Edwards' tax areas in Settings → JD Edwards E1, or key it by hand.",
@@ -926,8 +949,9 @@ CHECKS: dict[str, CheckHelp] = {
     "ACCOUNT_CONTROL": CheckHelp(
         CODING, "Control account on a line",
         f"{CHART_LOADED}: the line is coded to a control account, one JD Edwards posts to itself: the A/P trade or "
-        "intercompany payable, or a sales tax account, as the past invoice coding shows them (the Learning page), or "
-        "one added to the list in Settings, under JD Edwards E1 (retainage payable...). AP Coder never suggests one.",
+        "intercompany payable, or a sales tax account, as the past invoice coding shows them (the Learning & accuracy "
+        "page), or one added to the list in Settings, under JD Edwards E1 (retainage payable...). AP Coder never "
+        "suggests one.",
         "Code the line to the expense or asset account it is for. The tax goes on the tax lines, never on an invoice "
         "line.",
     ),
@@ -1362,7 +1386,7 @@ FAQ: list[tuple[str, str]] = [
         "Our invoices arrive by email. Do I have to save each PDF?",
         "No: save the email itself into the invoices folder (classic Outlook: drag it there, a .msg; Outlook on the "
         "web or new Outlook: Download, a .eml), or upload it on Add invoices. Each email is sorted: invoices "
-        "and credit notes go to the review queue, statements to Statements, and anything else (a reminder, a "
+        "and credit notes go to the review queue, statements to Vendor statements, and anything else (a reminder, a "
         "quote, a bank-detail change, flagged as possible fraud) waits under Emails that need a person on Import "
         "invoices. Signature logos are left out. IT can have the AP mailbox save every email there (the mailbox "
         "setup guide that comes with AP Coder says how).",
@@ -1374,7 +1398,7 @@ FAQ: list[tuple[str, str]] = [
     ),
     (
         "Some lines always go to the same account. Can I make that certain?",
-        "Yes: Coding rules (under More; Rules in Simple screens). A rule names a vendor, words a line contains, or "
+        "Yes: Rules (under More in the Everything screens). A rule names a vendor, words a line contains, or "
         "both, and the account to use. Rules are applied after the AI when an invoice is processed, and the "
         "review screen says which lines a rule changed. Vendors your team always coded to one account are "
         "suggested as rules. Every change to a rule is listed there with who made it and Undo, and each rule says "

@@ -152,7 +152,13 @@ class LocalOnly:
             host = headers.get("host")
             if not host_allowed(host, self.address, self.extra):
                 port = (scope.get("server") or (None, 8501))[1]
-                if self.server:
+                if self.server and os.environ.get("AP_SHARED") == "1":  # (ops/share.py SHARED_ENV: no service here)
+                    text = (f"AP Coder was opened through {host}, which is not one of this laptop's names, so "
+                            "nothing is shown. Its owner adds the name to \"allowed_hosts\" in server.json in AP "
+                            f"Coder's data folder (or to {ALLOWED_HOSTS_ENV}, which is used instead when it is set; "
+                            "several names: comma-separated), then closes AP Coder's window and runs share again "
+                            "(docs/SERVER.md, section 16).")  # fmt: skip
+                elif self.server:
                     text = (f"AP Coder was opened through {host}, which is not one of the server's names, so nothing "
                             f"is shown. IT adds the name with service install --allowed-hosts (which restarts AP "
                             f"Coder), or to {ALLOWED_HOSTS_ENV} and restarts it; several names: comma-separated "
