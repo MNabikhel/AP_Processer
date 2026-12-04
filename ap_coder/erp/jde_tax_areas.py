@@ -602,6 +602,8 @@ def filled_from_jde(settings: JdeSettings, qst_recovered: bool, on: dt.date | No
             and ("QST" not in taxes or not qst_recovered)
         ):  # a GST-only area: V, its PST or QST kept in the expense (D-210); a QST recovered can't go on it
             codes[province] = "V"
+    if said := _quebec_held(settings, tax_map.get("QC", ""), gst_only, offers["gst_only"], qst_recovered, on, rates):
+        left.append(said)
     return AreasFilled(
         tax_map,
         gst_only,
@@ -612,6 +614,28 @@ def filled_from_jde(settings: JdeSettings, qst_recovered: bool, on: dt.date | No
         codes,
         every,
     )
+
+
+def _quebec_held(settings: JdeSettings, area: str, gst_only: str, fitting: list[str], qst_recovered: bool,
+                 on: dt.date, rates: TaxRateTable) -> str:  # fmt: skip
+    """What the fill leaves for the person when it leaves Quebec on ``area``, one that holds the GST and the QST, under
+    code V with the QST kept in the expense and no GST-only tax area (``gst_only``): a Quebec voucher's tax amount is
+    then the GST alone, held on that area (``jde_voucher._check_area_fits``, B-3129, J-39). The two ways out: a
+    GST-only tax area (of the areas ``fitting`` it, when there are any), or the QST set to recoverable (B-3575). ""
+    otherwise."""
+    row = settings.tax_map.get("QC")
+    if qst_recovered or gst_only or not area or row is None or row.code.strip().upper() != "V":
+        return ""
+    held = area_taxes(area, "QC", on, settings, rates)
+    if held is None or not held.loaded or not {"GST", "QST"} <= held.taxes:
+        return ""
+    way = ("Choose the GST-only tax area (one click beside it)" if fitting else
+           "None of JD Edwards' tax areas as loaded holds the GST alone for the GST-only tax area: have one set up in "
+           "JD Edwards and the tax areas loaded again")  # fmt: skip
+    return (f"QC: {area} holds the GST and the QST, but the QST is kept in the expense (GL accounts & tax), so under "
+            "code V a Quebec voucher's tax amount is the GST alone, which JD Edwards would share out between the "
+            f"area's two taxes: such a voucher is held. {way}, or set the QST to recoverable if it is (GL accounts & "
+            "tax).")  # fmt: skip
 
 
 def _nothing(code: str) -> str:

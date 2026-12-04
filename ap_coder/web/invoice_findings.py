@@ -212,13 +212,15 @@ def checks_summary(report: Any, errors: list[Any], warnings: list[Any], account:
             "sub": "Press G to go to the first one." if picks else ""}  # fmt: skip
 
 
-def checks_details(report: Any) -> list[dict[str, str]]:
-    """Every finding, with what to do about it (the arguments of ``ui.check``)."""
+def checks_details(report: Any, named: Any = str) -> list[dict[str, str]]:
+    """Every finding, with what to do about it (the arguments of ``ui.check``), its pages named by ``named`` (Help's
+    ``menu_names``: as the menu shows them)."""
     items = []
     for issue in report.issues:
         where = f"Line {issue.line_number}: " if issue.line_number else ""
         about = help_for(issue.code)
-        hint = setup_contact(about.action) if about and issue.severity != "info" else ""  # an Admin on the server
+        # what to do: an Admin on the server, each page under its name in the menu
+        hint = named(setup_contact(about.action)) if about and issue.severity != "info" else ""
         error = "Must be fixed" if is_hard(issue) else "To fix, or approve anyway with a reason"
         kind, title = {"error": ("error", error), "info": ("info", "Good to know")}.get(
             issue.severity, ("warning", GROUP_TITLES[FIX] if issue.code in GOTO_BOX else GROUP_TITLES[LOOK])

@@ -31,7 +31,9 @@ Facts first
   each a verdict: confirmed, contradicted, company practice or unverifiable.
 - Build only on confirmed facts. Company practice becomes a setting or is read from a loaded table, never a company's
   values in code. Unverifiable is made harmless or configurable, and said in the entry. A newly confirmed fact goes
-  into its facts doc with its source, in the same change. A large piece: `.claude/workflows/check-then-build.js`.
+  into its facts doc with its source, in the same change. A large piece: ask the session that started you to run
+  `.claude/workflows/check-then-build.js` (this profile's tools cannot start a workflow), or do its facts step by
+  hand as above.
 
 Shell pitfalls
 - Don't `pkill -f` / `pgrep -f` a pattern that is in your own command line (it matches your shell); kill by PID.

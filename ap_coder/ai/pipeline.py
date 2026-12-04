@@ -60,7 +60,7 @@ from ..intake.files import folder_names
 from . import azure_check, verifier
 from .extraction import TEXT_EXTENSIONS, DocumentExtractor, ExtractionResult
 from .imaging import render_first_and_last, render_page_images
-from .inference import CHAT_SUGGESTED, MODEL_SUGGESTED, CodingError, CodingResult, InvoiceCoder
+from .inference import CHAT_SUGGESTED, MODEL_SUGGESTED, CodingError, CodingResult, InvoiceCoder, ModelRefused
 
 if TYPE_CHECKING:
     from ..core.store import Store
@@ -638,7 +638,13 @@ class InvoicePipeline:
             return within is not None
         except CodingError as exc:  # the chat model isn't running (it is optional): the lines stay for AP
             log.info("local model could not suggest accounts (%s); left for AP", exc)
-            _say_on(todo, f"The chat model was asked and gave no answer ({exc})")
+            refused = isinstance(exc, ModelRefused)  # its address isn't contacted: never asked
+            _say_on(
+                todo,
+                f"The chat model wasn't asked: {exc}"
+                if refused
+                else f"The chat model was asked and gave no answer ({exc})",
+            )
             if within is not None:
                 ARRIVAL_BREAKER.answered(None, server)
             return False

@@ -5,7 +5,14 @@ import json
 import re
 from types import SimpleNamespace
 
-from ap_coder.ai.inference import NONE_OF_THESE, SUGGEST_MAX_LINES, CodingError, InvoiceCoder, suggest_accounts
+from ap_coder.ai.inference import (
+    NONE_OF_THESE,
+    SUGGEST_MAX_LINES,
+    CodingError,
+    InvoiceCoder,
+    ModelRefused,
+    suggest_accounts,
+)
 from ap_coder.ai.offline_coder import code_from_capture
 from ap_coder.ai.pipeline import InvoicePipeline
 from ap_coder.core.reference_data import UNASSIGNED
@@ -142,3 +149,18 @@ def test_the_models_account_is_a_guess_and_its_silence_is_said_on_the_line(store
     assert line.predicted_gl_code == UNASSIGNED and line.reasoning_justification == (
         "This supplier's 20 lines posted in JD Edwards went to 3 accounts: 60% / 25% / 15%: pick the account. The "
         "chat model was asked and gave no answer (LM Studio gave an empty answer).")  # fmt: skip
+
+
+def test_a_chat_model_this_offline_build_does_not_contact_is_said_as_not_asked_on_the_line(store, monkeypatch):
+    """Its address on the internet: the line said the chat model "was asked and gave no answer", as if LM Studio were
+    down; it says it wasn't asked, and why (B-3565)."""
+    why = "8.8.4.4:1234 is not on this computer or the office network: this offline build does not contact it"
+
+    def refused(*args, **kwargs):
+        raise ModelRefused(why + ".")
+
+    reference, result = _left(store, "Day porter service")
+    (line,) = _pipeline_asks(monkeypatch, result, refused)
+    assert line.predicted_gl_code == UNASSIGNED and line.reasoning_justification.endswith(
+        f"The chat model wasn't asked: {why}.")  # fmt: skip
+    assert "was asked" not in line.reasoning_justification

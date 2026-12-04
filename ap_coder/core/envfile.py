@@ -7,9 +7,11 @@ Standard library only: the installer uses it before any package is installed.
 from __future__ import annotations
 
 import re
+import unicodedata
 from pathlib import Path
 
 PLACEHOLDER = "<your-resource>"  # the example endpoints in .env.example
+HIDDEN = "it holds an invisible character (a control character that came with pasted text): type it again"
 
 
 _QUOTED = {'"': re.compile(r'"((?:[^"\\]|\\.)*)"'), "'": re.compile(r"'((?:[^'\\]|\\.)*)'")}
@@ -64,12 +66,22 @@ def one_line(value: str) -> str:
     return " ".join(str(value).splitlines()).strip()
 
 
+def hidden_character(value: str) -> bool:
+    """Whether ``value`` holds a control character other than a tab or a line break (a NUL, an escape, a line
+    separator): no keyboard types one, it comes with pasted text. The environment can't hold a NUL: a .env with one
+    stopped every start."""
+    return any(c not in "\t\n\r" and unicodedata.category(c) in ("Cc", "Zl", "Zp") for c in value)
+
+
 def write_env(path: Path, updates: dict[str, str]) -> None:
     """Set values in place (uncommenting ``# KEY=`` lines), keeping every other line as it is. A value with a line
-    break is refused (ValueError, nothing written): it would end the line and set whatever follows as a setting."""
+    break is refused (ValueError, nothing written): it would end the line and set whatever follows as a setting; so
+    is one with another control character (:func:`hidden_character`)."""
     for key, value in updates.items():
         if "\n" in value or "\r" in value:
             raise ValueError(f"{key}: a setting cannot contain a line break")
+        if hidden_character(value):
+            raise ValueError(f"{key}: {HIDDEN}")
     lines = read_text(path).splitlines() if path.exists() else []
     for key, value in updates.items():
         if re.search(r"[\s#'\"]", value):

@@ -312,3 +312,40 @@ def test_start_ap_coder_now_sets_up_an_older_data_folder_first_as_the_double_cli
     monkeypatch.setattr(install.launch, "older_folder_setup", lambda args: did.append(("older folder", args.yes)))
     monkeypatch.setattr(install.launch, "start_dashboard", lambda rest, state: did.append("started") or 0)
     assert install.main([]) == 0 and did == [("older folder", False), "started"]
+
+
+@pytest.mark.parametrize("how", ["over an older version", "the same version again"])
+def test_the_installer_backs_the_database_up_before_anything_opens_it_when_it_updates(tmp_path, monkeypatch, how):
+    """APProcessor.bat --installer run over (or beside) an older AP Coder is asked "... (a backup is made first)" as
+    the double-click is, then its checks open the database (the doctor), and it records this version, so no later
+    start backs it up: the installer makes the same before-update backup first, once; none when nothing is updated."""
+    from ap_coder.core.store import Store
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_DB_PATH", raising=False)
+    Store(data / "ap_coder.db")
+    ident = {"version": "0.3.0", "build": "b", "fingerprint": "new", "commit": "c"}
+    state = {"fingerprint": "old", "version": "0.2.9"} if how == "over an older version" else {**ident}
+    monkeypatch.setattr(install, "ROOT", tmp_path)
+    for name, result in {"check_python": None, "update_code": None, "make_way": "", "ensure_venv_and_packages": False,
+                         "choose_data_dir": data, "create_shortcut": None, "fetch_models": None}.items():  # fmt: skip
+        monkeypatch.setattr(install, name, lambda *a, result=result, **k: result)
+    for name, result in {"load_state": state, "save_state": None, "identity": ident, "legacy_folders": [],
+                         "database_too_new": None, "settle_settings": [], "server_mode": False}.items():  # fmt: skip
+        monkeypatch.setattr(install.launch, name, lambda *a, result=result, **k: result)
+    monkeypatch.setattr(install.upgrade, "remember", lambda folders: None)
+    monkeypatch.setattr(install.upgrade, "prune_stale", lambda root: ([], 0))
+    monkeypatch.setattr(install.upgrade, "previous_versions", lambda root, legacy: [])
+
+    def opened(*a, **k):  # what follows: the settings, then the checks (the doctor opens the database)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(install, "configure_settings", opened)
+    assert install.main(["--yes"]) == 130
+    made = [p.name for p in (data / "backups").glob("ap_coder-*.db")] if (data / "backups").is_dir() else []
+    if how == "over an older version":
+        assert len(made) == 1 and made[0].endswith("-before-update-0.3.0.db")
+    else:
+        assert made == []

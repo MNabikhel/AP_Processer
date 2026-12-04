@@ -167,8 +167,10 @@ def save_settings(store: Any, *, enabled: bool, endpoint: str, api_key: str = ""
         raise ValueError("Choose which invoices go to Azure: those AP Coder is unsure of, or every invoice.")
     if not 1 <= int(invoice_pages) <= MAX_PAGES:
         raise ValueError(f"The pages sent of an invoice are a number from 1 to {MAX_PAGES:,}.")
-    from ..core.envfile import clean_url, one_line, write_env
+    from ..core.envfile import HIDDEN, clean_url, hidden_character, one_line, write_env
 
+    if hidden_character(endpoint or ""):
+        raise ValueError(f"The endpoint: {HIDDEN}.")
     endpoint = clean_url(endpoint or "")
     if endpoint and not endpoint_host(endpoint):
         raise ValueError(NOT_AZURE)

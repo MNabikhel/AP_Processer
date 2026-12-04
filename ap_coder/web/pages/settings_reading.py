@@ -25,7 +25,7 @@ from fastapi.responses import JSONResponse
 from ap_coder.ai import page_reader, page_worker
 from ap_coder.core import ui
 from ap_coder.core.config import Settings, forget_resolved
-from ap_coder.core.envfile import clean_url, read_env
+from ap_coder.core.envfile import HIDDEN, clean_url, hidden_character, read_env
 from ap_coder.core.store import Store
 from ap_coder.ops.help import SERVER_LM_STUDIO
 from ap_coder.ops.offline import internet_allowed
@@ -44,6 +44,7 @@ from ap_coder.web.core import (
     server_mode,
 )
 from ap_coder.web.jobs import Job
+from ap_coder.web.pages import BY_KEY
 
 router = page_router()  # each plain handler: one connection a request
 
@@ -117,6 +118,8 @@ def self_test_pill(status: Any, lm_studio_running: bool = True) -> tuple[str, st
     label, tone, icon = SELF_TEST_PILL.get(status.self_test, (status.self_test or "Unknown", "gray", "help"))
     if status.self_test == "no model" and not lm_studio_running:
         label = "No self-test: LM Studio isn't running"  # whether OvisOCR2 is in it can't be known yet
+        if getattr(status, "refused", ""):
+            label = "No self-test: LM Studio's address isn't contacted"
     return label, tone, icon
 
 
@@ -225,9 +228,10 @@ def setup_steps(
         "failed": ("bad", "failed: OvisOCR2 isn't trusted until it passes (Run the self-test again)"),
     }.get(status.self_test, ("todo", "runs by itself once OvisOCR2 is found"))
     ready, label = chat
+    refused = getattr(status, "refused", "")  # its address isn't contacted: what to set, not "start it"
     return [
         ("ok" if running else "todo", "LM Studio is running",
-         "its server answers" if running else SERVER_LM_STUDIO if server
+         "its server answers" if running else refused.rstrip(".") if refused else SERVER_LM_STUDIO if server
          else "start LM Studio, then its server (Developer tab, Start server)"),
         ("ok" if found else "todo", "OvisOCR2 is in LM Studio", have),
         (test[0], "Self-test passed (automatic)", test[1]),
@@ -293,6 +297,7 @@ def page_reader_context(settings: Settings, store: Store, status: Any, server: b
         vlm = None
     return {
         "running": running,
+        "refused": getattr(status, "refused", ""),  # its address isn't contacted: why, and what to set
         "model": model,
         "self_test": self_test_pill(status, running),
         "self_test_detail": status.self_test_detail,
@@ -324,8 +329,8 @@ def page_reader_context(settings: Settings, store: Store, status: Any, server: b
         ),
         "scorecard": (
             f"Against what AP approved, OvisOCR2 agreed on {vlm['agreed']} of {vlm['fields']} fields "
-            f"({vlm['rate']:.1%}), on {ui.plural(vlm.get('invoices', 0), 'invoice')}. Learning & accuracy → Readers "
-            "compares every reader."
+            f"({vlm['rate']:.1%}), on {ui.plural(vlm.get('invoices', 0), 'invoice')}. "
+            f"{BY_KEY['learning'].title} → Readers compares every reader."
             if vlm and vlm.get("fields")
             else ""
         ),
@@ -495,7 +500,9 @@ def check_again(request: Request, back: str = Form(URL)) -> JSONResponse:
         check_servers(get_settings(request), get_store(request))  # each model server and its backup (D-180)
     except Exception:  # noqa: BLE001 - the servers' card says "not checked" then
         pass
-    if status is not None and not status.lm_studio:
+    if status is not None and not status.lm_studio and getattr(status, "refused", ""):
+        said, tone = f"Checked again just now: {status.refused}", "warn"
+    elif status is not None and not status.lm_studio:
         said, tone = "Checked again just now: LM Studio still isn't running.", "warn"
     else:
         said, tone = "Checked again just now.", "info"
@@ -517,6 +524,8 @@ def save_servers(request: Request, chat_backup: str = Form(""), pages_backup: st
     given = {"chat_backup": chat_backup, "pages_backup": pages_backup}
     updates = {}
     for name, var, label in BACKUPS:
+        if hidden_character(given[name]):  # (a NUL in the .env stopped every page and every start)
+            return refuse(f"{label}: {HIDDEN}.")
         if _set_by_service(var, env):
             continue
         url = backup_url(given[name])
@@ -602,14 +611,17 @@ def save_azure(
             updates["AZURE_DOCUMENT_INTELLIGENCE_KEY"] = di_key.strip()
         if aoai_key.strip():
             updates["AZURE_OPENAI_API_KEY"] = aoai_key.strip()
-    changed = save_env(get_store(request), updates)
+    try:
+        changed = save_env(get_store(request), updates)
+    except ValueError as exc:  # an invisible control character pasted with a value
+        return refuse(str(exc))
     return done(request, URL + "#azure", saved_line(changed))
 
 
 @router.post("/settings/reading/azure-test")
 def test_azure(request: Request) -> JSONResponse:
     """Send one tiny made-up invoice to each Azure service and check the rest (``doctor.run_checks``), as a job."""
-    from ap_coder.ops.doctor import FAIL, PASS, WARN, run_checks
+    from ap_coder.ops.doctor import FAIL, PASS, WARN, run_checks, taxes_jde_posts
 
     if not internet_allowed():
         return refuse("Cloud services are only in a developer build that may use the internet.", status=403)
@@ -623,7 +635,7 @@ def test_azure(request: Request) -> JSONResponse:
 
     def work(job: Job) -> dict[str, Any]:
         job.step(0, 1, "Talking to Azure… (up to a minute)")
-        checks = run_checks(settings, reference, online=True)
+        checks = run_checks(settings, reference, online=True, erp_posts=taxes_jde_posts(store))  # as the doctor
         order = {FAIL: 0, WARN: 1, PASS: 2}
         tone = {PASS: "ok", WARN: "warn", FAIL: "err"}
         return {

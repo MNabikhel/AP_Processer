@@ -70,6 +70,7 @@ from ap_coder.web.core import (
     jobs,
     message,
     one_connection,
+    page_meta,
     page_router,
     posted_form,
     reference_or_none,
@@ -642,7 +643,8 @@ def download_batch(request: Request, batch: int, fmt: str = "") -> Response:
         made = SHORT_FORMATS.get(known["format"], known["format"])
         raise HTTPException(status_code=409, detail=TWICE.format(batch=batch, made=made))
     if fmt == jde_settings.FORMAT and request.method != "POST":
-        raise HTTPException(status_code=405, detail="Download the JD Edwards file with its button on the Exports page.")
+        said = f"Download the JD Edwards file with its button on the {page_meta(store, 'exports').title} page."
+        raise HTTPException(status_code=405, detail=said)
     if fmt == jde_settings.FORMAT and (blocking := jde_settings.settings_problems(jde_settings.load(store))):
         # Z-files made with these settings cannot load (their own dry run says "NOTHING CAN LOAD"): say what to fix.
         detail = " ".join(f"{p} Set it in Settings → JD Edwards E1, then download the batch again." for p in blocking)

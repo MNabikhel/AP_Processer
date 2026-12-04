@@ -99,6 +99,7 @@ HEADER_FIELDS = {"invoice_number": "Invoice number", "invoice_date": "Invoice da
                  "tax_total": "Tax", "currency": "Currency", "due_date": "Due date"}  # fmt: skip
 CENT = 0.005
 TOO_LARGE = "This Excel file is too large to open safely; export it as CSV instead."
+NO_FILE = "There is no file {path}. Nothing was scored."  # (as chart import and journal import say it)
 Account = tuple[str, str, str]  # (business unit, object, subsidiary)
 
 
@@ -120,6 +121,8 @@ def read_table(path: str | Path, sheet: str | None = None) -> tuple[list[dict[st
         if path.suffix.lower() == ".xlsx" and triage.sheet_unzips_too_big(content):  # a large export, said plainly
             raise ExportError(f"{path}: {TOO_LARGE}")
         df, names = read_sheet(path.name, content, sheet)
+    except FileNotFoundError as exc:
+        raise ExportError(NO_FILE.format(path=path)) from exc
     except (OSError, SheetError) as exc:
         raise ExportError(f"{path}: {exc}") from exc
     return [{str(k): str(v) for k, v in rec.items()} for rec in df.to_dict("records")], names

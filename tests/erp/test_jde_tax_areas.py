@@ -1906,6 +1906,66 @@ def test_jd_edwards_tax_areas_fill_each_box_one_area_fits_and_leave_the_rest_sai
     assert fill.offers["BC"] == fill.offers["MB"] == ["ZBCGP"]
 
 
+def test_the_fill_says_quebec_is_held_on_its_gst_and_qst_area_while_the_qst_is_kept_and_no_gst_only_area_is_chosen():
+    """B-3575: "Use JD Edwards' tax areas" gives Quebec the area that holds the GST and the QST. With the QST kept in
+    the expense, a Quebec voucher's tax amount under code V is the GST alone, held on that area until a GST-only tax
+    area is chosen (B-3129), yet what the fill leaves for the person said nothing of it when it left that box blank.
+    It now says so, with the two ways out: the GST-only tax area box, or the QST set to recoverable. Said only when it
+    applies."""
+    import datetime as dt
+
+    from ap_coder.erp import jde_tax_areas
+
+    on = dt.date(2026, 9, 14)
+    js = prototype()
+    js.tax_areas = own_areas(("ZGST2", "2008-01-01", "", [5], 0))
+    fill = jde_tax_areas.filled_from_jde(js, False, on)
+    assert (fill.tax_map["QC"], fill.gst_only) == ("ZQCGQ", "")
+    said = [line for line in fill.left if line.startswith("QC:")]
+    assert said == [
+        "QC: ZQCGQ holds the GST and the QST, but the QST is kept in the expense (GL accounts & tax), so under code V "
+        "a Quebec voucher's tax amount is the GST alone, which JD Edwards would share out between the area's two "
+        "taxes: such a voucher is held. Choose the GST-only tax area (one click beside it), or set the QST to "
+        "recoverable if it is (GL accounts & tax)."
+    ], fill.left
+
+    # (what it says is so: held on the area filled in, not once the GST-only tax area is chosen)
+    from ap_coder.coding.tax import TaxTreatment
+    from tests.erp.test_jde import _setup
+
+    kept = _setup(QST=TaxTreatment("QST", "expense_to_line", ""))
+    voucher = coded(doc([line(1, 640.0, taxes=["GST", "QST"])],
+                        [tl("GST", "", 0.05, 640.0, 32.0), tl("QST", "QC", 0.09975, 640.0, 63.84)], prov="QC"),
+                    kept)  # fmt: skip
+    js.tax_map["QC"] = jde_settings.TaxArea(fill.tax_map["QC"], "V")
+    assert any("this voucher's tax amount is the GST only" in p for p in held(voucher, js)), held(voucher, js)
+    js.gst_only_area = "ZGST2"
+    assert held(voucher, js) == []
+
+    # Not said: one GST-only area fits (put in), the QST recovered, QC's code C, or the area not one of the QST
+    js = prototype()
+    js.tax_areas = own_areas()
+    assert not any(line.startswith("QC:") for line in jde_tax_areas.filled_from_jde(js, False, on).left)
+    js.tax_areas = own_areas(("ZGST2", "2008-01-01", "", [5], 0))
+    assert not any(line.startswith("QC:") for line in jde_tax_areas.filled_from_jde(js, True, on).left)
+    js.tax_map["QC"] = jde_settings.TaxArea("ZGST", "C")
+    assert not any(line.startswith("QC:") for line in jde_tax_areas.filled_from_jde(js, False, on).left)
+
+    # No area holds the GST alone: the GST-only tax area can't be chosen from them, and that is said
+    js = prototype()
+    js.tax_areas = own_areas()
+    del js.tax_areas["ZGST"]
+    fill = jde_tax_areas.filled_from_jde(js, False, on)
+    assert fill.gst_only == "" and fill.tax_map["QC"] == "ZQCGQ"
+    assert [line for line in fill.left if line.startswith("QC:")] == [
+        "QC: ZQCGQ holds the GST and the QST, but the QST is kept in the expense (GL accounts & tax), so under code V "
+        "a Quebec voucher's tax amount is the GST alone, which JD Edwards would share out between the area's two "
+        "taxes: such a voucher is held. None of JD Edwards' tax areas as loaded holds the GST alone for the GST-only "
+        "tax area: have one set up in JD Edwards and the tax areas loaded again, or set the QST to recoverable if it "
+        "is (GL accounts & tax)."
+    ], fill.left
+
+
 def test_many_areas_of_one_provinces_pst_that_fit_another_by_their_rates_are_one_line_of_what_the_fill_leaves():
     """B-3420: B-3370 named a few areas and counted the rest in each list of what the fill leaves but one: an area of
     a PST that also fits another province by its rates was a line each, so a table with an area a job (twenty BC areas

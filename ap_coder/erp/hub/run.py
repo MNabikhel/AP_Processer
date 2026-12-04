@@ -86,13 +86,14 @@ class HubConfig:
     @classmethod
     def load(cls, store: Any) -> HubConfig:
         get = store.get_setting
+        enabled = _on(get(KEYS["enabled"]))  # (first: saved with the rest at once, so the rest is as it says, B-3625)
         try:
             every = int(get(KEYS["every_hours"], str(DEFAULT_EVERY)) or DEFAULT_EVERY)
         except ValueError:
             every = DEFAULT_EVERY
         mode, fmt = get(KEYS["mode"], FOLDER), get(KEYS["format"], "auto")
         return cls(
-            enabled=_on(get(KEYS["enabled"])), mode=mode if mode in MODES else FOLDER, folder=get(KEYS["folder"]),
+            enabled=enabled, mode=mode if mode in MODES else FOLDER, folder=get(KEYS["folder"]),
             every_hours=every if every in EVERY_HOURS else DEFAULT_EVERY, format=fmt if fmt in FORMATS else "auto",
             sqlite=get(KEYS["sqlite"], "on") != "off", link_base=get(KEYS["link_base"]) or default_link(store),
             onelake_url=get(KEYS["onelake_url"]), tenant_id=get(KEYS["tenant_id"]),
@@ -164,8 +165,9 @@ def save_config(store: Any, config: HubConfig, actor: str | None = None, secret:
     from ...core.envfile import write_env
 
     changed = [k for k, v in config.stored().items() if store.get_setting(k, "") != v]
-    for key in changed:
-        store.set_setting(key, config.stored()[key])
+    with store.transaction():  # (all at once: the schedule may look meanwhile, B-3625)
+        for key in changed:
+            store.set_setting(key, config.stored()[key])
     if secret is not None and secret != client_secret(store):
         write_env(env_file(store), {SECRET_ENV: secret})
         os.environ.pop(SECRET_ENV, None)  # the file is now what counts

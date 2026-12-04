@@ -7,8 +7,8 @@ packages for) and runs this file with it. It then:
    ZIP started by mistake: it says to use the newer one's shortcut; the data is never opened by older code), and
    asks before taking over from an older current install in another folder ("Update it to ...? [Y/n]", D-231);
    then, from GitHub's ZIP or a checkout, asks GitHub for a newer tested release and, said with what is new, takes it
-   only on a yes ("Update now? [Y/n]": unzipped beside this folder, whose own launcher then takes over;
-   ``offer_update``, ``scripts/releases.py``, D-247);
+   only on a yes or with ``--yes`` ("Update now? [Y/n]": unzipped beside this folder, whose own launcher then
+   takes over; ``offer_update``, ``scripts/releases.py``, D-247);
 2. reuses ``.venv`` (it creates it only the first time, and again only when it is broken, or made with a Python
    the offline bundle has no packages for while one it has is installed); from PyPI, only once the package site
    answers (through this computer's proxy), so a blocked network leaves no half-made .venv;
@@ -71,6 +71,7 @@ Standard library only until the packages are installed: the first run starts wit
 from __future__ import annotations
 
 import argparse
+import errno
 import importlib
 import importlib.metadata
 import importlib.util
@@ -1416,22 +1417,30 @@ def database_too_new(data: Path, version: str, early: bool = False) -> SetupErro
     )
 
 
-def backup_before_update() -> SetupError | None:
-    """The takeover an update from GitHub hands over to (``releases.UPDATE_FROM_ENV``, D-247): the database and the
-    data folder's files backed up (D-143: ``server_update.safety_copy``, which opens no Store on it) before this
-    version opens them, whether or not it changes the database, as the question promised. Never on another start. A
-    backup that can't be made stops this start, the database untouched: the error, else None."""
+def backup_before_update(taking_over: bool = False) -> SetupError | None:
+    """The takeover an update from GitHub hands over to (``releases.UPDATE_FROM_ENV``, D-247), or one by hand
+    (``taking_over``: a newer AP Coder unzipped over or beside the older one, B-3572): the database and the data
+    folder's files backed up (D-143: ``server_update.safety_copy``, which opens no Store on it) before this version
+    opens them, whether or not it changes the database, as the question promised. Never on another start. A backup
+    that can't be made stops this start, the database untouched: the error, else None."""
     database = paths.env_path("AP_DB_PATH") or paths.default_db_path()
-    if not os.environ.get(releases.UPDATE_FROM_ENV) or not database.is_file():
+    from_github = bool(os.environ.get(releases.UPDATE_FROM_ENV))
+    if not (from_github or taking_over) or not database.is_file():
         return None
+    from ap_coder.core.store.backup_files import Busy
     from ap_coder.ops import server_update
 
     try:
         made = server_update.safety_copy(database, f"before-update-{identity()['version']}")
     except (OSError, sqlite3.Error) as exc:
+        full = getattr(exc, "errno", None) == errno.ENOSPC or "disk is full" in str(exc)  # (else: the folder, B-3628)
+        remedy = ("Wait for that backup or restore to finish" if isinstance(exc, Busy) else  # (B-3636)
+                  "Free some space on the disk" if full else f"Let AP Coder write to its backups folder "
+                  f"({database.parent / 'backups'}: not read-only, not open in another program)")  # fmt: skip
         return SetupError(f"The database could not be backed up before the update ({exc}), so this AP Coder did not "
-                          "open it: nothing was changed.", "Free some space on the disk, then start AP Coder again; "
-                          "the older AP Coder still works in the meantime (say no to the update).")  # fmt: skip
+                          "open it: nothing was changed.", f"{remedy}, then start AP Coder again"
+                          + ("; the older AP Coder still works in the meantime (say no to the update)." if from_github
+                             else "."))  # fmt: skip
     say(f"Backed up the database and its files before the update: {made}.")
     return None
 
@@ -1766,6 +1775,11 @@ def lm_studio_line(status: Any = None) -> tuple[str, str]:
     status = status if status is not None else chat_status()
     if status is None:
         return "info", "Chat model: not checked (optional)"
+    refused = getattr(status, "refused", "")  # an address this offline build doesn't contact (B-3592)
+    if not status.reachable and refused:
+        from ap_coder.ai.local_llm import refused_said
+
+        return "warn", refused_said(refused) + " Until then invoices are read by OCR only and wait for a person"
     if not status.reachable:
         return "warn", ("LM Studio isn't running yet: until it is, invoices are read by OCR only and wait for a "
                         "person. To start it: open LM Studio, Developer tab → Start server; then press Check again in "
@@ -1856,11 +1870,11 @@ def setup_check_lines() -> list[tuple[str, str]]:
     when no GL accounts were imported yet (the checks then ran on the bundled sample's)."""
     try:
         from ap_coder.core.config import Settings
-        from ap_coder.ops.cli import _load_reference, build_parser, reference_source
-        from ap_coder.ops.doctor import FAIL, WARN, run_checks
+        from ap_coder.ops.cli import build_parser, reference_source, setup_checks
+        from ap_coder.ops.doctor import FAIL, WARN
 
-        args = build_parser().parse_args(["doctor"])
-        checks = run_checks(Settings.from_env(), lambda: _load_reference(args), online=False, llm_checks=False)
+        args = build_parser().parse_args(["doctor"])  # the dashboard's database (AP_DB_PATH, else the data folder's)
+        checks = setup_checks(args, Settings.from_env(), llm_checks=False)  # as the doctor runs them
         sample = reference_source(args).startswith("BUNDLED")
     except Exception as exc:  # noqa: BLE001 - the summary never stops the start
         return [("warn", f"Setup checks: not run ({type(exc).__name__}: {exc})")]
@@ -2624,7 +2638,9 @@ def settle_and_check(
         save_state(state)
         return failed(SetupError(str(exc), exc.hint))
     notes = settle_settings(data, ident["version"])
-    too_new = database_too_new(data, ident["version"]) or backup_before_update()
+    # an update by hand backs up too; never server-update's set-up (it makes its own backup)
+    by_hand = previous is not None and not (server_mode() or (args.no_start and not args.shared))
+    too_new = database_too_new(data, ident["version"]) or backup_before_update(by_hand)
     if too_new:
         save_state(state)
         return failed(too_new)
@@ -2870,7 +2886,8 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
         "--no-start, --fresh-start, --data-dir PATH, --no-shortcut, --reinstall.",
     )
     parser.add_argument("--installer", action="store_true", help="the installer's questions too")
-    parser.add_argument("--yes", action="store_true", help="no questions (automated runs)")
+    parser.add_argument("--yes", action="store_true", help="no questions (automated runs); a newer tested AP Coder "
+                        "from GitHub is taken without asking: add --no-update to leave it")  # fmt: skip
     parser.add_argument("--check", action="store_true", help="run the self-check again")
     parser.add_argument("--no-start", action="store_true", help="set up and check, but don't start the dashboard")
     parser.add_argument("--no-update", action="store_true", help="don't ask GitHub for a newer AP Coder this time")

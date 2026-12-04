@@ -87,15 +87,16 @@ CLOSES = (
 )
 
 
-def _verdicts(sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Each sheet as the page shows it: its report (title and card), the columns found and missing, and why it is not
-    loaded ("" when it is)."""
+def _verdicts(sheets: list[dict[str, Any]], store: Store) -> list[dict[str, Any]]:
+    """Each sheet as the page shows it: its report (title and card), the columns found and missing, why it is not
+    loaded ("" when it is), and a note on a CSV file of column names alone (``_no_rows``)."""
     times = {key: sum(1 for s in sheets if s["key"] == key) for key in {s["key"] for s in sheets}}
+    rows = {key: sum(s["rows"] for s in sheets if s["key"] == key and not s.get("problem")) for key in times}
     out = []
     for sheet in sheets:
         key, spec = sheet["key"], SPECS.get(sheet["key"] or "")
         view = {**sheet, "report": spec.title if spec else "", "card": spec.card if spec else "", "found": [],
-                "missing": [], "problem": ""}  # fmt: skip
+                "missing": [], "problem": "", "note": ""}  # fmt: skip
         if key is None:
             view["problem"] = sheet.get("problem") or NOT_ONE
         elif sheet.get("csv"):  # (a CSV file of an upload: told and checked as ``jde import`` does, parts as one)
@@ -103,7 +104,9 @@ def _verdicts(sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
             view["found"] = [c.label for c in spec.columns if c.field in result.found] if result else []
             view["missing"] = [f"{c.header} ({c.label.lower()})" for c in (*result.missing, *result.none_of)
                                ] if result else []  # fmt: skip
-            view["problem"] = sheet["problem"] or ("" if sheet["rows"] else NO_ROWS)
+            view["problem"] = sheet["problem"]
+            if not view["problem"] and not rows[key]:  # (its report's files all of column names alone)
+                view["problem"], view["note"] = _no_rows(store, key)
             view["report"] = view["report"] or import_specs.VOUCHER_GRIDS.get(key, "")
         elif spec is None:  # a voucher's own grid
             view["problem"] = import_specs.elsewhere(key)
@@ -126,6 +129,22 @@ def _verdicts(sheets: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return out
 
 
+def _no_rows(store: Store, key: str) -> tuple[str, str]:
+    """(why not loaded, else a note) of a report whose CSV files hold their column names alone, as Load all's ``jde
+    import`` decides it (``run``, B-3472, B-3480): a table loaded before, nothing changed; open PO lines or receipts
+    never loaded, none; any other set-up table never loaded, not loaded; the suppliers, vouchers and past coding,
+    nothing to load, said as the load says it (nothing changed, or none loaded before)."""
+    if key in jde_import.NO_ROW_TAKEN:
+        return "", jde_import.NO_ROW_CHANGED if jde_import._holds(store, key) else jde_import.NO_ROW_NONE
+    if key not in jde_import.NO_ROW_REFUSED:
+        return "", ""
+    if jde_import._holds(store, key):
+        return "", jde_import.NO_ROW_CHANGED
+    if key in jde_import.MAY_HAVE_NONE:
+        return "", jde_import.NO_ROW_NONE
+    return jde_import.NO_ROW_FIRST.format(what=jde_import.NO_ROW_REFUSED[key]), ""
+
+
 def _in_two(sheets: list[dict[str, Any]], sheet: dict[str, Any]) -> set[str]:
     """The companies of ``sheet`` that another sheet of its report has too."""
     others = {co for s in sheets if s is not sheet and s["key"] == sheet["key"] for co in s["companies"]}
@@ -138,7 +157,7 @@ def look(store: Store, token: str) -> dict[str, Any] | None:
     if kept is None:
         return None
     surveyed = json.loads(kept)
-    sheets = _verdicts(surveyed["sheets"])
+    sheets = _verdicts(surveyed["sheets"], store)
     loads = [s for s in sheets if not s["problem"]]
     closes, listed = _closes(store, surveyed, loads)
     return {"token": token, "name": surveyed["name"], "sheets": sheets, "loads": len(loads),
@@ -439,9 +458,11 @@ NOT_ONE_FILE = "none of JD Edwards' reports this page loads: its column names ar
 
 def _page_words(line: str, what: str) -> str:
     """A line ``jde import`` said, with what it tells a person to do on the command line said as the page does it:
-    the {what} ("files", "workbook") loaded again in a minute, the open PO lines loaded as the whole pull here, a file
-    of no report one of none this page loads."""
+    the {what} ("files", "workbook") loaded again in a minute, the open PO lines loaded as the whole pull here, a
+    whole set-up table loaded on its card, a file of no report one of none this page loads."""
     return (line.replace(jde_loads.UNNUMBERED_COMMAND, UNNUMBERED_LOAD_ALL)
+            .replace(jde_loads.UNNUMBERED_TAKEN, jde_loads.UNNUMBERED_TAKEN_PAGE)
+            .replace(jde_loads.MERGED_KEPT, jde_loads.MERGED_KEPT_PAGE)
             .replace(jde_import.NOT_ONE, NOT_ONE_FILE)
             .replace(jde_import.BUSY, BUSY_TABLE.format(what=what))
             .replace(jde_import.DATES_BUSY, jde_loads.DATES_NOT_KEPT))  # fmt: skip

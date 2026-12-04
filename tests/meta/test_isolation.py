@@ -17,8 +17,9 @@ def test_the_next_test_starts_without_it():
 
 def test_a_dashboard_ends_while_the_backup_it_made_as_it_started_is_still_being_made(store, monkeypatch):
     """A dashboard a test opens (its start: TestClient's ``with``, ``tests/browser.py`` ``served``) makes its own
-    backup as it starts, on a thread that outlives the test (``web/app.py`` ``DailyBackup``). Here it takes a second
-    to copy its files."""
+    backup as it starts, on a thread that outlives the test (``web/app.py`` ``DailyBackup``). Here it copies its files
+    only once the test has seen it still under way after the dashboard ended: released after a second instead, it was
+    over before the look on a busy machine, whose start and stop took longer (B-3569)."""
     import threading
     from dataclasses import replace
 
@@ -29,7 +30,6 @@ def test_a_dashboard_ends_while_the_backup_it_made_as_it_started_is_still_being_
     from ap_coder.web.app import create_app
 
     done, real = threading.Event(), backup_files.snapshot
-    threading.Timer(1.0, done.set).start()
 
     def slow(backup, data):
         assert done.wait(20)
@@ -38,9 +38,12 @@ def test_a_dashboard_ends_while_the_backup_it_made_as_it_started_is_still_being_
     monkeypatch.setattr(backup_files, "snapshot", slow)
     s = Settings()
     app = create_app(replace(s, llm=replace(s.llm, provider="off")), store, start_reader=False)
-    with TestClient(app, base_url="http://localhost") as opened:
-        assert opened.get("/healthz").status_code == 200
-    assert app.state.daily_backup.thread.is_alive()  # the test ends with it under way
+    try:
+        with TestClient(app, base_url="http://localhost") as opened:
+            assert opened.get("/healthz").status_code == 200
+        assert app.state.daily_backup.thread.is_alive()  # the test ends with it under way
+    finally:
+        done.set()  # (``no_backup_left_running`` then waits for it to end)
 
 
 def test_the_next_test_backs_up_at_once(store):

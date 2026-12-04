@@ -72,10 +72,10 @@ from ap_coder.web.pages import invoice_lines  # noqa: F401 (the actions on the l
 from ap_coder.web.pages.invoice_approve import NOTE_ACTIONS, UNDONE, history
 from ap_coder.web.pages.invoice_check import _keep_checked, _shown_live
 from ap_coder.web.pages.invoice_document import (
-    LM_STUDIO_OFF,
     PAGE_READER_POLL_SECONDS,
     _document,
     lm_studio_off,
+    lm_studio_off_said,
     reader_tag,
 )
 from ap_coder.web.pages.invoice_drafts import (
@@ -171,7 +171,8 @@ def invoice_page(request: Request, invoice_id: int) -> Any:
     except (TypeError, ValueError):
         computed = None
     if lm_studio_off(status):  # one short note in the top row: the queue's banner says the rest (B-467)
-        context["lm_off"], context["banner"] = LM_STUDIO_OFF, ""
+        context["lm_off"], context["banner"] = lm_studio_off_said(status), ""
+        context["lm_off_refused"] = bool(getattr(status, "refused", ""))  # its dot's label (B-3592)
     header = {**draft.header, **analysis.filled}  # as its check puts it: a date as YYYY-MM-DD
     page = render(
         request, "invoice.html", "review", mode="review", reading_status=status, **context,

@@ -31,6 +31,7 @@ LINE_LABELS = {
 # action -> (Material icon, tone, label)
 ACTIONS = {
     "processed": ("document_scanner", "info", "Processed"),
+    "import_run": ("move_to_inbox", "info", "Invoices imported"),
     "email_sorted": ("mark_email_read", "info", "Email sorted"),
     "email_bank_change": ("gpp_maybe", "err", "Bank-detail change (possible fraud)"),
     "email_triage_done": ("done_all", "ok", "Email dealt with"),
@@ -42,6 +43,7 @@ ACTIONS = {
     "joined": ("call_merge", "info", "Files joined into one voucher"),
     "separated": ("call_split", "info", "Made separate invoices again"),
     "exported": ("ios_share", "violet", "Exported"),
+    "hub_export": ("cloud_upload", "violet", "Finance hub run"),  # (one that sent, or failed: B-3624)
     "accounts_imported": ("upload", "info", "Accounts imported"),
     "accounts_edited": ("edit", "info", "Accounts edited"),
     "changed_by_hand": ("edit_note", "info", "Changed by hand"),  # a row of JD Edwards' files loaded (D-221)
@@ -332,7 +334,24 @@ def _reading_text(action: str, d: dict[str, Any]) -> str | None:
         return f'"{d.get("subject", "")}" ({d.get("kind", "")})'
     if action == "email_attachment_to_queue":
         return f"{d.get('file', '')} moved to the invoices folder to be read"
+    if action == "import_run":  # one import of invoices (``record_import_run``)
+        files = int(d.get("files") or 0) + int(d.get("skipped") or 0)  # (``files``: those read, B-3623)
+        parts = [f"{int(d.get('ok') or 0)} read"]
+        parts += [f"{int(d[k])} {w}" for k, w in (("failed", "could not be read"), ("skipped", "already in AP Coder"))
+                  if d.get(k)]  # fmt: skip
+        where = _IMPORT_FROM.get(str(d.get("source") or ""), "AP Coder")
+        return f"{files} file{'' if files == 1 else 's'} from {where}: {', '.join(parts)}"
+    if action == "hub_export":  # a finance hub run that sent something, or failed
+        if not d.get("ok", True):
+            return f"Not sent: {d.get('error') or 'the run failed'}"
+        rows, files = int(d.get("rows") or 0), int(d.get("files") or 0)
+        how = ", ".join(w for w in (str(d.get("format") or "").upper(), "in full" if d.get("full") else "") if w)
+        said = f"{rows:,} row{'' if rows == 1 else 's'} in {files} file{'' if files == 1 else 's'}"
+        return f"{said}{f' ({how})' if how else ''} to the finance hub"
     return None
+
+
+_IMPORT_FROM = {"dashboard": "the dashboard", "process": "the command line", "watch": "the watched folder"}
 
 
 def _review_text(action: str, d: dict[str, Any]) -> str | None:

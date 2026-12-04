@@ -356,8 +356,10 @@ def save(store: Any, *, base_url: str, environment: str, role: str, username: st
     the one saved, unless the AIS address moved to another host: the saved password is then forgotten and asked for
     again. Raises ValueError, in plain words, for what can't be used. Switching a step on needs the address,
     environment, user and password."""
-    from ..core.envfile import one_line, write_env
+    from ..core.envfile import HIDDEN, hidden_character, one_line, write_env
 
+    if hidden_character(password or ""):
+        raise ValueError(f"The password: {HIDDEN}.")
     before = load(store)
     new = AisSettings.from_json(json.dumps({
         "base_url": clean_base_url(base_url), "environment": environment, "role": role or "*ALL",

@@ -117,7 +117,7 @@ git merge v0.3.0-build.<commit>                           # the tag of the build
 ```
 
 then a pull request into the company's `main`, its CI green, and a new offline bundle from that commit (step 2
-below). `python scripts/release_proof.py --from OLD.zip --to NEW.zip` proves the update keeps the data. A merge that
+above). `python scripts/release_proof.py --from OLD.zip --to NEW.zip` proves the update keeps the data. A merge that
 conflicts is a sign the company changed shared code: move that change upstream rather than keep resolving it.
 
 **When the company's repository came in as files only, or where it is built can't reach GitHub** (route B of section
@@ -304,13 +304,15 @@ python -m ap_coder serve          # the dashboard on http://127.0.0.1:8501 or th
 python -m ap_coder doctor         # what is set up and what is missing
 python scripts/pilot_check.py     # reads the 10 sample invoices, compares with samples/ground_truth (no AI needed)
 python scripts/check.py           # after a change: ruff on the changed files, then their tests (a minute or two)
-python -m pytest -q               # the default test tier: all but the slow tests (about 7,800, about 15 minutes)
-python -m pytest -q -m ""         # everything (about 8,800, about 37 min; browser tests, with Playwright: 13 min more)
+python -m pytest -q               # the default test tier: all but the slow tests (about 9,000, about 15 minutes)
+python -m pytest -q -m ""         # everything (about 10,000, about 37 min; browser tests, with Playwright: 13 min more)
 ruff check ap_coder tests scripts && ruff format --check ap_coder tests scripts
 ```
 
-- Tests run **serially** (no xdist). They never need the internet, LM Studio or Azure: stand-ins are in `tests/`
-  (`fake_ais.py` for JD Edwards' AIS, `offline_guard.py`) and `scripts/ci/fake_lm_studio.py` (LM Studio).
+- A plain `python -m pytest -q` runs the tests **serially**; `scripts/check.py` runs the tests it picks on up to 4
+  cores when they take long (pytest-xdist, the `parallel` extra installed above; `AP_CHECK_WORKERS`, `--serial`).
+  They never need the internet, LM Studio or Azure: stand-ins are in `tests/` (`fake_ais.py` for JD Edwards' AIS,
+  `offline_guard.py`) and `scripts/ci/fake_lm_studio.py` (LM Studio).
 - Test folders mirror the code: `tests/<core|coding|capture|ai|erp|intake|ops|web|bench>/`, plus `launcher/`
   (scripts/), `offline/` and `meta/` (CI, docs and code rules). Fixtures: `tests/conftest.py`; helpers
   `tests/webclient.py`, `tests/pdfs.py`, `tests/browser.py`.

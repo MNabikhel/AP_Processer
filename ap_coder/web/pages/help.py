@@ -147,6 +147,13 @@ def forget_setup_report() -> None:
         _setup_cache.clear()
 
 
+def tax_all_posted(store: Any) -> bool:
+    """Whether JD Edwards posts itself every tax the Tax setup would post to an account (``doctor.taxes_jde_posts``,
+    which judges each tax on the provinces that charge it): only then does the Sales tax accounts tab need nothing."""
+    posted = taxes_jde_posts(store)
+    return bool(posted) and all(tax in posted for tax, t in store.tax_treatments().items() if t.needs_gl)
+
+
 def setup_report(store: Any) -> str:
     """The doctor's report (``python -m ap_coder doctor``, offline, LM Studio's lines included): safe to paste. Kept
     ``SETUP_KEEP_SECONDS`` once made: it takes a few seconds (it looks at the OCR engines)."""
@@ -288,7 +295,7 @@ def help_page(request: Request, q: str = "", area: str = "") -> HTMLResponse:
         whats_new=[named(item) for item in whats_new(jde)],
         quick_start=[
             (title, named(text), path)
-            for title, text, path in quick_start(server_mode(request), jde, bool(jde and taxes_jde_posts(store)))
+            for title, text, path in quick_start(server_mode(request), jde, jde and tax_all_posted(store))
         ],
         how_it_reads=[(named(bold), named(rest)) for bold, rest in how_it_reads(server_mode(request))],
         routine=[(when, [(named(task), link(key)) for task, key in tasks]) for when, tasks in ROUTINE],

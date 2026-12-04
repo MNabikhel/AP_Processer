@@ -20,7 +20,17 @@ from ap_coder.core.safe import csv_row
 from ap_coder.core.store import APPROVED, FAILED, PARKED, PENDING, REJECTED, REVIEW
 from ap_coder.erp import directory, search
 from ap_coder.web.access import is_admin
-from ap_coder.web.core import done, get_store, local_url, page_router, refuse, render, reviewer, server_mode
+from ap_coder.web.core import (
+    done,
+    get_store,
+    local_url,
+    page_meta,
+    page_router,
+    refuse,
+    render,
+    reviewer,
+    server_mode,
+)
 from ap_coder.web.files import XLSX, download
 from ap_coder.web.identity import person
 from ap_coder.web.pages import downloads
@@ -39,13 +49,14 @@ STATUS = {
 }
 
 
-def hit_view(hit: search.Hit) -> dict[str, Any]:
-    """One search result as the template draws it (plain values: the template escapes them)."""
+def hit_view(hit: search.Hit, exports: str) -> dict[str, Any]:
+    """One search result as the template draws it (plain values: the template escapes them); ``exports``: the
+    export page's name in the menu."""
     r = hit.row
     erp = hit.source == "ERP"
     if erp:
         pill = ("In the ERP register", "gray", "database")
-        where = "Found in the ERP's invoice register (imported on the Exports page), not in AP Coder."
+        where = f"Found in the ERP's invoice register (imported on the {exports} page), not in AP Coder."
         status = ""
     else:
         status = r["status"]
@@ -141,7 +152,7 @@ def search_page(request: Request) -> HTMLResponse:
         columns=chosen,
         others=others,
         rows=[row_view(r, query.columns) for r in result.rows],
-        erp=[hit_view(h) for h in result.erp],
+        erp=[hit_view(h, page_meta(store, "exports").title) for h in result.erp],
         statuses=STATUS,
         presets=directory.shown_presets(store, _owner(request)),
         default_preset=(directory.default_preset(store, _owner(request)) or {}).get("name", ""),

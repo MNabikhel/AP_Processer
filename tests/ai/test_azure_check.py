@@ -146,6 +146,15 @@ def test_no_endpoint_or_key_or_http_endpoint_sends_nothing(store, monkeypatch):
     assert not azure_check.usable(azure_check.load_settings(store))
 
 
+def test_an_endpoint_with_an_invisible_control_character_is_refused_and_nothing_is_saved(store):
+    with pytest.raises(ValueError, match="invisible character"):
+        azure_check.save_settings(store, enabled=True, endpoint="https://ap-te\x00st.cognitiveservices.azure.com/",
+                                  api_key=KEY)  # fmt: skip
+    cfg = azure_check.load_settings(store)
+    assert not cfg.enabled and not cfg.endpoint
+    assert not any(e["action"] == "settings_changed" for e in store.events())
+
+
 # --- Which invoices -----------------------------------------------------------------------------------------------
 
 

@@ -32,7 +32,7 @@
 </section>
 {% endif %}
 {% if not names %}
-<section class="card">{{ ui.empty_state("No vendors yet", "Process a few invoices first; then reconcile their statements.") }}</section>
+<section class="card">{{ ui.empty_state("No vendors yet" | words, "Process a few invoices first; then reconcile their statements.") }}</section>
 {% else %}
 <section class="card">
   <h4>Statement</h4>
@@ -40,14 +40,14 @@
   {% if can("/statements/upload") %}{# server mode: Read-only compares no statements (D-98) #}
   {% if not s %}
   {{ imp.report(spec) }}
-  {% call imp.file_box("/statements/upload", spec.accept, "The statement, a CSV or Excel file (.csv or .xlsx): one row per invoice, credit or payment, as the vendor sent it. Nothing is stored.", "Reading…", then="Reconcile") %}
-    <label class="field">Vendor
-      <select name="vendor" data-picker data-picker-noun="vendor">{% for key, name in names.items() %}<option value="{{ key }}"{% if key == vendor %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+  {% call imp.file_box("/statements/upload", spec.accept, "The statement, a CSV or Excel file (.csv or .xlsx): one row per invoice, credit or payment, as the vendor sent it. Nothing is stored." | words, "Reading…", then="Reconcile") %}
+    <label class="field">{{ "Vendor" | words }}
+      <select name="vendor" data-picker data-picker-noun="{{ 'vendor' | words }}">{% for key, name in names.items() %}<option value="{{ key }}"{% if key == vendor %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
     {{ open_items_box() }}
   {% endcall %}
   {% endif %}
   {% else %}
-  <p class="muted">A Clerk uploads a vendor's statement here to compare it with the invoices.</p>
+  <p class="muted">{{ "A Clerk uploads a vendor's statement here to compare it with the invoices." | words }}</p>
   {% endif %}
   {% if s %}
   {{ sheets(s, "/statements", dict({"vendor": vendor, "file": s.token}, **({"open_items": "1"} if open_items else {}))) }}
@@ -56,8 +56,8 @@
     {{ columns(s) }}
     {{ open_items_box() }}
     <div class="row">
-      <label class="field inline">Vendor
-        <select name="vendor" data-picker data-picker-noun="vendor">{% for key, name in names.items() %}<option value="{{ key }}"{% if key == vendor %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+      <label class="field inline">{{ "Vendor" | words }}
+        <select name="vendor" data-picker data-picker-noun="{{ 'vendor' | words }}">{% for key, name in names.items() %}<option value="{{ key }}"{% if key == vendor %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
       <button class="btn primary" type="submit"{{ go(s) }}><span class="ms" aria-hidden="true">fact_check</span>Reconcile</button>
       <a class="btn" href="/statements?vendor={{ vendor | urlencode }}{% if open_items %}&amp;open_items=1{% endif %}"><span class="ms" aria-hidden="true">close</span>Choose another file</a>
     </div>
@@ -99,12 +99,12 @@
       </tbody>
     </table>
   </div>
-  <p class="muted small">Not received: ask the vendor for a copy (or check it was not sent to someone else). Amount differs:
-    compare the two documents; a credit note may be missing. Not on statement: the vendor may have missed it, or it was
-    already paid.</p>
+  <p class="muted small">{% filter words %}Not received: ask the vendor for a copy (or check it was not sent to someone
+    else). Amount differs: compare the two documents; a credit note may be missing. Not on statement: the vendor may have
+    missed it, or it was already paid.{% endfilter %}</p>
   {% if mail %}
   <details class="expander" id="mail"{% if request.query_params.get("lang") %} open{% endif %}>
-    <summary><span class="ms" aria-hidden="true">forward_to_inbox</span>Ask the vendor for the missing invoices</summary>
+    <summary><span class="ms" aria-hidden="true">forward_to_inbox</span>{{ "Ask the vendor for the missing invoices" | words }}</summary>
     <div class="segmented" role="group" aria-label="Language">
       {% for key, label in languages.items() %}
       <a href="/statements?{{ query }}&lang={{ key }}#mail" class="{{ 'on' if key == lang else '' }}"{% if key == lang %} aria-current="true"{% endif %}>{{ label }}</a>

@@ -390,7 +390,7 @@ kept an hour in `.cache\downloads\made`). The invoices brought in (uploads, the 
 in an import queue in the database, kept over a restart, and are read by *capture processes* of their own, one per core
 but two (`server.json` `"capture_processes"`, 1 to 64, or `AP_CAPTURE_PROCESSES` in the .env to choose; D-168), never by
 a web worker: a big batch doesn't slow the pages, and colleagues' batches are read in turn. A file a scanner or a mail
-rule saves in the invoices folder shows on *Import invoices* within a minute (the folder is listed once for every
+rule saves in the invoices folder shows on *Add invoices* within a minute (the folder is listed once for every
 worker, D-176). A worker, the background process or a capture process that stops is started again on its own (a download
 it was making is made again). `--workers 1` runs everything in one process, as before. Stopping (`service stop`) gives
 the requests under way 25 seconds, then ends them: the service is stopped within 30 seconds.
@@ -491,7 +491,7 @@ Until then these lines are in AP Coder's own logs only. (On macOS and Linux they
 **HTTPS**: TLS 1.2 and 1.3 only; on TLS 1.2 only ECDHE with AES-GCM or ChaCha20 (no AES-CBC, no SHA-1 ciphers).
 Browsers from the last ten years have them. Answers carry no `server:` header.
 
-**Sizes**: a request before a login takes at most 64 KB (the login form); after it, 260 MB. *Import invoices* takes
+**Sizes**: a request before a login takes at most 64 KB (the login form); after it, 260 MB. *Add invoices* takes
 up to 200 files and 250 MB per upload, each file up to 50 MB (a saved email 100 MB), and each person up to 2 GB or
 120 uploads an hour; more is refused with a plain message. A larger batch: an Admin puts the files in the invoices
 folder.
@@ -1071,7 +1071,7 @@ warn, and the system's log says so (step 6); once expired, the banner says so in
 |---|---|
 | The browser can't reach `https://apcoder.company.local:8501` | `service status` on the server. Not running: the end of `D:\APCoderData\logs\service.log` says why. Running: check the firewall rule (step 5) and the DNS alias (`nslookup apcoder.company.local` on a staff PC). |
 | The browser warns about the certificate | The certificate doesn't name `apcoder.company.local`, has expired, or lacks the CA's intermediate certificates (step 3: add `ca-chain.pem` after it). |
-| "not one of the server's names" (a 400 error) | The name typed is not one of the allowed names: `service install --allowed-hosts apcoder.company.local,apcoder` (each name staff use; it restarts AP Coder), or add it to `AP_ALLOWED_HOSTS` and restart. |
+| "not one of the server's names" (a 400 error) | The name typed is not one of the allowed names: `service install --allowed-hosts apcoder.company.local,apcoder` (each name staff use; it restarts AP Coder), or add it to `AP_ALLOWED_HOSTS` and restart. On a laptop shared with `share` (no service): add it to `"allowed_hosts"` in `server.json` in the data folder, close AP Coder's window and run `share` again (section 16). |
 | AP Coder doesn't start: "Port 8501 is in use by another program" | On the server AP Coder keeps the port staff were given, and never moves to another. Find the other program (`netstat -ano \| findstr :8501`) and stop it, or install with another `--port` and tell staff the new address. |
 | The task doesn't start; Task Scheduler's *History* says error 267 (`0x8007010B`, "the directory name is invalid") | It was installed by an older AP Coder to start in a folder since deleted (section 11): `service install` again from the folder `service status` names. |
 | The task doesn't start; Task Scheduler's *History* says "logon failure" | The account's password changed: `service install` again (it asks for it). Or the account lacks *Log on as a batch job*: `secpol.msc` → *Local Policies* → *User Rights Assignment* → add `APCoderService`. |
@@ -1855,7 +1855,8 @@ started), and `APProcessor.bat --without-sign-in` still opens the data in laptop
 
 On a laptop that runs GitHub's ZIP (not the offline bundle), that double-click first asks GitHub whether a newer
 tested AP Coder is out, as any start from the ZIP does (D-247, [PILOT.md](PILOT.md#updating-ap-coder)): it says
-what is new and asks *Update now? [Y/n]*. It is asked only while AP Coder is not shared (a double-click while it
+what is new and asks *Update now? Your invoices and settings are kept (a backup is made first). [Y/n]*. It is asked
+only while AP Coder is not shared (a double-click while it
 serves only opens the browser), so nobody is signed in. Yes: the new version is downloaded and unzipped beside this
 folder, backs the database up, takes over, and runs `share` itself.
 

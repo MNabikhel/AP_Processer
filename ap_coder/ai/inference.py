@@ -51,6 +51,11 @@ class CodingError(RuntimeError):
         self.temporary = temporary
 
 
+class ModelRefused(CodingError):
+    """The chat model wasn't asked: this offline build doesn't contact its address (``local_llm.refused_address``).
+    The message says why and what to set."""
+
+
 class ChatTimeout(CodingError):
     """The chat model gave no answer in the time it was given (a slot to ask in, then the answer)."""
 
@@ -216,6 +221,10 @@ class InvoiceCoder:
                 raise CodingError(
                     f"{status.server_title} is running but no model is loaded. Load Gemma 4 12B (or Qwen "
                     "3.5 9B) in LM Studio (docs/LM_STUDIO.md), or name a model in AP_LLM_MODEL."
+                )
+            if getattr(status, "refused", ""):  # never asked: a person is told why, not to start LM Studio
+                raise ModelRefused(
+                    local_llm.refused_said(status.refused, local_llm.address_setting(self.settings, llm.base_url))
                 )
             raise CodingError(
                 f"The local model isn't answering at {llm.base_url}. In LM Studio: load a model, then "

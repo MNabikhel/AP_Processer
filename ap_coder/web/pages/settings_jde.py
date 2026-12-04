@@ -191,10 +191,12 @@ def filled_areas(store: Store, js: jde_settings.JdeSettings) -> jde_tax_areas.Ar
 
 def placeholder_areas(js: jde_settings.JdeSettings, fill: jde_tax_areas.AreasFilled | None) -> list[str]:
     """The provinces whose tax area in the boxes (``fill``'s when it fills one) is still the name a new set-up starts
-    with (``jde_settings.default_tax_map``): only they are said to be placeholders (B-3404)."""
+    with (``jde_settings.default_tax_map``): only they are said to be placeholders (B-3404); never one of JD Edwards'
+    tax areas as loaded, which is the company's own (B-3577)."""
     first = jde_settings.default_tax_map()
     shown = {p: fill.tax_map.get(p, area.tax_area) if fill else area.tax_area for p, area in js.tax_map.items()}
-    return [p for p in PROVINCES if p in shown and p in first and shown[p] == first[p].tax_area]
+    return [p for p in PROVINCES if p in shown and p in first and shown[p] == first[p].tax_area
+            and shown[p].strip().upper() not in js.tax_areas]  # fmt: skip
 
 
 def area_offers(js: jde_settings.JdeSettings) -> dict[str, Any]:

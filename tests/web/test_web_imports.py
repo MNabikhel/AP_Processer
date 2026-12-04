@@ -390,6 +390,39 @@ def test_in_a_browser_an_optional_column_folded_is_opened_by_keyboard_picked_and
     assert [(v["display_name"], v["terms"]) for v in store.master_vendors()] == [("Acme Ltd", "Net 30")]
 
 
+def test_in_a_browser_a_purchase_order_file_is_loaded_only_by_its_load_never_by_enter_in_a_box(
+    chromium, store, tmp_path
+):
+    """Enter pressed on the "Replace all my purchase orders" box (or any box of the column picker's form) loaded the
+    file, every column picked: the browser's implicit submission, a Load nobody clicked (and its Replace never
+    ticked: Space ticks a box, Enter does not). A file is now loaded only by its Load; Enter on Load still loads
+    (B-3576)."""
+    from ap_coder.web.app import create_app
+    from tests.browser import browser_on, settle
+    from tests.webclient import web_settings
+
+    (tmp_path / "po.xlsx").write_bytes(_xlsx([["Order Ref", "Item Words", "Dollars"], ["ZB-731", "Made-up bracket",
+                                                                                      "44.10"]]))  # fmt: skip
+    with browser_on(chromium, create_app(web_settings(), store, start_reader=False)) as (browser, base):
+        page = browser.new_page()
+        errors: list[str] = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+        page.goto(base + "/purchase-orders#import")
+        page.locator("#import input[type=file]").set_input_files(str(tmp_path / "po.xlsx"))
+        page.locator("#import .imp-upload button[type=submit]").click()
+        page.wait_for_selector("[data-imp-picker]")
+        for field, column in (("po_number", "Order Ref"), ("description", "Item Words"), ("amount", "Dollars")):
+            page.select_option(f'select[name="col_{field}"]', column)
+            page.locator(f'select[name="col_{field}"]').press("Enter")
+        assert page.locator("button[data-imp-go]").is_enabled()
+        page.locator('input[name="replace"]').press("Enter")
+        settle(page)
+        assert store.open_po_count() == 0 and page.locator("[data-imp-picker]").count(), "loaded by Enter in a box"
+        page.locator("button[data-imp-go]").press("Enter")
+        page.wait_for_selector("[data-imp-picker]", state="detached")
+    assert errors == [] and store.open_po_count() == 1
+
+
 def test_in_a_browser_the_erp_register_is_shown_its_total_picked_and_imported(chromium, store, tmp_path):
     rows = [["Vendor", "Invoice Number", "Invoice Date", "Gross"], ["Acme Ltd", "A-1", "2026-01-05", "100.00"]]
     errors = _picked_in_a_browser(chromium, store, tmp_path, "/exports#register", "#register", "erp.xlsx", rows,

@@ -640,6 +640,61 @@ def test_the_suites_time_holds_after_a_refresh_made_where_the_browser_tests_run(
     assert suite_time_problems(refreshed) == []
 
 
+# Each place that gives how many tests there are, from where it starts, and which counts it gives in their order: the
+# default run's ("fast") and the whole suite's ("whole")
+SUITE_COUNTS = {
+    "docs/REFERENCE.md": ("`pytest` runs all but the slow tests", ("fast", "whole")),
+    "docs/HANDOFF.md": ("python -m pytest -q               # the default test tier", ("fast", "whole")),
+    "README.md": ("| **Quality** |", ("whole",)),
+    "CLAUDE.md": ("- Test: `python -m pytest -q`", ("fast", "whole")),
+}
+
+
+def suite_count_problems(counts: dict[str, int], root: Path = CI.parents[2]) -> list[str]:
+    """What the places giving the number of tests say more than a tenth away from ``counts`` (``fast``: the default
+    run's, ``whole``: every test's)."""
+    found = []
+    for place, (start, which) in SUITE_COUNTS.items():
+        text = (root / place).read_text(encoding="utf-8")
+        if start not in text:
+            found.append(f"{place}: no {start!r}")
+            continue
+        said = [int(n.replace(",", "")) for n in re.findall(r"\b\d{1,3},\d{3}\b", text[text.index(start) :][:400])]
+        for kind, number in zip(which, said + [0] * len(which), strict=False):
+            if abs(number - counts[kind]) > counts[kind] / 10:
+                found.append(f"{place} says {number:,} tests for the {kind} run: {counts[kind]:,} are collected")
+    return found
+
+
+def collected_counts() -> dict[str, int]:
+    """How many tests ``pytest --collect-only`` finds: in the default run (the slow ones left out) and in all."""
+    out = subprocess.run([sys.executable, "-m", "pytest", "--collect-only", "-q", "-p", "no:cacheprovider"],
+                         cwd=CI.parents[2], capture_output=True, text=True, encoding="utf-8")  # fmt: skip
+    found = re.search(r"^(?:(\d+)/)?(\d+) tests? collected", out.stdout, re.M)
+    assert found, out.stdout[-2000:]
+    return {"fast": int(found.group(1) or found.group(2)), "whole": int(found.group(2))}
+
+
+def test_a_stated_number_of_tests_a_tenth_off_the_collected_one_is_found(tmp_path):
+    """B-3563: the guides said about 7,800 and 8,800 tests when about 9,000 and 10,000 were collected."""
+    for place, (start, which) in SUITE_COUNTS.items():
+        (tmp_path / place).parent.mkdir(parents=True, exist_ok=True)
+        figures = ", ".join(f"about {n} tests" for n in ("7,800", "8,800")[-len(which) :])
+        (tmp_path / place).write_text(f"intro\n{start} {figures} in about 15 minutes\n", encoding="utf-8")
+    assert suite_count_problems({"fast": 8_200, "whole": 9_300}, tmp_path) == []  # within a tenth
+    found = suite_count_problems({"fast": 9_013, "whole": 9_965}, tmp_path)
+    assert len(found) == 7 and "docs/HANDOFF.md says 7,800 tests for the fast run: 9,013 are collected" in found
+
+
+@needs_ci
+@pytest.mark.slow
+def test_every_place_giving_the_number_of_tests_gives_about_the_number_collected():
+    """B-3563: HANDOFF and REFERENCE.md said about 7,800 tests in the default run and 8,800 in all (README.md the
+    8,800), 15% fewer than were collected. Each place's figure is within a tenth of what pytest collects (a slow
+    test: the collection takes up to half a minute)."""
+    assert suite_count_problems(collected_counts()) == []
+
+
 def test_an_older_versions_test_file_left_in_tests_is_not_run(tmp_path):
     """B-1411: the tests live in folders since D-116. Unzipping a newer GitHub ZIP over an older copy (no manifest, so
     nothing is pruned) left the older version's tests/test_*.py, and pytest ran them against the new code."""
@@ -730,3 +785,20 @@ def test_a_pull_request_runs_the_suite_on_ubuntu_and_the_pilot_laptops_windows_a
         assert jobs[name]["strategy"]["matrix"]["exclude"] == trimmed, name
     no_mac = "${{ fromJSON(github.event_name == 'pull_request' && '[{\"os\":\"macos-latest\"}]' || '[]') }}"
     assert jobs["update-over-older-install"]["strategy"]["matrix"]["exclude"] == no_mac
+
+
+@needs_ci
+def test_every_script_of_scripts_ci_is_run_by_something_or_named_in_a_guide():
+    """B-3568: scripts/ci/perf_timing.py, a stopwatch for the heavy pages, was run by no workflow, script or test and
+    named in no guide: a developer looking for it would not find it. Each script of scripts/ci is named by a
+    workflow, another script, another test file, or a guide (the logs, which only remember, do not count)."""
+    root = CI.parents[2]
+    logs = {"BUGS.md", "decisions.md"}
+    places = [*root.glob(".github/workflows/*.yml"), *root.glob("scripts/**/*.py"), *root.glob("tests/**/*.py"),
+              *(p for p in root.glob("docs/*.md") if p.name not in logs), *(root / n for n in ("CLAUDE.md", "AGENTS.md",
+              "README.md"))]  # fmt: skip
+    texts = {p: p.read_text(encoding="utf-8") for p in places if p.is_file() and "__pycache__" not in p.parts}
+    here = Path(__file__).resolve()
+    alone = [s.name for s in sorted((root / "scripts" / "ci").glob("*.py"))
+             if not any(s.stem in text for p, text in texts.items() if p not in (s, here))]  # fmt: skip
+    assert not alone, f"run by nothing and named in no guide: {alone}"

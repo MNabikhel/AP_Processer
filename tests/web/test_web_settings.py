@@ -20,6 +20,7 @@ from ap_coder.core import paths
 from ap_coder.core.config import Settings
 from ap_coder.core.envfile import read_env
 from ap_coder.erp import jde_settings
+from ap_coder.ops import share
 from ap_coder.web.app import create_app
 from ap_coder.web.pages import settings as settings_page
 from tests.stores import sample_setup_store  # noqa: F401  (the tests' store)
@@ -454,6 +455,31 @@ def test_the_tax_areas_card_calls_the_names_placeholders_only_while_they_are_the
     follow(client, post(client, "/settings/jde/tax-map", table))
     said = legend()
     assert "The tax area names are placeholders" not in said and "NT" in said and "placeholder" in said
+
+
+def test_the_tax_areas_card_never_calls_an_area_of_jd_edwards_tax_areas_as_loaded_a_placeholder(client, store):
+    """B-3577: the card called a province's area a placeholder whenever its name was the one a new set-up starts with,
+    even when that name is one of JD Edwards' own tax areas as loaded (saved with Use JD Edwards' tax areas): such an
+    area is the company's, no placeholder. Only the names JD Edwards' tax areas don't have are said to be."""
+    import json
+
+    from ap_coder.web.pages import settings_jde
+    from tests.erp.test_jde_tax_areas import f4008
+
+    def legend() -> str:
+        card = client.get("/settings/jde").text.split('id="tax-map"', 1)[1]
+        return card.split("Codes:", 1)[0]
+
+    first = jde_settings.default_tax_map()
+    loaded = [(first[p].tax_area, "2013-01-01", "", rates, 0)
+              for p, rates in (("AB", [5]), ("ON", [13]), ("BC", [5, 7]), ("QC", [5, 9.975]))]  # fmt: skip
+    store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(f4008(*loaded)))
+    js = jde_settings.load(store)
+    said = settings_jde.placeholder_areas(js, None)
+    assert not {"AB", "ON", "BC", "QC"} & set(said) and {"SK", "MB", "NB", "NT"} <= set(said), said
+    text = legend()
+    assert "The tax area names are placeholders" not in text and "SK" in text, text
+    assert not any(f"{p}," in text or f"{p} " in text for p in ("AB", "ON", "BC", "QC")), text
 
 
 def test_the_checklist_for_the_jde_team_says_what_the_page_and_voucher_match_are_today(client, store):
@@ -1181,3 +1207,143 @@ def test_jde_companies_in_the_pilot_typed_with_spaces_between_are_each_a_company
     assert store.chart_settings().pilot == ("00210", "00220", "00310")
     card = client.get("/settings/jde").text.split('id="posting"', 1)[1].split("</section>", 1)[0]
     assert 'name="pilot_companies" value="00210, 00220, 00310"' in card
+
+
+def test_settings_about_says_how_this_kind_of_install_is_updated(client, store, tmp_path, monkeypatch):
+    """Settings → About said "unzip the new bundle (over this folder or anywhere) and double-click its APProcessor.bat"
+    for every install. That is the offline bundle's way (docs/PILOT.md, Updating AP Coder); GitHub's ZIP is offered a
+    newer tested build by its own window at a start, and a git checkout updates by git, a ZIP never unzipped over the
+    folder it runs from (docs/HANDOFF.md); the company server by server-update (docs/SERVER.md). Each now says its own
+    (B-3602)."""
+    from tests.web.test_manager import _account, _as
+    from tests.webclient import web_settings
+
+    def about(folder) -> str:
+        monkeypatch.setattr(paths, "PROJECT_DIR", folder)
+        return _plain(client.get("/settings/about").text)
+
+    def _plain(page: str) -> str:
+        return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", page)).split())
+
+    bundle, zipped, checkout = (tmp_path / name for name in ("bundle", "zip", "checkout"))
+    for folder in (bundle, zipped, checkout):
+        folder.mkdir()
+    (bundle / "bundle_manifest.json").write_text("{}", encoding="utf-8")
+    (checkout / ".git").mkdir()
+    said = about(bundle)
+    assert "unzip the new offline bundle IT gives you (over this folder or anywhere)" in said, said
+    said = about(zipped)
+    assert "asks Update now?" in said and "Or unzip a newer GitHub ZIP yourself" in said, said
+    assert "offline bundle" not in said.split("Updating:", 1)[1].split("Help:", 1)[0], said
+    said = about(checkout)
+    assert "a git checkout" in said and "never unzip a ZIP over this folder" in said, said
+    assert "over this folder or anywhere" not in said, said
+
+    server = TestClient(create_app(web_settings(), store, start_reader=False, server=True),
+                        base_url="http://localhost", client=("10.0.0.5", 50000), follow_redirects=False)  # fmt: skip
+    _admin, token = _account(store, "boss", "admin")
+    said = _plain(server.get("/settings/about", headers=_as(token)).text)
+    assert "server-update" in said and "APProcessor.bat" not in said, said
+
+
+def test_settings_about_on_a_laptop_shared_with_colleagues_says_the_laptops_own_way_to_update(
+    store, tmp_path, monkeypatch
+):
+    """A laptop shared with a few colleagues (``python -m ap_coder share``) serves AP Coder as the server, with sign-in
+    (AP_SHARED=1), but is updated as the laptop it is: the offline bundle unzipped, or GitHub's ZIP's *Update now?* at
+    a start (docs/SERVER.md section 16). B-3602 told its owner, the Admin, that "IT updates this server ... with
+    python -m ap_coder server-update", the company server's way (B-3611)."""
+    from tests.web.test_manager import _account, _as
+    from tests.webclient import web_settings
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "bundle_manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(paths, "PROJECT_DIR", bundle)
+    monkeypatch.setenv(share.SHARED_ENV, "1")
+    shared = TestClient(create_app(web_settings(), store, start_reader=False, server=True),
+                        base_url="http://localhost", client=("10.0.0.5", 50000), follow_redirects=False)  # fmt: skip
+    _admin, token = _account(store, "owner", "admin")
+    said = " ".join(html.unescape(re.sub(r"<[^>]+>", " ", shared.get("/settings/about", headers=_as(token)).text))
+                    .split())  # fmt: skip
+    assert "unzip the new offline bundle IT gives you" in said and "server-update" not in said, said
+
+
+def test_the_reference_says_what_the_mark_share_gives_its_server_changes():
+    """docs/REFERENCE.md's row for AP_SHARED, the mark ``share`` gives the server it starts, said only what a browser
+    is told under a name the laptop does not know (B-3574); the code reads it in one more place, Settings → About's
+    Updating paragraph, which then says the laptop's own way (B-3611). The row names both (B-3629)."""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    readers = [p for p in sorted((root / "ap_coder").rglob("*.py")) if '"AP_SHARED"' in p.read_text(encoding="utf-8")]
+    assert [p.relative_to(root).as_posix() for p in readers] == [
+        "ap_coder/ops/share.py", "ap_coder/web/pages/settings.py", "ap_coder/web/security.py"]  # fmt: skip
+    reference = (root / "docs" / "REFERENCE.md").read_text(encoding="utf-8")
+    row = next(line for line in reference.splitlines() if line.startswith("| `AP_SHARED` |"))
+    assert "B-3574" in row and "Settings → About" in row and "B-3611" in row and "never set by hand" in row
+
+
+def test_the_gst_only_cards_blank_says_what_becomes_of_a_gst_only_invoice_on_each_kind_of_area(client):
+    """B-3632: the card said a GST-only invoice with no GST-only tax area set "goes on its province's area, or is held
+    when that area can't take it". On an area that holds the PST it is neither: it goes with the exempt code and the
+    GST on a G/L line of its own, which needs the GST's GL account (or with the self-assessed code when every line
+    owes the PST). Each sentence of the card is tried here on a made-up voucher."""
+    from ap_coder.erp import jde, jde_voucher
+    from tests.erp.test_jde_tax_areas import SUITE_F4008, coded, company, doc, f4008, line, tl
+
+    text = " ".join(html.unescape(client.get("/settings/jde").text).split())
+    card = text[text.index('id="gst-only"') :]
+    card = card[: card.index("</p>")]
+    assert "or is held when that area can't take it" not in card
+    assert "on an HST province's area such an invoice is held, to key by hand" in card
+    assert "Quebec's area it goes as it is, held to key by hand once JD Edwards' tax areas are loaded" in card
+    assert "the exempt code, the GST on a G/L line of its own posted to the GST's GL account" in card
+    assert "when every line owes the PST, with the self-assessed code" in card
+
+    def voucher(prov, js, exempt=()):
+        inv = coded(doc([line(1, 480.0, taxes=["GST"], exempt=list(exempt))], [tl("GST", "", 0.05, 480.0, 24.0)],
+                        prov=prov))  # fmt: skip
+        v = jde_voucher._prepare(inv, js, "10023")
+        return v.tax_code, jde.validate([inv], js, lambda f: "10023").get(1, [])
+
+    code, held = voucher("ON", company())
+    assert code == "V" and held and "key this voucher by hand" in held[0]
+    assert voucher("QC", company()) == ("V", [])
+    loaded = company()
+    loaded.tax_areas.update(f4008(*SUITE_F4008))
+    code, held = voucher("QC", loaded)
+    assert code == "V" and held and "key it by hand" in held[0]
+    for bc in ("C", "B", "V"):
+        js = company()
+        js.tax_map["BC"] = jde_settings.TaxArea("ZBCGP", bc)
+        assert voucher("BC", js, exempt=["PST"]) == ("E", [])  # (the made-up company's GST has its GL account)
+        assert voucher("BC", js) == ("B", [])
+
+
+def test_the_gst_only_card_says_an_invoice_some_of_whose_lines_owe_the_pst_is_held(client):
+    """B-3639: the card's words for a blank box (B-3632) read as if every invoice of the GST alone on an area that
+    holds the PST went with the exempt code unless every line owes the PST. One with lines that owe it beside lines
+    exempt from it goes with the self-assessed code and is held (JD Edwards would accrue the PST on every line,
+    J-33), the box blank or filled, under each code its province may have: the card says so, tried here on a made-up
+    voucher."""
+    from ap_coder.erp import jde, jde_voucher
+    from tests.erp.test_jde_tax_areas import coded, company, doc, line, tl
+
+    text = " ".join(html.unescape(client.get("/settings/jde").text).split())
+    card = text[text.index('id="gst-only"') :]
+    card = card[: card.index("</p>")]
+    assert ("with the self-assessed code (when only some lines owe it, the invoice is held, this box blank or not)"
+            in card), card  # fmt: skip
+
+    # 365.00 that owes the PST beside 95.00 exempt from it, the GST alone charged: 5% of 460.00 = 23.00
+    lines = [line(1, 365.0, taxes=["GST"]), line(2, 95.0, taxes=["GST"], exempt=["PST"])]
+    for code in ("C", "B", "V"):
+        for gst_only in ("", "ZGST"):
+            js = company(gst_only_area=gst_only)
+            js.tax_map["BC"] = jde_settings.TaxArea("ZBCGP", code)
+            inv = coded(doc(lines, [tl("GST", "", 0.05, 460.0, 23.0)], prov="BC"))
+            v = jde_voucher._prepare(inv, js, "10023")
+            held = jde.validate([inv], js, lambda f: "10023").get(1, [])
+            assert (v.tax_code, v.tax_area) == ("B", "ZBCGP"), (code, gst_only)
+            assert held and "PST is owed on some lines and not on others" in held[0], (code, gst_only, held)

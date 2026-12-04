@@ -94,9 +94,10 @@ def add_parser(sub: Any) -> None:
                    "found loaded), tables (each table's files, read, imported, skipped, warnings and said: what its "
                    "load says beside them, as printed; and changed, only when its load changed what was kept), "
                    "unknown (the files that are none of the reports), busy (who is loading when refused because "
-                   "another load runs, else empty) and, only when the order of dates given with --dates could not be "
-                   "kept, stopped (why; nothing loaded) (a large table's start is said on standard error; without "
-                   "--json each table's lines are printed as it is done)")  # fmt: skip
+                   "another load runs, else empty) and, only when nothing was loaded for want of the order of dates "
+                   "given with --dates or because the command was refused (exit code 2: no file of a report it "
+                   "loads, options that do not go together), stopped (why) (a large table's start is said on "
+                   "standard error; without --json each table's lines are printed as it is done)")  # fmt: skip
     p.add_argument("--wait", type=float, default=0, metavar="MINUTES",
                    help="import: when another load of JD Edwards' files is running (a command, or the JD Edwards "
                    "files page), wait up to this many minutes for it to finish (a scheduled task's choice); without "

@@ -362,3 +362,372 @@ def test_the_doctor_says_when_vouchers_are_matched_to_receipts_and_no_receipt_is
                                                 columns=["PRMATC", "PRDOCO", "PRDCTO", "PRKCOO", "PRSFXO", "PRLNID",
                                                          "PRNLIN", "PRDOC", "PRUREC"]), "tester")  # fmt: skip
     assert line() == []
+
+
+def test_the_doctor_starts_on_a_env_holding_a_null_character_and_says_which_line_to_fix(
+    tmp_path, monkeypatch, capsys, caplog
+):
+    """A NUL in one .env value stopped the doctor (and every start) with "embedded null byte"; it now runs, and its
+    settings file line says which setting was left out and what to do (B-3561)."""
+    from ap_coder.core import config
+    from ap_coder.ops import cli
+
+    env = tmp_path / "with-null.env"
+    env.write_bytes(b"AP_PAGE_READER_BACKUP_URL=http://10.4.4.4\x00:8081/v1\n")
+    monkeypatch.delenv("AP_PAGE_READER_BACKUP_URL", raising=False)
+    monkeypatch.setattr(config, "_LEFT_OUT", {})
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(tmp_path / "data"))
+    with caplog.at_level("WARNING", logger="ap_coder.core.config"):
+        cli.main(["--env-file", str(env), "--db", str(tmp_path / "data" / "ap_coder.db"), "doctor"])
+    out = capsys.readouterr().out
+    assert "[WARN] settings file" in out and "AP_PAGE_READER_BACKUP_URL" in out
+    assert "left out" in out and "Settings" in out
+    said = [r for r in caplog.records if "AP_PAGE_READER_BACKUP_URL" in r.getMessage()]
+    assert len(said) == 1  # the start says it once too (a warning: the window shows it)
+
+
+def test_no_line_of_the_doctor_report_holds_an_endpoint_address(tmp_path, monkeypatch, capsys):
+    """The report begins "no secrets or endpoint URLs included", but its page reader line printed the model server's
+    address, the JD Edwards API and Azure lines their host and the finance hub line its OneLake address. Every
+    address AP Coder may contact is named by its setting instead, on every line, printed or as JSON (B-3579)."""
+    import json
+
+    from ap_coder.ai import azure_check
+    from ap_coder.core.store import Store
+    from ap_coder.erp import jde_ais
+    from ap_coder.ops import cli
+
+    data = tmp_path / "data"
+    data.mkdir()
+    db = data / "ap_coder.db"
+    store = Store(db)
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    addresses = {"AP_LLM_BASE_URL": "http://127.0.0.1:9/v1",  # (nothing listens there: answered at once)
+                 "AP_PAGE_READER_BASE_URL": "http://8.8.8.8:4321/v1",  # (refused by this build: never contacted)
+                 "AP_LLM_BACKUP_URL": "http://lmstudio.example.com:4322/v1",
+                 azure_check.ENDPOINT_ENV: "https://zzmadeupreader.cognitiveservices.azure.com/"}  # fmt: skip
+    for name, url in addresses.items():
+        monkeypatch.setenv(name, url)
+    monkeypatch.setenv(azure_check.KEY_ENV, "made-up-key-0001")
+    monkeypatch.setenv(jde_ais.PASSWORD_ENV, "made-up-password")
+    store.set_setting(jde_ais.SETTING_KEY, json.dumps({"base_url": "https://e1ais.example.org:9300", "step1": True}))
+    store.set_setting(jde_ais.SETTING_KEY + "_tested",
+                      json.dumps({"ok": False, "at": "2026-11-30 09:15",
+                                  "error": "https://e1ais.example.org:9300/jderest/v3 did not answer"}))  # fmt: skip
+    store.set_setting(azure_check.ENABLED_KEY, "on")
+    for key, value in (("hub_enabled", "on"), ("hub_mode", "onelake"),
+                       ("hub_onelake_url", "https://onelake.dfs.fabric.microsoft.com/zzworkspace/zzlake")):  # fmt: skip
+        store.set_setting(key, value)
+    hosts = ("127.0.0.1:9", "8.8.8.8", "lmstudio.example.com", "zzmadeupreader", "e1ais.example.org", "zzworkspace")
+    args = ["--env-file", str(tmp_path / "none.env"), "--db", str(db), "doctor"]
+    cli.main(args)
+    report = capsys.readouterr().out
+    assert report.startswith("## AP Coder doctor report (no secrets or endpoint URLs included)")
+    lines = {line.split("] ", 1)[1].split("  ", 1)[0]: line for line in report.splitlines() if line.startswith("[")}
+    for area in ("local model", "page reader", "JD Edwards API", "JD Edwards API test", "finance hub feed",
+                 azure_check.NAME):  # fmt: skip
+        assert area in lines, report
+    assert [line for line in report.splitlines() if any(h in line for h in hosts)] == [], report
+    assert "AP_PAGE_READER_BASE_URL" in lines["page reader"] and "AP_LLM_BASE_URL" in lines["local model"]
+    cli.main([*args, "--json"])
+    shown = capsys.readouterr().out
+    assert json.loads(shown)["checks"] and not [h for h in hosts if h in shown]
+
+
+def test_a_model_server_named_by_a_plain_word_leaves_that_word_in_the_report(tmp_path, monkeypatch):
+    """A model server on the office network may be named by one word (http://server:1234/v1, http://model:1234/v1):
+    its address is said as its setting, but the same word elsewhere in the report ("Start server", "model files") is
+    a word, not an address, and stays as written (B-3596)."""
+    from ap_coder.core.config import Settings
+    from ap_coder.ops.doctor import PASS, WARN, Check, without_addresses
+
+    monkeypatch.setenv("AP_LLM_BASE_URL", "http://server:1234/v1")
+    monkeypatch.setenv("AP_LLM_BACKUP_URL", "http://model:4322/v1")
+    settings = Settings.from_env(tmp_path / "none.env")
+    checks = [Check("local model", WARN, "not running at http://server:1234/v1 (optional: accounts come from AP's "
+                    "history meanwhile; LM Studio: Developer tab -> Start server)"),
+              Check("chat model server (backup)", WARN, "model:4322: not answering"),
+              Check("OCR PP-OCRv5", PASS, "3 model files present")]  # fmt: skip
+    said = [c.detail for c in without_addresses(checks, settings)]
+    assert said == ["not running at AP_LLM_BASE_URL (optional: accounts come from AP's history meanwhile; LM Studio: "
+                    "Developer tab -> Start server)", "AP_LLM_BACKUP_URL: not answering",
+                    "3 model files present"]  # fmt: skip
+
+
+# The tax accounts of the vouchers built below, one a tax, so where each tax goes can be told from its account.
+TAX_ACCOUNTS = {"GST": "2311", "HST": "2312", "PST": "2313", "QST": "2320"}
+# (province, its lines' amounts, taxes charged on them, lines exempt from the PST): made-up figures, each tax the
+# province's rate (T-02) of the lines.
+INVOICES = [
+    ("AB", [420.0], [("GST", 0.05, 21.0)], False),
+    ("BC", [380.0], [("GST", 0.05, 19.0), ("PST", 0.07, 26.6)], False),
+    ("BC", [250.0], [("GST", 0.05, 12.5)], False),  # the PST owed, not charged: self-assessed
+    ("BC", [640.0], [("GST", 0.05, 32.0)], True),  # a service the PST does not apply to
+    ("SK", [200.0], [("GST", 0.05, 10.0), ("PST", 0.06, 12.0)], False),
+    ("MB", [300.0], [("GST", 0.05, 15.0), ("PST", 0.07, 21.0)], False),
+    ("QC", [500.0], [("GST", 0.05, 25.0), ("QST", 0.09975, 49.88)], False),
+    ("ON", [900.0], [("HST", 0.13, 117.0)], False),
+    ("NB", [260.0], [("HST", 0.15, 39.0)], False),
+]
+
+
+def _keyed_jde(store, changes=(), gst_only="", on_gl=False):
+    """JD Edwards keying the department's way (every province on code V) with ``changes`` to its tax map, each
+    (province, tax area, code), and the GST-only tax area ``gst_only``; the tax on G/L lines with ``on_gl``."""
+    from ap_coder.erp import jde_prototype
+
+    settings = jde_prototype.prototype_settings(jde_settings.load(store))
+    settings.default_bu = "CORP"
+    settings.gst_only_area = gst_only
+    for province, area, code in changes:
+        settings.tax_map[province] = jde_settings.TaxArea(area, code)
+    if on_gl:
+        settings.amount_mode = jde_settings.AMOUNT_GL
+    jde_settings.save(store, settings)
+    jde_settings.show(store, True)
+    return jde_settings.load(store)
+
+
+def _on_our_accounts(settings):
+    """The taxes some voucher of ``INVOICES`` posts to a tax account of AP Coder's, on the batch files and on the
+    keying sheet alike (each recoverable, with its own account); the vouchers held back post nothing."""
+    from ap_coder.coding.tax import TaxRateTable, TaxSetup, TaxTreatment, build_gl_distribution
+    from ap_coder.core.schema import InvoiceCoding
+    from ap_coder.core.tax_setup import RECOVERABLE
+    from ap_coder.erp import jde_keying
+    from tests.erp.test_jde_gl_mode import doc, line, tl
+
+    setup = TaxSetup(TaxRateTable.load(), {t: TaxTreatment(t, RECOVERABLE, gl) for t, gl in TAX_ACCOUNTS.items()})
+    taxes_of = {gl: t for t, gl in TAX_ACCOUNTS.items()}
+    found = set()
+    for n, (province, amounts, taxes, exempt) in enumerate(INVOICES, 1):
+        charged = [t for t, _rate, _amount in taxes]
+        lines = [line(i, a, taxes=charged, exempt=["PST"] if exempt else None) for i, a in enumerate(amounts, 1)]
+        final = doc(lines, [tl(t, province, rate, sum(amounts), amount) for t, rate, amount in taxes], prov=province)
+        final["gl_distribution"] = build_gl_distribution(InvoiceCoding.model_validate(final), setup)
+        inv = {"id": n, "final_output": final}
+        if jde.validate([inv], settings, lambda f: "10023").get(n):
+            continue
+        _headers, dist, _ = jde_zfiles.voucher_rows(inv, "10023", settings)
+        batch = {taxes_of[r["VNANI"].split(".")[1]] for r in dist if r["VNANI"].split(".")[1] in taxes_of}
+        ready, _held = jde_keying.vouchers([inv], settings, lambda f: "10023")
+        keyed = {taxes_of[li.account.split(".")[1]] for v in ready for li in v.lines
+                 if li.account.split(".")[1] in taxes_of}  # fmt: skip
+        assert batch == keyed, (province, batch, keyed)
+        found |= batch
+    return found
+
+
+def test_each_tax_jd_edwards_posts_is_judged_on_the_codes_of_the_provinces_that_charge_it(store):
+    """B-3605: the taxes JD Edwards posts itself were those every province's tax explanation code recovers: one
+    province on code C (a GST+PST area) dropped the QST, which Quebec keys on V, so the doctor, Getting started and
+    the Sales tax accounts tab asked a QST account no voucher posts to. Each tax is judged on the provinces that
+    charge it (T-02): the QST on Quebec's code, the PST on BC's, Saskatchewan's and Manitoba's, the HST on the HST
+    provinces', the GST on every province's, with the GST alone on a PST province's own area going to the exempt code
+    (B-922). None is said to need no account while a voucher posts it to one of AP Coder's: proved on vouchers built
+    for each case."""
+    from ap_coder.core.tax_setup import EXPENSE_SEPARATE
+    from ap_coder.ops.doctor import taxes_jde_posts
+
+    every = {"GST", "HST", "PST", "QST"}
+    cases = [
+        ("every province on V", (), "", every),
+        ("BC on C, the GST-only area set", [("BC", "ZBCGP", "C")], "ZGST", every - {"PST"}),
+        ("BC on C, no GST-only area", [("BC", "ZBCGP", "C")], "", {"HST", "QST"}),
+        ("BC on V on its own area", [("BC", "ZBCGP", "V")], "ZGST", every),
+        ("BC on V on its own area, no GST-only area", [("BC", "ZBCGP", "V")], "", every - {"GST"}),
+        ("Quebec on C", [("QC", "ZQCGQ", "C")], "ZGST", every - {"QST"}),
+        ("Quebec on B", [("QC", "ZQCGQ", "B")], "ZGST", every - {"QST"}),
+        ("Quebec's box empty, on V: its vouchers held", [("QC", "", "V")], "", every),
+        ("New Brunswick with no area and no code", [("NB", "", "")], "", {"PST", "QST"}),
+    ]
+    for name, changes, gst_only, posts in cases:
+        settings = _keyed_jde(store, changes, gst_only)
+        assert taxes_jde_posts(store) == posts, name
+        assert not taxes_jde_posts(store) & _on_our_accounts(settings), name
+    settings = _keyed_jde(store, [("BC", "ZBCGP", "C")])
+    assert "GST" in _on_our_accounts(settings)  # (the GST alone, no PST owed: the exempt code, its own G/L line)
+    store.set_tax_treatment("QST", EXPENSE_SEPARATE, "")  # kept in an expense account of its own: in the G/L lines
+    assert taxes_jde_posts(store) == {"HST"}
+    _keyed_jde(store, [("BC", "ZBCGP", "C")], "", on_gl=True)
+    assert taxes_jde_posts(store) == frozenset()  # the tax on G/L lines: each on its account
+    jde_settings.show(store, False)
+    assert taxes_jde_posts(store) == frozenset()  # JD Edwards not in use
+
+
+def test_before_gl_accounts_are_imported_the_doctors_tax_lines_are_the_data_folders_own_tax_setup(
+    tmp_path, monkeypatch, capsys
+):
+    """B-3606: until GL accounts were imported, the doctor's tax lines told the bundled sample's tax mapping as if it
+    were the data folder's: on a laptop's new data folder, whose QST is added to the expense line and whose GST goes
+    on the voucher's pay item, "[PASS] tax QST recoverable -> mapped GL account". They are the folder's own Tax setup
+    now; with no database yet, they say they are the bundled sample's, as the GL accounts line does."""
+    from ap_coder.ops import cli
+    from ap_coder.web.core import first_run
+
+    def tax_lines(db):
+        cli.main(["--env-file", str(tmp_path / "none.env"), "--db", str(db), "doctor"])
+        out = capsys.readouterr().out.splitlines()
+        return {line.split()[2]: re.split(r"\s{2,}", line, maxsplit=1)[1] for line in out
+                if line.startswith("[") and line.split()[1] == "tax"}  # fmt: skip
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_REFERENCE_DIR", raising=False)
+    db = data / "ap_coder.db"
+    sample = tax_lines(db)  # no database yet: the bundled sample's, said so
+    assert sample["QST"] == "recoverable -> mapped GL account (bundled sample shown)", sample
+    first_run(db, server=False)
+    own = tax_lines(db)
+    assert own["QST"] == "expense_to_line (added to each expense line's GL)", own
+    assert own["GST"] == own["HST"] == ("recoverable on the voucher's pay item: JD Edwards posts it itself, no GL "
+                                        "account needed")  # fmt: skip
+
+
+def test_a_tax_mapping_given_to_the_doctor_is_the_one_its_tax_lines_tell_before_gl_accounts_are_imported(
+    tmp_path, monkeypatch, capsys
+):
+    """B-3614: once the doctor's tax lines told the data folder's own Tax setup before GL accounts are imported
+    (B-3606), `doctor --tax-mapping FILE` there told the folder's own in place of the file given, and with no database
+    yet said the file's lines were the "bundled sample shown". A mapping given on the command line is the one checked,
+    as with GL accounts imported, and is no sample."""
+    from ap_coder.ops import cli
+    from ap_coder.web.core import first_run
+
+    given = tmp_path / "my_tax_mapping.csv"
+    given.write_text("tax_type,treatment,gl_code\nGST,recoverable,2310\nHST,expense_to_line,\n"
+                     "QST,expense_separate,2320\n", encoding="utf-8")  # fmt: skip
+
+    def tax_lines(db, *more):
+        cli.main(["--env-file", str(tmp_path / "none.env"), "--db", str(db), "doctor", *more])
+        out = capsys.readouterr().out.splitlines()
+        return {line.split()[2]: re.split(r"\s{2,}", line, maxsplit=1)[1] for line in out
+                if line.startswith("[") and line.split()[1] == "tax"}  # fmt: skip
+
+    data = tmp_path / "data"
+    data.mkdir()
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    monkeypatch.delenv("AP_REFERENCE_DIR", raising=False)
+    db = data / "ap_coder.db"
+    in_the_line = "expense_to_line (added to each expense line's GL)"
+    the_files = {"GST": "recoverable -> mapped GL account", "HST": in_the_line, "PST": in_the_line,
+                 "QST": "expense_separate -> mapped GL account", "OTHER": in_the_line}  # fmt: skip
+    assert tax_lines(db, "--tax-mapping", str(given)) == the_files  # no database yet: the file's, no sample's
+    first_run(db, server=False)  # a new laptop folder: its own QST is added to the expense line, its HST recovered
+    assert tax_lines(db, "--tax-mapping", str(given)) == the_files
+    assert tax_lines(db)["QST"] == in_the_line  # (with no file given, the folder's own: B-3606)
+
+
+def test_the_doctor_says_when_a_laptops_jd_edwards_keying_was_never_set_up(tmp_path, monkeypatch, capsys):
+    """B-3607: a laptop's data folder whose database a command made first (`jde import`, `process`, `backup now`)
+    never got the department's set-up a start makes (the keying sheet, the tax on the voucher's pay item): with JD
+    Edwards' files loaded the doctor said only that the GST, HST and QST had no GL account. It says so on a line of
+    its own now, with the launcher's question and the To review card that set it up; never on the company server, for
+    a demo, or on a folder set up already (its report as before)."""
+    from ap_coder.bench import jde_exports
+    from ap_coder.core.store import Store
+    from ap_coder.ops import chart_cmd, cli
+    from ap_coder.ops.doctor import store_checks
+    from ap_coder.web.core import ASK_SIMPLE, EVERYTHING, PILOT_SETUP, SCREENS, SIMPLE, first_run
+
+    monkeypatch.delenv("AP_DEMO", raising=False)
+    jde_exports.write_all(tmp_path / "jde")
+
+    def folder(name, started=False, loaded=True):
+        data = tmp_path / name
+        data.mkdir()
+        store = first_run(data / "ap_coder.db", server=False) if started else Store(data / "ap_coder.db")
+        if loaded:
+            chart_cmd.import_files(store, tmp_path / "jde" / jde_exports.CHART_FILE,
+                                   tmp_path / "jde" / jde_exports.UNITS_FILE)  # fmt: skip
+        return store
+
+    def keying(store, server=False):
+        return [c for c in store_checks(store, server) if c.area == "JD Edwards keying"]
+
+    made = folder("made")  # a command made it, then JD Edwards' chart was loaded
+    (line,) = keying(made)
+    question = ASK_SIMPLE.split("?")[0] + "?"
+    assert line.status == "WARN" and "not set up" in line.detail, line
+    assert f"answer yes if it asks “{question}”" in line.detail and "“Use the simple screens”" in line.detail, line
+    assert "To review" in line.detail
+    assert keying(made, server=True) == []  # the company server: an Admin's set-up
+    monkeypatch.setenv("AP_DEMO", "1")
+    assert keying(made) == []  # a demo
+    monkeypatch.delenv("AP_DEMO")
+    made.set_setting(SCREENS, EVERYTHING)  # every page chosen: the card and the launcher ask no more
+    (line,) = keying(made)
+    assert "Settings → About" in line.detail and "Simple" in line.detail and "launcher" not in line.detail, line
+    made.set_setting(SCREENS, SIMPLE)
+    made.set_setting(PILOT_SETUP, "declined")
+    (line,) = keying(made)
+    assert "Everything" in line.detail and "then Simple" in line.detail, line
+    assert keying(folder("unloaded", loaded=False)) == []  # nothing of JD Edwards: the Excel export's folder
+    shown = folder("shown", loaded=False)
+    shown.set_setting("show_jde_settings", "1")  # JD Edwards in question (Settings → About), nothing loaded yet
+    assert len(keying(shown)) == 1
+    started = folder("started", started=True)  # a new laptop folder started once: set up, said as before
+    assert keying(started) == []
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(tmp_path / "made"))
+    cli.main(["--env-file", str(tmp_path / "none.env"), "--db", str(made.path), "doctor"])
+    assert "[WARN] JD Edwards keying" in capsys.readouterr().out
+
+
+def test_an_ais_server_named_by_one_word_is_named_by_its_setting_in_the_jd_edwards_lines(tmp_path, monkeypatch):
+    """The JD Edwards API lines name the AIS Server by its host alone ("only jdeais01 is contacted", "jdeais01 can't be
+    reached"), and a server on the company network is often named by one word: that word is its address there and
+    goes as the setting, while the same word in another line (a model server's "model") stays a word (B-3620)."""
+    import json
+
+    from ap_coder.core.config import Settings
+    from ap_coder.core.store import Store
+    from ap_coder.erp import jde_ais
+    from ap_coder.ops.doctor import PASS, WARN, Check, without_addresses
+
+    store = Store(tmp_path / "ap_coder.db")
+    store.set_setting(jde_ais.SETTING_KEY, json.dumps({"base_url": "https://jdeais01:9300", "step1": True}))
+    monkeypatch.setenv("AP_LLM_BASE_URL", "http://model:1234/v1")
+    settings = Settings.from_env(tmp_path / "none.env")
+    checks = [Check("JD Edwards API", PASS, "On, step 1 (reading): only jdeais01 is contacted."),
+              Check("JD Edwards API test", WARN, "failed 2026-10-02 08:00: JDEAIS01 can't be reached: is the AIS "
+                    "Server running"),
+              Check("local model", WARN, "no model loaded at model:1234"),
+              Check("OCR PP-OCRv5", PASS, "3 model files present")]  # fmt: skip
+    said = [c.detail for c in without_addresses(checks, settings, store)]
+    assert said == ["On, step 1 (reading): only the AIS Server's address is contacted.",
+                    "failed 2026-10-02 08:00: the AIS Server's address can't be reached: is the AIS Server running",
+                    "no model loaded at AP_LLM_BASE_URL", "3 model files present"]  # fmt: skip
+
+
+def test_an_ais_server_named_by_an_ordinary_word_leaves_the_jd_edwards_lines_own_words(tmp_path, monkeypatch):
+    """An AIS Server named by an ordinary word (server, ais, jde) is replaced in the JD Edwards API lines, but never
+    inside their own words ("is the AIS Server running", "check the AIS address", "python -m ap_coder jde test") nor
+    inside the words that replaced it ("the AIS Server's address"), and a three-letter name goes too (B-3634)."""
+    import json
+
+    from ap_coder.core.config import Settings
+    from ap_coder.core.store import Store
+    from ap_coder.erp import jde_ais
+    from ap_coder.ops.doctor import PASS, WARN, Check, without_addresses
+
+    monkeypatch.delenv("AP_LLM_BASE_URL", raising=False)
+    settings = Settings.from_env(tmp_path / "none.env")
+    running = "is the AIS Server running, and is this computer on the company network or VPN?"
+    never = "never tested: Settings → JD Edwards E1 → API connection → Test connection (or python -m ap_coder jde test)"
+    for at, url in enumerate(["https://server:9300", "https://server", "https://ais:9300", "https://jde:9300"]):
+        host = url.split("//")[1].split(":")[0]
+        store = Store(tmp_path / f"{at}.db")
+        store.set_setting(jde_ais.SETTING_KEY, json.dumps({"base_url": url, "step1": True}))
+        checks = [Check("JD Edwards API", PASS, f"On, step 1 (reading): only {host} is contacted."),
+                  Check("JD Edwards API test", WARN, f"failed 2026-11-03 10:15: {host} can't be reached "
+                        f"(TimeoutError): {running}"),
+                  Check("JD Edwards API test", WARN, f"{host} answered with a redirect (302), which AP Coder never "
+                        "follows: check the AIS address."),
+                  Check("JD Edwards API test", WARN, never)]  # fmt: skip
+        said = [c.detail for c in without_addresses(checks, settings, store)]
+        assert said == ["On, step 1 (reading): only the AIS Server's address is contacted.",
+                        f"failed 2026-11-03 10:15: the AIS Server's address can't be reached (TimeoutError): {running}",
+                        "the AIS Server's address answered with a redirect (302), which AP Coder never follows: check "
+                        "the AIS address.", never], url  # fmt: skip

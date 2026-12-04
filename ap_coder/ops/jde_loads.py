@@ -254,6 +254,18 @@ UNNUMBERED_TAKEN = (
     "it without the others. A pull without line numbers can be loaded whole (jde import: --mode replace; on the "
     "page: as the whole pull), not refreshed line by line."
 )
+# (the same said by Load all of a pull's CSV files on the page, in the page's words: ``jde_workbook._page_words``)
+UNNUMBERED_TAKEN_PAGE = UNNUMBERED_TAKEN.replace(
+    "(jde import: --mode replace; on the page: as the whole pull)",
+    "(one file on card 6 as The whole pull, or several as the sheets of one workbook by Load all)",
+)
+
+
+# (a row of a set-up table merged by key that JD Edwards no longer has, by ``jde import``; on the page, by Load all of
+# a pull's CSV files, the cards and Load all of a workbook take a file as the whole table: ``jde_workbook._page_words``)
+MERGED_KEPT = "stays until the whole report is loaded with --mode replace."
+MERGED_KEPT_PAGE = ("stays until the whole report is loaded on its own card, or by Load all of a workbook, which take "
+                    "a file as the whole table.")  # fmt: skip
 
 
 # (lines with no JD Edwards line number given for orders kept with numbered lines they may be: refused whole, nothing
@@ -302,7 +314,7 @@ def orders_said(result: dict[str, Any], lines: int, skipped: int, merge: bool, m
         return [said + (f", {ui.plural(skipped, 'row')} skipped (no PO number or description, or a text line)." if
                         skipped else "."), *([UNNUMBERED_TAKEN] if taken else []), *more]  # fmt: skip
     said = (
-        f"Open purchase order lines: {result['added']} added, {result['updated']} updated "
+        f"Open purchase orders: {result['added']} added, {result['updated']} updated "
         f"({ui.plural(result['orders'], 'order')} with {ui.plural(result['lines'], 'line')})"
         + (f"; {ui.plural(result['closed'], 'order')} no longer in the file closed" if result.get("closed") else "")
     )
@@ -499,8 +511,8 @@ def load_table(store: Store, card: str, df: Any, actor: str | None = None, *, me
     if merge and kept:  # (a refresh: said in the words of the chart's, B-3278)
         said = [f"{CARDS[card][0]}: {ui.plural(pulled, what, TABLE_MANY.get(card, ''))} read and merged into those "
                 f"loaded: {changed:,} changed, {new:,} new, the other {len(table) - changed - new:,} as they were"
-                f"{out} {'An' if what[0] in 'aeiouAEIOU' else 'A'} {what} JD Edwards no longer has stays until the "
-                "whole report is loaded with --mode replace."]  # fmt: skip
+                f"{out} {'An' if what[0] in 'aeiouAEIOU' else 'A'} {what} JD Edwards no longer has "
+                f"{MERGED_KEPT}"]  # fmt: skip
     if card == "companies":
         said += companies_said(table)
         if len(table) > 1:

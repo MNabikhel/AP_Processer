@@ -325,13 +325,14 @@ def test_a_colleague_is_told_the_setup_is_changed_on_the_computer_running_ap_cod
     """B-2477: a colleague on the laptop shared on the office network (no sign-in, so no Admin) was told "An Admin
     loads these files" on JD Edwards files, "An Admin imports the purchase orders / the vendor master / the past
     coding", "An Approver or an Admin adds them" of the bank accounts; GL accounts and Exports said nothing of who
-    changes them. Each says it is done on the computer running AP Coder (the server keeps its roles' words)."""
+    changes them. Each says it is done on the computer running AP Coder (the server keeps its roles' words). With JD
+    Edwards' words on, as here, the Suppliers page says "supplier" in this line too (B-3571)."""
     from ap_coder.web.core import SHOW_JDE
 
     store.set_setting(SHOW_JDE, "1")
     ana = colleague(app, "10.0.0.5", "Ana")
     pages = {"/jde-files": "These files are loaded", "/purchase-orders": "The purchase orders are loaded",
-             "/vendors": "The vendor master is loaded", "/learning": "The past coding is loaded",
+             "/vendors": "The supplier master is loaded", "/learning": "The past coding is loaded",
              "/accounts?tab=bank": "Bank accounts are added, changed and removed",
              "/accounts?tab=gl": "The GL accounts are loaded and changed",
              "/accounts?tab=cc": "The cost centers are loaded and changed",

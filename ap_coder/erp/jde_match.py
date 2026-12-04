@@ -42,7 +42,6 @@ from .jde_retainage import retained
 from .jde_settings import RETAINAGE_TAX_NET, JdeSettings, company_of, for_voucher
 from .jde_voucher import (
     RECOVERABLE_BY_CODE,
-    _area_types,
     _distribution,
     _holds_pst,
     _rates,
@@ -50,9 +49,13 @@ from .jde_voucher import (
     _Voucher,
     accrues_qst,
     accrues_use_tax,
+    area_told,
+    b_by_letter,
+    kept_under_b,
     meals_accounts,
     paid_twice,
     qst_accrued,
+    worked_out,
 )
 from .jde_zfiles import row_lines
 
@@ -112,18 +115,11 @@ class KeyedMatch:
 
 
 def row_taxes(v: _Voucher, settings: JdeSettings) -> list[str]:
-    """The taxes JD Edwards works out on a row taxed Y at the voucher's tax area and explanation code: the area's
-    (``jde_voucher._area_types``: the GST or HST, the QST, and the PST with code V or C), its provincial tax (the PST,
-    Quebec's the QST) only when the area holds it on the invoice date (``_holds_pst``: as JD Edwards' tax areas as
-    loaded say, else one shared with other provinces holds the GST alone); none with the exempt code or no tax
-    area."""
-    if settings.tax_on_gl or not v.tax_area:
-        return []
-    on = _date(v.final.get("invoice_date"))
-    types = _area_types(v.province, v.tax_code, on)
-    if not _holds_pst(v.province, v.tax_area, settings, on):
-        types = [t for t in types if t in ("GST", "HST")]
-    return types
+    """The taxes JD Edwards works out on a row taxed Y at the voucher's tax area and explanation code
+    (``jde_voucher.worked_out``): the area's (the GST or HST, the QST, and the PST with code V or C), its provincial
+    tax (the PST, Quebec's the QST) only when the area holds it on the invoice date; none with the exempt code or no
+    tax area."""
+    return worked_out(v, settings)
 
 
 def _line_shares(v: _Voucher) -> dict[int, dict[str, int]]:
@@ -224,15 +220,19 @@ def _code_holds(
                     f"{said(sales, province)} charged as the area's sales tax: give {province} a tax area that "
                     "holds it, or a code that keeps it in the expense (V), in Settings → JD Edwards E1 → tax "
                     "areas, or key the voucher by hand")  # fmt: skip
+    letter_b = b_by_letter(v.tax_code, settings)  # (B, Settings' code for a self-assessed PST another: B-3578)
     if qst:  # (as its twin is: Quebec's QST accrued whatever is charged, B-3543, B-3548)
-        held.append(qst_accrued(charged, v.tax_area, v.tax_code))
+        if area_told(v, settings):  # (else held for its area alone: B-3582)
+            held.append(qst_accrued(charged, v.tax_area, v.tax_code))
     elif (
         province != "QC"
-        and v.tax_code == settings.self_assessed_code.strip().upper()
+        and (v.tax_code == settings.self_assessed_code.strip().upper() or letter_b)
         and "PST" in charged
         and _holds_pst(province, v.tax_area, settings, _date(v.final.get("invoice_date")))
     ):  # (as its twin is)
         held.append(paid_twice(province, v.tax_area, v.tax_code))
+    elif letter_b and not held and (own := sales - v.expensed):  # (in the tax amount, on an area holding none)
+        held.append(kept_under_b(v, settings, area, own))
     return held
 
 
@@ -406,7 +406,11 @@ def _tax_said(v: _Voucher, settings: JdeSettings, out: KeyedMatch, on_rows: set[
                                             "expense")  # fmt: skip
         out.notes.insert(0, f"Tax: JD Edwards works out the tax on the rows taxed Y (code {v.tax_code}, tax area "
                             f"{v.tax_area}): {each}, {how}. The amounts matched are before tax.")  # fmt: skip
-    if accrues_use_tax(v.final, settings):
+    if (
+        accrues_use_tax(v.final, settings)
+        and province != "QC"  # (Quebec's is the QST: none accrued, B-3582)
+        and (v.tax_code.startswith("B") or v.tax_code == settings.use_tax_code.strip().upper())  # (B-3578)
+    ):
         out.notes.append(f"Code {v.tax_code}: JD Edwards accrues the {tax_name('PST', province)} not charged on the "
                          "rows taxed Y itself (self-assessed): it is not in the gross.")  # fmt: skip
     rows = [out.rows[i] for i in taxed_rows]

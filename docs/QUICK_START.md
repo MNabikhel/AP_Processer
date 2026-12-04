@@ -43,15 +43,15 @@ what's next.
    your file → **Check the file** → check the columns and rows shown → **Load GL accounts**. To try AP Coder first, click **Use the sample GL accounts** instead
    (no cost centers). On the **Sales tax accounts** tab, pick a GL account for GST, HST and QST (PST needs
    none) → **Save tax setup**. Optional: **Bank accounts**. Then the vendor
-   master (*Vendors*), the JD Edwards settings and *Teach from past coding*.
-3. Your first invoices: **Import invoices** → **Choose files** (PDFs, scans, photos or saved emails) → **Process N uploaded invoices**.
-4. Review: **Review queue** → open an invoice. Fix what the checks point to (a line without a GL account, a value
+   master (*Suppliers*), the JD Edwards settings and *Teach from past coding*.
+3. Your first invoices: **Add invoices** → **Choose files** (PDFs, scans, photos or saved emails) → **Process N uploaded invoices**.
+4. Review: **To review** → open an invoice. Fix what the checks point to (a line without a GL account, a value
    in amber).
    Set each line's tax code: the Tax check must add up.
    Right-click a field name or line for more; Undo reverts it.
 5. Your first approval: **Approve & teach** (or Ctrl+Enter). AP Coder learns from each correction.
-6. Your first export: **Exports** → **Export N invoices** → **Download batch N**, then import that file into the
-   ERP. The first export is an **Excel workbook**; for a CSV file, click **CSV, one row per GL line** above the list
+6. Your first export: **To key into JDE** (**Exports** in the Everything screens with JD Edwards hidden) →
+   **Export N invoices** → **Download batch N**, then import that file into the ERP. The first export is an **Excel workbook**; for a CSV file, click **CSV, one row per GL line** above the list
    first.
 
 Just looking around? **Settings** → **Data & backups** → **Load demo invoices** adds ten sample invoices; **Remove
@@ -71,10 +71,11 @@ demo invoices**, in the same place, takes them away.
 
 ## Where things are on the laptop
 
-- Pages you use less (Month-end, Vendors...) are under **More** in the menu.
+- The setup pages (GL accounts & tax, JD Edwards files, Suppliers...) are under **Setup** in the menu. Pages you use
+  less (Month-end, Sales tax...) are in the Everything screens (Settings → About), under **More**.
 - The dashboard: http://127.0.0.1:8501, on this computer only.
 - Your data (invoices, database, daily backups): the data folder, `C:\Users\<you>\APCoder`. Updates keep it.
-- The folder AP Coder reads invoices from: **Import invoices** → **Open folder**.
+- The folder AP Coder reads invoices from: **Add invoices** → **Open folder**.
 
 ## When you are stuck
 

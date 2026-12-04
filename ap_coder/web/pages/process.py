@@ -68,6 +68,7 @@ from ap_coder.web.core import (
     invoice_dir,
     local_url,
     open_folder_here,
+    page_meta,
     page_router,
     reading_status_or_none,
     reference_or_none,
@@ -79,6 +80,7 @@ from ap_coder.web.core import (
 )
 from ap_coder.web.identity import person
 from ap_coder.web.jobs import MAX_LINES, Job
+from ap_coder.web.pages import BY_KEY
 from ap_coder.web.pages.review import attention
 
 router = page_router()  # each plain handler: one connection a request
@@ -210,12 +212,37 @@ def email_line(mail: Unpacked, already: int = 0, repeated: int = 0) -> tuple[str
 def tax_types_mapped(store: Store) -> int:
     """Tax types ready to post: added to expense lines, mapped to a GL account that still exists, or posted by JD
     Edwards itself from the voucher's pay item with no account of ours (``doctor.taxes_jde_posts``, B-2596)."""
+    return len(store.tax_treatments()) - len(tax_types_not_set(store))
+
+
+def tax_types_not_set(store: Store) -> list[str]:
+    """The tax types ``tax_types_mapped`` does not count as ready to post, in the Tax setup's order."""
     from ap_coder.ops.doctor import taxes_jde_posts
 
     codes = {a["code"] for a in store.list_accounts("gl_accounts")}
     posts = taxes_jde_posts(store)
-    return sum(1 for tax_type, t in store.tax_treatments().items()
-               if not t.needs_gl or t.gl_code in codes or (not t.gl_code and tax_type in posts))  # fmt: skip
+    return [tax_type for tax_type, t in store.tax_treatments().items()
+            if not (not t.needs_gl or t.gl_code in codes or (not t.gl_code and tax_type in posts))]  # fmt: skip
+
+
+def jde_tax_step_text(store: Store) -> str:
+    """With JD Edwards the export in use, what the sales tax accounts' Next step card says: the taxes the Setup step
+    counts as not set (``tax_types_not_set``) and, for the GST with no GST-only tax area chosen, that other way out:
+    an invoice of the GST alone on a tax area that holds the PST goes with the exempt code, its GST on a G/L line of
+    its own (B-922), where the GST-only tax area would take it on the pay item (D-368)."""
+    from ap_coder.erp import jde_settings
+
+    names = [ui.TAX_LABELS.get(t, t) for t in tax_types_not_set(store)]
+    said = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else "".join(names)
+    text = (f"The {said} {'each need' if len(names) > 1 else 'needs'} a GL account, so approved invoices can be "
+            "posted. Then Save tax setup.")  # fmt: skip
+    js = jde_settings.load(store)
+    if "GST" in names and not js.gst_only_area.strip() and not js.tax_on_gl:
+        text += (
+            " Where the GST is asked for invoices of the GST alone on a tax area that holds the PST, a GST-only "
+            'tax area takes it instead: Settings → JD Edwards E1, the card "GST alone: a GST-only tax area".'
+        )
+    return text
 
 
 LM_STUDIO = "LM Studio running"
@@ -250,6 +277,9 @@ def lm_studio_step(store: Store, settings: Settings) -> tuple[str, str, str]:
     status = reading_status_or_none(settings, store)
     if status is None:
         return "todo", LM_STUDIO, "couldn't be checked just now: press Check again"
+    refused = getattr(status, "refused", "")  # (a status from before it said so has none)
+    if not status.lm_studio and refused:  # never asked: why, and what to set (not "start it")
+        return "todo", LM_STUDIO, f"its address isn't contacted: {refused.rstrip('.')}"
     if not status.lm_studio:
         return "todo", LM_STUDIO, START_LM_STUDIO
     if status.self_test in ("pending", "running"):
@@ -335,7 +365,8 @@ def pilot_steps(store: Store) -> list[tuple[str, str, str]]:
     vendors, an8 = store.summary_memo("master_vendors_counted", counted, topic="", changes="vendors", asked=overrides)
     if not vendors:
         vendor = ("todo", VENDOR_STEP, "on JD Edwards files: load the supplier master, with each supplier's address "
-                  "number (AN8)" if shown else "on Vendors: import the ERP's vendor list")  # fmt: skip
+                  "number (AN8)" if shown else f"on {page_meta(store, 'vendors').title}: import the ERP's vendor "
+                  "list")  # fmt: skip
     elif shown:
         vendor = (
             ("ok" if an8 else "todo"),
@@ -490,11 +521,14 @@ def step_links(steps: list[tuple[str, str, str]]) -> dict[str, str]:
     return STEP_LINKS | (JDE_LINKS if any(label == JDE_STEP for _, label, _ in steps) else {})
 
 
-def next_step(steps: list[tuple[str, str, str]]) -> dict[str, Any] | None:
+def next_step(steps: list[tuple[str, str, str]], store: Store | None = None) -> dict[str, Any] | None:
     """The one thing to do next on a new laptop, as the welcome page and Add invoices show it: the name (each
     approval is recorded under it), the GL accounts (or the sample ones, to look around first), the sales tax
-    accounts, then the first invoices. None once all four are done (LM Studio is the checklist's first row, with
-    Check again, and has its own banner)."""
+    accounts (with JD Edwards in use, ``store``'s: the taxes not set, ``jde_tax_step_text``), then the first
+    invoices. None once all four are done (LM Studio is the checklist's first row, with Check again, and has its own
+    banner)."""
+    from ap_coder.erp import jde_settings
+
     state = {label: (s, detail) for s, label, detail in steps}
     links = step_links(steps)
     lm = next((s for s in steps if s[1] == LM_STUDIO), None)
@@ -518,7 +552,9 @@ def next_step(steps: list[tuple[str, str, str]]) -> dict[str, Any] | None:
     if state[TAX_STEP][0] != "ok":
         return {"title": "Set up the sales tax accounts", "icon": "percent", "button": "Sales tax accounts",
                 "href": STEP_LINKS[TAX_STEP],
-                "text": "GST, HST and QST each need a GL account (PST is added to each expense line, so it needs "
+                "text": jde_tax_step_text(store) if store is not None and jde_settings.in_use(store) and
+                        tax_types_not_set(store) else
+                        "GST, HST and QST each need a GL account (PST is added to each expense line, so it needs "
                         "none), so approved invoices can be posted. Then Save tax setup."}  # fmt: skip
     if JDE_STEP in state:  # the pilot with JD Edwards: the vendor master, its settings, the past coding (D-92)
         if state[VENDOR_STEP][0] != "ok":
@@ -617,8 +653,8 @@ def run_summary(ok: int, read: int, skipped: list[str], emails: int, to_person: 
         messages.append(flash_message(f"{ui.plural(ok, 'invoice')} read and coded. {ready} ready to review in the "
                                       f"review queue. {note}".strip(), "ok", icon="inbox"))  # fmt: skip
     if failed:
-        messages.append(flash_message(f"{ui.plural(failed, 'file')} could not be processed. See Review queue → "
-                                      "Failed / rejected.", "err"))  # fmt: skip
+        messages.append(flash_message(f"{ui.plural(failed, 'file')} could not be processed. See "
+                                      f"{BY_KEY['review'].title} → Failed / rejected.", "err"))  # fmt: skip
     if skipped:
         messages.append(flash_message(f"Skipped {ui.plural(len(skipped), 'file')} already in AP Coder.", "info",
                                       list(skipped), "content_copy"))  # fmt: skip
@@ -889,7 +925,7 @@ def process_page(request: Request) -> HTMLResponse:
     recent = [{**i, "needs_attention": i["id"] in reasons} for i in recent]  # its pill says what the queue says
     # LM Studio not ready is said by the banner and the checklist's first row, never a Next step card besides (the
     # welcome page keeps it, B-529): the card is the next step after it.
-    steps, coming, links = shown_setup(request, steps, next_step([s for s in steps if s[1] != LM_STUDIO]))
+    steps, coming, links = shown_setup(request, steps, next_step([s for s in steps if s[1] != LM_STUDIO], store))
     files, not_read, folder_note = (shared_files if server_mode(request) else folder_files)(store)
     return render(
         request, "process.html", "process",

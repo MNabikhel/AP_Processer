@@ -13,7 +13,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ap_coder.core.store import PENDING, Store
-from ap_coder.ops import cli, doctor, offline, server_update, service
+from ap_coder.ops import cli, doctor, offline, server_update, service, share
 from ap_coder.web import core
 from ap_coder.web.app import create_app
 from tests.conftest import SAMPLES
@@ -293,6 +293,30 @@ def test_the_host_refusal_names_service_install_allowed_hosts_as_the_guide_does(
     guide = (ROOT / "docs" / "SERVER.md").read_text(encoding="utf-8")
     row = next(line for line in guide.splitlines() if "not one of the server's names" in line)
     assert "service install --allowed-hosts" in row and "AP_ALLOWED_HOSTS" in row
+
+
+def test_on_a_laptop_shared_with_share_the_host_refusal_names_share_not_service_install(store, tmp_path,
+                                                                                        monkeypatch):  # fmt: skip
+    """A laptop shared with ``share`` runs no service: the refusal of an unknown name says the share's own way (the
+    name in server.json's allowed_hosts, then share again), never service install, which would install a scheduled
+    task (B-3574)."""
+    started = []
+
+    class Child:
+        def __init__(self, cmd, **kwargs):
+            started.append(kwargs["env"])
+
+        def wait(self):
+            return 0
+
+    monkeypatch.setattr(service, "WINDOWS", False)
+    share.serve(tmp_path, service.settings(tmp_path, env={}), Child, say=lambda text: None)
+    monkeypatch.setenv(share.SHARED_ENV, started[0][share.SHARED_ENV])
+    app = create_app(web_settings(), store, start_reader=False, server=True)
+    refused = TestClient(app, base_url="https://ap-laptop.office.example").get("/login")
+    assert refused.status_code == 400 and "ap-laptop.office.example" in refused.text
+    assert "allowed_hosts" in refused.text and "server.json" in refused.text and "share" in refused.text
+    assert "service install" not in refused.text
 
 
 class NoService(server_update.Server):

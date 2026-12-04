@@ -1646,3 +1646,23 @@ def test_a_backup_an_earlier_build_made_while_things_waited_is_restored_without_
         assert conn.execute("SELECT count(*) FROM ephemeral").fetchone()[0] == 0
     assert store.take_lease("jde-files-loading:made-up", "a load now", 600)
     assert not any(_WAITING in p.read_bytes() for p in store.path.parent.glob(store.path.name + "*"))
+
+
+def test_the_files_beside_a_copy_cut_short_go_with_it_a_day_later(tmp_path):
+    """A backup ended part way (the power lost, the process killed) leaves its unfinished copy ``.db.part`` and, when
+    ended inside SQLite's copy or once what waits was taken out of it, SQLite's files beside it (``-journal``, or
+    ``-wal`` and ``-shm``: seen when a backup was killed there). A backup a day or more later deleted the copy and left
+    those for good; they go with it now, and a copy still being written (another process's) is left alone (B-3553)."""
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    folder = store.backup_dir()
+    folder.mkdir(parents=True)
+    old = [folder / f"ap_coder-20260101-080000-manual.db.part{end}" for end in ("", "-journal", "-wal", "-shm")]
+    recent = [folder / f"ap_coder-20990101-080000-manual.db.part{end}" for end in ("", "-wal", "-shm")]
+    two_days_ago = time.time() - 2 * 86400
+    for leftover in old + recent:
+        leftover.write_bytes(b"cut short")
+    for leftover in old:
+        os.utime(leftover, (two_days_ago, two_days_ago))
+    store.backup_now("manual")
+    assert [p.name for p in old if p.exists()] == []
+    assert all(p.exists() for p in recent)

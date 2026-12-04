@@ -506,15 +506,21 @@ def _visible(page: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", " ", page))
 
 
-def test_help_and_settings_send_the_tester_to_pages_not_to_files_of_the_code(fresh):
+def test_help_and_settings_send_the_tester_to_pages_not_to_files_of_the_code(fresh, monkeypatch):
     """Help said "Settings file: .env in the data folder"; Settings → About "see docs/GETTING_STARTED.md in the code
-    folder"; Settings → Review "(docs/PILOT.md, "What is sent over the network")"."""
+    folder"; Settings → Review "(docs/PILOT.md, "What is sent over the network")". (As the tester's two kinds of
+    install, GitHub's ZIP and the offline bundle: About's Updating paragraph names a guide of the code folder only to
+    the readers who have one, a git checkout's developer and the server's IT, B-3602.)"""
+    from ap_coder.web.pages import settings as settings_page
+
     client = _client(fresh)
-    for url in ("/help", "/settings/about", "/settings/review", "/review", "/process", "/accounts"):
-        page = re.sub(r'<details[^>]*id="whats-new".*?</details>', "", client.get(url).text, flags=re.S)  # (notes)
-        text = _visible(page)
-        for jargon in ("docs/", ".env in", "python -m", "terminal.bat", "AP_REVIEWER"):
-            assert jargon not in text, (url, jargon)
+    for kind in ("zip", "bundle"):
+        monkeypatch.setattr(settings_page, "install_kind", lambda folder=None, kind=kind: kind)
+        for url in ("/help", "/settings/about", "/settings/review", "/review", "/process", "/accounts"):
+            page = re.sub(r'<details[^>]*id="whats-new".*?</details>', "", client.get(url).text, flags=re.S)  # (notes)
+            text = _visible(page)
+            for jargon in ("docs/", ".env in", "python -m", "terminal.bat", "AP_REVIEWER"):
+                assert jargon not in text, (kind, url, jargon)
     about = client.get("/settings/about").text
     assert 'href="/help/quick-start"' in about and 'href="/help/report"' in about
     assert "Logs" in _visible(client.get("/help").text)  # where IT finds the details

@@ -64,19 +64,28 @@ def test_diff_spots_removed_lines_and_tax_changes(ground_truth):
 
 
 def _logged_actions() -> set[str]:
-    """Every event action the code logs, read from the source: the literal (or the constant, or the values of a
-    local ``action``) given to ``_log`` / ``log_event``, and the update script's own insert."""
+    """Every event action the code logs, read from the source: the literal (or a module's constant, wherever it is
+    defined, or the values of a local ``action``) given to ``_log`` / ``log_event``, and the update script's own
+    insert. Any constant counts, not only one named ``..._ACTION``: ``import_run`` and ``hub_export`` were missed
+    (B-3567)."""
     import re
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
-    found: set[str] = set()
-    for path in [*(root / "ap_coder").rglob("*.py"), root / "scripts" / "upgrade.py"]:
+    paths = [*(root / "ap_coder").rglob("*.py"), root / "scripts" / "upgrade.py"]
+    constants: dict[str, str] = {}  # NAME = "value", and NAME, OTHER = "value", "other", at the top of a module
+    for path in paths:
         text = path.read_text(encoding="utf-8")
-        constants = dict(re.findall(r'^([A-Z_]+_ACTION) = "(\w+)"', text, re.M))
+        constants |= dict(re.findall(r'^([A-Z][A-Z0-9_]*) = "(\w+)"', text, re.M))
+        for names, values in re.findall(r'^([A-Z][A-Z0-9_]*(?:, [A-Z][A-Z0-9_]*)+) = ("\w+"(?:, "\w+")+)$', text, re.M):
+            if names.count(",") == values.count(","):
+                constants |= dict(zip(names.split(", "), re.findall(r'"(\w+)"', values), strict=True))
+    found: set[str] = set()
+    for path in paths:
+        text = path.read_text(encoding="utf-8")
         for arg in re.findall(r"(?:\b_log\(conn,|\blog_event\()\s*([^,()]+)", text):
             found |= set(re.findall(r'"(\w+)"', arg))
-            found |= {constants[n] for n in re.findall(r"\b[A-Z_]+_ACTION\b", arg) if n in constants}
+            found |= {constants[n] for n in re.findall(r"\b[A-Z][A-Z0-9_]*\b", arg) if n in constants}
             if arg.strip() == "action":
                 found |= set(re.findall(r'\baction = "(\w+)"', text))
                 for values in re.findall(r"\baction = \{([^}]*)\}", text):
@@ -115,3 +124,48 @@ def test_no_events_asked_for_gives_none(tmp_path):
     assert list(store.find_events(limit=0)) == []
     assert list(store.find_events(limit=0, matches=lambda e: True)) == []
     assert [e["actor"] for e in store.find_events(limit=2)] == ["ann2", "ann1"]
+
+
+def test_an_import_of_invoices_counts_the_files_already_in_ap_coder_among_its_files_on_the_activity_page(tmp_path):
+    """An import's ``files`` are the files read (the finance hub's ``items``), those already in AP Coder apart: a
+    second import of the same three files, one of them damaged, showed "1 file from the command line: 0 read, 1 could
+    not be read, 2 already in AP Coder", which does not add up. The files said are all of them (B-3623)."""
+    from ap_coder.core.store import Store
+    from ap_coder.web.pages.activity import timeline_items
+
+    store = Store(tmp_path / "ap_coder.db")
+    store.record_import_run("process", files=1, ok=0, failed=1, skipped=2, actor="Pat Tester")
+    (imported,) = timeline_items(store.events(actions=["import_run"]))
+    assert imported["text"] == "3 files from the command line: 0 read, 1 could not be read, 2 already in AP Coder"
+
+
+def test_a_finance_hub_run_that_sent_nothing_is_never_titled_sent_on_the_activity_page(tmp_path):
+    """A finance hub run that failed showed "Finance hub feed sent" over "Not sent: Choose the folder ..." on the
+    Activity page: one label for every run. The label is now true of a run that sent and of one that did not
+    (B-3624)."""
+    from ap_coder.core.store import Store
+    from ap_coder.web.pages.activity import timeline_items
+
+    store = Store(tmp_path / "ap_coder.db")
+    store.log_event("hub_export", actor="AP Coder", detail={"mode": "folder", "rows": 0, "files": 0, "ok": False,
+                                                            "error": "the folder can't be written to"})  # fmt: skip
+    (failed,) = timeline_items(store.events(actions=["hub_export"]))
+    assert failed["text"].startswith("Not sent") and "sent" not in failed["title"].lower(), failed
+
+
+def test_an_import_of_invoices_and_a_finance_hub_run_show_a_label_and_a_sentence_on_the_activity_page(tmp_path):
+    """They showed as their raw names, "import_run" and "hub_export", with a grey circle and no sentence (B-3567)."""
+    from ap_coder.core.store import Store
+    from ap_coder.web.pages.activity import timeline_items
+
+    store = Store(tmp_path / "ap_coder.db")
+    store.record_import_run("dashboard", files=5, ok=4, failed=1, skipped=1, seconds=8.25, actor="Pat Tester")
+    store.log_event("hub_export", actor="AP Coder", detail={"mode": "folder", "format": "csv", "full": False,
+                                                            "rows": 1234, "files": 3, "ok": True})  # fmt: skip
+    store.log_event("hub_export", actor="AP Coder", detail={"mode": "folder", "rows": 0, "files": 0, "ok": False,
+                                                            "error": "the folder can't be written to"})  # fmt: skip
+    failed, sent, imported = timeline_items(store.events(actions=["import_run", "hub_export"]))
+    assert imported["title"] == "Invoices imported" and imported["icon"] != "circle"
+    assert imported["text"] == "6 files from the dashboard: 4 read, 1 could not be read, 1 already in AP Coder"
+    assert sent["title"] == "Finance hub run" and sent["text"] == "1,234 rows in 3 files (CSV) to the finance hub"
+    assert failed["text"] == "Not sent: the folder can't be written to"

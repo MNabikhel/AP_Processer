@@ -31,6 +31,7 @@ WORKERS = 2  # web workers when server.json names none: a few people, on a lapto
 CAPTURE_PROCESSES = 2  # processes reading the imports when nothing names a number: the laptop is its owner's too
 RULE = "AP Coder"  # the firewall rule's name in docs/SERVER.md
 GUIDE = "docs/SERVER.md section 16"
+SHARED_ENV = "AP_SHARED"  # "1" in the server share starts: its messages name the share's own ways, not the service's
 # Where Git for Windows keeps the openssl it brings, when it is not on the PATH.
 GIT_OPENSSL = ("Git/usr/bin/openssl.exe", "Git/mingw64/bin/openssl.exe")
 
@@ -300,7 +301,7 @@ def serve(data: Path, s: service.ServerSettings, popen: Callable[..., Any] | Non
     itself (B-2311): colleagues may be signed in while its owner is away from it."""
     from .awake import stay_awake
 
-    env = {**os.environ, **service.serve_env(s, data)}
+    env = {**os.environ, **service.serve_env(s, data), SHARED_ENV: "1"}
     child = (popen or subprocess.Popen)(service.serve_command(s, sys.executable), env=env, cwd=str(PROJECT_DIR))
     if service.WINDOWS:
         service.backend().tie_to_host(child)  # it ends with this window, however that is closed

@@ -293,6 +293,17 @@ def test_off_sends_nothing(ais):
     assert ais.calls == []
 
 
+def test_a_password_with_an_invisible_control_character_is_refused_and_nothing_is_saved(tmp_path, monkeypatch):
+    env = tmp_path / ".env"
+    monkeypatch.setattr(jde_ais, "env_path", lambda: env)
+    monkeypatch.delenv(jde_ais.PASSWORD_ENV, raising=False)
+    store = Store(tmp_path / "ap_coder.db")
+    with pytest.raises(ValueError, match="invisible character"):
+        jde_ais.save(store, base_url="ais.company.local:9300", environment="JPD920", role="", username=USER,
+                     password="Made-up\x00Pass-7", step1=True)  # fmt: skip
+    assert not env.exists() and not store.get_setting(jde_ais.SETTING_KEY)
+
+
 def test_settings_keep_the_password_in_the_env_not_the_database(tmp_path, monkeypatch):
     env = tmp_path / ".env"
     monkeypatch.setattr(jde_ais, "env_path", lambda: env)

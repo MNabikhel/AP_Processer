@@ -285,3 +285,14 @@ def test_a_supplier_master_says_its_rows_with_no_supplier_name_left_out(tmp_path
     store = Store(tmp_path / "ap.db")
     said = jde_loads.load_supplier_master(store, df, "test")
     assert "Left out: 1 row with no supplier name." in said and store.master_vendor_count() == 2, said
+
+
+def test_a_load_of_open_po_lines_counts_its_orders_under_a_label_of_orders():
+    """The sentence "Open purchase order lines: 2 added, 5 updated (7 orders with 23 lines)." counted orders under a
+    label of lines: a person read 2 lines added where 2 orders were. The label names what it counts (B-3558)."""
+    from ap_coder.ops import jde_loads
+
+    result = {"added": 2, "updated": 5, "orders": 7, "lines": 23, "closed": 1}
+    said = jde_loads.orders_said(result, 23, 0, False, [])
+    assert said == ["Open purchase orders: 2 added, 5 updated (7 orders with 23 lines); 1 order no longer in the file "
+                    "closed."], said  # fmt: skip

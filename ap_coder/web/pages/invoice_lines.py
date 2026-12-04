@@ -120,7 +120,7 @@ def _apply_rules(request: Request, invoice_id: int, form: Any) -> JSONResponse:
     store, inv, reference, draft, coding = _coded(request, invoice_id, form)
     lines, n = invoice_grid.apply_rules(store, coding, draft, invoice_id, inv["ai_output"] or {})
     return _new_lines(request, invoice_id, reference, draft, lines,
-                      f"Coding rules applied to {ui.plural(n, 'line')}.", "rule_settings", form)  # fmt: skip
+                      f"Rules applied to {ui.plural(n, 'line')}.", "rule_settings", form)  # fmt: skip
 
 
 @router.post("/review/{invoice_id:int}/po-coding")

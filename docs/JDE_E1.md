@@ -11,7 +11,7 @@ E1's Voucher Batch Processor (**R04110ZA**, or the older R04110Z) reads from its
 
 The code is in `ap_coder/erp/jde.py` and the `jde_<subject>.py` modules beside it (pure logic; the top of `jde.py`
 says what each holds), the settings in `ap_coder/web/pages/settings_jde.py` (Settings → **JD Edwards E1**) and the
-export on the Exports page (ERP format **JD Edwards E1**).
+export on the To key into JDE page (ERP format **JD Edwards E1**).
 
 ## Using it
 
@@ -31,17 +31,17 @@ Edwards batch made) has it turned on by itself when it is updated: nothing is ta
    guessed), then **Load N answers**. Answers to questions that are not settings (the P0400047 version, the
    duplicate edit, how the AAIs post tax ...) are kept with the settings and shown on the page.
 2. **Supplier numbers**: each vendor's JDE address number (AN8) comes from the vendor master's ERP ID
-   (Vendors page → import the vendor master from E1). A vendor whose ERP ID is not its address number can
+   (Suppliers page → import the vendor master from E1). A vendor whose ERP ID is not its address number can
    be given one in Settings → JD Edwards E1 → *Supplier address numbers*. With JD Edwards on, an invoice whose
    vendor has no AN8 cannot be approved (D-75, D-112: never approved only to be held back at export); a vendor
    added with *Add new vendor…* on the review screen can be given its AN8 in that pop-up.
    **Accounts**: every line needs a business unit. Set a *Default BU* (the default rule), or map every GL account
    and the tax accounts (their lines carry no cost center): until then the export holds back every invoice posting
    to an unmapped account, and the Welcome checklist's *JD Edwards settings* step lists them.
-3. **Exports**: pick the invoices, choose *JD Edwards E1* (offered once *Show JD Edwards settings* is on), and
+3. **To key into JDE**: pick the invoices, choose *JD Edwards E1* (offered once *Show JD Edwards settings* is on), and
    export. Invoices that fail the checks
    (below) are listed with the reasons and are **left out of the batch**; they stay in *Ready to export*.
-   Before exporting, **Dry run** (on Exports, with *JD Edwards E1* chosen) downloads exactly what a batch of
+   Before exporting, **Dry run** (on To key into JDE, with *JD Edwards E1* chosen) downloads exactly what a batch of
    the ready invoices would load, without making one (`jde.dry_run`): for each voucher its supplier (AN8), tax
    area and code, each F0411Z1 pay item (document type, gross and tax, the Julian dates), each F0911Z1 line
    (account, amount, text) and the proof that it balances (distribution = gross - the tax E1 posts); for each
@@ -54,7 +54,7 @@ Edwards batch made) has it turned on by itself when it is updated: nothing is ta
    2. Run **R04110ZA in proof mode** for the batch (VLEDBT) and user (VLEDUS); read the report and the
       errors in the batch voucher revisions (P0411Z1 / Work Center).
    3. Run **R04110ZA in final mode**; post the voucher batch as usual.
-5. If the load fails: Exports → Past batches → **Undo this batch**, fix the cause, export again. Each invoice
+5. If the load fails: To key into JDE → Past batches → **Undo this batch**, fix the cause, export again. Each invoice
    keeps its transaction number (VLEDTN = `APC` + AP Coder invoice number and its code) and gets a new batch
    number, so the Z-table keys never clash. A batch can be downloaded again at any time; it is rebuilt from the approved data
    with the current JD Edwards settings.
@@ -62,7 +62,7 @@ Edwards batch made) has it turned on by itself when it is updated: nothing is ta
 ## Keying vouchers by hand from the keying sheet
 
 Where vouchers are typed into JD Edwards by hand (Standard Voucher Entry) and not loaded as a batch, choose the ERP
-format **JD Edwards keying sheet** on the Exports page (`ap_coder/erp/jde_keying.py`, D-210).
+format **JD Edwards keying sheet** on the To key into JDE page (`ap_coder/erp/jde_keying.py`, D-210).
 
 1. **Ready to export** lists, as for the Z-files, the invoices that cannot go to JD Edwards yet, each with why and
    its invoice to open (the same checks as the batch files, below): they are not ticked and stay there. Only the
@@ -437,8 +437,8 @@ tax, code B accrues the PST not charged on top, a line charged nothing is Tax N.
 that the area does not hold (a GST-only area) is a line of its own on the PO line's account, Tax N; a charge the PO
 has no line for (freight, a fuel surcharge) is held, or a line of its own on the account of *Charges not on the
 purchase order*. A tax the Tax setup recovers that the code keeps in the expense (the QST under C) is held, as the
-voucher not matched to its order is (B-3530); so is, under C, a PST (in Quebec the QST) charged on an area that does
-not hold it, the area's sales tax under that code (B-3241, B-3549). What can't be keyed so is on the "Not ready" sheet with why, and the same reason holds the voucher in
+voucher not matched to its order is (B-3530); so is, under C, a PST (in Quebec the QST, when it is in the pay item's
+tax amount) charged on an area that does not hold it, the area's sales tax under that code (B-3241, B-3549, B-3582). What can't be keyed so is on the "Not ready" sheet with why, and the same reason holds the voucher in
 Ready to export, from a new batch of either format, in the dry run, out of the batch files of a batch made before and
 from the API (`jde_keying.match_problems`, B-3223). An approved invoice's Voucher Match rows are kept with it (D-284);
 a newer pull of the purchase orders that closes its order, no longer lists a line it matches, gives a line another
@@ -537,7 +537,7 @@ Blocking problems, per invoice:
   (JDE_TAX_BASE, keyed by hand: TAX_BASE_BY_HAND, B-3228);
 * **duplicates**: the same supplier (address number, or vendor name) and invoice number (compared the way
   people mean them: `INV-00123` = `#123`) twice in the batch, already in a live export batch, or in the
-  imported ERP invoice register (Exports → *Invoices already in the ERP*). A credit note does not duplicate
+  imported ERP invoice register (To key into JDE → *Invoices already in the ERP*). A credit note does not duplicate
   the invoice it reverses. E1's own check, Invoice Number Editing (an Accounts Payable constant, not a processing
   option: H or I an error, Y or Z a warning, I and Z counting voided vouchers too, N no check; J-135), remains the
   last word.
@@ -713,7 +713,7 @@ JDE administrator's word wins over this page.
 - [ ] The test environment has the company, the suppliers (address numbers, AN8) and the accounts (BU.Object.Sub)
       the batch uses. A supplier or account missing there fails the load, not AP Coder.
 - [ ] The pilot tester has filled Settings → JD Edwards E1 with your answers (or imported your worksheet).
-- [ ] You have the batch's ZIP from AP Coder (Exports → *JD Edwards E1*): `F0411Z1.csv`, `F0911Z1.csv`,
+- [ ] You have the batch's ZIP from AP Coder (To key into JDE → *JD Edwards E1*): `F0411Z1.csv`, `F0911Z1.csv`,
       `README.txt` (batch number VLEDBT, user VLEDUS, voucher count and totals) and `DRY_RUN.txt` (each voucher's
       pay items and G/L lines, and why any invoice was left out).
 
@@ -864,7 +864,7 @@ expected, and the `Grand Total` row at the end is what the load is checked again
 
 **Load it.** Either way shows a summary first and writes nothing until asked:
 
-* **Learning & accuracy → Coding accuracy → Teach from past coding**: choose the file and *Read the file*. A
+* **What was learned → Coding accuracy → Teach from past coding**: choose the file and *Read the file*. A
   journal is recognised by itself; check the summary and the three boxes of object accounts, then **Load this
   journal**. Each journal loaded is listed there (file, G/L dates, vouchers, who, when) with **Forget**. On the
   company server this is an Admin's.
@@ -970,7 +970,7 @@ python -m ap_coder chart settings --never-offered "*.7701, 4110" --home-business
   business unit). A line coded to one by hand is flagged for a person to confirm.
 - `--postable`: posting edit codes AP may post to besides blank (ask the JD Edwards team before adding one).
 - `--skip-words`: a business unit whose name carries one (DO NOT USE, DNU) is never offered; the same words mark a
-  retired supplier (the Vendors page).
+  retired supplier (the Suppliers page).
 - `--home-business-unit`: where a line is suggested to go when nothing says otherwise.
 
 `python -m ap_coder chart show` says what is imported, the settings, and what is held back and why; `chart rebuild`
@@ -989,8 +989,8 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
 ```
 
 * **One load at a time** (D-399). A load of JD Edwards' files that writes (this command, `journal import`, `chart
-  import`, each card's load and Load all on the JD Edwards files page, Exports' voucher list, Learning's past coding,
-  the Purchase orders and Vendors pages' loads, `jde sync` and the nightly sync of the API, B-3427; Exports' plain
+  import`, each card's load and Load all on the JD Edwards files page, To key into JDE's voucher list, Learning's past coding,
+  the Purchase orders and Suppliers pages' loads, `jde sync` and the nightly sync of the API, B-3427; To key into JDE's plain
   voucher-register upload, the GL accounts and cost centers upload, Learning's past-coding table, B-3438), and what
   forgets what a load reads (the Dates save, the past coding's forget, the register's clear), holds one lock for its whole run, the operating system's lock on `<database>.jde-import.lock` beside the database:
   another started meanwhile is refused at once ("… has been loading JD Edwards' files since 02:00. Try again when it
@@ -1010,6 +1010,9 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   they load, so when only the order of its dates could not be kept after them, it is said as loaded with that said
   beside it (the same command again keeps it; on the JD Edwards files page, loading it again). `--dates` that cannot
   be kept stops the command before any table, nothing loaded (`"stopped"` in its `--json`). Each ends with exit code 1.
+* **Refused before any file is read** (no file of a report it loads, a folder not found, `--by-company` without
+  `--mode replace`, no file named): nothing loaded, exit code 2, said in words; with `--json`, as JSON of the same
+  shape, its words in `"stopped"` (B-3580).
 
 * **Telling the files.** Each file (each sheet of a workbook) is told by its column names; the JD Edwards table its name
   starts with (`F0901`, `F0006`, `F0014`, `F4008`, `F0010`, `F0008`, `F0012`, `F0101`, `F0411`, `F0911`, `F4311`,
@@ -1031,7 +1034,7 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   its Load, an hour at most, a person's tax number and an employee's row in it, and is erased when it goes; no backup
   holds it (docs/KNOWN_LIMITS.md item 15, N-258, D-405); this command keeps none of it. No page of JD Edwards' data
   keeps an upload holding supplier bank accounts (B-3442): on each card of the JD Edwards files page, Load all's
-  workbook or CSV files, and the Vendors, Purchase orders, GL accounts and cost centers, Exports' list and Learning's
+  workbook or CSV files, and the Suppliers, Purchase orders, GL accounts and cost centers, To key into JDE's list and Learning's
   past coding uploads, a file named for
   F0030, or whose column titles on any of its first rows (of any sheet) hold them (a bank file's, or a supplier list's
   widened with them), is refused in words saying what to do (take those columns out of the report, or load its folder
@@ -1039,7 +1042,7 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   files, that file alone, said on its row and by Load all. The company's own bank accounts list (the Bank accounts tab
   of `/accounts`, its template's columns: a code, an account number and only that list's other columns) is no supplier
   bank file: it loads on that tab, and the JD Edwards files page says it is none of its reports. That tab and the
-  Statements page's upload refuse suppliers' bank accounts by their column titles alone (B-3462): JD Edwards' bank
+  Supplier statements page's upload refuse suppliers' bank accounts by their column titles alone (B-3462): JD Edwards' bank
   accounts by address (an address number beside a bank account number, by F0030's names or the form's titles) or a
   supplier list widened with bank columns, nothing of it kept; a file there is never refused for its name (F0030 holds
   the company's own G/L bank accounts too), and a statement printing the supplier's remit-to bank details loads.
@@ -1146,8 +1149,9 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
   pull that shows the other order than the one kept is refused before anything of the table is written, both said (a
   file from another tool, or a mistake), unless `--yes`, which keeps its order. With nothing kept and nothing told,
   `--dates` (kept, as the Dates setting on the JD Edwards files page, whose loads follow the same rule, as do the
-  Exports page's voucher list and the Learning page's past coding) decides; with
-  neither, as before, said: the G/L lines month first, the voucher list's dates kept as written (B-3273).
+  To key into JDE page's voucher list and the What was learned page's past coding) decides; with
+  neither, as before, said: the G/L lines month first, the voucher list's dates kept as written (B-3273), the
+  receipts' dates kept as written, not read as dates, with what to do to load them again (B-3564).
 * **What a replace refuses**, emptying nothing: a voucher list or G/L lines with no row (a query that found nothing,
   B-3124); and, since a CSV pull has no totals row for the page's cut-short guard to read (B-2434), a pull with fewer
   than half the vouchers (the G/L lines: documents; the receivers: rows) kept now for the companies it covers (of every
@@ -1277,7 +1281,7 @@ inputs and outputs are in `ap_coder/erp/jde_orchestrations.json`.
   it is already a voucher (*Already in the ERP*, with its voucher number and whether it is paid); JDE down, the
   check uses the last sync's vouchers and says so (*JD Edwards not asked*). A supplier's bank account in JDE (its
   last four digits) is compared with the one printed on the invoice (*Not the bank account JD Edwards pays*).
-* **Step 2 (vouchers)**: on Exports, a JD Edwards batch gets a *JD Edwards API* part: **Dry run through the API**
+* **Step 2 (vouchers)**: on To key into JDE, a JD Edwards batch gets a *JD Edwards API* part: **Dry run through the API**
   (a Clerk or more: the same rows as the files, checked here and by JDE's proof mode, nothing posted), then **Post
   to JD Edwards** (an Approver or Admin). Each invoice keeps JDE's voucher number, or JDE's own error; a voucher that
   could not reach JDE waits in a queue that is tried again after 5, 15 and 60 minutes, then hourly (or *Try again

@@ -272,3 +272,198 @@ def test_a_commands_options_may_come_between_its_two_names_on_every_python():
                   ("journal", "load", "R09321.csv"), ("users", "add")):  # fmt: skip
         with pytest.raises(SystemExit):
             parse(*wrong)
+
+
+@pytest.mark.parametrize("command", [("chart", "show"), ("doctor",), ("users", "roles"), ("schema",),
+                                     ("backup", "list"), ("jde", "status")])  # fmt: skip
+def test_a_command_whose_reader_has_gone_ends_with_no_traceback(tmp_path, command):
+    """Read-only commands whose output went to a program that stops reading (``chart show | head -1``) ended in a
+    BrokenPipeError traceback: B-3465 and B-3475 ended it for the loads and the backups' restore alone. The command
+    line's entry now lets go of that one error for every command, with no traceback and exit code 1, as a dry run's
+    (B-3581)."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    env = {**os.environ, "PYTHONPATH": str(root), "AP_PRIVATE_DIR": str(tmp_path / "data"), "AP_ALLOW_INTERNET": "0",
+           "AP_LLM_BASE_URL": "http://127.0.0.1:9/v1"}  # fmt: skip
+    (tmp_path / "data").mkdir()
+    (tmp_path / "empty.env").write_text("", encoding="utf-8")
+    reader, writer = os.pipe()
+    os.close(reader)  # (the reader gone before the first line)
+    try:
+        args = [sys.executable, "-m", "ap_coder", "--env-file", str(tmp_path / "empty.env"), *command]
+        done = subprocess.run(args, cwd=root, env=env, stdout=writer, stderr=subprocess.PIPE, text=True, timeout=300)
+    finally:
+        os.close(writer)
+    assert "Traceback" not in done.stderr and "Exception ignored" not in done.stderr, done.stderr
+    assert done.returncode == 1, (done.returncode, done.stderr)
+
+
+def test_a_broken_pipe_that_is_not_standard_outputs_is_still_raised(monkeypatch, capsys):
+    """Only standard output's reader gone is let go of: a broken pipe of a socket or of another program a command
+    talks to, with standard output still read, ends in its traceback as before (B-3581)."""
+    from ap_coder.ops import console
+
+    assert console.reader_gone(BrokenPipeError(32, "Broken pipe")) is False
+    assert console.reader_gone(ValueError("not a write")) is False
+    monkeypatch.setattr(cli, "cmd_schema", lambda args: (_ for _ in ()).throw(BrokenPipeError(32, "Broken pipe")))
+    with pytest.raises(BrokenPipeError):
+        cli.main(["schema"])
+    capsys.readouterr()
+
+
+@pytest.mark.parametrize("stderr_too", [False, True])
+def test_a_command_with_no_standard_output_ends_with_its_own_exit_code(tmp_path, monkeypatch, stderr_too):
+    """With no standard output at all (``sys.stdout`` None: pythonw.exe, a scheduled task or a service wrapper that
+    gives the process no handles), a command did its work and then raised AttributeError from the command line's
+    own flush: a backup made ended with a traceback and exit code 1. Each command ends with its own exit code again,
+    standard error gone too or not; a backup that cannot be found still says 1 (B-3600)."""
+    import sys
+
+    from ap_coder.core.store import Store
+
+    store = Store(tmp_path / "data" / "ap_coder.db")
+    monkeypatch.setattr(sys, "stdout", None)
+    if stderr_too:
+        monkeypatch.setattr(sys, "stderr", None)
+    db = ["--db", str(store.path)]
+    assert cli.main(["schema"]) == 0
+    assert cli.main([*db, "backup", "now"]) == 0
+    assert len(store.list_backups()) == 1
+    assert cli.main([*db, "backup", "list"]) == 0
+    assert cli.main([*db, "backup", "check", "not-there.db"]) == 1
+    assert cli.main(["--env-file", str(tmp_path / "none.env"), "schema"]) == 0  # (with "no settings file" said)
+
+
+@pytest.mark.parametrize("argv", [["serve", "--port", "99999"], ["dashboard", "--port", "0"],
+                                  ["serve", "--port", "-8"], ["service", "install", "--port", "70000"]])  # fmt: skip
+def test_a_port_out_of_range_is_said_in_words(argv, capsys):
+    """``serve --port 99999`` ended in Python's OverflowError with a traceback, from the socket it bound. Every
+    command's port is now checked as it is read: from 1 to 65535, said in words, nothing started (B-3584)."""
+    with pytest.raises(SystemExit) as stopped:
+        cli.build_parser().parse_args(argv)  # (read alone: nothing is started, whatever is read)
+    err = capsys.readouterr().err
+    assert stopped.value.code == 2 and "The port must be from 1 to 65535" in err and "Traceback" not in err, err
+
+
+def test_pilot_score_of_a_file_that_is_not_there_says_so_in_words(tmp_path, capsys):
+    """``pilot-score --vouchers`` of a file that is not there printed Python's own error ("[Errno 2] No such file or
+    directory"); it now says it as ``chart import`` and ``journal import`` do (B-3584)."""
+    db = str(tmp_path / "ap.db")
+    for argv in (["--vouchers", str(tmp_path / "no-such-vouchers.xlsx")],
+                 ["--vouchers", str(tmp_path / "no-such-headers.csv"), "--proposed", "--journal",
+                  str(tmp_path / "no-such-journal.csv")],
+                 ["--journal", str(tmp_path / "no-such-journal.csv")]):  # fmt: skip
+        assert cli.main(["--db", db, "pilot-score", *argv]) == 1
+        err = capsys.readouterr().err
+        assert f"There is no file {tmp_path / 'no-such-'}" in err and "Errno" not in err, err
+
+
+def test_a_settings_file_named_that_is_not_there_is_said_and_serve_does_not_start(tmp_path, monkeypatch, capsys):
+    """``--env-file`` naming a file that is not there was ignored without a word: the command ran on the defaults.
+    It is now said once; and ``serve`` stops there, since on the defaults it could open another data folder than
+    the one the settings file names (B-3584)."""
+    missing = tmp_path / "no-such.env"
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(tmp_path / "data"))
+    started = []
+    monkeypatch.setattr(cli, "cmd_serve", lambda args: started.append(args) or 0)
+    for command in ("serve", "dashboard"):
+        assert cli.main(["--env-file", str(missing), command, "--no-browser"]) == 2
+        err = capsys.readouterr().err
+        assert err.count(str(missing)) == 1 and "not started" in err, err
+    assert started == []
+    cli.main(["--env-file", str(missing), "--db", str(tmp_path / "ap.db"), "schema"])
+    err = capsys.readouterr().err
+    assert err.count(str(missing)) == 1 and "defaults" in err, err
+    (tmp_path / "there.env").write_text("", encoding="utf-8")
+    cli.main(["--env-file", str(tmp_path / "there.env"), "--db", str(tmp_path / "ap.db"), "schema"])
+    assert "there.env" not in capsys.readouterr().err
+
+
+def test_read_pages_says_why_nothing_was_read_with_one_full_stop(tmp_path, monkeypatch, capsys):
+    """``read-pages`` added a full stop to a reason that already ended with one ("...Start server).."), B-3584."""
+    from ap_coder.ai import page_reader
+
+    note = "Nothing answered at the page reader's address: start LM Studio's server (Developer tab → Start server)."
+    down = page_reader.ReaderStatus(reachable=False, lm_studio=False, model="", document_reader=False, state="down",
+                                    candidates=[], note=note)  # fmt: skip
+    monkeypatch.setattr(page_reader, "reader_status", lambda settings, use_cache=True: down)
+    (tmp_path / "e.env").write_text("", encoding="utf-8")
+    code = cli.main(["--env-file", str(tmp_path / "e.env"), "--db", str(tmp_path / "ap.db"), "read-pages",
+                     "--cache-dir", ""])  # fmt: skip
+    err = capsys.readouterr().err
+    assert code == 1 and f"Nothing read: {note}\n" in err and ".." not in err, err
+
+
+def test_the_example_settings_say_the_azure_reader_is_used_on_an_admins_switch_without_internet_allowed():
+    """.env.example put Azure Document Intelligence's endpoint and key under "IGNORED by the offline build. Used
+    only when AP_ALLOW_INTERNET=1", while since D-245 they are used once an Admin switches it on in Settings →
+    Reading, without AP_ALLOW_INTERNET (ai/azure_check.py). The comment above each says so; the other cloud settings
+    stay a developer's (B-3585)."""
+    from ap_coder.ai import azure_check
+    from tests.conftest import ROOT
+
+    lines = (ROOT / ".env.example").read_text(encoding="utf-8").splitlines()
+    for name in (azure_check.ENDPOINT_ENV, azure_check.KEY_ENV):
+        at = next(i for i, line in enumerate(lines) if line.startswith(f"# {name}="))
+        block = " ".join(" ".join(lines[max(i for i in range(at) if lines[i].startswith("# ---")) : at]).split(" # "))
+        assert "Settings → Reading" in block and "IGNORED" not in block, block
+        assert "AP_ALLOW_INTERNET is neither needed nor changed" in block, block
+    developer = "\n".join(lines[next(i for i, line in enumerate(lines) if "Developer only" in line) :])
+    assert "IGNORED by the offline build" in developer and "# AZURE_OPENAI_ENDPOINT=" in developer
+
+
+def _settings_read() -> dict[str, str]:
+    """Every AP_ / AZURE_ setting the code reads from the environment (the .env), with a module reading it: the first
+    argument of ``_env``, ``_env_bool``, ``_env_float``, ``_env_int``, ``env_path``, ``os.getenv`` and
+    ``os.environ.get`` / ``[...]``, written out or a module's constant."""
+    import ast
+    import re
+
+    from tests.conftest import ROOT
+
+    readers = {"_env", "_env_bool", "_env_float", "_env_int", "env_path", "getenv"}
+    found: dict[str, str] = {}
+    for path in sorted((ROOT / "ap_coder").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        constants = {target.id: node.value.value for node in tree.body if isinstance(node, ast.Assign)
+                     and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+                     for target in node.targets if isinstance(target, ast.Name)}  # fmt: skip
+
+        def name_of(node, constants=constants):
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                return node.value
+            return constants.get(node.id, "") if isinstance(node, ast.Name) else ""
+
+        for node in ast.walk(tree):
+            given = ""
+            if isinstance(node, ast.Call) and node.args:
+                func = node.func
+                called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                on_environ = isinstance(func, ast.Attribute) and ast.unparse(func.value).endswith("environ")
+                if called in readers or called == "get" and on_environ:
+                    given = name_of(node.args[0])
+            elif isinstance(node, ast.Subscript) and ast.unparse(node.value).endswith("environ"):
+                given = name_of(node.slice)
+            if re.fullmatch(r"(AP|AZURE)_[A-Z0-9_]+", given):
+                found.setdefault(given, str(path.relative_to(ROOT)))
+    return found
+
+
+def test_every_setting_the_code_reads_from_the_env_is_named_in_a_guide():
+    """Settings the code read from the .env that no guide and no .env.example named (AP_PAGE_READER_MODEL and
+    AP_DEVELOPER_TOOLS among them, which messages on screen tell a person to set or remove) could not be looked up.
+    Each is named in a guide (docs/REFERENCE.md lists the developers' and the benchmark's), so the next one added
+    cannot be missed (B-3586)."""
+    import re
+
+    from tests.conftest import ROOT
+
+    guides = [ROOT / "README.md", ROOT / ".env.example"]
+    guides += [p for p in sorted((ROOT / "docs").glob("*.md")) if p.name not in ("BUGS.md", "decisions.md")]
+    text = "\n".join(p.read_text(encoding="utf-8") for p in guides)
+    read = _settings_read()
+    assert {"AP_LLM_BASE_URL", "AP_PAGE_READER_MODEL", "AP_DEVELOPER_TOOLS", "AZURE_OPENAI_SEED"} <= set(read), read
+    assert {name: where for name, where in read.items() if not re.search(rf"\b{name}\b", text)} == {}

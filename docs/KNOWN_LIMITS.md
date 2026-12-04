@@ -210,3 +210,49 @@ pilot, Phase 1, with up to 10 people).
     - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`
       before it finds out whether the backup can be read: when both are damaged, an empty database is left in place
       and the damaged one is in the backups folder, nothing deleted (B-2389, B-3475).
+16. **A province's tax area before JD Edwards' tax areas are loaded (Quebec, British Columbia, Saskatchewan,
+    Manitoba).** With the Tax setup alone (JD Edwards' tax areas not loaded on the JD Edwards files page), AP Coder
+    can't tell whether a province's own tax area holds its provincial tax as well as the GST. So a voucher not
+    matched to its order whose tax amount is the GST alone goes ready on the province's GST + provincial tax area,
+    with the GST as its whole tax amount: in Quebec under code V or C (the QST kept in the expense, or the GST alone
+    charged), and in British Columbia, Saskatchewan and Manitoba under code V (the PST kept in the expense). A credit
+    note goes the same way. JD Edwards may share that amount out between the area's two taxes, losing part of the
+    credit (J-39). With the tax areas loaded it is held. Load JD Edwards' tax areas before the first invoice from
+    these provinces, and choose a GST-only tax area (B-3583, B-3635).
+17. **Sales tax on a JD Edwards voucher: what to know before keying.**
+    - A credit note's tax is not checked against its tax area's rates: it goes ready with its tax as printed. An
+      Ontario credit note with the HST, Ontario on the GST-only tax area, went ready at 13% on an area of 5%. An
+      Ontario credit note that also carried a QST (the QST kept in the expense), Ontario on code B, went ready with
+      the QST in the voucher's tax amount though Ontario's area holds no QST (J-33), on every choice of "Code for
+      self-assessed PST"; only with that setting B and JD Edwards' tax areas loaded did the QST stay in the lines.
+      Otherwise the same two invoices, not credits and not matched to their orders, were held for their rate. An
+      invoice matched to its order is not held for its rate either (JD Edwards works the tax out on a voucher
+      match's rows, J-74): the first of the two, matched to its order, went ready at 13% on the area of 5%, with no
+      warning. Read a credit note's taxes on the review screen before approving it: each tax its province's, at the
+      rate of the tax area it goes on. On a voucher match, check the tax JD Edwards shows against the invoice before
+      saving the voucher (B-3635, B-3637).
+    - Settings → JD Edwards E1 "Code for self-assessed PST" set to C. British Columbia, Saskatchewan or Manitoba on
+      code B, the PST charged and kept in the expense (GL accounts & tax): the voucher is held with "give BC a code
+      that keeps the PST charged in the expense (C or V)". Matched to its order, neither code then makes it ready
+      (under C it is held as paid twice, as it is with the province already on code C; under V because a voucher
+      match would recover the PST). Not matched to its order, code C is held too, and code V makes it ready only on
+      a GST-only tax area, once JD Edwards' tax areas are loaded and one is chosen: the GST alone is its tax amount,
+      the PST in the expense (loaded with none chosen it is held; not loaded, it is item 16's voucher). Putting the
+      setting back to B alone does not make it ready either. What works: "Code for self-assessed PST" back to B and
+      the province on code C, or keying the voucher by hand. That setting V with the PST recovered (GL accounts &
+      tax) is the same the other way round: neither C nor V makes the voucher ready, the setting back to B with the
+      province on code V does (B-3578, J-33, B-3635, B-3638).
+    - Settings → JD Edwards E1 → Amounts on "Gross amount only", "Code for self-assessed PST" not B (V, say), and
+      Quebec on code B with a GST-only tax area: a Quebec invoice with the QST kept in the expense is held with
+      "with code B this voucher's tax amount has the QST charged too", though with the gross amount only no tax
+      amount is sent. Following either of its remedies (Quebec on code V, or that setting B) leads to another hold:
+      "with the gross amount only JD Edwards works the tax out of the whole amount, that tax included. Code the tax
+      to G/L accounts or send tax amounts". What works: Amounts on "Taxable / non-taxable / tax amounts" with Quebec
+      on code V, or keying the voucher by hand (B-3609, J-08, B-3635).
+    - The Self-assessment report goes by "Code for self-assessed PST" as it is set now, not by the code a voucher
+      was exported with. A British Columbia invoice charging the GST alone, exported with that setting B, is listed
+      with "JD Edwards accrues this one (its tax explanation code): don't book it again from this report"; after the
+      setting is changed to V, the same month's report lists its PST to book and its tile counts it, so it would be
+      booked as well as accrued (J-33). Changed the other way, a PST that was to be booked is said to be JD Edwards'
+      and leaves the tile. Set it once, before the first export; if it must change, book the past months from the
+      report first (B-3613, B-3635).

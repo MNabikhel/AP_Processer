@@ -15,7 +15,7 @@ import pytest
 
 from ap_coder.ai import local_llm
 from ap_coder.ai.extraction import result_from_text
-from ap_coder.ai.inference import CodingError, InvoiceCoder
+from ap_coder.ai.inference import CodingError, InvoiceCoder, ModelRefused
 from ap_coder.ai.local_llm import (
     check_server,
     clip_document,
@@ -1158,3 +1158,52 @@ def test_a_thousand_page_reads_and_codings_reuse_one_connection_to_the_model_ser
     finally:
         gc.enable()
     assert grown <= 2
+
+
+def test_a_model_address_the_offline_build_refuses_is_said_with_its_reason_everywhere_and_never_contacted(
+    monkeypatch, reference
+):
+    """The address in the .env is on the internet and AP_ALLOW_INTERNET isn't 1: the status kept the true reason, but
+    the doctor, the Reading tab, the banner on every page and each invoice line said LM Studio wasn't running and to
+    start it. Each place now says why and what to set; no connection is opened to the address (B-3565)."""
+    import socket
+
+    from ap_coder.ai import page_reader, reading
+    from ap_coder.core.config import PageReaderSettings
+    from ap_coder.ops import doctor
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(local_llm, "_fetch_json", REAL_FETCH)
+    tried: list[object] = []
+
+    def connect(sock, address, *args):
+        tried.append(address)
+        raise OSError("no network in this test")
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
+    monkeypatch.setattr(socket, "create_connection", lambda address, *a, **k: connect(None, address))
+    local_llm.forget_status()
+    page_reader.forget_status()
+    settings = Settings(llm=LocalLLMSettings(base_url="http://8.8.4.4:1234/v1"), page_reader=PageReaderSettings())
+    why = "is not on this computer or the office network: this offline build does not contact it"
+
+    status = local_llm.check_server(settings.llm, use_cache=False)
+    assert status.refused and why in status.describe() and "AP_LLM_BASE_URL" in status.describe()
+    assert "Not running" not in status.describe()
+    with pytest.raises(CodingError) as raised:
+        InvoiceCoder(settings, reference)._prepare_local()
+    assert why in str(raised.value) and "Start server" not in str(raised.value)
+    assert isinstance(raised.value, ModelRefused)  # (each line says the chat model wasn't asked)
+    area, state, detail = doctor._local_check(settings, "local")
+    assert state == doctor.WARN and "does not contact it" in detail and "AP_LLM_BASE_URL" in detail
+    assert "Start server" not in detail and "8.8.4.4" not in detail  # (the doctor's report names no address)
+    reader = page_reader.reader_status(settings, use_cache=False)
+    assert why in reader.note and "Start server" not in reader.note
+    said = reading.reading_status(settings, None, use_cache=False)
+    assert why in said.banner and "isn't running" not in said.banner
+    lines = {line.name: line.detail for line in said.readers}
+    assert why in lines[reading.PAGE_READER] and why in lines[reading.GL_MODEL]
+    assert "isn't running" not in lines[reading.REVIEWER]
+    assert tried == []
+    local_llm.forget_status()
+    page_reader.forget_status()

@@ -313,6 +313,18 @@ def test_lm_studio_not_running_says_how_to_start_it_and_to_check_again(launch):
     assert "start AP Coder again" not in text
 
 
+def test_a_chat_model_address_the_offline_build_does_not_contact_is_said_with_its_reason_at_the_start(launch):
+    """The start's window said "LM Studio isn't running yet ... Start server" for an address this offline build never
+    contacts, as the other screens did before B-3565: it says why, and the setting to change (B-3592)."""
+    from ap_coder.ai import local_llm
+
+    why = "8.8.4.4:1234 is not on this computer or the office network: this offline build does not contact it"
+    status = local_llm.ModelStatus(base_url="http://8.8.4.4:1234/v1", error=why, refused=why)
+    level, text = launch.lm_studio_line(status)
+    assert level == "warn" and text.startswith(why) and "AP_LLM_BASE_URL in the .env" in text
+    assert "isn't running" not in text and "Start server" not in text
+
+
 def test_the_ocr_line_says_where_the_models_come_from(launch, monkeypatch, tmp_path):
     import fetch_models
 
@@ -519,7 +531,7 @@ def _settle(launch, tmp_path, monkeypatch, first: bool = False, previous: dict |
     monkeypatch.setattr(launch, "ensure_data_folder", lambda: data)
     monkeypatch.setattr(launch, "settle_settings", lambda data, version: [])
     monkeypatch.setattr(launch, "database_too_new", lambda data, version: None)
-    monkeypatch.setattr(launch, "backup_before_update", lambda: None)
+    monkeypatch.setattr(launch, "backup_before_update", lambda taking_over=False: None)
     monkeypatch.setattr(launch, "ensure_models", lambda first, state: None)
     monkeypatch.setattr(launch, "readiness", lambda packages, state=None, force=False: [])
     monkeypatch.setattr(launch, "sync_notes", lambda data: [])

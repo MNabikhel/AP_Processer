@@ -289,6 +289,19 @@ def test_a_rule_renamed_or_a_picked_set_that_runs_nothing_fails_the_check(monkey
     assert "NO TESTS RAN" in capsys.readouterr().out
 
 
+def test_the_handoff_says_which_test_runs_are_serial_and_which_use_several_cores():
+    """HANDOFF said the tests run "serially (no xdist)" a page after installing the parallel extra, pytest-xdist,
+    which scripts/check.py uses for a long run (B-3560). It says a plain pytest is serial and check.py takes up to
+    the cores ``workers`` gives."""
+    handoff = (ROOT / "docs" / "HANDOFF.md").read_text(encoding="utf-8")
+    pyproject = (ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    assert "no xdist" not in handoff and 'pip install -e ".[ocr,dev,parallel]"' in handoff
+    assert 'parallel = ["pytest-xdist' in pyproject
+    said = " ".join(handoff.split("- A plain `python -m pytest -q` runs the tests **serially**", 1)[1][:300].split())
+    assert said.startswith("; `scripts/check.py` runs the tests it picks on up to 4 cores when they take long")
+    assert "min(4, os.cpu_count()" in Path(check.__file__).read_text(encoding="utf-8")
+
+
 def test_a_long_run_goes_on_several_cores(monkeypatch, capsys):
     """pytest-xdist (the parallel extra): a run of over PARALLEL_SECONDS on AP_CHECK_WORKERS cores, else up to 4."""
     ran = []

@@ -130,6 +130,43 @@ def test_the_self_assessment_tile_leaves_out_what_jd_edwards_accrues(tmp_path):
     assert {s.invoice_number: s.note for s in items}["B-2"] == ""  # not exported yet: to book from the report
 
 
+def test_the_self_assessment_report_lists_a_pst_jd_edwards_would_accrue_none_of_under_a_code_that_is_not_b(tmp_path):
+    """JD Edwards accrues a PST owed and not charged itself only under a code beginning B (J-06, J-33). With Settings'
+    code for a self-assessed PST V or C such a voucher is held, saying to key it by hand and book the PST from the
+    Self-assessment report (B-3578); but the report went by that setting: of the same invoice it said "JD Edwards will
+    accrue this one once exported ...: don't book it from this report", and its tile left it out, so followed, the PST
+    was booked nowhere. The report goes by the code's letter: the invoice is listed to book, exported or not; under B,
+    as before (B-3613).
+
+    820.00 supplied in BC by an Alberta supplier, the GST 41.00 alone charged: BC's PST at 7%, 57.40."""
+    from ap_coder.erp import jde
+    from ap_coder.web.pages.sales_tax import self_tiles
+
+    bc = dict(prov="BC", supplier_province="AB", invoice_date="2026-09-10")
+    taxed = ([line(1, 820.0, taxes=["GST"], cc="CC400")], [tl("GST", "", 0.05, 820.0, 41.0)])
+    to_book = [("PST BC", "57.40 CAD", "1 invoice, estimate")]
+    for setting, note, tiles in (("V", "", to_book), ("C", "", to_book), ("B", taxreturn.JDE_WILL_ACCRUE, [])):
+        folder = tmp_path / f"code {setting}"
+        folder.mkdir()
+        store = _store(folder)
+        js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, company="00001", default_bu="HQ")
+        js.self_assessed_code = setting
+        jde_settings.save(store, js)
+        i, _rep = _approve(store, folder, doc(*taxed, invoice_number="K-1", **bc), fmt=None)
+        inv = store.invoice_columns(("id", "final_output"), ids=[i])[0]
+        held = jde.validate([inv], jde_settings.load(store), lambda f: "10023").get(i, [])
+        assert [w.rsplit(", or ", 1)[-1] for w in held] == (
+            [] if setting == "B" else ["key the voucher by hand and book the PST from the Self-assessment report"]
+        ), setting
+        items = taxreturn.self_assessment(store, dt.date(2026, 7, 1), dt.date(2026, 9, 30))
+        assert [(s.invoice_number, s.estimate, s.note) for s in items] == [("K-1", 57.4, note)], setting
+        assert self_tiles(items) == tiles, setting
+        if setting == "V":  # (one exported under V by an earlier version: JD Edwards accrued none, so it is to book)
+            store.create_export_batch([i], "jde")
+            items = taxreturn.self_assessment(store, dt.date(2026, 7, 1), dt.date(2026, 9, 30))
+            assert [s.note for s in items] == [""] and self_tiles(items) == to_book
+
+
 def test_the_itc_report_claims_what_the_voucher_on_a_meals_tax_area_has_jd_edwards_recover(tmp_path):
     """B-3244: on a meals tax area JD Edwards keeps 50% of the pay item's whole tax, rounded once (J-04, B-3172); the
     ITC report added each meals line's half, a cent or two less to claim than JD Edwards books as recoverable, with

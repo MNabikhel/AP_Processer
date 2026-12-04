@@ -89,8 +89,8 @@ from .jde_voucher import (
     _accounts_once,
     _Voucher,
     _vouchers,
-    accrues_use_tax,
     files_held,
+    jde_accrues,
     terms_code,
     terms_unmapped,
 )
@@ -577,7 +577,7 @@ def dry_run(
                         f"code {v.tax_code} has JD Edwards accrue the PST (use tax): do not also book it from AP "
                         "Coder's Self-assessment report, or the PST is accrued twice"
                     ]
-                    if accrues_use_tax(final, settings)
+                    if jde_accrues(final, settings)
                     else []
                 )
                 + (

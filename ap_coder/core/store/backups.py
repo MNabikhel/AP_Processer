@@ -576,7 +576,8 @@ class BackupsMixin:
         while dest.exists():  # never overwrite a backup made in the same second
             dest = self.backup_dir() / f"ap_coder-{stamp}{suffix or '-'}{n}.db"
             n += 1
-        for stale in self.backup_dir().glob("ap_coder-*.db.part"):  # left by a crash (B-453): gone after a day
+        for stale in self.backup_dir().glob("ap_coder-*.db.part*"):  # left by a crash, SQLite's files beside it too
+            # (-journal, -wal, -shm): gone after a day (B-453)
             try:
                 if time.time() - stale.stat().st_mtime > 86400:
                     stale.unlink()

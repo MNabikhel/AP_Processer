@@ -85,3 +85,15 @@ def test_a_link_to_a_missing_file_or_heading_is_found(tmp_path):
         "README.md:2 shots/a.png (no such file)",
         "README.md:2 #the-readme (no such heading)",
     ]
+
+
+def test_the_handoffs_step_2_above_or_below_is_where_the_offline_bundle_step_is():
+    """HANDOFF's *Pulling a release* sent the reader to "step 2 below" for the offline bundle, a step written above it
+    (B-3559). Each "step 2 above" or "step 2 below" of its first part points the way that step is."""
+    text = (ROOT / "docs" / "HANDOFF.md").read_text(encoding="utf-8")
+    first = text[: text.index("\n## 1. ")]
+    step = first.index("\n2. **Hand the laptops the offline bundle")
+    said = [(m.start(), m.group(1)) for m in re.finditer(r"step 2\s+(above|below)", first)]
+    assert len(said) >= 2
+    wrong = [(first[:at].count("\n") + 1, way) for at, way in said if (way == "below") != (at < step)]
+    assert not wrong, f"HANDOFF.md lines saying the wrong way to step 2: {wrong}"

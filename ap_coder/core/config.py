@@ -37,14 +37,29 @@ def process_var(name: str) -> bool:
 
 
 _FROM_ENV_FILE: dict[str, str] = {}  # what load_env_file put in the environment: name -> value
+_LEFT_OUT: dict[str, str] = {}  # a .env's settings the environment can't hold: name -> what was said of it
 
 
 def load_env_file(path: Path) -> None:
     """The .env's settings into the environment, those already set winning, and never :func:`process_var` ones. Read
-    as the Settings pages, the launcher and the installer read it (``envfile.read_env``): one reading of the file."""
+    as the Settings pages, the launcher and the installer read it (``envfile.read_env``): one reading of the file. One
+    holding a null character (which no environment can hold, and which stopped every start) is left out, said once."""
     for name, value in envfile.read_env(path).items():
+        if "\x00" in name or "\x00" in value:
+            if name not in _LEFT_OUT:
+                shown = name.replace("\x00", "")
+                _LEFT_OUT[name] = (f"{shown} in {path} holds a null character (an invisible character that came with "
+                                   f"pasted text), which no setting can hold: it is left out. Delete that line, or "
+                                   f"type the value again in Settings.")  # fmt: skip
+                log.warning(_LEFT_OUT[name])
+            continue
         if not process_var(name) and name not in os.environ:
             os.environ[name] = _FROM_ENV_FILE[name] = value
+
+
+def left_out() -> list[str]:
+    """What was said of each .env setting :func:`load_env_file` left out (the doctor's settings file line)."""
+    return list(_LEFT_OUT.values())
 
 
 def from_env_file(name: str, value: str) -> bool:

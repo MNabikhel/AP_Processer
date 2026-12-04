@@ -82,7 +82,9 @@ def test_open_folder_on_the_server_does_not_show_its_path_to_others(store, serve
     """Only an Admin may ask (web/roles.py); and the answer for anyone else never names the server's folder."""
     for url in ("/process/open-folder", "/settings/data/open-folder"):
         assert post(client_as(store, "clerk"), url).status_code == 403
-    answer = core.folder_on_the_server(_Request(), core.invoice_dir(store))
+    request = _Request()
+    request.app = SimpleNamespace(state=SimpleNamespace(store=store))  # (the export page named as its menu does)
+    answer = core.folder_on_the_server(request, core.invoice_dir(store))
     assert opened == []
     text = json.loads(answer.body)["toast"]["text"]
     assert "on the server" in text and str(core.data_dir(store)) not in text

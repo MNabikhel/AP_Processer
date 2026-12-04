@@ -228,3 +228,22 @@ def test_every_module_of_the_app_is_in_a_map():
             if (is_module or (module / "__init__.py").is_file()) and module not in named:
                 unnamed.append(module.relative_to(ROOT).as_posix())
     assert not unnamed, f"name each in its package's __init__.py docstring: {unnamed}"
+
+
+def test_the_web_packages_recipe_for_a_page_calls_what_is_there_and_lists_the_jobs_the_pages_run():
+    """B-3566: the web package's *Adding a page* called a store method no store has (``set_vendor_terms``), never
+    said a new route needs its rule in roles.py (tests/web/test_roles.py fails until it has one), and listed three of
+    the jobs the pages run. Each store method its example calls is there, it names ``RULES``, and the jobs it lists
+    by name are the ones the pages start."""
+    doc = ast.get_docstring(ast.parse((ROOT / "ap_coder" / "web" / "__init__.py").read_text(encoding="utf-8")))
+    recipe = doc.split("Adding a page", 1)[1].split("Rules\n-----", 1)[0]
+    called = re.findall(r"get_store\(request\)\.(\w+)\(", recipe)
+    assert called and set(called) <= store_methods()
+    assert "``roles.py``" in recipe and "``RULES``" in recipe and "tests/web/test_roles.py" in recipe
+    started = set()
+    for page in (ROOT / "ap_coder" / "web" / "pages").glob("*.py"):
+        text = page.read_text(encoding="utf-8")
+        for constant in set(re.findall(r"jobs(?:\(request\))?\.get\(([A-Z_]+)\)", text)):
+            started.add(re.search(rf"^{constant} = \"([^\"]+)\"", text, re.M).group(1))
+    listed = doc.split("Today, by name:", 1)[1].split("On the company server", 1)[0]
+    assert started and set(re.findall(r"``([a-z-]+)``", listed)) == started

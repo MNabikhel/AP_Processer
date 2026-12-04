@@ -34,6 +34,10 @@ from ..chart import (
     ACTIVE,
     BU_INACTIVE,
     BU_UNKNOWN,
+    HELD_COMPANIES,
+    HELD_CONTROL,
+    HELD_LIST,
+    HELD_UNITS,
     NOT_IN_CHART,
     NOT_POSTABLE,
     OK,
@@ -112,6 +116,7 @@ class IndexedPairs:
         self._of_company: dict[str, frozenset[str]] | None = None
         self._searched: tuple[frozenset[str], frozenset[str]] | None = None
         self._tally: Counter[str] | None = None
+        self._held: frozenset[str] = frozenset()  # (the reasons that hold an account back: ``held_for``)
 
     @contextmanager
     def _reader(self) -> Iterator[sqlite3.Connection]:
@@ -401,9 +406,11 @@ class IndexedPairs:
         if self._tally is not None:
             return Counter(self._tally)
         out: Counter[str] = Counter()
+        held: set[str] = set()
         _names, closed, companies, skipped, listed = self._unit_facts()
         postable = json.dumps(list(self.settings.postable_codes))
         open_units: Counter[tuple[str, str]] = Counter()  # (business unit, company): accounts that may be offered
+        eligible: set[tuple[str, str]] = set()  # (business unit, company): accounts it may post to, offered or not
         with self._reader() as conn:
             for bu, company, edit_ok, n in conn.execute(
                 f"SELECT bu, company, {_in_list('posting_edit')}, COUNT(*) FROM chart_accounts WHERE object != '' "
@@ -414,23 +421,47 @@ class IndexedPairs:
                     out[NOT_POSTABLE] += n
                 elif listed and bu not in listed:
                     out[BU_UNKNOWN] += n
-                elif bu in skipped or self.settings.company_held(companies.get(bu) or company):
-                    out[RESERVED] += n
                 else:
-                    open_units[(bu, company)] += n
-            matched = _globbed(self.settings.held_back)
-            if matched:
+                    eligible.add((bu, company))
+                    if bu in skipped:
+                        out[RESERVED] += n
+                        held.add(HELD_UNITS)
+                    elif self.settings.company_held(companies.get(bu) or company):
+                        out[RESERVED] += n
+                        held.add(HELD_COMPANIES)
+                    else:
+                        open_units[(bu, company)] += n
+            # (the never-offered list's patterns, then the control accounts' not on it: each account counted once)
+            listed_patterns = self.settings.never_offered
+            control = tuple(obj for obj, _ in self.settings.control if obj not in listed_patterns)
+            for reason, patterns, before in (
+                (HELD_LIST, listed_patterns, ()),
+                (HELD_CONTROL, control, listed_patterns),
+            ):
+                matched, other = _globbed(patterns), _globbed(before)
+                if not matched:
+                    continue
+                but = f" AND NOT ({other[0]})" if other else ""
                 for bu, company, n in conn.execute(
                     f"SELECT bu, company, COUNT(*) FROM chart_accounts WHERE object != '' AND "
-                    f"{_in_list('posting_edit')} AND ({matched[0]}) GROUP BY bu, company",
-                    (postable, *matched[1]),
+                    f"{_in_list('posting_edit')} AND ({matched[0]}){but} GROUP BY bu, company",
+                    (postable, *matched[1], *(other[1] if other else ())),
                 ):
+                    if (bu, company) in eligible:
+                        held.add(reason)
                     if (bu, company) in open_units:
                         open_units[(bu, company)] -= n
                         out[RESERVED] += n
         out[OK] += sum(open_units.values())
+        self._held = frozenset(held)
         self._tally = +out
         return Counter(self._tally)
+
+    def held_for(self) -> frozenset[str]:
+        """The reasons that hold back at least one account that may be posted to (``HELD_LIST``, ``HELD_CONTROL``,
+        ``HELD_UNITS``, ``HELD_COMPANIES``), an account held for several counted under each (``tally``'s pass)."""
+        self.tally()
+        return self._held
 
     def _search_units(self) -> tuple[frozenset[str], frozenset[str]]:
         """The business units of the business units report an account may be offered on, for the search (read once):

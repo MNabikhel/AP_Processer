@@ -6,7 +6,7 @@
 {% if jde_hidden %}
 <div class="flash info" role="status"><span class="ms" aria-hidden="true">visibility_off</span>
   <div>Exports go to Excel and CSV here, so these JD Edwards E1 settings are hidden from the tab bar and JD Edwards E1
-    isn't offered on Exports. To use them, turn on <a href="/settings/about#show">Show JD Edwards settings</a> in
+    isn't offered on {{ page_title("exports") }}. To use them, turn on <a href="/settings/about#show">Show JD Edwards settings</a> in
     Settings → About.</div></div>
 {% endif %}
 {% macro text_field(name, label, maxlen, help) -%}
@@ -60,7 +60,7 @@
       <p class="muted">Instead of files: AP Coder signs in to your AIS Server as its own JDE user and calls the
         orchestrations your JDE team builds from <code>docs/JDE_ORCHESTRATIONS.md</code>. <b>Step 1</b> reads suppliers,
         GL accounts, business units, open POs and the AP ledger's vouchers (every night, or now) and asks JD Edwards
-        whether an invoice is already there while it is reviewed. <b>Step 2</b> posts approved vouchers from Exports,
+        whether an invoice is already there while it is reviewed. <b>Step 2</b> posts approved vouchers from {{ page_title("exports") }},
         after a dry run and the go-ahead of someone who may post to JD Edwards; the batch files stay the fallback. Off, AP Coder connects to
         nothing; on, only to the AIS address below.</p></div>
     {{ ui.pill("On" if c.on else "Off", "ok" if api.usable else ("warn" if c.on else "gray"), "lan" if c.on else "cloud_off") }}
@@ -114,7 +114,7 @@
     <label class="check"><input type="checkbox" name="step1" value="1"{% if c.step1 %} checked{% endif %}>
       Step 1: read from JD Edwards (suppliers, GL accounts, business units, open POs, vouchers)</label>
     <label class="check"><input type="checkbox" name="step2" value="1"{% if c.step2 %} checked{% endif %}>
-      Step 2: post approved vouchers through the API (Exports)</label>
+      Step 2: post approved vouchers through the API ({{ page_title("exports") }})</label>
     <div class="row"><button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save</button></div>
   </form>
   <div class="row st-sep">
@@ -141,7 +141,7 @@
 
 <section class="card" id="general">
   <h4>JD Edwards E1 vouchers</h4>
-  <p class="muted">Exports → <i>JD Edwards E1</i> writes F0411Z1 (pay items) and F0911Z1 (G/L lines) files for the Voucher
+  <p class="muted">{{ page_title("exports") }} → <i>JD Edwards E1</i> writes F0411Z1 (pay items) and F0911Z1 (G/L lines) files for the Voucher
     Batch Processor R04110ZA. See <code>docs/JDE_E1.md</code>.</p>
   <form method="post" action="/settings/jde" class="stack" data-busy="Saving…">
     {{ ui.subhead("Voucher header", first=True) }}
@@ -426,8 +426,11 @@
     <h4 id="gst-only">GST alone: a GST-only tax area</h4>
     <p class="muted">An invoice that charges the GST alone where its province's tax area holds more (the PST or the QST
       too, or the HST) goes with code V on the tax area below, one that holds the GST alone: JD Edwards would otherwise
-      share the GST out between the area's taxes, or take it at the HST's rate. Blank: such an invoice goes on its
-      province's area, or is held when that area can't take it.</p>
+      share the GST out between the area's taxes, or take it at the HST's rate. Blank: on an HST province's area such
+      an invoice is held, to key by hand; on Quebec's area it goes as it is, held to key by hand once JD Edwards' tax
+      areas are loaded. On an area that holds the PST it goes with the exempt code, the GST on a G/L line of its own
+      posted to the GST's GL account (GL accounts &amp; tax), or, when every line owes the PST, with the self-assessed
+      code (when only some lines owe it, the invoice is held, this box blank or not).</p>
     <label>GST-only tax area (VLTXA1)
       <input type="text" name="gst_only_area" value="{{ gst_only_value }}" maxlength="10" autocomplete="off" spellcheck="false" id="gst-only-area"></label>
     {{ offer("gst-only-area", area_offers.gst_only) }}
@@ -567,7 +570,7 @@
 
 <section class="card" id="an8">
   <h4>Supplier address numbers (AN8)</h4>
-  <p class="muted">Taken from the vendor master's ERP ID (Vendors page). Add a vendor here only when its ERP ID is not its JDE
+  <p class="muted">Taken from the vendor master's ERP ID ({{ page_title("vendors") }} page). Add a vendor here only when its ERP ID is not its JDE
     address number. A row with no vendor or no number is removed when you save.</p>
   <form method="post" action="/settings/jde/an8" class="stack" data-busy="Saving…">
     <div class="table-wrap">

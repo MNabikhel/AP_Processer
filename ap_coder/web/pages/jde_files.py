@@ -73,7 +73,7 @@ from ap_coder.core.store.vendor_master import (
     listed,
     name_marker,
 )
-from ap_coder.erp import import_specs, jde_aai, jde_raw, jde_settings, jde_tax_areas, journal, registers
+from ap_coder.erp import import_specs, jde_aai, jde_raw, jde_settings, jde_tax_areas, journal, registers, statements
 from ap_coder.erp.import_specs import SPECS, ImportSpec
 from ap_coder.erp.journal import looks_like_journal
 from ap_coder.ops import chart_cmd, jde_dates, journal_cmd
@@ -746,7 +746,7 @@ def _load_words(card: str, look: dict[str, Any] | None, loaded: int, by_hand: in
 def _said_view(said: dict[str, Any], loaded: dict[str, int]) -> dict[str, Any]:
     """What a load said, as its card shows it: the line that says what was done first (``head``; the journal's
     "Loaded …", the voucher list's count), the rest folded under it (``more``), and the next card still to load
-    (``next``: None once every file is loaded)."""
+    (``next``: None once every file is loaded), and what must be loaded again (``again``)."""
     lines, card = said["lines"], said["card"]
     at = 0
     if card == "journal":
@@ -764,8 +764,12 @@ def _said_view(said: dict[str, Any], loaded: dict[str, int]) -> dict[str, Any]:
         aai = "No tax object is known: load JD Edwards' AAIs, then forget this file and load it again:"
     elif card == "journal" and any(journal_cmd.NOT_SAVED in line for line in lines):
         aai = "A tax object is not among those saved: add it on the AAIs' card,"
-    return {**said, "head": lines[at] if lines else "", "more": lines[:at] + lines[at + 1 :], "next": shown,
-            "aai": aai}  # fmt: skip
+    more = lines[:at] + lines[at + 1 :]
+    # (dates kept as written, not read as dates: a table to load again once Dates is chosen, said unfolded, in a
+    # warning's colours, never under "Every file is loaded.")
+    again = [line for line in more if statements.NOT_GUESSED in line]
+    return {**said, "head": lines[at] if lines else "", "more": [line for line in more if line not in again],
+            "next": shown, "aai": aai, "again": again}  # fmt: skip
 
 
 def _attention(card: str, look: dict[str, Any] | None, loaded: int, store: Store, tax_ids: int) -> str:

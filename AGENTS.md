@@ -49,7 +49,8 @@ When a doc and the code disagree, the code is right: fix the doc.
 - **Check the facts, then build.** A change resting on how JD Edwards, tax law, a file format or someone else's
   spec works lists its claims first and looks each up in `docs/JDE_E1_FACTS.md` or `docs/TAX_LAW_FACTS.md`, else
   in its primary source; it builds only on confirmed facts, and a company's own practice becomes a setting
-  (`.claude/agents/developer.md`, *Facts first*; a large piece: `.claude/workflows/check-then-build.js`).
+  (`.claude/agents/developer.md`, *Facts first*; a large piece: a Claude Code lead session runs
+  `.claude/workflows/check-then-build.js`; without one, do its facts step by hand).
 - **Reviews** (a branch, a pull request) follow the checklist in `.claude/agents/reviewer.md`: every claim re-run,
   each new test failing on the parent commit, the launcher with older builds, Windows, server mode, CI.
 - **Parallel branches** are merged with `python scripts/combine.py BRANCH...` (`--trial` says what would conflict):

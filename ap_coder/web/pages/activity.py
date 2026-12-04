@@ -33,12 +33,12 @@ from ap_coder.web.pages import downloads
 router = page_router()  # each plain handler: one connection a request
 
 GROUPS = {
-    "Invoices": ["processed", "failed", "approved", "final_approved", "sent_back", "reopened", "parked", "unparked",
-                 "sent_to_manager", "manager_confirmed", "manager_sent_back", "manager_request_withdrawn",
+    "Invoices": ["processed", "import_run", "failed", "approved", "final_approved", "sent_back", "reopened", "parked",
+                 "unparked", "sent_to_manager", "manager_confirmed", "manager_sent_back", "manager_request_withdrawn",
                  "note", "rejected", "deleted", "joined", "separated", "exported", "proposal_updated", "verified",
                  "verifier_corrected", "azure_checked", "azure_read_again", "chat_coded_again", "azure_check_disagrees",
                  "jde_api_dry_run", "jde_api_approved", "jde_voucher_posted", "jde_voucher_refused",
-                 "jde_voucher_mismatch", "jde_voucher_released", "jde_file_downloaded"],
+                 "jde_voucher_mismatch", "jde_voucher_released", "jde_file_downloaded", "hub_export"],
     "Setup": ["accounts_imported", "accounts_edited", "accounts_deleted", "changed_by_hand", "cost_center_manager_set",
               "tax_setup_changed", "policy_changed",
               "settings_changed", "rules_changed", "vendor_updated", "vendor_added", "vendors_deleted",

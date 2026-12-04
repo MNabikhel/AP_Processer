@@ -45,7 +45,7 @@ LM Studio running is step 0 of the [Quick start](QUICK_START.md) and the first r
 AP Coder starts without LM Studio, but the pilot runs with it. Without it every invoice waits for a person: nothing
 is checked by OvisOCR2 or the AI reviewer (the chat model reviews each invoice), and GL accounts are suggested only
 from what AP approved before (a line unlike anything approved has
-none). A banner on the Import invoices and Review pages says so.
+none). A banner on the **Add invoices** and **To review** pages says so.
 
 ## Step 2: Install (~10 min, one double-click)
 
@@ -104,7 +104,7 @@ after the name in **`scripts\terminal.bat`** (double-click it, then type e.g.
 | Option (after `--installer`) | What it does |
 |---|---|
 | `--fresh-start` | moves the database, invoices and outputs into a dated `backup-…` folder inside the data folder (the `.env` settings and `models/` are kept; what you set in the dashboard's Settings is in the database, so it moves too) |
-| `--yes` | no questions; keeps current answers |
+| `--yes` | no questions; keeps current answers, and from GitHub's ZIP takes a newer tested version without asking (add `--no-update` to leave it) |
 | `--no-update` | developers online only: don't check GitHub for a newer version (the offline build never does) |
 | `--data-dir <folder>` | use a different data folder |
 | `--no-shortcut` / `--no-start` | no desktop shortcut / don't offer to start the dashboard at the end |
@@ -137,12 +137,29 @@ and close it to stop. If another program already uses
 port 8501, AP Coder picks the next free one. While AP Coder imports or reads invoices, a Windows laptop does not
 go to sleep by itself (the screen may still turn off); closing the lid still puts it to sleep.
 
+**First, hide JD Edwards.** A new data folder on a laptop starts set up for keying vouchers into JD Edwards, so each
+invoice needs its supplier's number (AN8) and a JD Edwards account for each line before it can be approved. The
+sample GL accounts have no JD Edwards account (and the samples' made-up suppliers no number), so **Approve** stays
+greyed out on every demo invoice and every sample. Before trying them, go to
+**Settings** → **About**, untick *Show JD Edwards settings* and click *Save*. Your JD Edwards settings are kept:
+tick it again to bring them back (the *--fresh-start* at the end of this step also starts the next folder set up for
+JD Edwards again).
+
+**The menu.** A new data folder on a laptop shows the Simple screens: **To review**, **Add invoices**,
+**To key into JDE**, **Find an invoice**, **What was learned** and **Rules**, then under **Setup**
+**GL accounts & tax**, **JD Edwards files**, **Suppliers**, **Activity** and **Settings**, and **Help**. The other
+pages (**Insights**, **Spend**, **Month-end**, **Sales tax**, **Vendor statements**, **Purchase orders**,
+**Manager confirmations**) and the *Automation* tab of Settings are in the Everything screens: **Settings** →
+**About**, *Screens*: *Everything*, then *Save* (they are then under **More**). There, with JD Edwards hidden,
+**To key into JDE** is called **Exports** and **Suppliers** **Vendors**; with it shown, **Vendor statements** is
+called **Supplier statements**.
+
 **Fastest: the demo.** In **Settings** → **Data & backups**, click **Load demo invoices**. Ten
 sample invoices from across Canada arrive as if the AI had read them (eight to review, two already
 approved), with a few realistic mistakes to correct, plus sample purchase orders and a vendor list.
 Things to try:
 
-- **Review queue** → open *Red River*: the **PO match** shows chairs billed but not yet received,
+- **To review** → open *Red River*: the **Matched to PO-…** card shows chairs billed but not yet received,
   and *Use the PO's coding* fixes the desk's GL account in one click.
 - Open *Harbourview*: line 4 has no GL account; **Suggested GL accounts** offers one.
 - Type `2/10 Net 30` in an invoice's *Payment terms*: the due date and the early-payment discount
@@ -151,23 +168,24 @@ Things to try:
   across several GL accounts (or cost centers), by percentage or by dollar amount.
 - On an invoice with something to ask (e.g. *Red River*), open **Ask the vendor** under the checks:
   the email is written for you (English, or French for a Quebec vendor).
-- **Invoice directory**: type `northwind 0912` or an amount such as `18,017.85` in the quick search, or `>10000` in
+- **Find an invoice**: type `northwind 0912` or an amount such as `18,017.85` in the quick search, or `>10000` in
   the filter over Total.
 - The **Today** line above the queue lists what is past due, parked for follow-up and ready to export.
-- Approve a few, then look at **Exports** (export a batch, then *Approved PDFs*), **Learning &
-  accuracy**, **Insights**, **Spend** and **Activity**. The duplicate payment audit is on **Exports** (*Run the
-  audit* for possible duplicate payments).
-- **Coding rules** (under *More*; **Rules** in Simple screens): add a rule such as *line contains "delivery" →
+- Approve a few, then look at **To key into JDE** (export a batch, then *Approved PDFs*), **What was learned** and
+  **Activity**. The duplicate payment audit is on **To key into JDE** (*Run the audit* for possible duplicate
+  payments).
+- **Rules** (under **More** in the Everything screens): add a rule such as *line contains "delivery" →
   6800*; open an invoice and *Apply the coding rules*. The page lists every change with **Undo**, and how many
   lines each rule coded.
-- **Vendor statements** → pick Northwind and upload `data\sample_statement_northwind.csv`, then open
-  *Ask the vendor for the missing invoices*.
-- **Month-end** shows what to accrue; **Sales tax** totals the GST/HST and QST to claim back (set
-  the dates to include the demo invoices, dated mid-2026); **Help** explains every check.
+- In the Everything screens, **Vendor statements** → pick Northwind and upload
+  `data\sample_statement_northwind.csv`, then open *Ask the vendor for the missing invoices*.
+- In the Everything screens, **Insights** and **Spend**; **Month-end** shows what to accrue; **Sales tax** totals
+  the GST/HST and QST to claim back (set the dates to include the demo invoices, dated mid-2026). **Help** explains
+  every check.
 - *Remove demo invoices* in **Settings** → **Data & backups**, which says how many are loaded (tick *Yes, remove the
   demo invoices* first: the button stays greyed out until then), removes the demo invoices (and any batch
-  exported from them), sample POs and the sample vendor list again. The sample GL accounts and tax
-  setup stay (replace them when you import yours: tick *Replace my current list*).
+  exported from them), sample POs and the sample vendor list again, and the sample GL accounts and tax setup the
+  demo loaded (a part of it you changed meanwhile is yours and stays).
 
 **A made-up company with JD Edwards account strings.** To look at AP Coder as a department that codes each line to
 one account string (`business unit.object.subsidiary`) uses it, before loading your own exports: in
@@ -179,17 +197,18 @@ vouchers typed by hand. It only loads into a new database; delete the folder whe
 
 **Reading the samples for real:** first tick *Yes, remove the demo invoices* and click *Remove demo invoices* (in
 **Settings** → **Data & backups**) if you loaded the demo (the same
-sample files would otherwise be recognised as already processed).
+sample files would otherwise be recognised as already processed), and hide JD Edwards as the start of this
+step says if you haven't.
 
-1. **GL accounts & tax** → *Use the sample GL accounts* (skip this if you tried the demo: the sample setup is
-   already loaded).
-2. Copy the sample PDFs from `samples\` into your invoices folder (**Import invoices** →
+1. **GL accounts & tax** → *Use the sample GL accounts* (also after the demo: removing it took the sample setup
+   away again).
+2. Copy the sample PDFs from `samples\` into your invoices folder (**Add invoices** →
    *Open folder* shows it). `samples\README.md` lists what each one shows: HST, GST+PST,
    TPS/TVQ, GST only, a US invoice and a credit note.
-3. **Import invoices** → *Process 10 files* (the button counts the files waiting; or copy only a few to start).
+3. **Add invoices** → *Process 10 files* (the button counts the files waiting; or copy only a few to start).
    *Upload invoices* and *Process N files* stay greyed out until GL accounts exist (step 1).
-4. **Review queue** → open each invoice. Change a GL code in the grid and watch the checks and
-   the GL distribution update. Approve, and look at **Learning & accuracy**.
+4. **To review** → open each invoice. Give each line a GL account in the grid (without LM Studio the lines start
+   blank) and watch the checks and the GL distribution update. Approve, and look at **What was learned**.
 
 These invoices are synthetic, so screenshots of this step are fine to share.
 
@@ -202,7 +221,7 @@ trying it (approval limit, exchange rates, second backup folder, automation) was
 
 Open **GL accounts & tax**:
 
-1. **GL accounts (cost codes):** *Import from CSV or Excel*. Pick which column holds the code,
+1. **GL accounts (cost codes):** *Load GL accounts from CSV or Excel*. Pick which column holds the code,
    which holds the description, and (optionally) a category column. You can also type categories
    in afterwards, delete codes you don't want AP to use, and download the list. Include your
    sales-tax receivable accounts (e.g. *GST/HST Recoverable*, *QST Recoverable*).
@@ -211,33 +230,33 @@ Open **GL accounts & tax**:
    a GL account (the pilot of [PILOT_PLAN.md](PILOT_PLAN.md) codes cost centers too).
 2. **Cost centers:** optional (the pilot imports the company's). Leave empty if you don't code to cost centers;
    a list imported later makes each line need one.
-3. **Sales tax accounts** (the tab on this page, not the **Sales tax** page under More):
+3. **Sales tax accounts** (the tab on this page, not the **Sales tax** page of the Everything screens):
    - GST, HST and QST: *Recoverable*, and pick the receivable GL account for each.
    - PST and other taxes: *add to each expense line's GL* (they then need no account). Alternatively, choose a
      separate PST expense account.
    - Then **Save tax setup**.
 4. **Coding policy:** plain-English rules, one per line, e.g. "Laptops under $2,500 go to 6010".
    This is your fastest tuning lever.
-5. **Coding rules** (their own page): lines that must always go to one account (a vendor, words in the line, or
+5. **Rules** (their own page): lines that must always go to one account (a vendor, words in the line, or
    both), whatever the AI says. Vendors your team always coded the same way are suggested.
 
 Optional, any time later; for the pilot with JD Edwards ([PILOT_PLAN.md](PILOT_PLAN.md)), do the vendor master, the JD Edwards settings and
 the past coding before the first invoices, in that order (the welcome page's *Next step* leads you through them):
 AP Coder learns your coding from what you posted before, so the first invoices from each vendor are coded already.
 
-- **Vendor master:** on **Vendors**, import the ERP's vendor list. Exports then carry vendor IDs, and
+- **Vendor master:** on **Suppliers**, import the ERP's vendor list. Exports then carry vendor IDs, and
   an invoice from a vendor that is not in the list is flagged.
-- **Past coding:** on **Learning & accuracy**, *Teach from past coding* with the posted AP
+- **Past coding:** on **What was learned**, *Teach from past coding* with the posted AP
   lines (vendor, description, GL, cost center) so the AI starts with your history.
-- **Purchase orders:** import your open POs (one row per PO line, from the ERP; the *Template*
-  button shows the columns). Include the quantity received to get three-way matching, and the
-  open amount (optional, JD Edwards' AOPN) for what the review screen shows as left to expense on
+- **Purchase orders:** on **Purchase orders** (in the Everything screens), import your open POs (one row per PO
+  line, from the ERP; *Download a blank template* shows the columns). Include the quantity received to get
+  three-way matching, and the open amount (optional, JD Edwards' AOPN) for what the review screen shows as left to expense on
   each PO line, and the currency (optional; without it a PO is taken as CAD) for a PO in USD or another currency:
   its month-end accrual is in it, and an invoice in another currency has its prices checked by you, not against the
   PO. Re-import the export regularly; a PO in the file replaces its earlier lines.
-- **Exports → Custom layout for your ERP:** if your ERP's import needs its own columns.
-- **Exports → ERP invoice register:** the ERP's list of AP invoices (last 12 to 18 months), so a bill
-  already entered there is caught, and the duplicate payment audit covers it.
+- **To key into JDE → Custom layout for your ERP:** if your ERP's import needs its own columns.
+- **To key into JDE → Invoices already in JD Edwards:** the ERP's list of AP invoices (last 12 to 18 months), so a
+  bill already entered there is caught, and the duplicate payment audit covers it.
 - **Settings → Review:** your name (shown on approvals), the confidence threshold, an **approval
   limit** above which a second person must approve, the days to pay when an invoice shows no
   terms, and exchange rates to CAD if you are billed in other currencies.
@@ -250,11 +269,12 @@ mapped, and the prompt size, but none of your codes or names.
 
 ## Step 6: Process a test set
 
-Put **20–50 real invoices** in your invoices folder (**Import invoices** → *Open folder*), or
-upload them on **Import invoices**. Invoices that came by email: save the email itself into the folder
+Put **20–50 real invoices** in your invoices folder (**Add invoices** → *Open folder*), or
+upload them on **Add invoices**. Invoices that came by email: save the email itself into the folder
 (classic Outlook: drag it there, a `.msg`; Outlook on the web or new Outlook: *Download*, a `.eml`). Each email
-is sorted: invoices to the review queue, statements to *Statements*, the rest (a reminder, a quote, a bank-detail
-change) under *Emails that need a person* on **Import invoices**. To have the AP mailbox do it, see
+is sorted: invoices to the review queue, statements to *Statements received by email* on **Supplier statements**
+(in the Everything screens), the rest (a reminder, a quote, a bank-detail change) under *Emails that need a person*
+on **Add invoices**. To have the AP mailbox do it, see
 [MAILBOX_SETUP.md](MAILBOX_SETUP.md).
 Aim for a representative mix:
 
@@ -265,7 +285,8 @@ Aim for a representative mix:
 - multi-page invoices, scans/TIFFs, phone photos (iPhone HEIC too), credit notes, freight lines,
   discounts
 
-Then click *Process*. Each invoice lands in the **Review queue**.
+Then click *Process N files* (or *Process N uploaded invoices* for the ones you uploaded). Each invoice lands on
+**To review**.
 
 ## Step 7: Review in the dashboard (AP team)
 
@@ -274,13 +295,13 @@ For each invoice:
 1. Compare the image with the extracted header, lines and tax lines. A field the readers agree on is
    *verified*; one they read differently is marked *Check* and boxed in amber on the page. The label of each
    field in the form says the same in words: Verified, Likely, Check or Failed check.
-2. Read **Checks**. Red items are errors, for example:
+2. Read the checks. Red items, under **To fix before approving**, are errors, for example:
    - tax math wrong
    - QST charged on a GST-inclusive amount
    - totals don't add up
    - possible duplicate invoice
 
-   Yellow items are warnings, for example a missing GST/HST number, PST not charged or a rate that
+   Yellow items, under **Check before approving**, are warnings, for example a missing GST/HST number, PST not charged or a rate that
    differs from the official one for the province.
    Each check says what to do; **Help** lists them all.
 3. Fix anything wrong in the grids. GL and cost-center cells are dropdowns of your own codes. Lines
@@ -292,17 +313,16 @@ For each invoice:
    (e.g. *Learned from your 2 corrections (invoice number, due date). Acme Ltd: 14 invoices reviewed, about
    6 more invoices approved without a correction before this vendor can skip review.*). Invoices nobody needs to look at can be approved together with
    **Approve N** above the queue; those approvals don't count toward touchless.
-5. Approved invoices wait in **Exports**: export them as a batch for the ERP (Excel, CSV or your
+5. Approved invoices wait on **To key into JDE**: export them as a batch for the ERP (Excel, CSV or your
    custom layout), with the **Approved PDFs** to attach if your ERP keeps invoice images.
 
 Every approved line is stored as a lesson: *confirmed* if the AI was right, *corrected* if you
-changed it. The next invoice from that vendor sees those lessons, and **Learning & accuracy**
+changed it. The next invoice from that vendor sees those lessons, and **What was learned**
 tracks how often the AI is right. A line approved by mistake can be removed from the coding memory with
-*Forget*. **Learning &
-accuracy → Supplier learning** is the training view, vendor by vendor: how often each field was corrected
-and how far each vendor is from touchless.
+*Forget*. **What was learned → Supplier learning** is the training view, vendor by vendor: how often each field was
+corrected and how far each vendor is from touchless.
 
-**Touchless processing** (Settings → Automation) is off by default, so every invoice is approved by a
+**Touchless processing** (Settings → Automation, in the Everything screens) is off by default, so every invoice is approved by a
 person. It stays off for the pilot, until the company's AI team has done its model-risk review (D-144);
 meanwhile watch *Supplier learning*. Once allowed, an AP lead turns it on (with a confirmation, recorded in
 the Activity log) when your regular vendors are close to the bar. A vendor then
@@ -326,7 +346,7 @@ codes may not leave the building; the percentages still come through. (The same 
 
 When there are improvements, IT gives you a new offline bundle: see *Updating AP Coder* below. Your data
 folder (database, memory, GL accounts and settings) is kept by every update. We repeat until the AI's coding
-accuracy on the **Learning & accuracy** page holds at or above **90%**. That is the gate for
+accuracy on the **What was learned** page holds at or above **90%**. That is the gate for
 Phase 2.
 
 ### Updating AP Coder
@@ -336,8 +356,9 @@ files in the destination*; AP Coder may still be open) and
 double-click its **`APProcessor.bat`** (Mac: `APProcessor.command`). It stops the old one, says what changed,
 sets up only what is new, keeps your data and settings, and cleans up the old version once its self-check
 passed. From GitHub's ZIP you rarely need to: each start asks GitHub for a newer tested version and, when there is
-one, says what is new and asks *Update now? [Y/n]* (never the offline bundle; `--no-update` or `AP_UPDATE_CHECK=0`
-switches it off). The details: [PILOT.md](PILOT.md#updating-ap-coder).
+one, says what is new and asks *Update now? Your invoices and settings are kept (a backup is made first). [Y/n]*
+(never the offline bundle; `--no-update` or `AP_UPDATE_CHECK=0` switches it off). The details:
+[PILOT.md](PILOT.md#updating-ap-coder).
 
 ---
 
@@ -375,14 +396,15 @@ Task Scheduler and change the program and *start in* folder to the new one. An u
 
 ### A manager confirms the coding (D-138)
 
-On the invoice, **Park** → *Or send it to the manager*: their name and email → **Send to manager**. The invoice is
-parked, waiting for them. Download the request email it offers (Outlook opens it as a draft, the invoice attached),
-send it, and when they reply, record the answer on the same page (**Manager confirmations**), keeping their reply.
+In the Everything screens (the Simple ones leave it out), on the invoice, **Park** → *Or send it to the manager*:
+their name and email → **Send to manager**. The invoice is parked, waiting for them. Download the request email it
+offers (Outlook opens it as a draft, the invoice attached), send it, and when they reply, record the answer on the
+same page (**Manager confirmations**), keeping their reply.
 Confirmed or sent back, the invoice comes back to the review queue to approve as usual; the screen says if the
 coding changed after it was confirmed. On a company server, a Manager account answers on screen instead.
 
 On an invoice with a PO, the PO match says what is **left to expense** on each PO line and the whole PO after this
-invoice (D-139): a guide, approving over it still works. The **Invoice directory**'s *Next to act* column says who
+invoice (D-139): a guide, approving over it still works. **Find an invoice**'s *Next to act* column says who
 each invoice is waiting for (D-140).
 
 ### Two people approving (second approval)

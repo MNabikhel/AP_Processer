@@ -52,7 +52,7 @@ def test_the_charts_settings_are_set_and_shown_from_the_console(tmp_path, capsys
     code, out, _ = _run(tmp_path, capsys, action="settings")
     assert code == 0 and "Posting edit codes AP may post to: blank and L, U, X." in out  # (X since B-3077)
     assert (
-        "Never offered: none." in out
+        "The never-offered list (accounts a person named): none." in out
         and "Skip words: DO NOT USE, DNU." in out
         and "Home business unit: not set." in out
     )
@@ -62,7 +62,10 @@ def test_the_charts_settings_are_set_and_shown_from_the_console(tmp_path, capsys
     code, out, _ = _run(tmp_path, capsys, "--never-offered", "*.7701, 2140", "--home-business-unit", cf.HOME,
                         "--postable", "m", action="settings")  # fmt: skip
     assert code == 0
-    assert "Posting edit codes AP may post to: blank and M." in out and "Never offered: *.7701, 2140." in out
+    assert (
+        "Posting edit codes AP may post to: blank and M." in out
+        and "The never-offered list (accounts a person named): *.7701, 2140." in out
+    )
     assert f"Home business unit: {cf.HOME} (Head Office General)." in out
     assert "GL accounts: 15 now (2 added, 0 changed, 0 removed)." in out  # the accounts with code M are listed at once
     store = Store(tmp_path / "ap_coder.db")
@@ -72,11 +75,14 @@ def test_the_charts_settings_are_set_and_shown_from_the_console(tmp_path, capsys
     assert store.events(actions=["settings_changed"])[0]["actor"] == chart_cmd.ACTOR
     code, out, _ = _run(tmp_path, capsys, action="show")
     assert code == 0 and "Chart of accounts: 32 accounts on 9 business units; 9 business units in the master." in out
-    assert "Never offered: *.7701, 2140." in out and "Accounts a line may be coded to: 14" in out
+    assert (
+        "The never-offered list (accounts a person named): *.7701, 2140." in out
+        and "Accounts a line may be coded to: 14" in out
+    )
     assert "In all, 4 accounts may be posted to but are never offered" in out
     # A setting is cleared with an empty value; a home business unit the chart does not have is refused.
     code, out, _ = _run(tmp_path, capsys, "--never-offered", "", "--skip-words", "closed", action="settings")
-    assert "Never offered: none." in out and "Skip words: closed." in out
+    assert "The never-offered list (accounts a person named): none." in out and "Skip words: closed." in out
     code, _, err = _run(tmp_path, capsys, "--home-business-unit", "0999999999", action="settings")
     assert code == 1 and "There is no business unit 0999999999" in err and "Nothing was changed." in err
     assert store.chart_settings().home_business_unit == cf.HOME
@@ -266,3 +272,57 @@ def test_an_import_whose_reader_is_gone_imports_to_its_end(tmp_path):
     assert code == 0 and errors == "", (code, errors)
     store = Store(db)
     assert len(store.chart_accounts()) == 41 and len(store.business_units()) == 9
+
+
+def test_a_chart_import_of_one_row_added_says_one_row(tmp_path):
+    """A chart import that added one row said "1 rows added": one is said singular, as one account is (B-3526,
+    B-3562)."""
+    store = Store(tmp_path / "ap_coder.db")
+    header = "Company,Business Unit,Object Account,Subsidiary,Account Description,L D,P E\n"
+    first = tmp_path / "chart_00001.csv"
+    first.write_text(header + "00001,4400101,6120,,Made-up supplies,7,\n00001,4400101,6130,,Made-up tools,7,\n",
+                     encoding="utf-8")  # fmt: skip
+    assert "Chart of accounts: 2 rows added, 0 changed, 0 removed." in chart_cmd.import_files(store, first)
+    first.write_text(header + "00001,4400101,6120,,Made-up supplies,7,\n00001,4400101,6130,,Made-up tools,7,\n"
+                     "00001,4400101,6140,,Made-up paint,7,\n", encoding="utf-8")  # fmt: skip
+    said = chart_cmd.import_files(store, first)
+    assert "Chart of accounts: 1 row added, 0 changed, 0 removed." in said, said
+
+
+def test_chart_show_says_each_reason_an_account_is_never_offered_so_its_lines_agree(tmp_path, capsys):
+    """chart show printed "Never offered: none." (the list a person names) beside "In all, 2 accounts may be posted
+    to but are never offered" (the control accounts the past coding gave counted too): two lines that read as a
+    contradiction. The setting's line now names the list it is, the control accounts have their own line, and the
+    total says which reasons it counts (B-3604)."""
+    assert _run(tmp_path, capsys, "--chart", str(cf.write_chart(tmp_path / "chart.xlsx")))[0] == 0
+    store = Store(tmp_path / "ap_coder.db")
+    store.set_setting("journal_payable_trade", "2140")
+    code, out, _ = _run(tmp_path, capsys, action="show")
+    assert code == 0 and "Never offered: none." not in out, out
+    assert "The never-offered list (accounts a person named): none." in out, out
+    assert ("  Never offered: the control accounts (2140, A/P trade payable): JD Edwards posts "
+            "to them itself.") in out, out  # fmt: skip
+    assert "In all, 2 accounts may be posted to but are never offered (control accounts): a line" in out, out
+    store.set_setting("never_offered", "*.7701")
+    code, out, _ = _run(tmp_path, capsys, action="show")
+    assert "The never-offered list (accounts a person named): *.7701." in out, out
+    assert ("In all, 3 accounts may be posted to but are never offered (the never-offered list, control accounts): "
+            "a line") in out, out  # fmt: skip
+
+
+def test_chart_shows_total_names_only_the_reasons_that_hold_an_account_back(tmp_path, capsys):
+    """B-3604's total named every reason set, not those that hold an account back: with the pilot's companies those of
+    the whole chart it said "(control accounts, companies not offered)", and with a never-offered pattern no account
+    has, "(the never-offered list, ...)", where neither holds one back. It now names a reason only when it holds back
+    at least one account, so the line and the lines above it agree (B-3612)."""
+    assert _run(tmp_path, capsys, "--chart", str(cf.write_chart(tmp_path / "chart.xlsx")))[0] == 0
+    store = Store(tmp_path / "ap_coder.db")
+    store.set_setting("journal_payable_trade", "2140")
+    assert _run(tmp_path, capsys, "--pilot-companies", "07310", "--never-offered", "9999", action="settings")[0] == 0
+    code, out, _ = _run(tmp_path, capsys, action="show")
+    assert code == 0 and "Companies in the pilot: 07310." in out, out
+    assert "In all, 2 accounts may be posted to but are never offered (control accounts): a line" in out, out
+    assert _run(tmp_path, capsys, "--pilot-companies", "00001", "--never-offered", "", action="settings")[0] == 0
+    code, out, _ = _run(tmp_path, capsys, action="show")
+    assert "Accounts a line may be coded to: 0 " in out, out
+    assert "never offered (control accounts, companies not offered): a line" in out, out
