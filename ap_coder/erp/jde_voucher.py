@@ -375,6 +375,45 @@ def _code_b(final: dict[str, Any], settings: JdeSettings) -> bool | None:
     return _holds_pst(province, area, settings, _date(final.get("invoice_date")))
 
 
+def paid_twice(province: str, area: str, code: str) -> str:
+    """Why a voucher is held whose province's own provincial tax (the PST, Quebec's the QST) is charged while its
+    self-assessed code has JD Edwards accrue that tax itself on an area that holds it (J-33): paid to the supplier
+    and accrued again (B-3543). The code to give instead: the QST is VAT under V, recovered, and the area's sales tax
+    under C, in the expense (J-07, B-3548)."""
+    from ..coding.line_tax import tax_name
+
+    own = tax_name("QST" if province == "QC" else "PST", province)
+    give = ("takes the QST as charged (V: recovered, or C: kept in the expense)" if province == "QC"
+            else f"keeps the {own} charged in the expense (C or V)")  # fmt: skip
+    return (f"the {own} is charged, but with code {code} tax area {area} has JD Edwards accrue the {own} itself "
+            f"(self-assessed, J-33), so it would be paid twice: give {province} a code that {give} in Settings → JD "
+            "Edwards E1 → tax areas, or key the voucher by hand")  # fmt: skip
+
+
+def accrues_qst(v: _Voucher, settings: JdeSettings) -> bool:
+    """Whether JD Edwards would accrue the QST itself on voucher ``v``: a Quebec one whose code works as Oracle's B
+    (a code beginning B, J-06) on a tax area that holds the QST on the invoice date (J-33). By the code's letter, not
+    by Settings' code for a self-assessed PST: where that is another letter's (V or C, B not being used), JD Edwards
+    accrues nothing under it and Quebec goes as that code has it (B-3550)."""
+    return (v.province == "QC" and v.tax_code.startswith("B")
+            and _holds_pst(v.province, v.tax_area, settings, _date(v.final.get("invoice_date"))))  # fmt: skip
+
+
+def qst_accrued(charged: Any, area: str, code: str) -> str:
+    """Why a Quebec voucher keyed with a code that works as B on a tax area that holds the QST (``accrues_qst``) is
+    held, whatever it charges: there JD Edwards accrues the QST itself, as the area's use tax (J-33), and AP Coder
+    works out no QST accrual (``_accrued`` is the PST's; the Self-assessment report lists a QST not charged). With the
+    QST among the taxes ``charged`` it would be paid twice (``paid_twice``, B-3543); with any other (the GST alone,
+    Quebec's tax on insurance premiums), the tax amount and the G/L lines would be without the QST JD Edwards accrues
+    (B-3548)."""
+    if "QST" in charged:
+        return paid_twice("QC", area, code)
+    return (f"code {code} on tax area {area} has JD Edwards accrue the QST itself (self-assessed, J-33), but AP Coder "
+            "works out no QST accrual, so the tax amount and the G/L lines would not be the ones JD Edwards works "
+            "out: give QC a code that accrues none (V or C) in Settings → JD Edwards E1 → tax areas, or key the "
+            "voucher by hand")  # fmt: skip
+
+
 def _holds_pst(province: str, area: str, settings: JdeSettings, on: dt.date | None) -> bool:
     """Whether a province's tax area holds its own provincial tax on ``on`` (the invoice date): the PST, Quebec's the
     QST. The GST-only tax area set in Settings holds none (D-368); with JD Edwards' tax areas loaded, what the area's
@@ -652,7 +691,10 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
 
     if why := _held_back(v, final):
         add(why, HOLDBACK)
-    if accrues_use_tax(final, settings):  # (not on a PO-matched voucher: Voucher Match works it out on the rows)
+    if accrues_qst(v, settings):  # (the QST, which AP Coder accrues none of: B-3548)
+        add(qst_accrued({t["tax_type"] for t in charged}, v.tax_area, v.tax_code), "JDE_TAX_AREA")
+        v.by_hand.append(v.problems[-1])
+    elif accrues_use_tax(final, settings):  # (not on a PO-matched voucher: Voucher Match works it out on the rows)
         base, v.accrued = _accrued(v, final)
         v.stam += v.accrued
         if not charged:  # code U: the taxable amount is what the PST is owed on (J-35)

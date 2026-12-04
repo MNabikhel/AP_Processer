@@ -466,6 +466,43 @@ def test_the_start_and_the_look_wait_for_no_other_write_to_remove_an_upload_past
     assert _waiting(store, _PERSON_TAX) == 0 and _holds(store.path, _PERSON_TAX) == [False]
 
 
+def test_a_laptops_start_still_waits_for_another_write_and_the_known_limits_say_what_a_person_sees(store, monkeypatch):
+    """B-3538 took one wait out of the dashboard's start (what is past its time), not every one: a laptop's start
+    drops its last re-check lease (``start_background_work``), which waits for another connection's write as any
+    write does, and with that write held past SQLite's wait the start fails ("database is locked"). Whether the start
+    should give way is the owner's to decide; until then docs/KNOWN_LIMITS.md says what a person sees and does
+    (B-3547)."""
+    from types import SimpleNamespace
+
+    from ap_coder.ai import azure_check, page_worker
+    from ap_coder.coding import bulk
+    from ap_coder.erp import jde_sync
+    from ap_coder.web import app as web_app
+
+    stub = SimpleNamespace(stop=lambda: None)
+    stub.start = lambda: stub
+    for module, name in ((page_worker, "start_background"), (azure_check, "start_background"),
+                         (jde_sync, "Background"), (bulk, "QueueRecheck")):  # fmt: skip
+        monkeypatch.setattr(module, name, lambda *args, **kwargs: stub)
+    monkeypatch.delenv("AP_SERVER_MODE", raising=False)
+    writer = sqlite3.connect(store.path, isolation_level=None)
+    connect = sqlite3.connect
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.2}))
+    try:
+        writer.execute("BEGIN IMMEDIATE")  # (another window's load, writing past the wait)
+        with pytest.raises(sqlite3.OperationalError, match="database is locked"):
+            web_app.start_background_work(web_settings, store)
+    finally:
+        writer.close()
+    monkeypatch.undo()
+    limits = " ".join((Path(__file__).resolve().parents[2] / "docs" / "KNOWN_LIMITS.md").read_text("utf-8").split())
+    assert (
+        'does not open: after about 30 seconds its window says "sqlite3.OperationalError: database is locked" '
+        'and "Application startup failed. Exiting."'
+    ) in limits
+    assert "Wait until that load has ended, then start AP Coder again" in limits
+
+
 def test_an_upload_past_its_hour_is_deleted_by_anything_else_kept_a_short_while(client, store):
     """B-3532, N-258: an upload never loaded, its hour over, is deleted by anything else kept a short while, not only
     another upload: here the message shown after a change saved on another page (``keep_ephemeral`` removes every
@@ -503,6 +540,8 @@ def test_the_guides_say_a_waiting_upload_is_erased_when_it_goes_and_no_backup_ho
         assert "earlier build" in words and "VACUUM" in words
         # (a reader in the way keeps the page as it was in the file itself until a look after it ends, B-3539)
         assert "at the first look after it ends" in words and "at once or, a report being read" in words
+        # (a backup cut part way with no warning leaves its unfinished copy, which holds what waited, B-3552)
+        assert ".db.part" in words and "no backup, nothing lists or restores it" in words
 
 
 def test_every_page_that_takes_a_supplier_list_keeps_it_whole_until_its_load(client, store):

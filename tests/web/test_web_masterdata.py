@@ -472,6 +472,25 @@ def test_a_supplier_marked_do_not_use_in_the_export_is_on_hold_and_the_words_are
     assert store.chart_settings().skip_words == ()
 
 
+def test_an_employee_in_the_supplier_master_is_told_apart_only_by_the_search_type_column_picked(client, store):
+    """D-349: the Vendors page's supplier master import leaves out an employee's row (JD Edwards' search type E) by
+    the column picked as Search type, as the page guesses it; a person who picks only the name and the number loads
+    every row, the employee as a supplier. docs/KNOWN_LIMITS.md item 15 says so."""
+    listed = (b"Address Number,Alpha Name,Sch Typ\r\n10023,Made-up Paving Ltd,V\r\n20001,Made-up Fuel Co,V\r\n"
+              b"30077,Quillfeather Ostrander,E\r\n")  # fmt: skip
+    page = upload(client, "/vendors/master/upload", "suppliers.csv", listed)
+    assert guessed(page.text)["search_type"] == "Sch Typ"
+    data = {"file": page.url.params["file"], **{f"col_{f}": c for f, c in guessed(page.text).items()}}
+    follow(client, client.post("/vendors/master/import", data=data, headers=PAGE))
+    assert store.find_vendor("Quillfeather Ostrander") is None and store.find_vendor("Made-up Fuel Co") is not None
+    page = upload(client, "/vendors/master/upload", "suppliers.csv", listed)
+    data = {"file": page.url.params["file"], "col_vendor_name": "Alpha Name", "col_erp_id": "Address Number"}
+    follow(client, client.post("/vendors/master/import", data=data, headers=PAGE))
+    assert store.find_vendor("Quillfeather Ostrander")["erp_id"] == "30077"
+    limits = " ".join((Path(__file__).resolve().parents[2] / "docs" / "KNOWN_LIMITS.md").read_text("utf-8").split())
+    assert "an employee's row (search type E) only by the column picked as Search type" in limits
+
+
 def test_a_vendor_lists_qst_and_pst_numbers_and_province_are_imported_by_the_page(client, store):
     """B-2400: the vendor master's reader reads a QST number, a PST number and a province, but the Vendors page offered
     no column choice for them: imported with the columns it offered, a list's QST and PST numbers and provinces were

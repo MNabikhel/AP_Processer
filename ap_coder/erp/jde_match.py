@@ -20,7 +20,9 @@ for Canadian tax is charged (a US one, keyed with the exempt code, D-267). A cha
 a fuel surcharge) is one too when Settings → JD Edwards E1 says so (``JdeSettings.charge_account``). What can't be
 keyed so holds the voucher with why, never guessed: a line taxed with part of what its area holds (GST only on a GST +
 PST area) and no tax area of its own on its PO line, a tax recovered that JD Edwards would not work out, a tax kept in
-the expense that it would recover.
+the expense that it would recover, a provincial tax charged that code C takes as the sales tax of an area that holds
+none, or that code B has JD Edwards accrue itself (in Quebec, the QST: whatever is charged there, as AP Coder works
+out no QST accrual).
 
 Entry point: ``keyed_match``.
 """
@@ -46,8 +48,11 @@ from .jde_voucher import (
     _rates,
     _recovered_types,
     _Voucher,
+    accrues_qst,
     accrues_use_tax,
     meals_accounts,
+    paid_twice,
+    qst_accrued,
 )
 from .jde_zfiles import row_lines
 
@@ -177,6 +182,60 @@ def _charged(v: _Voucher, tax_type: str) -> int:
     return sum(_units(t.get("tax_amount"), v.decimals) for t in _charges(v) if t["tax_type"] == tax_type)
 
 
+def _code_holds(
+    v: _Voucher, settings: JdeSettings, charged: set[str], area: list[str], recovered: set[str]
+) -> list[str]:
+    """Why a voucher match can't be keyed for what its tax area and code have JD Edwards do with a tax ``charged``,
+    against the Tax setup (the types it has ``recovered``) and the taxes its ``area`` holds: each reason said once, as
+    the voucher not matched to its order is held for it (``jde_voucher._prepare``)."""
+    held: list[str] = []
+    province, said = v.province, _names
+    on_rows = charged & set(area)  # JD Edwards works them out on the rows taxed Y
+    apart = charged - set(area)  # charged, and not JD Edwards' to work out: on G/L lines of their own
+    if apart & recovered:
+        left = apart & recovered
+        held.append(f"the {said(left, province)} is recovered (GL accounts & tax), but tax area "
+                    f"{v.tax_area or '(none)'} (code {v.tax_code or 'blank'}) has JD Edwards work out "
+                    f"{said(area, province) or 'no tax'} on a voucher match, so the {said(left, province)} would "
+                    f"go nowhere: give {province or 'its province'} a tax area and code that hold it (Settings → "
+                    "JD Edwards E1 → tax areas), or key the voucher by hand")  # fmt: skip
+    kept = (on_rows & RECOVERABLE_BY_CODE.get(v.tax_code, frozenset())) - recovered
+    if kept:
+        held.append(f"the {said(kept, province)} is kept in the expense (GL accounts & tax), but tax area "
+                    f"{v.tax_area} with code {v.tax_code} has JD Edwards recover it on a voucher match: set it "
+                    f"to recoverable, or give {province} a code that keeps it in the expense (C), in Settings → "
+                    "JD Edwards E1 → tax areas")  # fmt: skip
+    qst = accrues_qst(v, settings)  # (JD Edwards takes none of it as charged: held for that alone, below; B-3551)
+    lost = (on_rows & recovered) - RECOVERABLE_BY_CODE.get(v.tax_code, frozenset())  # (its twin: unbalanced)
+    if qst:
+        lost -= {"QST"}
+    if lost:
+        held.append(f"the {said(lost, province)} is recovered (GL accounts & tax), but tax area {v.tax_area} "
+                    f"with code {v.tax_code} has JD Edwards keep it in the expense on a voucher match: set it to "
+                    f"kept in the expense, or give {province} a code that recovers it (V), in Settings → JD "
+                    "Edwards E1 → tax areas")  # fmt: skip
+    # (held as the voucher not matched to its order is; in Quebec the area's sales tax under C is the QST, when it is
+    # in the pay item's tax amount: B-3549, B-3550)
+    sales = {"PST"} & apart
+    if province == "QC" and "QST" in apart - v.expensed:
+        sales.add("QST")
+    if v.tax_code == "C" and sales:
+        held.append(f"tax area {v.tax_area} holds the {said(area, province) or 'no tax'} only, but code C has the "
+                    f"{said(sales, province)} charged as the area's sales tax: give {province} a tax area that "
+                    "holds it, or a code that keeps it in the expense (V), in Settings → JD Edwards E1 → tax "
+                    "areas, or key the voucher by hand")  # fmt: skip
+    if qst:  # (as its twin is: Quebec's QST accrued whatever is charged, B-3543, B-3548)
+        held.append(qst_accrued(charged, v.tax_area, v.tax_code))
+    elif (
+        province != "QC"
+        and v.tax_code == settings.self_assessed_code.strip().upper()
+        and "PST" in charged
+        and _holds_pst(province, v.tax_area, settings, _date(v.final.get("invoice_date")))
+    ):  # (as its twin is)
+        held.append(paid_twice(province, v.tax_area, v.tax_code))
+    return held
+
+
 def keyed_match(v: _Voucher, matched: VoucherMatch, settings: JdeSettings) -> KeyedMatch:
     """The rows of a PO-matched voucher (``coding.po.voucher_match``'s) as keyed: the order type and company the PO
     file gave (else Settings'), each row's amount matched (the line's before tax), its Tax Y/N, explanation code and
@@ -194,40 +253,7 @@ def keyed_match(v: _Voucher, matched: VoucherMatch, settings: JdeSettings) -> Ke
     apart = charged - set(area)  # charged, and not JD Edwards' to work out: on G/L lines of their own
     recovered = _recovered_types(_distribution(final), final)  # the Tax setup recovers them
     said = _names
-    if apart & recovered:
-        left = apart & recovered
-        out.held.append(f"the {said(left, province)} is recovered (GL accounts & tax), but tax area "
-                        f"{v.tax_area or '(none)'} (code {v.tax_code or 'blank'}) has JD Edwards work out "
-                        f"{said(area, province) or 'no tax'} on a voucher match, so the {said(left, province)} would "
-                        f"go nowhere: give {province or 'its province'} a tax area and code that hold it (Settings → "
-                        "JD Edwards E1 → tax areas), or key the voucher by hand")  # fmt: skip
-    kept = (on_rows & RECOVERABLE_BY_CODE.get(v.tax_code, frozenset())) - recovered
-    if kept:
-        out.held.append(f"the {said(kept, province)} is kept in the expense (GL accounts & tax), but tax area "
-                        f"{v.tax_area} with code {v.tax_code} has JD Edwards recover it on a voucher match: set it "
-                        f"to recoverable, or give {province} a code that keeps it in the expense (C), in Settings → "
-                        "JD Edwards E1 → tax areas")  # fmt: skip
-    lost = (on_rows & recovered) - RECOVERABLE_BY_CODE.get(v.tax_code, frozenset())  # (its twin: unbalanced)
-    if lost:
-        out.held.append(f"the {said(lost, province)} is recovered (GL accounts & tax), but tax area {v.tax_area} "
-                        f"with code {v.tax_code} has JD Edwards keep it in the expense on a voucher match: set it to "
-                        f"kept in the expense, or give {province} a code that recovers it (V), in Settings → JD "
-                        "Edwards E1 → tax areas")  # fmt: skip
-    if v.tax_code == "C" and "PST" in charged - set(area):  # (held as the voucher not matched to its order is)
-        out.held.append(f"tax area {v.tax_area} holds the {said(area, province) or 'no tax'} only, but code C has the "
-                        f"{said({'PST'}, province)} charged as the area's sales tax: give {province} a tax area that "
-                        "holds it, or a code that keeps it in the expense (V), in Settings → JD Edwards E1 → tax "
-                        "areas, or key the voucher by hand")  # fmt: skip
-    if (
-        v.tax_code == settings.self_assessed_code.strip().upper()
-        and "PST" in charged
-        and _holds_pst(province, v.tax_area, settings, _date(final.get("invoice_date")))
-    ):  # (as its twin is)
-        out.held.append(f"the {said({'PST'}, province)} is charged, but with code {v.tax_code} tax area {v.tax_area} "
-                        f"has JD Edwards accrue the {said({'PST'}, province)} itself (self-assessed, J-33), so it "
-                        f"would be paid twice: give {province} a code that keeps the {said({'PST'}, province)} "
-                        "charged in the expense (C or V) in Settings → JD Edwards E1 → tax areas, or key the voucher "
-                        "by hand")  # fmt: skip
+    out.held += _code_holds(v, settings, charged, area, recovered)
     shares = _line_shares(v)
     # Each row's own line and its share of the tax: the line it was made from, never one of its number (B-2922)
     lines = [(items[n], shares.get(n) or {}) if n is not None else ({}, {}) for n in row_lines(items, matched.rows)]

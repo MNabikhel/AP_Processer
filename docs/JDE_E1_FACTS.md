@@ -221,7 +221,14 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     what to do if it does. On a GST-only area (the prototype's) the tax amount is the GST alone (B-2343): a tax
     charged that code B doesn't recover (a QST on a supply in BC, T-14) stays in the G/L lines and the non-taxable
     amount, as under V (`jde_voucher._tax_amounts`); on an area that holds the PST such a voucher is held, its tax
-    not the area's rate (JDE_TAX_RATE). With JD
+    not the area's rate (JDE_TAX_RATE). The province's own tax charged under B on an area that holds it (the PST, or
+    Quebec's QST given B) would be paid to the supplier and accrued again: held, matched to its order or not
+    (`jde_voucher.paid_twice`, B-3543). AP Coder works out the PST's accrual only: Quebec given B on an area that
+    holds the QST, where JD Edwards would accrue the QST as the area's second tax, is held to key by hand whatever
+    the invoice charges (the GST alone, Quebec's tax on insurance premiums), matched to its order or not
+    (`jde_voucher.qst_accrued`, B-3548), by the letter of its voucher's code (one beginning B, J-06) whatever
+    Settings' code for a self-assessed PST is: where that is V or C, Quebec under it goes as V or C has it
+    (`accrues_qst`, B-3550); a QST not charged stays the Self-assessment report's. With JD
     Edwards' tax areas loaded, whether an area holds the PST is what its row in force on the invoice date holds, so a
     province's own area they say holds the GST alone accrues none, and the Self-assessment report lists the PST
     (`jde_voucher._code_b`, B-3185); an area they have with no row in force that day is held to key by hand (J-63,
@@ -299,7 +306,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     its row in force on the invoice date holds, for a voucher and its Voucher Match rows alike (B-3241); Quebec's area
     is asked for the QST, its own provincial tax, which under V is VAT JD Edwards works out on the rows (J-07,
     B-3522). On a voucher
-    match under C, a PST charged on an area that holds none is held, as the voucher not matched to its order is, and
+    match under C, a PST charged on an area that holds none is held, as the voucher not matched to its order is
+    (in Quebec the QST too, when it is in the pay item's tax amount: the area's sales tax there under C, B-3549,
+    B-3550), and
     so is a tax the Tax setup recovers that the code keeps in the expense (the QST under C, B-3530).
     Under V or C, a tax area that holds a tax the pay item doesn't carry, or
     none of one it carries, holds the voucher back (`erp/jde_voucher.py` `_check_area_fits`, check code

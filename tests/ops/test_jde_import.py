@@ -4188,6 +4188,30 @@ def test_a_load_whose_window_is_closed_ends_keeping_what_a_kill_keeps(tmp_path, 
     assert "a console window closed)" not in guide and "**Its window closed** ends the command" in guide
 
 
+@pytest.mark.skipif(not hasattr(__import__("signal"), "SIGHUP"), reason="Windows has no SIGHUP: closing a console "
+                    "window there sends CTRL_CLOSE_EVENT, which ends the process within 5 seconds (Microsoft's "
+                    "HandlerRoutine), and a test cannot close a console window")  # fmt: skip
+def test_a_replace_of_several_tables_whose_window_is_closed_keeps_the_tables_it_had_replaced(tmp_path, pull):
+    """A `--mode replace` of the chart and the G/L lines whose window is closed while it replaces the G/L lines: the
+    G/L lines are kept as before it, but the chart it had replaced first stays replaced. docs/JDE_E1.md said a replace
+    cut so "keeps what was kept before it", as if nothing of it were done. It now says the table it was replacing
+    keeps what was kept before, and the tables replaced before it stay replaced (B-3542)."""
+    import signal
+
+    store = _store_of(tmp_path / "ap.db", pull)
+    accounts, before = len(store.chart_accounts()), _journal_files(store)
+    chart = next(pull.glob("F0901_*"))
+    rows = chart.read_text(encoding="utf-8-sig").splitlines(keepends=True)
+    chart.write_text("".join(rows[:-1]), encoding="utf-8-sig")  # (an account fewer: told apart once replaced)
+    only = ("--only", "chart", "journal", "--chunk-rows", "50", "--mode", "replace", "--yes")
+    code, errors = _hung_up(str(pull), *only, db=store.path, at=3)
+    assert code == -signal.SIGHUP and "Traceback" not in errors, (code, errors)
+    assert _journal_files(store) == before and len(store.chart_accounts()) == accounts - 1
+    guide = " ".join((Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8").split())
+    assert "a `--mode replace` keeps what was kept before it," not in guide, "the guide says nothing of it was done"
+    assert "the tables it had replaced before it stay replaced" in guide
+
+
 def test_only_a_write_to_a_stream_whose_reader_is_gone_is_let_go():
     """B-3465: a write whose reader is gone (EPIPE; on Windows EINVAL) is let go, the load going on; any other error of
     a write, a full disk, is raised as before."""
@@ -5127,6 +5151,26 @@ def test_numbered_parts_whose_file_types_differ_only_in_capitals_are_one_file_ty
         csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *_gl_rows(8721, 2)])
     code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
     assert "F0911_00001_P03.CSV is missing" in out and "two file types" not in out, out
+
+
+def test_numbered_parts_whose_names_differ_only_in_capitals_are_one_run_of_parts(tmp_path):
+    """G/L lines in parts p01.csv and P02.csv (one renamed by hand, where Windows makes nothing of the capitals): both
+    loaded, yet `jde import` said "F0911_00001_P01.csv is missing: the pull's other parts are numbered 02." of the part
+    it had just read, and refused a replace of them without --yes. They are one run of parts: loaded with nothing
+    said, a replace too; a part truly missing among them is still named (B-3541)."""
+    folder = _gl_parts(tmp_path / "pull", [_gl_rows(8731, 2), _gl_rows(8741, 2)])
+    (folder / "F0911_00001_P01.csv").rename(folder / "F0911_00001_p01.csv")
+    code, out = _cli(str(folder), "--only", "journal", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    code, out = _cli(str(folder), "--only", "journal", "--mode", "replace", "--json", db=tmp_path / "ap.db")
+    said = json.loads(out)["tables"]["journal"]
+    assert code == 0 and said["imported"] == 8 and said["warnings"] == [], said
+    with (folder / "F0911_00001_P04.csv").open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, lineterminator="\r\n").writerows([_GL_HEAD, *_gl_rows(8751, 2)])
+    code, out = _cli(str(folder), "--only", "journal", "--dry-run", db=tmp_path / "ap.db")
+    assert "P03.csv is missing: the pull's other parts are numbered 01, 02 and 04." in out, out
+    assert "P01.csv is missing" not in out and "P02.csv is missing" not in out, out
 
 
 def test_a_replace_refused_for_a_part_missing_and_parts_of_two_file_types_says_what_was_done_once(tmp_path):

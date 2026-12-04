@@ -154,6 +154,11 @@ pilot, Phase 1, with up to 10 people).
       while a load runs; the store's own transaction keeps it whole, and a load that writes the same row afterwards
       replaces it, as a later load would. The put-back that recovers a server update cut short (a power cut) takes no
       lock of a load of JD Edwards' files: it is not refused while one runs, as the update and going back are (B-3461).
+    - On a laptop, AP Coder started while a load in another window (`jde import` from the command line) holds the
+      database for more than 30 seconds does not open: after about 30 seconds its window says "sqlite3.OperationalError:
+      database is locked" and "Application startup failed. Exiting.", then "AP Coder stopped on its own", and no
+      browser opens. A load that holds it for less only makes the start that much slower. Wait until that load has
+      ended, then start AP Coder again (B-3538, B-3547).
 13. **Going back to an older build can drop newer JD Edwards settings.** After an update, a rollback to the older
     build and any save of the JD Edwards settings there (Settings → JD Edwards E1, a supplier added with its JD
     Edwards address number on the review screen, or the company number taken on Setup → JD Edwards files), the
@@ -187,11 +192,19 @@ pilot, Phase 1, with up to 10 people).
       never while its Load runs; overwritten in the file and its write-ahead log at once or, a report being read at
       that moment, at the first look after it ends, every 30 seconds (B-3535, B-3536, B-3538, B-3539). No backup
       holds it: a backup or an update's safety copy made while it waits leaves it out, and it waits on for its Load
-      (B-3537). What remains: a data folder into which a supplier list was uploaded on a page with an earlier build
-      than this one can still hold its bytes in the free space of `ap_coder.db`, and in the backups made with that
-      build and since (a backup copies the file's free space). Only SQLite's VACUUM clears the file (a year's data:
-      under a second, with as much free disk space again as the file and its log); AP Coder never runs it by itself.
+      (B-3537). A backup cut part way with no warning (the power lost, AP Coder ended in Task Manager) can leave
+      its unfinished copy in the backups folder, `ap_coder-<time>-<label>.db.part`, holding what waited at that
+      moment: it is no backup, nothing lists or restores it, and the first backup made a day or more later deletes
+      it; delete it by hand sooner (B-3552). What remains: a data folder into which a supplier list was uploaded on
+      a page with an earlier build than this one can still hold its bytes in the free space of `ap_coder.db`, and in
+      the backups made with that build and since (a backup copies the file's free space). Only SQLite's VACUUM
+      clears the file (a year's data: under a second, with as much free disk space again as the file and its log);
+      AP Coder never runs it by itself.
       `jde import` reads the files where they lie: none of it is in the database after (N-258).
+    - The Vendors page's supplier master import tells an employee's row (search type E) only by the column picked as
+      Search type, which the page picks for JD Edwards' *Sch Typ* by itself: a person who picks only the name and the
+      number loads every row of the file as a supplier, employees too (D-349). Leave Search type as the page guesses
+      it, or load the report on the JD Edwards files page.
     - A province's tax area saved before this build, or typed, whose description names another province is warned of
       on Settings → JD Edwards E1 only when its box is changed and saved, not when the page is opened (B-3459).
     - A console restore (`backup restore`) over a database that cannot be opened moves it to `backups/damaged-<date>`

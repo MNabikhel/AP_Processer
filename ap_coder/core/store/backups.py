@@ -907,6 +907,7 @@ class BackupsMixin:
         conn = sqlite3.connect(copy)
         conn.row_factory = sqlite3.Row
         try:
+            without_waiting(conn)  # (an earlier build's backup can hold an upload, a lease: none comes back, B-3545)
             with conn:
                 tables = dialect.table_names(conn)
                 if keep_accounts:

@@ -1396,3 +1396,62 @@ def test_load_all_of_csv_files_says_two_refusals_in_the_pages_words_not_the_comm
     said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
     assert "The database was busy" in said and "Load the files again in a minute." in said, said
     assert "command" not in said and "Run the command again in a minute." in jde_import.BUSY, said
+
+
+def test_load_all_of_g_l_lines_in_two_sheets_with_the_database_busy_says_it_in_the_pages_words(
+    client, store, workbook, monkeypatch
+):
+    """The G/L lines in two sheets are one table loaded by ``jde import`` (``_load_together``): with another program
+    holding the database past the wait as they load, Load all says the two sheets not loaded once, in the page's
+    words ("Load the workbook again in a minute."), never the command's, and nothing of them is kept; loaded again,
+    they load whole (B-3529's words, on the two sheets' path)."""
+    import sqlite3
+
+    from ap_coder.ops import jde_import, journal_cmd
+
+    data = _sheet_of(workbook, "GL lines H1", "GL lines H2")
+    holder = sqlite3.connect(store.path, check_same_thread=False)
+    connect, load = sqlite3.connect, journal_cmd.load
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, **{**k, "timeout": 0.2}))
+
+    def another_program_writes(*args, **kwargs):  # (while the G/L lines load: the lock held past the wait)
+        holder.execute("BEGIN IMMEDIATE")
+        try:
+            return load(*args, **kwargs)
+        finally:
+            holder.rollback()
+
+    monkeypatch.setattr(journal_cmd, "load", another_program_writes)
+    token, _page = _upload(client, data, "gl.xlsx")
+    try:
+        page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token},
+                                                        headers=PAGE)))  # fmt: skip
+    finally:
+        holder.close()
+    said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
+    assert "Loaded 0 sheets of gl.xlsx; 2 sheets could not be loaded" in said, said
+    assert said.count("not loaded") == 2 and "GL lines H1, GL lines H2: not loaded (why is said below)." in said
+    assert ("GL lines H1, GL lines H2 (Past invoice coding (G/L lines)): not loaded. The database was busy" in said
+            and said.endswith("Load the workbook again in a minute.</li></ul>"))  # fmt: skip
+    assert "command" not in said and "Run the command again in a minute." in jde_import.BUSY, said
+    assert "Every file is loaded" not in said and store.journal_vouchers() == []
+    monkeypatch.undo()
+    token, _page = _upload(client, data, "gl.xlsx")
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    assert "Loaded 2 sheets of gl.xlsx." in page and len(store.journal_vouchers()) == 120
+
+
+def test_load_all_of_csv_files_says_a_file_of_no_report_in_the_pages_words_not_the_commands(client, store):
+    """Load all of CSV files with a file that is none of the reports said it was "none of JD Edwards' reports this
+    command loads", the command line's words on the page. It says the reports this page loads; ``jde import`` keeps
+    its own words (B-3546)."""
+    from ap_coder.ops import jde_import
+
+    terms = _pull_csv("payment_terms", made._rows_of("payment_terms", _set_up_rows()["payment_terms"]))
+    token, page = _upload_csvs(client, [("F0014_00001_P01.csv", terms), ("notes.csv", b"Made up,Notes\r\n1,2\r\n")])
+    words = "none of JD Edwards' reports this page loads: its column names are no report's."
+    assert words in _summary(html.unescape(page))["notes.csv"] and "this command" not in html.unescape(page)
+    page = html.unescape(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    said = page.split('id="workbook-said"', 1)[1].split("</details>", 1)[0]
+    assert f"Not loaded: notes.csv: {words}" in said, said
+    assert "command" not in said and "this command loads" in jde_import.NOT_ONE, said

@@ -571,29 +571,30 @@ def _missing_parts(parts: Sequence[Part]) -> tuple[str, str]:
     between them, and a run starting above 1 its missing first ones, alone as well (B-3219). A missing last part is
     not guessed, and numbers with no part marker are not checked: a month's or a company's need not run one after
     another."""
-    runs: dict[tuple[str, ...], dict[int, tuple[str, str]]] = {}  # (by name: each number's digits and file type)
+    runs: dict[tuple[str, ...], dict[int, tuple]] = {}  # (by name: each number's digits, type, file, name as written)
     for path in dict.fromkeys(part.path for part in parts):
         bits = re.split(r"(\d+)", path.name)
         if len(bits) > 1:
             rest, dot, kind = bits[-1].rpartition(".")
-            runs.setdefault((*bits[:-2], rest if dot else bits[-1]), {})[int(bits[-2])] = (bits[-2], dot + kind)
+            shape = (*bits[:-2], rest if dot else bits[-1])  # (p01 and P02 one run, as on Windows: B-3541)
+            numbers = runs.setdefault(tuple(bit.casefold() for bit in shape), {})
+            numbers[int(bits[-2])] = (bits[-2], dot + kind, path.name, shape)
     said, mixed = [], []
-    for shape, numbers in runs.items():
+    for folded, numbers in runs.items():
         width = len(numbers[min(numbers)][0])
-        if max(numbers) >= PART_NUMBER_BELOW or width >= 5 or not PART_MARKER.search(shape[-2]):
+        if max(numbers) >= PART_NUMBER_BELOW or width >= 5 or not PART_MARKER.search(folded[-2]):
             continue
-        written = Counter(numbers[n][1] for n in sorted(numbers))  # (a part missing named as most parts are)
-        types = {kind.lower() for kind in written}  # (.csv and .CSV are one type: B-3523)
+        written = Counter((numbers[n][3], numbers[n][1]) for n in sorted(numbers))  # (a part missing named as most
+        types = {kind.lower() for _, kind in written}  # parts are; .csv and .CSV are one type: B-3523)
         gone = [n for n in range(1, max(numbers)) if n not in numbers]
         if gone:
-            most = written.most_common(1)[0][0]
+            shape, most = written.most_common(1)[0][0]
             named = [f"{''.join(shape[:-1])}{str(n).zfill(width)}{shape[-1]}{most}" for n in gone[:5]]
             named += [f"{plural(len(gone) - 5, 'other')} between them"] if len(gone) > 5 else []
             said.append(GAP.format(missing=_listed(named), verb="is" if len(gone) == 1 else "are",
                                    around=_listed([numbers[n][0] for n in sorted(numbers)])))  # fmt: skip
         if len(types) > 1:
-            first, last = ("".join((*shape[:-1], *numbers[n][:1], shape[-1], numbers[n][1]))
-                           for n in (min(numbers), max(numbers)))  # fmt: skip
+            first, last = (numbers[n][2] for n in (min(numbers), max(numbers)))
             mixed.append(MIXED.format(first=first, last=last, types=_listed(sorted(types))))
     return " ".join(said), " ".join(mixed)
 

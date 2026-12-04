@@ -246,7 +246,7 @@ def _keep_csvs(request: Request, read: list[tuple[str, bytes]]) -> JSONResponse:
     with jde_import.in_use(TEMP_PREFIX) as folder:  # (held: B-3197)
         paths = _unpacked(folder, [(name, content) for name, content in read if name not in refused])
         parts, said = jde_import.discover([folder])
-        said += list(refused.values())
+        said = [_page_words(line, "files") for line in said] + list(refused.values())
         told = {part.path.name: part for part in parts}
         sheets = [{"title": name, "key": None, "at": 0, "headers": [], "rows": 0, "companies": {}, "csv": True,
                    "problem": why} for name, why in refused.items()]  # fmt: skip
@@ -256,7 +256,7 @@ def _keep_csvs(request: Request, read: list[tuple[str, bytes]]) -> JSONResponse:
             sheets.append({"title": path.name, "key": part.key if part else None, "at": part.at if part else 0,
                            "headers": part.headers if part else [], "rows": jde_import._rows_in(part) if part else 0,
                            "companies": {}, "csv": True,
-                           "problem": part.problem if part else why or jde_import.NOT_ONE})  # fmt: skip
+                           "problem": part.problem if part else why or NOT_ONE_FILE})  # fmt: skip
         sheets.sort(key=lambda sheet: jde_import._name_order(Path(sheet["title"])))
         packed = io.BytesIO()
         with zipfile.ZipFile(packed, "w", zipfile.ZIP_DEFLATED) as book:
@@ -433,9 +433,15 @@ BUSY_TABLE = (
 )
 
 
+# (a file of Load all's CSV files that is none of the reports, as jde_import.NOT_ONE says it of the command's)
+NOT_ONE_FILE = "none of JD Edwards' reports this page loads: its column names are no report's."
+
+
 def _page_words(line: str, what: str) -> str:
     """A line ``jde import`` said, with what it tells a person to do on the command line said as the page does it:
-    the {what} ("files", "workbook") loaded again in a minute, the open PO lines loaded as the whole pull here."""
+    the {what} ("files", "workbook") loaded again in a minute, the open PO lines loaded as the whole pull here, a file
+    of no report one of none this page loads."""
     return (line.replace(jde_loads.UNNUMBERED_COMMAND, UNNUMBERED_LOAD_ALL)
+            .replace(jde_import.NOT_ONE, NOT_ONE_FILE)
             .replace(jde_import.BUSY, BUSY_TABLE.format(what=what))
             .replace(jde_import.DATES_BUSY, jde_loads.DATES_NOT_KEPT))  # fmt: skip

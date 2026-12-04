@@ -324,8 +324,12 @@ With one pay item a line (*match header*), each pay item takes its line's share.
 keyed as before (B-2343, B-3185). Held to key by hand (`TAX_AREA_BY_HAND`): with JD Edwards' tax areas loaded, an area
 whose PST rate on the invoice date is not the law's, as JD Edwards accrues at the area's rate (B-3212); and a PST owed
 on another amount than the pay item's one taxable amount (a line owing the PST that carries no GST), as JD Edwards
-works the GST and the PST out on that one amount (B-3191). Its tax charged is checked against its area's rate as
-under V and C (above, B-3189). With the tax coded to G/L accounts
+works the GST and the PST out on that one amount (B-3191). A province's own PST charged under code B on such an area
+would be paid to the supplier and accrued again: held, matched to its order or not (B-3261). Quebec given code B on
+an area that holds the QST is held to key by hand whatever the invoice charges, matched to its order or not: JD
+Edwards would accrue the QST there, AP Coder works out no QST accrual (a QST not charged is the Self-assessment
+report's), and a QST the invoice charges would be paid twice (B-3543, B-3548). Its tax charged is checked against
+its area's rate as under V and C (above, B-3189). With the tax coded to G/L accounts
 there is no code B; a PO-matched voucher's tax is worked out by Voucher Match on its rows.
 
 **Code U for a PST self-assessed** (D-362, J-35, J-36): give a PST province a tax area that holds its PST alone in
@@ -433,7 +437,8 @@ tax, code B accrues the PST not charged on top, a line charged nothing is Tax N.
 that the area does not hold (a GST-only area) is a line of its own on the PO line's account, Tax N; a charge the PO
 has no line for (freight, a fuel surcharge) is held, or a line of its own on the account of *Charges not on the
 purchase order*. A tax the Tax setup recovers that the code keeps in the expense (the QST under C) is held, as the
-voucher not matched to its order is (B-3530). What can't be keyed so is on the "Not ready" sheet with why, and the same reason holds the voucher in
+voucher not matched to its order is (B-3530); so is, under C, a PST (in Quebec the QST) charged on an area that does
+not hold it, the area's sales tax under that code (B-3241, B-3549). What can't be keyed so is on the "Not ready" sheet with why, and the same reason holds the voucher in
 Ready to export, from a new batch of either format, in the dry run, out of the batch files of a batch made before and
 from the API (`jde_keying.match_problems`, B-3223). An approved invoice's Voucher Match rows are kept with it (D-284);
 a newer pull of the purchase orders that closes its order, no longer lists a line it matches, gives a line another
@@ -1179,8 +1184,9 @@ python -m ap_coder jde import FOLDER_OR_FILES... [--only TABLE...] [--mode upser
 * **Its output read by a program that stops** (`| head -1`, `| more` quit early): a load stops printing and loads on
   to its end, its exit code its own; a dry run ends there with exit code 1; no traceback either way (B-3465).
 * **Its window closed** ends the command, as any kill does (on Windows within 5 seconds; on Linux and macOS at once):
-  a `--mode replace` keeps what was kept before it, a default load keeps the chunks it had loaded. Run the same
-  command again: it ends where a load never cut short ends. A `backup restore` whose window is closed ends too: the
+  the table a `--mode replace` was replacing keeps what was kept before it, and the tables it had replaced before it
+  stay replaced; a default load keeps the tables and the chunks it had loaded. Run the same command again: it ends
+  where a load never cut short ends. A `backup restore` whose window is closed ends too: the
   state before it was backed up first, and the next start says it did not finish; run it again (B-3524).
 * A report the command does not load yet is added to `jde_import.REPORTS` (a key, its table's name, its file name
   prefixes, its loader) and its place in `ORDER`.

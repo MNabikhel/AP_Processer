@@ -1625,3 +1625,24 @@ def test_a_backup_holds_nothing_that_waits_a_short_while_and_the_upload_waits_on
     assert (store.ephemeral("upload:", token, any_of=True) or b"").startswith(b"suppliers.csv\0" + _WAITING)
     done = store.restore_state(made)
     assert done.loading == "" and store.ephemeral("upload:", token, any_of=True) is None
+
+
+def test_a_backup_an_earlier_build_made_while_things_waited_is_restored_without_them(tmp_path):
+    """A backup made by a build before B-3537 can hold what waited a short while when it was made: an upload, a
+    message, a Load's lease. Restored, they came back with it: the upload's bytes in the database again, and the lease
+    of a Load that was under way then answered a Load of that upload with "That file is being loaded now" for up to
+    ten minutes. A restore leaves them out of its copy as a backup does, before the copy becomes the database: the
+    upload is uploaded again (B-3545)."""
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    made = store.backup_now("manual")
+    with contextlib.closing(sqlite3.connect(made)) as conn, conn:  # (what an earlier build's backup can hold)
+        now = time.time()
+        conn.executemany("INSERT INTO ephemeral (kind, token, value, created_at, expires_at) VALUES (?, ?, ?, ?, ?)", [
+            ("upload:", "made-up", b"suppliers.csv\0" + _WAITING, now, now + 3600),
+            ("lease", "jde-files-loading:made-up", b"a load under way", now, now + 600),
+            ("flash", "made-up", b'["' + _WAITING + b'"]', now, now + 60)])  # fmt: skip
+    store.restore_state(made)
+    with contextlib.closing(sqlite3.connect(store.path)) as conn:
+        assert conn.execute("SELECT count(*) FROM ephemeral").fetchone()[0] == 0
+    assert store.take_lease("jde-files-loading:made-up", "a load now", 600)
+    assert not any(_WAITING in p.read_bytes() for p in store.path.parent.glob(store.path.name + "*"))
