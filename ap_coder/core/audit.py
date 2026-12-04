@@ -327,7 +327,7 @@ def _reading_text(action: str, d: dict[str, Any]) -> str | None:
         return f"{d.get('file', '')}: {str(d.get('error', ''))[:160]}"
     if action in ("email_sorted", "email_bank_change"):
         parts = [f'{d.get("label", "")}: "{d.get("subject", "")}"']
-        parts += [f"{d[k]} {w}" for k, w in (("to_queue", "to the review queue"), ("statements", "to Statements"),
+        parts += [f"{d[k]} {w}" for k, w in (("to_queue", "to the review queue"), ("statements", "kept as statements"),
                                              ("set_aside", "set aside for a person")) if d.get(k)]  # fmt: skip
         return " · ".join(parts) + (f" ({'; '.join(d.get('reasons') or [])})" if action == "email_bank_change" else "")
     if action == "email_triage_done":

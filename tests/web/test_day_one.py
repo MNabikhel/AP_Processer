@@ -576,14 +576,18 @@ def set_up(store: Store, screens: str, shown: str) -> set[str]:
     return {page_meta(store, p.key).title for p in PAGES}
 
 
+# Short names texts gave pages, which no menu has (B-3630, B-3641).
+SHORT_NAMES = {"Learning", "Statements"}
+
+
 def pages_named(text: str, titles: set[str], menu: set[str]) -> list[str]:
-    """The pages ``text`` names by one of ``titles``: "on Exports", "the Vendors page", "Exports →"; and "the ...
-    page" of a name not in ``menu``."""
+    """The pages ``text`` names by one of ``titles``: "on Exports", "the Vendors page", "Exports →", "(Exports)"; and
+    "the ... page" of a name not in ``menu``."""
     found = []
     for title in titles:
         name = re.escape(title)
         on = (rf"\b(?:on|to|from|in|at|under|the|see|open)\s+{name}\b|\b{name}\s+(?:page|tab)s?\b|\b{name}\s*→"
-              rf"|→\s*{name}\b")  # fmt: skip
+              rf"|→\s*{name}\b|\({name}\)")  # fmt: skip
         found += [title] if re.search(on, text) else []
     named = re.finditer(r"\bthe\s+([A-Z][\w&]*(?:\s[\w&]+){0,2}?)\s+pages?\b", text)
     return found + [m.group(1) for m in named if " ".join(m.group(1).split()) not in menu | OFF_THE_MENU]
@@ -591,7 +595,8 @@ def pages_named(text: str, titles: set[str], menu: set[str]) -> list[str]:
 
 def dashboard_texts() -> list[tuple[str, str]]:
     """Every text the dashboard's code holds that a page may show: each template's words and links (an expression
-    ``{{ ... }}`` said "…", its quoted strings kept), each script's, each string of its Python (docstrings aside)."""
+    ``{{ ... }}`` said "…", its quoted strings kept), each script's, each string of its Python (docstrings aside), and
+    of the Python that writes the doctor's lines, the Activity's, the exports' and their files' (B-3641)."""
     import ast
     import html
 
@@ -613,7 +618,9 @@ def dashboard_texts() -> list[tuple[str, str]]:
         texts.append(
             (path.name, re.sub(r"/\*.*?\*/|^\s*//.*$", "", path.read_text(encoding="utf-8"), flags=re.S | re.M))
         )
-    for path in sorted(web.rglob("*.py")):
+    code = ROOT / "ap_coder"
+    for path in sorted([*web.rglob("*.py"), *(code / "erp").rglob("*.py"), code / "ops" / "doctor.py",
+                        code / "core" / "audit.py"]):  # fmt: skip
         tree, skip = ast.parse(path.read_text(encoding="utf-8")), set()
         for node in ast.walk(tree):
             body = getattr(node, "body", None)
@@ -645,7 +652,8 @@ def test_the_pages_name_each_page_as_the_menu_of_their_set_up_does(client, store
     always = set.intersection(*menus.values())
     wrong = []
     for name, text in dashboard_texts():  # a template's words are shown in every set-up
-        wrong += [(name, title) for menu in menus.values() for title in pages_named(text, every - menu, always)]
+        wrong += [(name, title) for menu in menus.values()
+                  for title in pages_named(text, (every - menu) | SHORT_NAMES, always)]  # fmt: skip
 
     report = SimpleNamespace(requires_review=False, adjusted_confidence=0.97, review_threshold=0.85, checks={},
                              issues=[Issue(WARNING, code, "a finding") for code in CHECKS])  # fmt: skip
@@ -690,6 +698,73 @@ def test_help_the_jde_files_page_and_the_setup_report_name_no_page_by_a_word_no_
                 if title not in menu and said in text:
                     wrong.append((setup, path, said))
     assert not wrong, wrong
+
+
+def test_the_jde_settings_files_doctor_batch_emails_and_hub_name_learning_and_exports_as_the_menu_does(
+    client, store, monkeypatch
+):
+    """Settings → JD Edwards E1 said "change them on Learning" and "(Learning)" of the control accounts and "JD
+    Edwards gets the batch files (Exports)" on its API card, the JD Edwards files page "Change the payable or tax
+    objects on Learning" and "Learning lists the objects saved", the doctor "(Exports → the batch → JD Edwards API)",
+    a JD Edwards batch's README.txt "Exports → Past batches → Undo this batch", an email's line and the Activity "to
+    Statements", and the finance hub's data dictionary "as on Learning & accuracy": names no menu has, or not with
+    JD Edwards shown, where it says What was learned and To key into JDE. In each of the four set-ups each names the
+    page as that set-up's menu does (the Activity says "kept as statements"); without JD Edwards the export page's
+    sentences read as before (B-3641)."""
+    import html
+    import io
+    import zipfile
+
+    from ap_coder.core.audit import describe
+    from ap_coder.erp import jde_ais, jde_post, jde_settings
+    from ap_coder.erp.hub.tables import TABLES
+    from ap_coder.ops.doctor import store_checks
+    from ap_coder.web.core import page_meta
+    from ap_coder.web.pages.exports import jde_file
+    from ap_coder.web.pages.process import email_line
+    from tests.web.test_web_jde_workbook import _aai_csv, _card, _token
+    from tests.webclient import follow
+
+    rows = [["PC", f"0000{n}", "", f"412{n}", "", "Trade", str(n + 1)] for n in range(len(SETUPS))]
+    _card(client, "aai", "aai/upload-table", "aai/load-table", _aai_csv(rows), "F0012.csv")
+    lines = ("Document Number,Doc Type,Doc Co,G/L Date,Line Number,Account Number,Amount,Remark,Supplier Number,"
+             "Supplier Name\r\n5302,ZP,00001,2026-08-11,1,1110.6300,96.40,gravel,20001,STONEBANK GRAVEL\r\n"
+             "5302,ZP,00001,2026-08-11,2,1000.4120,-96.40,,20001,STONEBANK GRAVEL\r\n")  # fmt: skip
+    answer = client.post("/jde-files/journal/upload", files={"file": ("gl.csv", lines.encode())}, headers=PAGE)
+    journal = _token(answer, "journal")
+    held = store.list_invoices(REVIEW)[0]
+    store.approve_invoice(held["id"], store.get_invoice(held["id"])["ai_output"], "Jane")
+    batch = store.create_export_batch([held["id"]], jde_settings.FORMAT)
+    monkeypatch.setattr(jde_post, "waiting", lambda _store: [{"invoice_id": held["id"]}])
+    mail = SimpleNamespace(error="", triage=None, saved=[], statements=["s.pdf"], held=[], skipped=[], email="a.eml")
+    sorted_mail = {"action": "email_sorted", "detail": {"label": "Statement", "subject": "June", "statements": 1}}
+    hub = " ".join(c.meaning for table in TABLES.values() for c in table.columns)
+    every, wrong, said = set.union(*(set_up(store, *setup) for setup in SETUPS)), [], {}
+    for n, setup in enumerate(SETUPS):
+        menu = set_up(store, *setup)
+        learning, exports = page_meta(store, "learning").title, page_meta(store, "exports").title
+        texts = [client.get(path).text for path in ("/settings/jde", f"/jde-files?journal={journal}")]
+        texts.append(follow(client, client.post("/jde-files/aai/use", data={"kind": "trade", "object": f"412{n}"},
+                                                headers=PAGE)))  # fmt: skip
+        texts.append(client.get("/settings/jde").text)  # (a payable object saved: the control accounts listed)
+        store.set_setting(jde_ais.SETTING_KEY, json.dumps({"base_url": "https://jde.example.local:9300", "step2": 1}))
+        texts += [check.detail for check in store_checks(store, False) if check.area.startswith("JD Edwards API")]
+        store.set_setting(jde_ais.SETTING_KEY, "")
+        texts.append(zipfile.ZipFile(io.BytesIO(jde_file(store, batch)[0])).read("README.txt").decode())
+        texts += [email_line(mail, statements=page_meta(store, "statements").title)[0], describe(sorted_mail), hub]
+        texts = [" ".join(re.sub(r"<[^>]+>", " ", html.unescape(text)).split()) for text in texts]
+        wrong += [(setup, title) for text in texts for title in pages_named(text, SHORT_NAMES | (every - menu), menu)]
+        assert f"change them on {learning}" in texts[3] and f"{learning} lists the objects saved" in texts[2]
+        assert f"Change the payable or tax objects on {learning}" in texts[1]
+        assert "1 kept as statements" in texts[-2] and f"as on {learning}." in texts[-1]
+        said[setup] = [next(t for t in texts if phrase in t) for phrase in ("batch files (", "to be sent (",
+                                                                             "If the load fails")]  # fmt: skip
+        assert all(exports in text for text in said[setup]), said[setup]
+    plain = said[("everything", "0")]
+    assert "Off: AP Coder connects to nothing. JD Edwards gets the batch files (Exports), as before." in plain[0]
+    assert "1 voucher(s) waiting to be sent (Exports → the batch → JD Edwards API)" in plain[1]
+    assert "in AP Coder, Exports → Past batches → Undo this batch, fix, and export again." in plain[2]
+    assert not wrong, sorted(set(wrong), key=str)
 
 
 def test_getting_started_lists_the_menu_of_a_new_laptop_folder(tmp_path):

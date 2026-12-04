@@ -425,10 +425,11 @@ def _where(url: str) -> tuple[str, int | None]:
         return url, None
 
 
-def status(cfg: AisSettings) -> tuple[bool, str]:
-    """(usable, plain-English state) for the settings page and ``jde status``."""
+def status(cfg: AisSettings, exports: str) -> tuple[bool, str]:
+    """(usable, plain-English state) for the settings page and ``jde status``; ``exports``: the export page's name in
+    the menu of the set-up in force (``web.core.page_meta``)."""
     if not cfg.on:
-        return False, "Off: AP Coder connects to nothing. JD Edwards gets the batch files (Exports), as before."
+        return False, f"Off: AP Coder connects to nothing. JD Edwards gets the batch files ({exports}), as before."
     for problem in (address_problem(cfg.base_url), "" if cfg.password else "No password saved."):
         if problem:
             return False, problem

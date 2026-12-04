@@ -220,13 +220,28 @@ def _mode(inv: dict[str, Any]) -> str:
             FAILED: "failed"}.get(inv["status"], "other")  # fmt: skip
 
 
+def _closed_posting(store: Store, reference: ReferenceData | None, doc: dict[str, Any]) -> dict[str, Any]:
+    """The read-only screen's GL posting card, as the review screen draws it (``invoice_view.analyse``): with JD
+    Edwards the export in use, a tax JD Edwards posts itself from the voucher's pay item is said so. A stored document
+    the voucher's rule cannot judge (an older build's, a failed reading's) is drawn without it, as before."""
+    from ap_coder.erp import jde_settings
+
+    if jde_settings.in_use(store):
+        try:
+            js = jde_settings.for_voucher(doc, jde_settings.load(store))
+            return invoice_totals.distribution(doc, reference, js)
+        except (ValueError, TypeError, AttributeError, LookupError):  # (pydantic's ValidationError is a ValueError)
+            pass
+    return invoice_totals.distribution(doc, reference)
+
+
 def _closed(store: Store, reference: ReferenceData | None, inv: dict[str, Any]) -> dict[str, Any]:
     """What the read-only screen shows for an invoice that is not being reviewed."""
     doc = inv.get("final_output") or inv.get("ai_output") or {}
     out: dict[str, Any] = {"stored": invoice_totals.stored_summary(inv, doc), "posting": None, "edits": "",
                            "same": False}  # fmt: skip
     if doc.get("gl_distribution"):
-        out["posting"] = invoice_totals.distribution(doc, reference)
+        out["posting"] = _closed_posting(store, reference, doc)
     if inv["status"] in (APPROVED, PENDING):
         edits = inv.get("edits") or []
         changed = [e for e in edits if e != "line_coded"]

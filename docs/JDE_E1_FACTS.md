@@ -123,7 +123,8 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     review screen's Rates and GL accounts says it is "posted by JD Edwards" (B-3603), when the Tax setup recovers it:
     one kept in the expense or on its own account says so there, whatever the voucher's code (B-3615). The Tax rows
     of the GL posting preview and the spend bar above it ask the same rule, so the three say one thing
-    (`web/invoice_totals.py` `distribution`, `spend_split`, B-3631).
+    (`web/invoice_totals.py` `distribution`, `spend_split`, B-3631), as does the GL posting card of an invoice's
+    read-only page once it is approved or rejected (B-3640).
 - **J-63** · confirmed · A voucher's Service/Tax date (`DSVJ`, F0411Z1 `VLDSVJ`) is the date matched against the tax
   area's effective dates: the area's row in force on it gives the rates. Left blank, the G/L date is used.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/cross-product/9.2/eoatp/fields-required-for-processing-tax-information-on-batch-invoices.html>;

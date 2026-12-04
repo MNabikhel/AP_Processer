@@ -316,7 +316,7 @@ def validate(
     return out
 
 
-UNDO_TEXT = "in AP Coder, Exports → Past batches → Undo this batch, fix, and export again."
+UNDO_TEXT = "in AP Coder, {exports} → Past batches → Undo this batch, fix, and export again."
 
 
 def companies_of(invoices: list[dict[str, Any]], settings: JdeSettings) -> str:
@@ -329,12 +329,13 @@ def companies_of(invoices: list[dict[str, Any]], settings: JdeSettings) -> str:
 def readme(
     files: dict[str, bytes], settings: JdeSettings, batch: int | str, invoices: list[dict[str, Any]],
     left_out: Mapping[int, list[str]] | None = None, to_check: Mapping[int, list[str]] | None = None,
-    no_undo: str = "", site: str = "",
+    no_undo: str = "", site: str = "", exports: str = "Exports",
 ) -> str:  # fmt: skip
     """README.txt of the ZIP: what is in it and how to load it. ``left_out``: invoices not in the file;
     ``to_check``: invoices in it that the current settings would refuse (a batch downloaded again); the invoices whose
     Pay from account has no VLGLBA mapped are listed too (``bank_notes``). ``no_undo``: why the batch can't be undone
-    (vouchers JD Edwards has, or may have), said instead of the undo (B-1203). ``site``: the batch's code (VLEDBT)."""
+    (vouchers JD Edwards has, or may have), said instead of the undo (B-1203). ``site``: the batch's code (VLEDBT).
+    ``exports``: the export page's name in the menu of the set-up that writes it, where the undo is."""
     totals: dict[str, float] = {}
     for inv in invoices:
         final = inv.get("final_output") or {}
@@ -384,7 +385,7 @@ def readme(
         "3. Run R04110ZA in FINAL mode. The Z-rows are marked processed (VLEDSP = 1) and the vouchers are created.",
         "4. Post the voucher batch (P0011 / R09801) as usual.",
         "",
-        f"If the load fails: {no_undo or UNDO_TEXT}",
+        f"If the load fails: {no_undo or UNDO_TEXT.format(exports=exports)}",
         "Each voucher's transaction number (EDTN) is APC + the AP Coder invoice number, a dash and a code of the",
         "invoice; the batch number ends in a code of the batch: two AP Coder data folders, or one put back from a",
         "backup, never give two vouchers the same keys.",
@@ -423,12 +424,14 @@ def build_zip(
     left_out: Mapping[int, list[str]] | None = None, to_check: Mapping[int, list[str]] | None = None,
     left_invoices: list[dict[str, Any]] = (), no_undo: str = "", check_now: bool = False, site: str = "",
     po_matches: Mapping[int, VoucherMatch] | None = None, prior: Mapping[str, list[dict[str, Any]]] | None = None,
+    exports: str = "Exports",
 ) -> tuple[bytes, str, str]:  # fmt: skip
     """(ZIP bytes, file name, mime type): the CSVs and a README.txt. ``left_invoices``: the invoices of ``left_out``,
     for their vendor, number and date in DRY_RUN.txt (B-1197); ``no_undo``: why it can't be undone (``readme``);
     ``check_now``: ``to_check`` is what ``validate`` now finds in ``invoices`` (each voucher prepared once for all);
     ``site``: the batch's code in VLEDBT (``batch_site``); ``po_matches``: the PO-matched vouchers' voucher matches
-    (``jde_keying.po_matches``, D-284); ``prior``: what the checks and the dry run read (``batch_prior``)."""
+    (``jde_keying.po_matches``, D-284); ``prior``: what the checks and the dry run read (``batch_prior``);
+    ``exports``: the export page's name in the menu (``readme``)."""
     vouchers = _vouchers(invoices, settings, vendor_lookup, on)
     if check_now:
         to_check = validate(invoices, settings, vendor_lookup, prior, prepared=vouchers)
@@ -438,7 +441,7 @@ def build_zip(
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
         for name, data in files.items():
             zf.writestr(name, data)
-        zf.writestr("README.txt", readme(files, settings, batch, invoices, left_out, to_check, no_undo, site))
+        zf.writestr("README.txt", readme(files, settings, batch, invoices, left_out, to_check, no_undo, site, exports))
         report = dry_run(invoices, settings, vendor_lookup, prior=prior, batch=batch, fx_rates=fx_rates, on=on,
                          prepared=vouchers, site=site, po_matches=po_matches)  # fmt: skip
         for h in report["held"]:

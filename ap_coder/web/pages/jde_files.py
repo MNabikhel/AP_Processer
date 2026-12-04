@@ -107,7 +107,17 @@ from ap_coder.ops.jde_loads import (
 )
 from ap_coder.web import errors, files
 from ap_coder.web.access import has
-from ap_coder.web.core import current_store, done, get_store, one_connection, page_router, refuse, render, reviewer
+from ap_coder.web.core import (
+    current_store,
+    done,
+    get_store,
+    one_connection,
+    page_meta,
+    page_router,
+    refuse,
+    render,
+    reviewer,
+)
 from ap_coder.web.files import (
     EMPTY,
     NO_ROWS,
@@ -1306,8 +1316,8 @@ def aai_use(request: Request, kind: str = Form(""), object: str = Form("")) -> J
     jde_aai.use(store, offer.kind, [offer.object], actor=reviewer())
     return _said(request, "aai", [f"Object {offer.object} ({', '.join(offer.items)}) is saved among the "
                                   f"{offer.words} objects: it is never suggested for a coding line, and the past "
-                                  "coding's lines to it are read as JD Edwards' own. Learning lists the objects "
-                                  "saved."])  # fmt: skip
+                                  "coding's lines to it are read as JD Edwards' own. "
+                                  f"{page_meta(store, 'learning').title} lists the objects saved."])  # fmt: skip
 
 
 @router.post(HERE + "/aai/intercompany")
@@ -1320,8 +1330,9 @@ def aai_intercompany(request: Request, offset: list[str] = Form([])) -> JSONResp
         return refuse("Tick the G/L offsets of the companies of your group the AAIs list: nothing was changed.")
     objects = list(dict.fromkeys(obj for code in offset for obj in others[code]))
     jde_aai.use(store, jde_aai.INTERCOMPANY, objects, actor=reviewer())
+    learning = page_meta(store, "learning").title
     return _said(request, "aai", [f"Object {', '.join(objects)} of G/L offset {', '.join(offset)} saved among the "
-                                  "intercompany payable objects. Learning lists the objects saved."])  # fmt: skip
+                                  f"intercompany payable objects. {learning} lists the objects saved."])  # fmt: skip
 
 
 # --- 12: each company's open period, from its fiscal date pattern (D-301), with one click ----------------------------

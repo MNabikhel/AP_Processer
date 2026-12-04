@@ -5,19 +5,24 @@ voucher's pay item."""
 from __future__ import annotations
 
 import html
+import json
 import re
+
+import pytest
 
 from ap_coder.coding.tax import build_gl_distribution
 from ap_coder.core.reference_data import ReferenceData, ReferenceTable
 from ap_coder.core.schema import InvoiceCoding
+from ap_coder.core.store import APPROVED, FAILED, PARKED, PENDING, REJECTED, REVIEW
 from ap_coder.core.tax_setup import TaxRateTable, TaxSetup, TaxTreatment
 from ap_coder.erp import jde_review, jde_settings
 from ap_coder.web.invoice_totals import distribution, spend_split, tax_check
+from tests.browser import settle
 from tests.conftest import DATA
 from tests.web.test_web_invoice import PAGE, form_of
-from tests.web.test_web_review_voucher import _id, _jde_on, demo_db, me, store
+from tests.web.test_web_review_voucher import _id, _jde_on, browser, demo_db, me, store
 
-__all__ = ["demo_db", "me", "store"]  # the review screen's fixtures, shared
+__all__ = ["browser", "demo_db", "me", "store"]  # the review screen's fixtures, shared
 
 JDE = "posted by JD Edwards"
 EXPENSE = "expense lines"
@@ -239,3 +244,152 @@ def test_the_review_screens_posting_preview_and_spend_bar_say_where_the_voucher_
     _jde_on(store, default_bu="CC400", amount_mode=jde_settings.AMOUNT_TAX)
     shown = posting(invoice_id)
     assert "GST posted by JD Edwards" in shown and "(tax)" not in shown and "⚠ not mapped" not in shown
+
+
+# --- The read-only page of an invoice no longer in review says what the page in review said ------------------------
+
+
+def _stored(store, invoice_id: int, doc: dict, status: str = APPROVED) -> None:
+    """Invoice ``invoice_id`` as an older build or this one left it: ``doc`` its coding (the reviewer's once approved
+    or waiting for a second approval, else the one read), in ``status``."""
+    final = json.dumps(doc) if status in (APPROVED, PENDING) else None
+    with store._conn() as conn:
+        conn.execute("UPDATE invoices SET status = ?, final_output = ?, ai_output = ? WHERE id = ?",
+                     (status, final, json.dumps(doc), invoice_id))  # fmt: skip
+
+
+def _card(client, invoice_id: int) -> tuple[dict[str, tuple], bool]:
+    """({tax: (GL account cell, its to-do mark, JDE account cell or None)} of the Tax rows of the read-only page's GL
+    posting card, and whether the card has its JDE account column)."""
+    page = client.get(f"/review/{invoice_id}")
+    assert page.status_code == 200
+    card = page.text.split('<section class="card inv-posting">', 1)[1].split("</section>", 1)[0]
+    rows = {}
+    for row in re.findall(r"<tr data-post-line=.*?</tr>", card, re.S):
+        if '<span class="rvw-kind">Tax</span>' not in row:
+            continue
+        gl = re.search(r'<div class="gl( todo)?" title="[^"]*">([^<]*)<small>', row)
+        jde = re.search(r"<td class=\"c-jde[^\"]*\" data-ani>([^<]*)</td>", row)
+        desc = re.search(r'<td class="w c-desc">([^<]*)</td>', row)
+        rows[html.unescape(desc[1]).split()[0]] = (html.unescape(gl[2]), bool(gl[1]),
+                                                   html.unescape(jde[1]) if jde else None)  # fmt: skip
+    return rows, "JDE account</th>" in card
+
+
+def test_the_read_only_page_says_a_tax_jd_edwards_posts_itself_is_posted_by_jd_edwards(client, store):
+    """B-3640: with JD Edwards the export in use, the read-only page of an approved or rejected invoice drew its GL
+    posting card without the JD Edwards settings: a GST, HST or QST recovered on the voucher's pay item read "⚠ not
+    mapped" with the to-do mark, where the page in review said "posted by JD Edwards" (B-3631)."""
+    _jde_on(store, default_bu="100", amount_mode=jde_settings.AMOUNT_TAX)
+    invoice_id = _id(store, "Prairie")
+    posted = (JDE, False, JDE)
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference())[1])
+    assert _card(client, invoice_id) == ({"GST": posted, "QST": posted}, True)
+    _stored(store, invoice_id, _invoice("ON", [("HST", 0.13)], _reference())[1])
+    assert _card(client, invoice_id) == ({"HST": posted}, True)
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference())[1], REJECTED)
+    assert _card(client, invoice_id) == ({"GST": posted, "QST": posted}, True)
+    # the QST kept in the expense: no Tax row of its own, the GST still the pay item's
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference(QST="expense_to_line"))[1])
+    assert _card(client, invoice_id) == ({"GST": posted}, True)
+    # needing an account of AP Coder's and having none: the voucher's code recovers nothing
+    _jde_on(store, default_bu="100", amount_mode=jde_settings.AMOUNT_TAX,
+            tax_map={**jde_settings.default_tax_map(), "QC": jde_settings.TaxArea("ZQCGQ", "E")})  # fmt: skip
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference())[1])
+    unmapped = (UNMAPPED, True, "not mapped")
+    assert _card(client, invoice_id) == ({"GST": unmapped, "QST": unmapped}, True)
+    # the tax coded to G/L lines: its account, or "not mapped" where it has none
+    _jde_on(store, default_bu="100", amount_mode=jde_settings.AMOUNT_GL)
+    assert _card(client, invoice_id) == ({"GST": unmapped, "QST": unmapped}, True)
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference(GST="recoverable:2310"))[1])
+    rows, _jde_column = _card(client, invoice_id)
+    assert rows["GST"][:2] == ("2310", False) and rows["GST"][2] not in (JDE, "not mapped") and JDE not in str(rows)
+
+
+def test_without_jd_edwards_the_read_only_pages_posting_card_is_as_before(client, store):
+    invoice_id = _id(store, "Prairie")
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference())[1])
+    plain = ({"GST": (UNMAPPED, True, None), "QST": (UNMAPPED, True, None)}, False)
+    assert _card(client, invoice_id) == plain
+    _jde_on(store, default_bu="100", amount_mode=jde_settings.AMOUNT_TAX)
+    store.set_setting(jde_settings.SHOW_SETTING, "0")  # hidden
+    assert _card(client, invoice_id) == plain
+
+
+def _odd(doc: dict) -> list[dict]:
+    """Stored documents the voucher's rule cannot judge, as an older build or a failed reading may have left them."""
+    tax = doc["tax_lines"][0]
+    return [{**doc, "line_items": None}, {**doc, "tax_lines": None},
+            {**doc, "tax_lines": [{**tax, "tax_type": "ECO"}]}, {**doc, "tax_lines": [{"tax_type": None}]},
+            {**doc, "subtotal": "n/a"}, {**doc, "invoice_date": "last week"},
+            {**doc, "currency": 7}, {**doc, "line_items": [{"description": "shelving", "amount": None}]}]  # fmt: skip
+
+
+@pytest.mark.parametrize("status", [APPROVED, REJECTED, PENDING, PARKED, FAILED, "nogl"])
+def test_a_stored_document_the_rule_cannot_judge_still_opens_with_the_card_as_before(client, store, monkeypatch,
+                                                                                     status):  # fmt: skip
+    """Whatever an invoice no longer in review holds, its read-only page opens; where the JD Edwards rule cannot judge
+    it, the card is drawn as it was without the JD Edwards settings."""
+    _jde_on(store, default_bu="100", amount_mode=jde_settings.AMOUNT_TAX)
+    if status == "nogl":  # waiting for review, with no GL accounts to code it with yet
+        monkeypatch.setattr("ap_coder.web.pages.invoice.reference_or_none", lambda _store: None)
+    invoice_id = _id(store, "Prairie")
+    good = _invoice("QC", QUEBEC, _reference())[1]
+    _stored(store, invoice_id, good, REVIEW if status == "nogl" else status)
+    assert _card(client, invoice_id)[0] == {"GST": (JDE, False, JDE), "QST": (JDE, False, JDE)}
+    for doc in _odd(good):
+        _stored(store, invoice_id, doc, REVIEW if status == "nogl" else status)
+        assert _card(client, invoice_id) == ({"GST": (UNMAPPED, True, None), "QST": (UNMAPPED, True, None)}, False)
+    # a company no longer there, or no province at all: judged, as the page in review judges them
+    _stored(store, invoice_id, {**good, "company": "99999"}, REVIEW if status == "nogl" else status)
+    assert _card(client, invoice_id)[0] == {"GST": (JDE, False, JDE), "QST": (JDE, False, JDE)}
+    _stored(store, invoice_id, {"gl_distribution": good["gl_distribution"], "grand_total": good["grand_total"]},
+            REVIEW if status == "nogl" else status)  # fmt: skip
+    unmapped = (UNMAPPED, True, "not mapped")
+    assert _card(client, invoice_id)[0] == {"GST": unmapped, "QST": unmapped}
+
+
+# What the read-only page's GL posting card shows in a browser: the columns drawn, whether the table scrolls sideways or
+# its total is past the card, and of each row its kind, the width of its GL account, whether that is cut, and its JDE
+# account when the cell is drawn and says it in full.
+CARD_DRAWN = """() => { const card = document.querySelector('section.inv-posting');
+    const wrap = card.querySelector('.rvw-gl'); const box = wrap.getBoundingClientRect();
+    const drawn = (e) => getComputedStyle(e).display !== 'none';
+    const rows = [...card.querySelectorAll('tbody tr')].map((tr) => { const gl = tr.querySelector('.gl');
+        const jde = tr.querySelector('td.c-jde');
+        return {kind: tr.querySelector('.rvw-kind').textContent.trim().split(' ')[0],
+                gl: Math.round(gl.getBoundingClientRect().width), cut: gl.scrollWidth > gl.clientWidth + 1,
+                jde: drawn(jde) && jde.scrollWidth <= jde.clientWidth + 1 ? jde.textContent.trim() : null}; });
+    return {columns: [...card.querySelectorAll('thead th')].filter(drawn).map((e) => e.textContent.trim()),
+            scroll: wrap.scrollWidth - wrap.clientWidth, rows,
+            totalIn: wrap.querySelector('tfoot td:last-child').getBoundingClientRect().right <= box.right + 1}; }"""
+
+
+def test_in_a_browser_the_read_only_pages_gl_account_keeps_its_room_beside_the_jde_account(browser, store):
+    """B-3642: with JD Edwards the export in use and cost centers, the read-only page's GL posting card took the JDE
+    account column (B-3640) in the narrow card it has beside the document: on a 1366 laptop each line's GL account was
+    cut to its first figure ("6…") and the tax's "posted by JD Edwards" to "p…", and at 150% zoom the account lost
+    its name."""
+    _jde_on(store, default_bu="100", amount_mode=jde_settings.AMOUNT_TAX)
+    invoice_id = _id(store, "Prairie")
+    _stored(store, invoice_id, _invoice("QC", QUEBEC, _reference())[1])
+    chromium, base = browser
+    for width, height in ((1920, 1080), (1366, 768), (911, 512), (683, 384)):  # a 1366 laptop at 100%, 150%, 200%
+        page = chromium.new_page(viewport={"width": width, "height": height})
+        errors: list[str] = []
+        page.on("pageerror", lambda e, errors=errors: errors.append(str(e)))
+        page.goto(f"{base}/review/{invoice_id}")
+        settle(page)
+        found = page.evaluate(CARD_DRAWN)
+        said = (width, found)
+        assert found["scroll"] == 0 and found["totalIn"], said  # (B-793, B-821)
+        assert {"GL account", "JDE account", "Amount"} <= set(found["columns"]), said
+        lines = [row for row in found["rows"] if row["kind"] == "Line"]
+        taxes = [row for row in found["rows"] if row["kind"] == "Tax"]
+        # each line's account: its number in full and room for the start of its name
+        assert lines and all(not row["cut"] and row["gl"] >= 100 for row in lines), said
+        assert len(taxes) == 2 and all(row["jde"] == JDE for row in taxes), said  # said in full, in its JDE account
+        if width == 1920:  # with the room for it, the cost center stays
+            assert "Cost center" in found["columns"], said
+        assert errors == []
+        page.close()

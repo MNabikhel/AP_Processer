@@ -399,7 +399,7 @@
         {% if journal.read and journal.state not in ("same_file", "refused") %}
         <button class="btn primary" type="submit" data-load="journal"><span class="ms" aria-hidden="true">school</span>{{ load.journal.button or "Load this journal" }}</button>
         {% endif %}
-        {% if journal.read %}<a class="btn" href="/learning?journal={{ journal.token }}#history">Change the payable or tax objects on Learning</a>{% endif %}
+        {% if journal.read %}<a class="btn" href="/learning?journal={{ journal.token }}#history">Change the payable or tax objects on {{ page_title("learning") }}</a>{% endif %}
         {{ cancel("journal") }}
       </div>
     </form>

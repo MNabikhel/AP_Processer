@@ -144,7 +144,9 @@ def main(args: argparse.Namespace) -> int:
         for line in jde_sync.report_lines(report, shown=50):
             write_line(line)
         return 0 if report["ok"] else 1
-    _, note = jde_ais.status(cfg)
+    from ..web.core import page_meta
+
+    _, note = jde_ais.status(cfg, page_meta(store, "exports").title)
     print(f"JD Edwards API: {note}")
     if cfg.base_url:
         print(f"AIS address: {cfg.base_url} · environment {cfg.environment or '(none)'} · user "

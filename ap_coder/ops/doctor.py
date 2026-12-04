@@ -450,13 +450,13 @@ def store_checks(store: Any, server: bool) -> list[Check]:
     if jde_settings.receipts_none(store):
         checks.append(Check("JD Edwards receipts", WARN, jde_settings.receipts_none_said()))
     cfg = jde_ais.load(store)
-    if not cfg.on:
-        from ..web.core import page_meta  # (the page as the menu of this set-up names it, B-3630)
+    from ..web.core import page_meta  # (the page as the menu of this set-up names it, B-3630)
 
-        checks.append(Check("JD Edwards API", SKIP, f"off: JD Edwards gets the batch files "
-                                                    f"({page_meta(store, 'exports').title})"))  # fmt: skip
+    exports = page_meta(store, "exports").title
+    if not cfg.on:
+        checks.append(Check("JD Edwards API", SKIP, f"off: JD Edwards gets the batch files ({exports})"))
     else:
-        usable, state = jde_ais.status(cfg)
+        usable, state = jde_ais.status(cfg, exports)
         detail = state if usable else f"on, but: {state} (Settings → JD Edwards E1 → API connection)"
         checks.append(Check("JD Edwards API", PASS if usable else FAIL, detail))
         tested = jde_ais.last_test(store)
@@ -470,7 +470,7 @@ def store_checks(store: Any, server: bool) -> list[Check]:
             checks.append(Check("JD Edwards API test", WARN, f"failed {tested.get('at', '')}: {error}"))
         queue = jde_post.waiting(store)
         checks.append(Check("JD Edwards API queue", WARN if queue else PASS,
-                            f"{len(queue)} voucher(s) waiting to be sent (Exports → the batch → JD Edwards API)"
+                            f"{len(queue)} voucher(s) waiting to be sent ({exports} → the batch → JD Edwards API)"
                             if queue else "nothing waiting"))  # fmt: skip
     hub = HubConfig.load(store)
     if not hub.enabled:

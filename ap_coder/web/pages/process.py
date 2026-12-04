@@ -178,10 +178,10 @@ def save_upload(folder: Path, name: str, content: bytes) -> Path:
     return target
 
 
-def email_line(mail: Unpacked, already: int = 0, repeated: int = 0) -> tuple[str, str]:
+def email_line(mail: Unpacked, already: int = 0, repeated: int = 0, *, statements: str) -> tuple[str, str]:
     """(text, tone) about a saved email: what it was, where its attachments went, what was left out and why.
     ``already``: how many of its files were skipped as already in AP Coder, ``repeated``: as the same as another file
-    of this run (neither sent to the review queue)."""
+    of this run (neither sent to the review queue); ``statements``: the statements page's name in the menu."""
     if mail.error:
         return (f"{mail.email} {mail.error}. It was moved to the emails/could not read subfolder; ask the sender to "
                 "send the invoice again."), "err"  # fmt: skip
@@ -194,7 +194,7 @@ def email_line(mail: Unpacked, already: int = 0, repeated: int = 0) -> tuple[str
     if already:
         went.append(f"{ui.plural(already, 'attachment')} already in AP Coder")
     if mail.statements:
-        went.append(f"{ui.plural(len(mail.statements), 'statement')} to Statements")
+        went.append(f"{ui.plural(len(mail.statements), 'statement')} to {statements}")
     if mail.held:
         went.append(f"{ui.plural(len(mail.held), 'attachment')} set aside for a person")
     kind = t.label if t else "Email"
@@ -1077,7 +1077,7 @@ def _email_lines(store: Store, mails: list[Unpacked], read: list[Any], include_f
             already += sha in known
             repeated += sha is not None and sha not in known and sha in seen
             seen.add(sha)
-        text, tone = email_line(mail, already, repeated)
+        text, tone = email_line(mail, already, repeated, statements=page_meta(store, "statements").title)
         lines.append({"text": text, "tone": tone, "icon": "gpp_maybe" if tone == "err" and mail.triage else "mail"})
         inbox.log_sorted(store, mail)
     return lines

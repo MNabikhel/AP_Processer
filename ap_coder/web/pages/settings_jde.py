@@ -50,6 +50,7 @@ from ap_coder.web.core import (
     get_store,
     jobs,
     one_connection,
+    page_meta,
     page_router,
     posted_form,
     refuse,
@@ -412,7 +413,7 @@ def _company_values(form: Any) -> dict[str, dict[str, Any]] | str:
 def api_context(store: Store) -> dict[str, Any]:
     """What the API connection card shows (never the password)."""
     cfg = jde_ais.load(store)
-    usable, note = jde_ais.status(cfg)
+    usable, note = jde_ais.status(cfg, page_meta(store, "exports").title)
     synced = jde_sync.state(store)
     own, copy_path = jde_ais.mapping_paths()
     return {
@@ -967,7 +968,7 @@ def _save_api(request: Request, form: Any) -> JSONResponse:
     except ValueError as exc:
         return refuse(str(exc))
     jde_sync.forget_cache()
-    _, note = jde_ais.status(jde_ais.load(store))
+    _, note = jde_ais.status(jde_ais.load(store), page_meta(store, "exports").title)
     return done(request, API_URL, f"API connection saved ({', '.join(changed)}). {note}" if changed
                 else "Nothing changed.")  # fmt: skip
 
