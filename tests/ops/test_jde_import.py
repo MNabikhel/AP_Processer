@@ -4142,8 +4142,9 @@ def _hung_up(*argv: str, db: Path, at: int) -> tuple[int, str]:
     import sys
 
     root = Path(__file__).resolve().parents[2]
-    code = (
+    code = (  # (SIGHUP as a terminal's command has it, whatever this run inherited: nohup ignores it, B-3540)
         "import os, signal, sys\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
         "from ap_coder.ops import cli, journal_cmd\n"
         "load, calls = journal_cmd.load, []\n"
         "def hung_up(*args, **options):\n"

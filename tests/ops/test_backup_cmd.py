@@ -337,8 +337,9 @@ def test_a_restore_whose_window_is_closed_ends_and_is_run_again(tmp_path, ground
     db = store.path
     del store
     root = Path(__file__).resolve().parents[2]
-    code = (
+    code = (  # (SIGHUP as a terminal's command has it, whatever this run inherited: nohup ignores it, B-3540)
         "import os, signal, sys\n"
+        "signal.signal(signal.SIGHUP, signal.SIG_DFL)\n"
         "from ap_coder.core.store import backup_files\n"
         "from ap_coder.ops import cli\n"
         "backup_files.restore_files = lambda *a, **k: os.kill(os.getpid(), signal.SIGHUP)\n"
