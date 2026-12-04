@@ -21,7 +21,7 @@ from ..ai.extraction import ExtractionResult, build_credential
 from ..ai.inference import CodingError, InvoiceCoder, ModelProfile
 from ..ai.local_llm import check_server, resolve_provider
 from ..coding.tax import TAX_TYPES
-from ..core.config import Settings, _on_this_network, left_out
+from ..core.config import NOT_FOUND, NOT_HERE, Settings, _on_this_network, left_out
 from ..core.reference_data import ReferenceData
 from ..core.schema import line_gl_codes, plan_code_enums
 from ..core.tax_setup import TaxSetup
@@ -815,6 +815,10 @@ def without_addresses(checks: list[Check], settings: Settings, store: Any = None
         if (dotted and len(host) >= 4 or ais_word and len(host) >= 3) and not loopback(host):
             alone = re.compile(rf"(?<![\w.-]){before}{re.escape(host)}(?![\w-]|\.\w){after}", re.IGNORECASE)
             swaps.append((alone, name) if dotted else (alone, name, AIS_AREA))
+        # A one-word host the error that refuses it names, right before its own words, in any line (B-3644).
+        if not dotted and not loopback(host):
+            said = rf"(?<![\w.-]){re.escape(host)}(?= (?:{re.escape(NOT_FOUND)}|{re.escape(NOT_HERE)}))"
+            swaps.append((re.compile(said, re.IGNORECASE), name))
     out = []
     for c in checks:
         detail = c.detail

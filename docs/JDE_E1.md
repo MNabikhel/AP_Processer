@@ -176,6 +176,8 @@ their gross leaves out the use tax E1 accrues, J-08), so the setting *Amounts* c
 * **Gross only**: VLAG (or VLACR in a foreign currency). E1 calculates the tax from the tax area
   and explanation code. An invoice is held back when E1 would work out another tax than the one charged
   (JDE_GROSS_TAX, B-921): a line exempt or zero-rated, or tax charged at another rate than the area's on the gross.
+  The area's rate is its row in force on the invoice date in JD Edwards' tax areas as loaded (under code B its PST
+  left out, accrued on top), else the province's rates by law (B-3652).
 * **Taxable / non-taxable / tax**: VLATXA (taxable), VLATXN (non-taxable = gross - taxable - tax) and
   VLSTAM (all Canadian tax charged); VLAG is blank (VLCTXA / VLCTXN / VLCTAM in a foreign currency, VLACR blank): E1
   works the gross out of them (J-08). A voucher whose PST E1 accrues (code B on an area that holds the PST, code U)
@@ -276,7 +278,10 @@ province, however its line is called, is the HST's federal part alone (T-25: pri
 provincial part is rebated at the point of sale): on the GST-only tax area when one is set, else held to key by hand
 (`TAX_RATE_BY_HAND`), its words naming the rebate and the ship-to (B-3196). Never checked: a credit, a
 PO-matched voucher (Voucher Match says its rows' rate), codes U and E, a US company's voucher. With the gross amount
-only, B-921's check holds it instead.
+only, B-921's check holds it instead, a credit and a PO-matched voucher too: the tax charged against what JD Edwards
+works out of the gross at the area's rate, the rate of the area as loaded from JD Edwards when its tax areas are
+loaded (an Ontario invoice with the HST at 13%, Ontario on a GST-only area of 5%, is held), else the province's rate
+by law, which can't tell that an area holds less: load the tax areas, or send tax amounts (B-3652).
 
 **Each tax on the pay item needs its taxable amount** (J-08, B-3228): with tax amounts, a tax line whose taxable
 amount was not read (0.00) would go as its tax on no taxable amount, which JD Edwards, working a tax out from the

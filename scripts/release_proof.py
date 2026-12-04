@@ -27,7 +27,9 @@ nothing of this computer's AP Coder nor any AP_ setting is used):
 3. Proved: the question and the update line said in the window, the time from the answer to the dashboard running,
    Settings -> About's Version line before and after, the data kept (each table compared row by row with its copy
    from before: what an update always changes is named, as the 0a749b3 proof found it: ``files_moved``, the review
-   queue's re-check, the sign-in after it; anything else is a failure), every invoice's file still there, the
+   queue's re-check, the sign-in after it; and what a new build's first opening writes in ``settings``, each in the
+   shape it writes it: the reports' summary built again by new rules, the mark of how the past coding was counted;
+   anything else is a failure), every invoice's file still there, the
    approved invoices opened and their PDFs downloaded, the doctor in the folder in use (no failure; its warnings
    listed), the workbook checked again (each sheet loaded before still loads), the notes folder's README.txt, and
    every log line that looks like an error. With n: the old build still the one in use, on the same data.
@@ -74,6 +76,7 @@ import releases  # noqa: E402 - the launcher's own GitHub releases (standard lib
 from ap_coder.bench.day import Client, _json  # noqa: E402
 from ap_coder.bench.load import Screen, free_port  # noqa: E402
 from ap_coder.core import paths  # noqa: E402
+from ap_coder.core.store.journal import COUNTING, COUNTING_KEY  # noqa: E402
 from ap_coder.ops import offline  # noqa: E402
 
 WINDOWS = os.name == "nt"
@@ -462,12 +465,17 @@ def error_lines(text: str) -> list[str]:
 DERIVED = ("invoice_summary", "summary_facts", "summary_codes")  # the reports' summary, worked out from the invoices
 SEARCH_PAGES = ("invoice_search_data", "invoice_search_idx")  # the search index's own pages (its words: _content)
 RECHECK_SETTINGS = re.compile(r"summary_generation/.+|summary_logged")
+# The reports' summary built again by a build of other rules (``summary._summary_migrate``): its rules' row, written as
+# ``SUMMARY_RULES/VENDOR_KEY_RULES``, and its own id, a new ``uuid4().hex`` (tests pin both shapes to the code's).
+SUMMARY_RULES_FORM, SUMMARY_ID_FORM = re.compile(r"\d+/\d+"), re.compile(r"[0-9a-f]{32}")
 
 
-def why_changed(table: str, kind: str, was: dict | None, now: dict | None, moved: tuple[str, str]) -> str:
+def why_changed(table: str, kind: str, was: dict | None, now: dict | None, moved: tuple[str, str],
+                rebuilt: bool = False) -> str:  # fmt: skip
     """Why a row of ``table`` was ``added``, ``gone`` or ``changed`` (``was`` -> ``now``) as an update always does
     it, and this proof's own browsing after it (the rows the 0a749b3 proof found); "" when that is not why.
-    ``moved``: the program folder before and after (the update moves the files the demo invoices point into)."""
+    ``moved``: the program folder before and after (the update moves the files the demo invoices point into);
+    ``rebuilt``: the new build built the reports' summary again (``summary_built_again``)."""
     was, now = was or {}, now or {}
     if table == "ephemeral":
         return "short-lived rows (an upload being checked, a page's token)"
@@ -484,21 +492,37 @@ def why_changed(table: str, kind: str, was: dict | None, now: dict | None, moved
     if kind in ("added", "gone") and table == "queue_changes":
         return "the review queue's notices of the invoices its re-check looked at again"
     if kind == "added" and table == "settings":
-        return _why_setting(now.get("key"))
+        return _why_setting(now.get("key"), now.get("value"), rebuilt)
     if kind != "changed":
         return ""
     columns = [c for c in dict.fromkeys([*was, *now]) if was.get(c) != now.get(c)]
-    reasons = [_why_column(table, column, was, now, moved) for column in columns]
+    reasons = [_why_column(table, column, was, now, moved, rebuilt) for column in columns]
     return "; ".join(dict.fromkeys(reasons)) if reasons and all(reasons) else ""
 
 
-def _why_setting(key: object) -> str:
+def _why_setting(key: object, value: object, rebuilt: bool) -> str:
+    """Why a ``settings`` row was added or given ``value``: the rows a new build's first opening writes, each only in
+    the shape it writes it. A new summary id only beside its rules' change: an update restores no backup (the other
+    time it is new), so a new id alone is not the update's doing."""
     if key == "schema_version":
         return "the new build's schema version"
+    if key == "summary_rules" and SUMMARY_RULES_FORM.fullmatch(str(value)):
+        return "the reports' summary built again by the new build's rules"
+    if key == "summary_id" and rebuilt and SUMMARY_ID_FORM.fullmatch(str(value)):
+        return "the reports' summary's own id, new as it was built again"
+    if key == COUNTING_KEY and value == COUNTING:  # (``migrations._journal_counting``: none, or an older rule's)
+        return "the mark of how the past coding was counted, by the new build's rule"
     return "the review queue's re-check (its counters)" if RECHECK_SETTINGS.fullmatch(str(key)) else ""
 
 
-def _why_column(table: str, column: str, was: dict, now: dict, moved: tuple[str, str]) -> str:
+def summary_built_again(old: list[dict], new: list[dict]) -> bool:
+    """Whether the new build built the reports' summary again: the ``settings`` rows before and after, its rules'
+    row added or changed to the shape the code writes."""
+    rules = [next((r.get("value") for r in rows if r.get("key") == "summary_rules"), None) for rows in (old, new)]
+    return rules[0] != rules[1] and bool(SUMMARY_RULES_FORM.fullmatch(str(rules[1])))
+
+
+def _why_column(table: str, column: str, was: dict, now: dict, moved: tuple[str, str], rebuilt: bool = False) -> str:
     before, after = was.get(column), now.get(column)
     if table == "invoices" and column in ("source_path", "meta") and isinstance(before, str):
         return "their files' new place (they were in the program folder the update moved)" if \
@@ -510,7 +534,7 @@ def _why_column(table: str, column: str, was: dict, now: dict, moved: tuple[str,
         return ("the review queue's re-check" if column[:2] in ("q_", "r_") else
                 f"the reports' summary of the invoice worked out again by the new build ({column})")  # fmt: skip
     if table == "settings" and column == "value":
-        return _why_setting(now.get("key"))
+        return _why_setting(now.get("key"), after, rebuilt)
     reasons = {("users", "last_login"): "the proof's sign-in after the update",
                ("users", "totp_step"): "the proof's sign-in after the update",
                ("sessions", "last_seen"): "the proof's browser, still signed in",
@@ -561,9 +585,10 @@ def compare_tables(before: Path, after: Path, moved: tuple[str, str], shown: int
         why = collections.Counter()
         if [c for c in new_cols if c not in cols]:
             why[f"new columns of the new build's schema: {', '.join(c for c in new_cols if c not in cols)}"] += 1
-        wrong = _compare_rows(name, [dict(zip(cols, r, strict=True)) for r in rows],
-                              [dict(zip(new_cols, r, strict=True)) for r in new_rows], [c for c in key if c in common],
-                              common, moved, why)  # fmt: skip
+        was = [dict(zip(cols, r, strict=True)) for r in rows]
+        now = [dict(zip(new_cols, r, strict=True)) for r in new_rows]
+        rebuilt = name == "settings" and summary_built_again(was, now)
+        wrong = _compare_rows(name, was, now, [c for c in key if c in common], common, moved, why, rebuilt)
         if not why and not wrong:
             found["same"].append(name)
         if why:
@@ -574,7 +599,7 @@ def compare_tables(before: Path, after: Path, moved: tuple[str, str], shown: int
 
 
 def _compare_rows(name: str, rows: list[dict], new_rows: list[dict], key: list[str], common: list[str],
-                  moved: tuple[str, str], why: collections.Counter) -> list[str]:  # fmt: skip
+                  moved: tuple[str, str], why: collections.Counter, rebuilt: bool = False) -> list[str]:  # fmt: skip
     """One table's rows compared (``why`` counts the expected changes by reason): the unexpected ones, a line each."""
     if not key:  # (no key: rows compared whole)
         whole = [collections.Counter(tuple(r.get(c) for c in common) for r in found) for found in (rows, new_rows)]
@@ -583,7 +608,7 @@ def _compare_rows(name: str, rows: list[dict], new_rows: list[dict], key: list[s
             for values, n in counted.items():
                 row = dict(zip(common, values, strict=True))
                 reason = why_changed(name, kind, row if kind == "gone" else None, row if kind == "added" else None,
-                                     moved)  # fmt: skip
+                                     moved, rebuilt)  # fmt: skip
                 if reason:
                     why[reason] += n
                 else:
@@ -599,7 +624,7 @@ def _compare_rows(name: str, rows: list[dict], new_rows: list[dict], key: list[s
         if was == now:
             continue
         kind = "added" if was is None else "gone" if now is None else "changed"
-        reason = why_changed(name, kind, was, now, moved)
+        reason = why_changed(name, kind, was, now, moved, rebuilt)
         if reason:
             why[reason] += 1
             continue
@@ -607,7 +632,7 @@ def _compare_rows(name: str, rows: list[dict], new_rows: list[dict], key: list[s
         if kind != "changed":
             wrong.append(f"{where}: {kind}")
             continue
-        columns = [c for c in common if was.get(c) != now.get(c) and not _why_column(name, c, was, now, moved)]
+        columns = [c for c in common if was.get(c) != now.get(c) and not _why_column(name, c, was, now, moved, rebuilt)]
         wrong.append(f"{where}: " + "; ".join(f"{c} {_short(was.get(c))} -> {_short(now.get(c))}" for c in columns))
     return wrong
 

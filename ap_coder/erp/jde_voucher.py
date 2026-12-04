@@ -631,10 +631,11 @@ def _rates() -> Any:
     return _RATES["table"]
 
 
-def _gross_problems(v: _Voucher, final: dict[str, Any]) -> list[str]:
+def _gross_problems(v: _Voucher, final: dict[str, Any], settings: JdeSettings) -> list[str]:
     """Why a voucher sent with the gross amount only would have E1 work out another tax than the invoice charges
     (B-921): a line exempt or zero-rated (E1 taxes the whole gross), or the tax charged not the area's rate on the
-    gross."""
+    gross: with JD Edwards' tax areas loaded, the rates of the area's row in force on the invoice date (J-08, J-63),
+    under code B its PST left out (accrued on top, not in the gross: J-33); else the province's by law."""
     on = _date(final.get("invoice_date"))
     types = _area_types(v.province, v.tax_code, on)
     if not types:
@@ -663,6 +664,10 @@ def _gross_problems(v: _Voucher, final: dict[str, Any]) -> list[str]:
             ]
     rates = _rates()
     rate = Decimal(str(round(sum(rates.rate_for(t, v.province, on) or 0.0 for t in types), 6)))
+    held = area_taxes(v.tax_area, v.province, on, settings, rates) if settings.tax_areas else None
+    if held is not None and held.loaded:
+        percent = sum(r for t, r in held.rates.items() if t != "PST" or v.tax_code != "B")
+        rate = Decimal(str(round(percent / 100, 6)))
     charged = sum(_units(t.get("tax_amount"), v.decimals) for t in v.charged)
     works_out = int((Decimal(v.gross) * rate / (1 + rate)).quantize(Decimal(1), ROUND_HALF_UP))
     if abs(works_out - charged) <= 10 ** (2 - v.decimals) * (len(v.charged) + 1):  # a cent a tax line, rounding
@@ -803,7 +808,7 @@ def _prepare(inv: dict[str, Any], settings: JdeSettings, an8: str, on: dt.date |
     if on_gl and v.po_matched and charged:  # no G/L lines of ours, and no tax E1 would post either (D-93)
         add(GL_PO, "JDE_GL_PO")
     if settings.amount_mode == AMOUNT_GROSS and charged and not meals:
-        for problem in _gross_problems(v, final):  # E1 would work the tax out other than charged (B-921)
+        for problem in _gross_problems(v, final, settings):  # E1 would work the tax out other than charged (B-921)
             add(problem, "JDE_GROSS_TAX")
     if v.po_matched:
         items = final.get("line_items") or []
