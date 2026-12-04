@@ -802,12 +802,15 @@ def test_a_long_import_does_not_hold_up_the_other_requests_of_its_web_worker(sto
     from ap_coder.web.app import create_app
     from tests.webclient import PAGE, web_settings
 
-    inside, ended = threading.Event(), threading.Event()
+    inside, answered, ended = threading.Event(), threading.Event(), threading.Event()
     real = Store.import_erp_register
 
     def import_slowly(self, *args, **kwargs):
         inside.set()
-        time.sleep(1.5)  # the store call of a long import
+        # The store call of a long import: under way until the page asked for meanwhile is answered. No clock to race
+        # (it slept 1.5 seconds, and a busy Windows build machine once took longer to answer the page: B-3544); a
+        # worker held up never answers it, and the call gives up after 20 seconds.
+        answered.wait(20)
         ended.set()
         return real(self, *args, **kwargs)
 
@@ -831,6 +834,7 @@ def test_a_long_import_does_not_hold_up_the_other_requests_of_its_web_worker(sto
                 await asyncio.sleep(0.01)
             page = await client.get("/healthz")
             answered_meanwhile = not ended.is_set()
+            answered.set()
             return answered_meanwhile, page, await importing
 
     answered_meanwhile, page, imported = asyncio.run(both())
