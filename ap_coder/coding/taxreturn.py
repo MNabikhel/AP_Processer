@@ -542,12 +542,9 @@ def self_assessment(
             on = dt.date.fromisoformat(date)
         except ValueError:
             on = None
-        for tax_type in sorted(regime_on(province, on, rates) & {"PST", "QST"}):
+        for tax_type, rate in self_assessed_rates(province, on, rates).items():
             base = f["base"][tax_type]
             if abs(base) < 0.005:
-                continue
-            rate = rates.rate_for(tax_type, province, on) if on else None
-            if not rate:
                 continue
             note = accrued(r["export_batch"], lambda r=r: _final(store, r["id"])) if tax_type == "PST" else ""
             # Half up, to the cent or the whole yen, as the Tax check says it (D-183, B-1864, B-1868).
@@ -555,6 +552,16 @@ def self_assessment(
             out.append(SelfAssessment(r["id"], f["vendor"], f["number"], date, province, tax_type, half_up(base),
                                       rate, estimate, f["cur"], note))  # fmt: skip
     return sorted(out, key=lambda s: (s.province, s.invoice_date, s.invoice_id))
+
+
+def self_assessed_rates(province: str, on: dt.date | None, rates: TaxRateTable) -> dict[str, float]:
+    """The provincial taxes the Self-assessment report lists for a supply in ``province`` on ``on``, by name, with
+    their rates: the PST, Quebec's the QST, where the province levies it on that day (T-02); none in an HST province,
+    whose provincial part a registrant does not self-assess (T-15), nor where nothing is levied."""
+    if on is None:
+        return {}
+    taxes = sorted(regime_on(province, on, rates) & {"PST", "QST"})
+    return {t: rate for t in taxes if (rate := rates.rate_for(t, province, on))}
 
 
 def self_assessment_facts(doc: dict[str, Any]) -> dict[str, Any]:

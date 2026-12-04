@@ -334,7 +334,9 @@ advice: a company's tax team has the last word.
   more) in its commercial activities does not self-assess the provincial part of the HST (ETA ss.220.05 to 220.08).
   - Sources: <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/notice266/draft-GST-HST-Technical-Information-Bulletin-Harmonized-Sales-Tax-Self-assessment-provincial-part-HST-respect-property-services-brought-into-participating-province.html>;
     <https://www.canada.ca/en/revenue-agency/services/forms-publications/publications/b-079/self-assessment-hst-on-supplies-brought-into-a-participating-province.html>
-  - AP Coder: self-assesses PST and QST only (`coding/taxreturn.py` `self_assessment_facts`).
+  - AP Coder: self-assesses PST and QST only (`coding/taxreturn.py` `self_assessment_facts`), and only in a province
+    that levies it on the day (`self_assessed_rates`, T-02): the Self-assessment report and the keying sheet's note
+    of a PST to self-assess under code B ask it alike, so an HST province, Alberta or a territory gets neither.
 - **T-30** · confirmed for the QST, BC and Manitoba; unverifiable for Saskatchewan · A gratuity is not taxed by the
   provincial sales taxes where it is not part of the price: BC charges no PST on mandatory gratuities, "because they
   do not form part of the purchase price paid by the customer", even one worked out on a bill of taxable beverages

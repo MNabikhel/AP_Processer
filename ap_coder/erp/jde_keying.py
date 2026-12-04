@@ -49,7 +49,7 @@ from openpyxl.worksheet.pagebreak import Break
 
 from ..coding import banks
 from ..coding import po as po_mod
-from ..coding.taxreturn import self_assessed_base
+from ..coding.taxreturn import self_assessed_base, self_assessed_rates
 from ..core.safe import neutralise_sheet, xlsx_row
 from ..core.tax_setup import supplier_number
 from . import (
@@ -535,10 +535,13 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
                      "again, key the lines without it.")  # fmt: skip
     # Code B on an area with no PST: E1 accrues none (B-2343); none owed (charged on every line): nothing to say
     # (Quebec's the QST, as the Self-assessment report lists it, said where the PST's note was, never more: not on a
-    # tax on insurance premiums alone, which bears no QST, T-26; B-3582)
+    # tax on insurance premiums alone, which bears no QST, T-26; B-3582); only where that report lists it: never in
+    # a province that levies none: an HST one, Alberta, the territories (T-02, T-15)
     own, lines = "QST" if v.province == "QC" else "PST", v.final.get("line_items") or []
+    day = jde_formats._date(v.final.get("invoice_date"))
     if (
         jde_voucher.self_assessed_pst(v.final, settings)
+        and own in self_assessed_rates(v.province, day, jde_voucher._rates())
         and abs(self_assessed_base(v.final, lines, "PST")) >= 0.005
         and abs(base := self_assessed_base(v.final, lines, own)) >= 0.005
     ):

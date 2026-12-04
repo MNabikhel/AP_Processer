@@ -115,6 +115,9 @@ _NAT64 = ipaddress.ip_network("64:ff9b::/96")  # an IPv4 address on the internet
 COMPANY_DOMAINS_ENV = "AP_COMPANY_DOMAINS"
 RESOLVED_SECONDS = 30.0  # how long a name's addresses are kept (each request to the model server asks)
 UNRESOLVED_SECONDS = 10.0  # a name that resolved to nothing is asked again sooner, so a server switched on is found
+# What ``pinned_addresses`` says after a name it refuses (the doctor's report puts the setting there, B-3644)
+NOT_FOUND = "can't be found on the network"
+NOT_HERE = "is not on this computer or the office network"
 _RESOLVED: dict[str, tuple[float, list[ipaddress.IPv4Address | ipaddress.IPv6Address]]] = {}
 _RESOLVED_LOCK = threading.Lock()
 
@@ -193,9 +196,9 @@ def pinned_addresses(host: str) -> list[str]:
     name = _host_name(host)
     found = _resolved(name)
     if not found:
-        raise OSError(f"{name} can't be found on the network")
+        raise OSError(f"{name} {NOT_FOUND}")
     if not all(_private(a) for a in found):
-        raise ConnectionRefusedError(f"{name} is not on this computer or the office network")
+        raise ConnectionRefusedError(f"{name} {NOT_HERE}")
     return [str(a) for a in found]
 
 

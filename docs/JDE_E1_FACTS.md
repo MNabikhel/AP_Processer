@@ -191,7 +191,10 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     (`erp/jde_zfiles.py` `voucher_rows`); `erp/jde.py` `_gross_of` reads a blank gross as the three amounts added up.
     Every way a voucher's taxes are keyed is checked against these identities by the readiness tests
     (tests/erp/test_e1_readiness.py). Whether R04110ZA puts the tax amount in a blank gross is asked of the JD Edwards
-    team on the settings worksheet (`erp/jde_worksheet.py` `info:blank_gross`, B-3178). With tax amounts, a tax on
+    team on the settings worksheet (`erp/jde_worksheet.py` `info:blank_gross`, B-3178). With the gross only, a tax
+    charged other than what E1 works out of the gross is held (`erp/jde_voucher.py` `_gross_problems`, B-921): at
+    the rates of the area's row in force on the invoice date (J-63) when JD Edwards' tax areas are loaded, under B
+    its PST left out (J-33), else the province's by law (B-3652). With tax amounts, a tax on
     the pay item whose tax line has no taxable amount (not read, or 0.00) is held to key by hand, as it would go as a
     tax on no taxable amount (`erp/jde_voucher.py` `_check_taxable`, TAX_BASE_BY_HAND on the review screen). With a
     pay item a G/L line, each pay item's tax amount is its own line's, a tax kept in the expense that is not the pay

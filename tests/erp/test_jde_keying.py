@@ -2056,6 +2056,36 @@ def test_the_holds_and_notes_of_a_self_assessed_tax_name_the_tax_and_the_code_th
     assert held == [] and not [n for n in v.notes if "to self-assess" in n], v.notes
 
 
+def test_a_province_with_no_pst_on_code_b_gets_no_note_to_self_assess_one():
+    """B-3651: an Ontario invoice charged the HST, Ontario keyed under code B (Settings' code for a self-assessed
+    PST) on an area JD Edwards' tax areas as loaded say holds the HST alone, said "PST to self-assess: ON PST on ...
+    book it from AP Coder's Self-assessment report, which lists it": Ontario levies no PST (T-02) and the report lists
+    nothing for it (T-15). The note is said only of a tax the report lists for that province; what is keyed is the
+    same. A BC invoice charged the GST alone, under code B on the GST-only area, still gets it.
+
+    320.00 + 185.00 = 505.00: the HST 13% is 65.65, the GST 5% 25.25."""
+    from ap_coder.coding import taxreturn
+    from tests.erp.test_jde_tax_areas import f4008
+
+    js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, company="00001", default_bu="HQ",
+                                  terms_codes={"Net 30": "N30"}, self_assessed_code="B")  # fmt: skip
+    js.tax_map.update(ON=jde_settings.TaxArea("ZONH", "B"), BC=jde_settings.TaxArea("ZGST", "B"))
+    js.tax_areas = f4008(("ZGST", "2008-01-01", "", [5], 0), ("ZONH", "2010-07-01", "", [13], 0))
+    lines = lambda t: [line(1, 320.0, taxes=[t], cc="HQ"), line(2, 185.0, taxes=[t], cc="HQ")]  # noqa: E731
+    on = coded(doc(lines("HST"), [tl("HST", "ON", 0.13, 505.0, 65.65)], payment_terms="Net 30"))
+    bc = coded(doc(lines("GST"), [tl("GST", "", 0.05, 505.0, 25.25)], prov="BC", payment_terms="Net 30"), inv_id=2)
+    assert taxreturn.self_assessment_facts(on["final_output"])["base"]["PST"] == 505.0  # (owed nowhere but here)
+    (v,), held = jde_keying.vouchers([on], js, lambda final: "10023")
+    assert held == [] and (v.tax_code, v.tax_area, v.tax) == ("B", "ZONH", 65.65)
+    assert not [n for n in v.notes if "self-assess" in n], v.notes
+    (v,), held = jde_keying.vouchers([bc], js, lambda final: "10023")
+    assert held == [] and (v.tax_code, v.tax_area, v.tax) == ("B", "ZGST", 25.25)
+    assert v.notes[-1] == (
+        "PST to self-assess: BC PST on 505.00. Tax area ZGST holds no PST, so code B has JD Edwards accrue none: book "
+        "it from AP Coder's Self-assessment report, which lists it."
+    ), v.notes
+
+
 def test_jd_edwards_working_out_another_tax_than_the_invoice_charges_is_a_warning(tmp_path):
     """D-265: JD Edwards works the tax out of the rows at the area's rate: when the invoice charges another (here a
     dollar more GST than 5% of the lines), the sheet warns to check it, the voucher still adds up to the gross."""
@@ -3146,13 +3176,68 @@ def test_the_known_limits_say_neither_a_credit_note_nor_a_voucher_match_is_held_
     for words in (
         "A credit note's tax is not checked against its tax area's rates: it goes ready with its tax as printed.",
         "An Ontario credit note with the HST, Ontario on the GST-only tax area, went ready at 13% on an area of 5%.",
-        "Otherwise the same two invoices, not credits and not matched to their orders, were held for their rate.",
+        "The same two invoices, not credits and not matched to their orders, were held for their rate",
         "An invoice matched to its order is not held for its rate either (JD Edwards works the tax out on a voucher "
         "match's rows, J-74): the first of the two, matched to its order, went ready at 13% on the area of 5%, with "
         "no warning.",
         "On a voucher match, check the tax JD Edwards shows against the invoice before saving the voucher",
     ):
         assert words in limits, words
+
+
+def test_the_known_limits_say_which_of_the_two_ontario_invoices_not_credits_is_held_for_its_rate(tmp_path):
+    """B-3650: docs/KNOWN_LIMITS.md said the two Ontario invoices of its credit notes, not credits and not matched to
+    their orders, "were held for their rate". The first (the HST, Ontario on the GST-only tax area) is, on every
+    choice of "Code for self-assessed PST", the tax areas loaded or not; the second (a QST too, kept in the expense,
+    Ontario on code B) is held too, except with that setting B and the tax areas loaded: there it goes ready at 13%,
+    the QST in its lines (under B JD Edwards works out only the taxes the area holds, J-33). The guide says so.
+
+    4 x 75.00 + 5 x 36.40 = 482.00: the HST 62.66, gross 544.66; with a QST of 48.08 kept in the expense, 592.74,
+    the lines 329.93 and 200.15."""
+    from pathlib import Path
+
+    from ap_coder.bench.jde_po_vouchers import area_settings
+    from tests.erp.test_jde_tax_areas import f4008
+
+    kept = _setup(QST=TaxTreatment("QST", "expense_to_line"))
+    folders = iter(range(100))
+
+    def keyed(qst: bool, setting: str, loaded: bool):
+        """(each ready voucher's code, area, tax, gross and lines; why it is held), not matched to its order."""
+        charged = [("HST", "ON", 0.13, 62.66)] + ([("QST", "QC", 0.09975, 48.08)] if qst else [])
+        items, bill = billed_alike({1: (4.0, 300.0), 2: (5.0, 182.0)}, charged, 482.0)
+        js = area_settings()
+        js.self_assessed_code = setting
+        if qst:
+            js.tax_map["ON"] = jde_settings.TaxArea("ON-HST", "B")
+            js.tax_areas = f4008(("ON-HST", "2010-07-01", "", [13], 0)) if loaded else {}
+        else:
+            js.tax_map["ON"], js.gst_only_area = jde_settings.TaxArea("ZGST", "V"), "ZGST"
+            js.tax_areas = f4008(("ZGST", "2008-01-01", "", [5], 0)) if loaded else {}
+        folder = tmp_path / str(next(folders))
+        ready, held = case_vouchers(folder, "on_hst", js, kept if qst else None, items=items,
+                                    changes={**bill, "po_number": ""})  # fmt: skip
+        return [(v.tax_code, v.tax_area, v.tax, v.gross, [line.amount for line in v.lines]) for v in ready], " ".join(
+            w for h in held for w in h.why
+        )
+
+    for setting in ("B", "V", "C", ""):
+        for loaded in (True, False):
+            ready, why = keyed(False, setting, loaded)
+            assert ready == [] and "the tax on the pay item is 13% (62.66 on 482.00)" in why, (setting, loaded)
+            ready, why = keyed(True, setting, loaded)
+            if setting == "B" and loaded:
+                assert ready == [("B", "ON-HST", 62.66, 592.74, [329.93, 200.15])] and why == ""
+            else:
+                assert ready == [] and "the tax on the pay item is 22.975% (110.74 on 482.00)" in why, (setting, loaded)
+
+    limits = " ".join((Path(__file__).resolve().parents[2] / "docs" / "KNOWN_LIMITS.md").read_text("utf-8").split())
+    assert "Otherwise the same two invoices" not in limits
+    assert (
+        "The same two invoices, not credits and not matched to their orders, were held for their rate on every choice "
+        "of that setting, the tax areas loaded or not, but for the second with that setting B and the tax areas "
+        "loaded: it went ready at 13%, the QST in its lines."
+    ) in limits
 
 
 def test_the_known_limits_say_which_code_keys_a_pst_charged_while_the_code_for_a_self_assessed_pst_is_c_or_v(tmp_path):
@@ -3219,5 +3304,96 @@ def test_the_known_limits_say_which_code_keys_a_pst_charged_while_the_code_for_a
         'What works: "Code for self-assessed PST" back to B and the province on code C, or keying the voucher by hand.',
         "That setting V with the PST recovered (GL accounts & tax) is the same the other way round: neither C nor V "
         "makes the voucher ready, the setting back to B with the province on code V does",
+    ):
+        assert words in limits, words
+
+
+def test_the_known_limits_say_what_holds_a_voucher_with_the_gross_amount_only_the_tax_areas_loaded_or_not(tmp_path):
+    """B-3653: docs/KNOWN_LIMITS.md item 17 said that with Amounts on "Gross amount only", "Code for self-assessed
+    PST" not B and Quebec on code B on a GST-only tax area, a Quebec invoice with the QST kept in the expense is held
+    with "with code B this voucher's tax amount has the QST charged too". Since B-3652 that is so only with JD
+    Edwards' tax areas not loaded: with them loaded it is held for its gross, of which JD Edwards would work out 5%,
+    and the other sentence is not said beside it. Either way Quebec on code V, or that setting B, leads to the hold
+    the guide names, tax amounts alone to one for the area's rate, and tax amounts with Quebec on code V is what
+    works. The guide says each. Its first bullet's Ontario invoice at 13% on the GST-only area is, as it says, held
+    with the tax areas loaded (a credit note and matched to its order too) and ready with them not loaded.
+
+    7 x 114.00 + 98.00 = 896.00: the GST 44.80 and the QST 89.38, gross 1,030.18, of which 5% is 49.06.
+    4 x 89.00 + 2 x 112.50 = 581.00: the HST 75.53, gross 656.53, of which 5% is 31.26."""
+    from pathlib import Path
+
+    from ap_coder.bench.jde_po_vouchers import area_settings
+    from tests.erp.test_jde_tax_areas import f4008
+
+    gross, amounts = jde_settings.AMOUNT_GROSS, jde_settings.AMOUNT_TAX
+    kept = _setup(QST=TaxTreatment("QST", "expense_to_line"))
+    folders = iter(range(100))
+
+    def quebec(mode: str, code: str, setting: str, loaded: bool):
+        """(each ready voucher's code, area and tax; why it is held): Quebec on ``code`` on the GST-only area."""
+        items, bill = billed_alike({1: (7.0, 798.0)}, [("GST", "", 0.05, 44.80), ("QST", "QC", 0.09975, 89.38)], 896.0)
+        js = quebec_area_loaded("ZGST", (5,))
+        js.amount_mode, js.self_assessed_code, js.gst_only_area = mode, setting, "ZGST"
+        js.tax_map["QC"] = jde_settings.TaxArea("ZGST", code)
+        if not loaded:
+            js.tax_areas = {}
+        changes = {**bill, "po_number": ""}
+        ready, held = case_vouchers(tmp_path / str(next(folders)), "qc_gst_qst", js, kept, items=items, changes=changes)
+        return [(v.tax_code, v.tax_area, v.tax) for v in ready], " ".join(w for h in held for w in h.why)
+
+    under_b = "tax area ZGST holds the GST only, but with code B this voucher's tax amount has the QST charged too"
+    whole = (
+        "the QST is left in the expense (GL accounts & tax): with the gross amount only JD Edwards works the tax out "
+        "of the whole amount, that tax included. Code the tax to G/L accounts or send tax amounts"
+    )
+    works_out = "with the gross amount only, JD Edwards works out 5% tax for ZGST ({}), but the invoice charges {}."
+    for setting in ("V", "C", ""):
+        ready, why = quebec(gross, "B", setting, False)
+        assert ready == [] and why.startswith(under_b), setting
+        ready, why = quebec(gross, "B", setting, True)
+        assert ready == [] and why.startswith(works_out.format("49.06", "134.18")) and under_b not in why, setting
+    for loaded in (True, False):
+        for code, setting in (("V", "V"), ("B", "B")):  # (Quebec on code V, or that setting B)
+            ready, why = quebec(gross, code, setting, loaded)
+            assert ready == [] and why.startswith(whole), (code, setting, loaded)
+        ready, why = quebec(amounts, "B", "V", loaded)  # (tax amounts alone)
+        assert ready == [] and why.startswith("the tax on the pay item is 14.975% (134.18 on 896.00)"), loaded
+        assert quebec(amounts, "V", "V", loaded) == ([("V", "ZGST", 44.8)], ""), loaded  # (what works)
+
+    def ontario(sign: int, matched: bool, loaded: bool):
+        """The first bullet's Ontario invoice (``sign`` -1: its credit note), Ontario on the GST-only area."""
+        lines = {1: (sign * 4.0, sign * 356.0), 2: (sign * 2.0, sign * 225.0)}
+        items, bill = billed_alike(lines, [("HST", "ON", 0.13, sign * 75.53)], sign * 581.0)
+        js = area_settings()
+        js.amount_mode, js.gst_only_area = gross, "ZGST"
+        js.tax_map["ON"] = jde_settings.TaxArea("ZGST", "V")
+        js.tax_areas = f4008(("ZGST", "2008-01-01", "", [5], 0)) if loaded else {}
+        changes = {**bill, "payment_terms": "Net 30" if sign > 0 else ""}
+        changes = changes if matched else {**changes, "po_number": ""}
+        ready, held = case_vouchers(tmp_path / str(next(folders)), "on_hst", js, items=items, changes=changes)
+        return [(v.tax_code, v.tax_area, v.tax, v.gross) for v in ready], " ".join(w for h in held for w in h.why)
+
+    for sign, matched in ((1, False), (-1, False), (1, True)):
+        figures = ("31.26", "75.53") if sign > 0 else ("-31.26", "-75.53")
+        ready, why = ontario(sign, matched, True)
+        assert ready == [] and why.startswith(works_out.format(*figures)), (sign, matched)
+        assert ontario(sign, matched, False) == ([("V", "ZGST", sign * 75.53, sign * 656.53)], ""), (sign, matched)
+
+    limits = " ".join((Path(__file__).resolve().parents[2] / "docs" / "KNOWN_LIMITS.md").read_text("utf-8").split())
+    assert "kept in the expense is held with \"with code B this voucher's tax amount" not in limits
+    for words in (
+        "Quebec on code B with a GST-only tax area: a Quebec invoice with the QST kept in the expense is held. With "
+        "JD Edwards' tax areas not loaded, it is held with \"with code B this voucher's tax amount has the QST "
+        'charged too", though with the gross amount only no tax amount is sent. With them loaded, it is held with '
+        '"with the gross amount only, JD Edwards works out 5% tax for" its tax area, "but the invoice charges" the '
+        "GST and the QST together (B-3652).",
+        'Either way, Quebec on code V or that setting B leads to another hold: "with the gross amount only JD Edwards '
+        'works the tax out of the whole amount, that tax included. Code the tax to G/L accounts or send tax amounts", '
+        'and sending tax amounts alone to one for the tax area\'s rate ("the tax on the pay item is 14.975%").',
+        'What works: Amounts on "Taxable / non-taxable / tax amounts" with Quebec on code V, or keying the voucher by '
+        "hand",
+        "With the gross amount only and JD Edwards' tax areas loaded, the first of the two is held, as a credit note "
+        "and matched to its order too: JD Edwards would work 5% out of its gross (B-3652). With the tax areas not "
+        "loaded it goes ready, the check taking the province's rate by law: load them, or send tax amounts.",
     ):
         assert words in limits, words

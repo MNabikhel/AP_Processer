@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 
+from ap_coder.core.store.journal import COUNTING
 from tests.scripts import load_script
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -142,6 +143,66 @@ def test_the_data_is_compared_table_by_table_and_what_an_update_changes_is_named
 def test_the_rows_an_update_always_changes_are_named_and_nothing_else(table, kind, was, now, named):
     why = proof.why_changed(table, kind, was, now, (OLD_FOLDER, NEW_FOLDER))
     assert (named in why) if named else why == ""
+
+
+SUMMARY_ID, OTHER_ID = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"  # (B-3645)
+
+
+@pytest.mark.parametrize(
+    ("kind", "was", "now", "rebuilt", "named"),
+    [
+        ("changed", "5/1", "6/1", True, "summary built again"),
+        ("added", None, "6/1", True, "summary built again"),  # (a database older than the setting)
+        ("changed", "5/1", "6/1 rules", True, ""),
+        ("changed", "5/1", "", True, ""),
+        ("changed", SUMMARY_ID, OTHER_ID, True, "summary's own id"),
+        ("added", None, OTHER_ID, True, "summary's own id"),
+        ("changed", SUMMARY_ID, OTHER_ID, False, ""),  # (a new id with the summary's rules the same)
+        ("changed", SUMMARY_ID, OTHER_ID.upper(), True, ""),
+        ("changed", SUMMARY_ID, OTHER_ID[:31], True, ""),
+        ("added", None, COUNTING, False, "how the past coding was counted"),
+        ("changed", "an older rule", COUNTING, False, "how the past coding was counted"),
+        ("added", None, "by file", False, ""),
+        ("changed", COUNTING, "by file", False, ""),
+        ("gone", COUNTING, None, False, ""),
+        ("changed", "25000", "30000", True, ""),
+    ],
+)  # fmt: skip
+def test_the_settings_a_new_builds_first_opening_writes_are_named_in_the_shape_it_writes_them(kind, was, now, rebuilt,
+                                                                                              named):  # fmt: skip
+    key = {"6/1": "summary_rules", "6/1 rules": "summary_rules", "": "summary_rules", COUNTING: "journal_counting",
+           "by file": "journal_counting", "30000": "approval_limit"}.get(now, "summary_id")  # fmt: skip
+    key = "journal_counting" if kind == "gone" else key
+    row = lambda value: None if value is None else {"key": key, "value": value}  # noqa: E731
+    why = proof.why_changed("settings", kind, row(was), row(now), (OLD_FOLDER, NEW_FOLDER), rebuilt=rebuilt)
+    assert (named in why) if named else why == ""
+
+
+def test_the_settings_shapes_the_proof_names_are_the_ones_the_code_writes():
+    import uuid
+
+    from ap_coder.core.memory import VENDOR_KEY_RULES
+    from ap_coder.core.store.journal import COUNTING_KEY
+    from ap_coder.core.store.summary import SUMMARY_RULES
+
+    assert proof.SUMMARY_RULES_FORM.fullmatch(f"{SUMMARY_RULES}/{VENDOR_KEY_RULES}")
+    assert proof.SUMMARY_ID_FORM.fullmatch(uuid.uuid4().hex)
+    assert (proof.COUNTING_KEY, proof.COUNTING) == (COUNTING_KEY, COUNTING)
+
+
+def test_a_summary_built_again_is_named_and_a_new_summary_id_alone_is_not(tmp_path):
+    before, after, alone = tmp_path / "before.db", tmp_path / "after.db", tmp_path / "alone.db"
+    settings = [("summary_rules", "5/1"), ("summary_id", SUMMARY_ID), ("approval_limit", "25000")]
+    _database(before, {"settings": settings})
+    _database(after, {"settings": [("summary_rules", "6/1"), ("summary_id", OTHER_ID), ("approval_limit", "25000"),
+                                   ("journal_counting", COUNTING)]})  # fmt: skip
+    _database(alone, {"settings": [settings[0], ("summary_id", OTHER_ID), settings[2]]})
+    found = proof.compare_tables(before, after, (OLD_FOLDER, NEW_FOLDER))
+    assert found["unexpected"] == []
+    named = "\n".join(found["expected"]["settings"])
+    assert "summary built again" in named and "summary's own id" in named and "past coding" in named
+    unexpected = proof.compare_tables(before, alone, (OLD_FOLDER, NEW_FOLDER))["unexpected"]
+    assert unexpected == [f"settings key='summary_id': value {SUMMARY_ID!r} -> {OTHER_ID!r}"]
 
 
 # --- What the window and the pages said -------------------------------------------------------------------------------

@@ -455,6 +455,52 @@ def test_a_model_server_named_by_a_plain_word_leaves_that_word_in_the_report(tmp
                     "3 model files present"]  # fmt: skip
 
 
+def test_a_model_server_named_by_one_word_is_not_named_in_the_line_that_says_it_cannot_be_found(tmp_path,
+                                                                                              monkeypatch):  # fmt: skip
+    """A model or page-reader server named by one word that this computer cannot find, or finds off the office
+    network, was named by that word in the doctor's report ("not answering: zqbak can't be found on the network"),
+    printed, as JSON and in Help -> Report a problem, though it begins "no endpoint URLs included". That word goes as
+    the setting where the error names it, in every line; elsewhere a one-word host is a word of the report and stays
+    as written (B-3596, B-3644)."""
+    import ipaddress
+    import json
+
+    import pytest
+
+    from ap_coder.core import config
+    from ap_coder.core.config import Settings
+    from ap_coder.ops.doctor import PASS, WARN, Check, as_json, format_checks, without_addresses
+
+    servers = {"AP_LLM_BASE_URL": "zqchat", "AP_LLM_BACKUP_URL": "zqbak", "AP_PAGE_READER_BASE_URL": "server",
+               "AP_PAGE_READER_BACKUP_URL": "model"}  # fmt: skip
+    for name, host in servers.items():
+        monkeypatch.setenv(name, f"http://{host}:4317/v1")
+    settings = Settings.from_env(tmp_path / "none.env")
+    errors = []
+    for found in ([], [ipaddress.ip_address("8.8.4.4")]):  # (none, then one off the office network)
+        monkeypatch.setattr(config, "_resolved", lambda name, found=found: found)
+        for host in servers.values():
+            with pytest.raises(OSError) as raised:
+                config.pinned_addresses(f"{host}:4317")
+            errors.append(str(raised.value))
+    assert (
+        "zqbak can't be found on the network" in errors
+        and "model is not on this computer or the office network" in errors
+    )
+    areas = ["local model", "chat model server (backup)", "page reader", "page reader server (backup)"] * 2
+    ordinary = [Check("local model", WARN, "not running (LM Studio: Developer tab -> Start server)"),
+                Check("OCR PP-OCRv5", PASS, "3 model files present")]  # fmt: skip
+    checks = [Check(area, WARN, f"not answering: {why}") for area, why in zip(areas, errors, strict=True)] + ordinary
+    shown = without_addresses(checks, settings)
+    names = [*servers] * 2
+    assert [c.detail for c in shown[:8]] == [f"not answering: {name} {why.split(' ', 1)[1]}"
+                                             for name, why in zip(names, errors, strict=True)]  # fmt: skip
+    assert [c.detail for c in shown[8:]] == [c.detail for c in ordinary]
+    report, as_said = format_checks(shown), json.loads(as_json(shown, "test"))
+    for host in ("zqchat", "zqbak"):
+        assert host not in report and host not in json.dumps(as_said), host
+
+
 # The tax accounts of the vouchers built below, one a tax, so where each tax goes can be told from its account.
 TAX_ACCOUNTS = {"GST": "2311", "HST": "2312", "PST": "2313", "QST": "2320"}
 # (province, its lines' amounts, taxes charged on them, lines exempt from the PST): made-up figures, each tax the
