@@ -11,7 +11,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from ...coding.terms import DEFAULT_TERMS_DAYS
+from ...coding.terms import DEFAULT_TERMS_DAYS, DUE_FROM_SETTING, DUE_FROM_SUPPLIER, DUE_KEPT_FROM_SUPPLIER
 from ..audit import diff_coding
 from ..keys import po_key
 from ..memory import AUTONOMOUS_REVIEWER, CODED, CORRECTED, vendor_key
@@ -42,6 +42,7 @@ from .dialect import begin_write
 from .learning import _LineFeedback, forget_past_lines
 from .summary import LISTED_COLUMNS, QUEUE_ORDER, QUEUES, fetch_rows
 from .users import VOUCH_DAYS, account_of, same_approver
+from .vendors import forget_trade_names
 
 # The events that change where an invoice stands or its stored coding (``coding_revision``, D-184): approving it
 # stores its coding, the AI reviewer's corrections, Azure's reading again and the chat model asked again its proposal
@@ -108,7 +109,9 @@ class InvoicesMixin:
                     error,
                     _now(),
                     po_key(out.get("po_number") or ""),
-                    _due(out, self.default_terms_days(), self.vendor_terms(key)) if out else None,  # its own (B-1311)
+                    _due(out, self.default_terms_days(), self.vendor_terms(key), self.due_from_supplier())
+                    if out
+                    else None,  # its vendor's own terms (B-1311)
                 ),
             )
             invoice_id = self._claim_noted(conn, int(cur.lastrowid), source_path.name)  # (the import queue's)
@@ -163,6 +166,11 @@ class InvoicesMixin:
             return int(self.get_setting("default_terms_days") or DEFAULT_TERMS_DAYS)
         except ValueError:
             return DEFAULT_TERMS_DAYS
+
+    def due_from_supplier(self) -> bool:
+        """Whether the supplier's own terms in the supplier list give the due date, not the invoice's printed ones
+        (Settings → Review): none saved (an older database) or anything but "supplier" is the invoice's."""
+        return (self.get_setting(DUE_FROM_SETTING) or "").strip().lower() == DUE_FROM_SUPPLIER
 
     def directory_count(self, rows_sql: str, where: str, params: list[Any]) -> int:
         """How many invoices the invoice directory's filters keep (``directory.py`` builds the SQL, with parameters)."""
@@ -375,13 +383,15 @@ class InvoicesMixin:
     def _forget_learning(conn: sqlite3.Connection, invoice_id: int) -> dict[str, Any]:
         """Withdraw what an invoice's approval taught: its coding memory, its lessons (what the AI is told), its
         supplier outcomes (from a review or an audit sample alike, so none keeps counting towards the supplier's
-        autonomy), its reader scores, a vendor name it corrected (D-119), its lines' descriptions (D-120) and what it
-        taught the supplier's template (``_withdraw_template``, capture.py), and the question asked after it (D-218).
+        autonomy), its reader scores, a vendor name it corrected (D-119) or a trade name (D-409), its lines'
+        descriptions (D-120) and what it taught the supplier's template (``_withdraw_template``, capture.py), and the
+        question asked after it (D-218).
         Returns what became of the template, for the event's detail ({} when the approval taught it nothing)."""
         forget_past_lines(conn, invoice_id)
         learned = ("feedback", "supplier_outcomes", "reader_outcomes", "vendor_aliases", "line_texts", "why_questions")
         for table in learned:
             conn.execute(f"DELETE FROM {table} WHERE invoice_id = ?", (invoice_id,))
+        forget_trade_names(conn, invoice_id)  # a trade name it corrected (D-409), kept apart from vendor_aliases
         _store_class()._withdraw_lessons(conn, invoice_id)
         return _store_class()._withdraw_template(conn, invoice_id)
 
@@ -423,6 +433,7 @@ class InvoicesMixin:
                 forget_past_lines(conn, invoice_id)
                 for table in ("feedback", "vendor_aliases", "line_texts"):
                     conn.execute(f"DELETE FROM {table} WHERE invoice_id = ?", (invoice_id,))
+                forget_trade_names(conn, invoice_id)
                 self._withdraw_lessons(conn, invoice_id)
                 self._withdraw_template(conn, invoice_id)
             else:
@@ -638,6 +649,7 @@ class InvoicesMixin:
         lines = self._line_feedback(invoice_id, inv, final_output, key, reviewer, now, bulk, filled)
         counts = lines.counts
         edits = _approval_edits(ai, final_output, lines)
+        supplier_due = self.due_from_supplier()
         with self._conn() as conn:
             # Claim the invoice first, in the same transaction as the feedback: if two approvals race,
             # the second finds it already approved and records nothing.
@@ -659,13 +671,20 @@ class InvoicesMixin:
                     final_output.get("grand_total"),
                     str(final_output.get("currency") or "").strip().upper() or None,
                     po_key(final_output.get("po_number") or ""),
-                    _due(final_output, self.default_terms_days(), self.vendor_terms(key)),
+                    _due(final_output, self.default_terms_days(), self.vendor_terms(key), supplier_due),
                     invoice_id,
                     REVIEW,
                 ),  # fmt: skip
             )
             if cur.rowcount == 0:
                 raise ValueError(f"invoice {invoice_id} left the review queue (approved, parked or rejected)")
+            # Which terms gave the due date kept: the supplier's is never sent as the invoice's (sent_due, D-406)
+            meta = json.loads(conn.execute("SELECT meta FROM invoices WHERE id = ?", (invoice_id,)).fetchone()["meta"]
+                              or "null") or {}  # fmt: skip
+            if bool(meta.get(DUE_KEPT_FROM_SUPPLIER)) != supplier_due:
+                meta = {k: v for k, v in meta.items() if k != DUE_KEPT_FROM_SUPPLIER}
+                meta.update({DUE_KEPT_FROM_SUPPLIER: True} if supplier_due else {})
+                conn.execute("UPDATE invoices SET meta = ? WHERE id = ?", (json.dumps(meta, default=str), invoice_id))
             feedback_rows = lines.rows
             if reviewer == AUTONOMOUS_REVIEWER:
                 feedback_rows = []  # nobody checked it: nothing to learn from, nothing to measure accuracy on

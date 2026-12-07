@@ -285,6 +285,27 @@ advice: a company's tax team has the last word.
   - Source: <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-232.html>
   - AP Coder: a JD Edwards credit's tax is not checked against its tax area's rate on its own date
     (`erp/jde_voucher.py` `_check_area_rate`, D-371): its rate is the original supply's, or none of an area's.
+- **T-36** · confirmed (the QST number's shape via search) · A GST/HST registration number is a CRA program account:
+  the business's nine-digit business number (one a business), the program identifier RT, and a four-digit reference
+  number that tells apart the accounts of one type, so one business can hold RT0001, RT0002 and more (a branch or a
+  division may also file its own returns, ETA s.239). Quebec's QST number is another number, issued by Revenu
+  Québec: ten digits, TQ and four digits under the general system.
+  - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/business-registration/business-number-program-account/need-program-accounts.html>;
+    <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-239.html>;
+    <https://www.revenuquebec.ca/en/online-services/tools/application-programming-interface-api-used-to-validate-a-qst-registration-number/>
+    (via search)
+  - AP Coder: the same nine digits with other digits after RT are one business (`core/keys.py` `other_tax_account`,
+    D-219): a warning, not a changed number (VENDOR_TAX_ACCOUNT_DIFFERS). No supplier in the list having the number
+    printed, the one supplier in use with another account of its business gets the invoice, "likely"
+    (`Store.suppliers_of_tax_number`). A QST number is never compared with a GST/HST number (`coding/vendors.py`
+    `same_qst_number`).
+- **T-35** · confirmed · From $100, an invoice backs an input tax credit with the name of the supplier *or the name
+  under which it does business* and its registration number (Input Tax Credit Information Regulations s.3(b)(i)):
+  a supplier may lawfully print its trade name, not the legal name a supplier list keeps.
+  - Source: <https://laws-lois.justice.gc.ca/eng/regulations/SOR-91-45/section-3.html>
+  - AP Coder: the GST/HST number printed names the supplier whose name is not printed (`capture/workflow.py`
+    `apply_supplier_by_number`, B-2643); a trade name AP corrects to the supplier whose number the invoice prints is
+    remembered, "likely" only (`Store.remember_vendor_alias`, D-409).
 
 ## Self-assessment
 
@@ -360,6 +381,21 @@ advice: a company's tax team has the last word.
     (`imposed_gratuities`: a taxed line that only says thank you stays in the base, B-3336), on the checks, the
     report and a code B voucher (`untaxed_tips`, `erp/jde_voucher.py` `pst_owed`, B-3334). Not yet: Saskatchewan's
     tips are still counted, as before; an imposed gratuity in Quebec whose words don't say so is taken as a tip.
+- **T-34** · confirmed · A supply bears no GST/HST when it is exempt (GST/HST does not apply: e.g. most services of
+  financial institutions, music lessons, legal aid), zero-rated (taxable at 0%: e.g. basic groceries, prescription
+  drugs), or made by a small supplier, one whose taxable supplies stay within $30,000 over four consecutive calendar
+  quarters, which need not register and, not registered, charges none. JD Edwards' tax explanation code E (no tax
+  worked out, JDE_E1_FACTS.md J-07) is none of these: it is a default the company gives a supplier (J-74), so that a
+  supplier on E charges no tax is company practice, not law. A provincial sales tax is a law of its own: not charged,
+  it is still self-assessed (T-09, T-10, T-12).
+  - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-type-supply.html>;
+    <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/when-register-charge>
+  - AP Coder: an invoice charging none is NO_TAX_CHARGED, a warning to confirm which it is (`coding/tax.py`
+    `_nothing_charged`); with GL accounts & tax's switch on (off by default, D-407), from a supplier on a code
+    beginning with E and where no PST or QST is due, it is information, and its lines are marked Exempt as it is read
+    (`ai/pipeline.py` `_exempt_by_supplier`, D-410); in BC, Saskatchewan, Manitoba and Quebec nothing changes, and
+    a line marked so as it was read goes back to "No tax charged" at the next check once the invoice is supplied
+    there (`_exempt_marks_that_stand`, B-3670).
 
 ## Place of supply
 

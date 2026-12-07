@@ -247,6 +247,7 @@ def jde_context(store: Store, query: Any = None) -> dict[str, Any]:
         "retainage_taxes": jde_settings.RETAINAGE_TAXES,
         "po_match_to": jde_settings.PO_MATCH_TO,
         "receipts_none": jde_settings.receipts_none_said() if jde_settings.receipts_none(store) else "",
+        "po_none": jde_settings.po_none_said() if jde_settings.po_none(store) else "",
         "currencies": ", ".join(js.currencies),
         "po_closed_statuses": ", ".join(js.po_closed_statuses),
         "po_approval_statuses": ", ".join(js.po_approval_statuses),
@@ -331,7 +332,7 @@ def posting_context(store: Store) -> dict[str, Any]:
             "closed": [{"code": c, "accounts": counts.get(c, 0)} for c in settings.closed_codes],
             "control": [{"object": obj, "said": said} for obj, said in settings.control],
             "never_offered": ", ".join(settings.never_offered), "chart": store.has_chart(),
-            "pilot": ", ".join(settings.pilot),
+            "pilot": ", ".join(settings.pilot), "fill_usual": settings.fill_usual_account,
             "companies": [{"code": c.code, "name": c.name} for c in companies.companies(store).values()]}  # fmt: skip
 
 
@@ -801,17 +802,19 @@ def _save_an8(request: Request, form: Any) -> JSONResponse:
 @router.post(URL + "/posting")
 def save_posting(request: Request, code: list[str] = Form([]), other_codes: str = Form(""),  # noqa: B008
                  never_offered: str = Form(""), closed: list[str] = Form([]),  # noqa: B008
-                 pilot_companies: str = Form("")) -> JSONResponse:  # fmt: skip
+                 pilot_companies: str = Form(""), fill_usual_account: str = Form("")) -> JSONResponse:  # fmt: skip
     """The posting edit codes AP may post to besides blank (L, U and X ticked by default, D-268; others typed), those
     decided never to post to (``closed``: ticked "Leave closed", D-272), the control accounts and others never offered
-    (D-269) and the companies in the pilot (D-272): the chart's settings, as ``chart settings`` saves them on the
-    command line, the change kept in the activity log."""
+    (D-269), the companies in the pilot (D-272) and whether a line whose business unit alone is unknown is filled as
+    a guess (``ChartSettings.fill_usual_account``, off unless ticked): the chart's settings, as ``chart settings``
+    saves them on the command line, the change kept in the activity log."""
     store = get_store(request)
     codes = [c for c in (*code, *other_codes.replace(",", " ").split()) if c.strip()]
     closed_codes = [c.strip().upper() for c in closed if c.strip() and c.strip().upper() not in
                     {x.upper() for x in codes}]  # fmt: skip
     typed = {"postable_codes": ", ".join(codes) or chart.BLANK_ONLY, "never_offered": never_offered,
-             "closed_codes": ", ".join(closed_codes), "pilot_companies": pilot_companies}  # fmt: skip
+             "closed_codes": ", ".join(closed_codes), "pilot_companies": pilot_companies,
+             "fill_usual_account": "on" if fill_usual_account == "on" else "off"}  # fmt: skip
     wanted = chart.ChartSettings.read({**store.chart_settings().saved(), **typed})
     try:
         changed = store.save_chart_settings(wanted, actor=reviewer())

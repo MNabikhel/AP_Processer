@@ -31,6 +31,7 @@ from ap_coder import __version__
 from ap_coder.ai import lessons
 from ap_coder.coding import companies
 from ap_coder.coding.tax import PROVINCE_NAMES
+from ap_coder.coding.terms import DUE_FROM_INVOICE, DUE_FROM_SETTING, DUE_FROM_SUPPLIER
 from ap_coder.core import paths, ui
 from ap_coder.core.envfile import HIDDEN, hidden_character, one_line, read_env, write_env
 from ap_coder.core.store import APPROVAL_CONTROLS, Store, backup_files, tiny_fx_rates, unread_fx_text
@@ -198,6 +199,7 @@ def review_context(request: Request, stamped: bool = True) -> dict[str, Any]:
         "approval_limit": store.approval_limit(),
         "poster_not_approver": store.poster_not_approver(),
         "terms_days": store.default_terms_days(),
+        "due_from_supplier": store.due_from_supplier(),
         "fx_rates": store.get_setting("fx_rates"),
         "our_province": store.our_province(),
         "our_names": "\n".join(store.our_names()),
@@ -239,7 +241,7 @@ def _save_review(request: Request, form: Any) -> JSONResponse:
     name_part = _review_part(request, reviewer_name, threshold, constrain)
     if isinstance(name_part, JSONResponse):
         return name_part
-    approval_part = _approval_part(request, approval_limit, terms_days, fx_rates, why_after)
+    approval_part = _approval_part(request, approval_limit, terms_days, fx_rates, why_after, field(DUE_FROM_SETTING))
     if isinstance(approval_part, JSONResponse):
         return approval_part
     supply_part = _supply_part(request, our_province, site_provinces, field("our_names"))
@@ -261,6 +263,7 @@ SAVED_WORDS = {
     "approval_limit": ("the second-approval limit", False),
     "poster_not_approver": ("who may post to JD Edwards", False),
     "default_terms_days": ("the days to pay", False),
+    DUE_FROM_SETTING: ("where the due date comes from", False),
     "fx_rates": ("the exchange rates", False),
     lessons.SETTING: ("when to ask why", False),
     lessons.ASK: ("whether to ask why", False),
@@ -377,8 +380,9 @@ def _why_part(request: Request, form: Any) -> list[str]:
 
 
 def _approval_part(
-    request: Request, approval_limit: str | None, terms_days: str | None, fx_rates: str | None, why_after: str | None
-) -> Any:
+    request: Request, approval_limit: str | None, terms_days: str | None, fx_rates: str | None, why_after: str | None,
+    due_from: str | None = None,
+) -> Any:  # fmt: skip
     """Approval and payment: a refusal, or what saves them (it returns the keys saved)."""
     store = get_store(request)
     try:
@@ -414,6 +418,11 @@ def _approval_part(
         if days is not None and days != store.default_terms_days():
             store.set_setting("default_terms_days", str(days), actor=reviewer())
             changed.append("default_terms_days")
+        if due_from is not None:  # anything but the supplier's is the invoice's
+            value = DUE_FROM_SUPPLIER if due_from.strip().lower() == DUE_FROM_SUPPLIER else DUE_FROM_INVOICE
+            if value != (DUE_FROM_SUPPLIER if store.due_from_supplier() else DUE_FROM_INVOICE):
+                store.set_setting(DUE_FROM_SETTING, value, actor=reviewer())
+                changed.append(DUE_FROM_SETTING)
         if why is not None and why != lessons.why_after(store):
             store.set_setting(lessons.SETTING, str(why), actor=reviewer())
             changed.append(lessons.SETTING)

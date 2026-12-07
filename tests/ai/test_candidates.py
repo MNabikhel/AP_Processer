@@ -226,3 +226,78 @@ def test_a_unit_closed_since_still_codes_the_account_on_the_unit_last_years_jour
     line = _line(store, store.reference_data(), "Courier charges overnight", "Rapidway Courier Ltd.",
                  "INV-10").coding.line_items[0]  # fmt: skip
     assert (line.predicted_cost_center, line.predicted_gl_code) == (MAIN, "7420.4207")
+
+
+PHONE = "7510.5107"
+
+
+def _phone_books(store, spread):
+    """A made-up telephone supplier whose journal lines went to ``spread``: {account string: months}."""
+    vouchers = [v for account, months in spread.items()
+                for v in monthly(10023, "QUILLFERN MOBILE INC.", account, "cell plan {month}", months)]  # fmt: skip
+    return _books(store, vouchers, "QUILLFERN MOBILE INC.", 10023)
+
+
+def test_why_left_says_the_object_subsidiary_is_known_and_only_the_business_unit_is_to_pick(store):
+    """B-3655: one object.subsidiary on all of a supplier's lines, over three business units: the line is left (nothing
+    printed says which unit), and why names the account and says only the business unit is to pick, not that the
+    lines went to three different accounts."""
+    reference = _phone_books(store, {f"{MAIN}.{PHONE}": 4, f"{FACILITIES}.{PHONE}": 3, f"{IT}.{PHONE}": 3})
+    line = _line(store, reference, "Data plan - 12 lines", vendor="Quillfern Mobile Inc.").coding.line_items[0]
+    assert line.predicted_gl_code == UNASSIGNED and line.decided_by == {}
+    assert line.reasoning_justification == (
+        "This supplier's 10 lines posted in JD Edwards all went to 7510.5107 Cell Phones & Plans, on 3 business "
+        "units (40% / 30% / 30%): pick the business unit."
+    )
+    assert {c["code"] for c in line.candidates[:3]} == {PHONE}
+
+
+def test_why_left_counts_the_object_subsidiary_at_the_sure_share(store):
+    """Nine of ten lines on one object.subsidiary over two units is the sure share: said as the one account."""
+    reference = _phone_books(store, {f"{MAIN}.{PHONE}": 5, f"{FACILITIES}.{PHONE}": 4, f"{IT}.7550.5507": 1})
+    line = _line(store, reference, "Data plan - 12 lines", vendor="Quillfern Mobile Inc.").coding.line_items[0]
+    assert line.predicted_gl_code == UNASSIGNED and line.reasoning_justification == (
+        "9 of this supplier's 10 lines posted in JD Edwards went to 7510.5107 Cell Phones & Plans, on 2 business "
+        "units (50% / 40%): pick the business unit."
+    )
+
+
+def test_why_left_for_a_supplier_split_over_two_codes_is_as_before(store):
+    reference = _phone_books(store, {f"{MAIN}.{PHONE}": 6, f"{FACILITIES}.7410.4107": 4})
+    line = _line(store, reference, "Data plan - 12 lines", vendor="Quillfern Mobile Inc.").coding.line_items[0]
+    assert line.predicted_gl_code == UNASSIGNED and line.reasoning_justification == (
+        "This supplier's 10 lines posted in JD Edwards went to 2 accounts: 60% / 40%: pick the account."
+    )
+
+
+def test_the_usual_account_is_filled_as_a_guess_only_with_the_setting_on(store):
+    """D-412: the chart setting "Fill the supplier's usual account when only the business unit is unknown" (off by
+    default): a line left for its business unit alone gets the first offer, a guess (a weak match's reason, the
+    supplier's source as every build reads it, the unit said guessed or named), still offered to the chat model."""
+    from dataclasses import replace
+
+    from ap_coder.ai.offline_coder import WEAK_MATCH, guessed, unit_guessed
+    from ap_coder.core.schema import LineItem
+
+    reference = _phone_books(store, {f"{MAIN}.{PHONE}": 4, f"{FACILITIES}.{PHONE}": 3, f"{IT}.{PHONE}": 3})
+    texts = ("Data plan - 12 lines", "Smartphone balance - IT - Service Desk")
+    off = code_from_capture(captured("Quillfern Mobile Inc.", *texts), reference, store.feedback_rows(), store)
+    assert [li.predicted_gl_code for li in off.coding.line_items] == [UNASSIGNED, UNASSIGNED]
+    assert not store.chart_settings().fill_usual_account
+    store.save_chart_settings(replace(store.chart_settings(), fill_usual_account=True))
+    reference = store.reference_data()
+    on = code_from_capture(captured("Quillfern Mobile Inc.", *texts, number="INV-2"), reference,
+                           store.feedback_rows(), store)  # fmt: skip
+    plain, named = on.coding.line_items
+    assert (plain.predicted_cost_center, plain.predicted_gl_code) == (MAIN, PHONE)
+    assert (named.predicted_cost_center, named.predicted_gl_code) == (IT, PHONE)
+    assert plain.decided_by == {"source": "supplier", "lines": 4, "of": 10, "share": 0.4, "unit": "guessed"}
+    assert named.decided_by["source"] == "supplier" and named.decided_by["unit"] == "named"
+    for li in (plain, named):
+        assert li.reasoning_justification.startswith(WEAK_MATCH) and guessed(li.reasoning_justification)
+        assert unit_guessed(li.decided_by, li.reasoning_justification)
+        assert {f"{u}.{PHONE}" for u in (MAIN, FACILITIES, IT)} <= {c["account"] for c in li.candidates}
+        assert "pick the business unit" in li.reasoning_justification
+        LineItem.model_validate(json.loads(json.dumps(li.model_dump(mode="json"))))
+    assert "the line names the business unit IT - Service Desk" in named.reasoning_justification
+    assert set(on.offered) == {1, 2}  # (the chat model may still pick)

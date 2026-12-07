@@ -1016,6 +1016,25 @@ def test_a_po_number_longer_than_jde_holds_is_kept_here_and_not_sent():
     assert finding[0] == "error"
 
 
+def test_a_po_held_as_too_long_or_not_loaded_says_it_may_be_cleared_when_the_invoice_is_on_no_purchase_order():
+    """With PO-matched vouchers on, a PO number longer than 8 characters (JDE_PO_LONG) or not in the purchase orders
+    loaded (PO_VOUCHER_MATCH) told only to type JD Edwards' order number or load it: a number read where the invoice
+    is on no purchase order at all was left standing. Each now says it may be cleared (B-3661)."""
+    from ap_coder.coding import po as po_mod
+    from ap_coder.ops.help import CHECKS
+
+    clear = "or clear the PO number if the invoice is on no purchase order"
+    matched = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS, po_matched=True)
+    inv = _invoice(ON, po_number="KT5512044")
+    assert clear in jde.validate([inv], matched, AN8)[1][0]
+    (finding,) = [f for f in jde_review.voucher_findings(inv["final_output"], matched, "10023")
+                  if f[1] == "JDE_PO_LONG"]  # fmt: skip
+    assert finding[0] == "error" and clear in finding[2]
+    assert clear in CHECKS["JDE_PO_LONG"].action
+    (why,) = po_mod.voucher_match(None, "41007").held
+    assert why.startswith("PO 41007 is not in the purchase orders loaded") and clear in why
+
+
 def test_a_line_with_no_gl_account_yet_has_no_e1_account():
     """An uncoded line (UNASSIGNED) is not an object account: the review screen showed "CC400.UNASSIGN" (B-830)."""
     settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS, default_bu="CC400")

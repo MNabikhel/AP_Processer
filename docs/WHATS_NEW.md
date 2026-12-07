@@ -10,6 +10,63 @@ Your existing data is safe. On first start the database upgrades itself (schema 
 backup of AP Coder (the database and the invoice files) is made automatically once a day (the newest 14 are
 kept).
 
+## A line whose business unit alone is unknown says so (B-3655, B-3657, D-412)
+
+- **"Pick the business unit".** When nearly all of a supplier's past lines went to one object.subsidiary over several
+  business units, a line left blank says so, with the units' shares, instead of "went to 13 accounts". The chat model
+  is told which business unit the line names. Settings → JD Edwards E1 → Accounts AP posts to can fill such a line
+  with the supplier's usual account as a guess to check (off unless you tick it).
+
+## A supplier on an exempt tax explanation code in JD Edwards (D-407, D-410, D-411)
+
+- **GL accounts & tax has a switch, off by default:** a supplier on code E in JD Edwards' supplier master charges no
+  tax. On, its invoices charging none have their lines marked Exempt and "No tax charged" said as information, where
+  no PST or QST is due; a person still approves them. One that charges tax is noted on the review screen.
+
+## A PO number only where the invoice prints one (D-408)
+
+- **PO-matched vouchers on with no purchase order loaded is said** on Settings → JD Edwards E1 and by the doctor; a
+  company that matches no vouchers to purchase orders leaves the box off. A PO number the chat model alone read,
+  printed with no PO label beside it, is no longer taken.
+
+## The due date from the supplier's own terms, if you choose (D-406)
+
+- **Settings → Review → Due date and payment terms from.** *The invoice* (as before) or *The supplier's own terms in
+  the supplier list*: then the supplier's JD Edwards terms code, worked out through the payment terms loaded, gives
+  the due date and any discount, a JD Edwards voucher goes with no terms code and no due date (JD Edwards works them
+  out from its supplier master), and a note says where the invoice printed something else.
+
+## Totals, credits and statements read as printed (B-3656, B-3663, B-3667, B-3668)
+
+- **A total not read says so**, never worked out from the lines; "Please remit" is a total. **A credit's sign is never
+  turned on one clue against another**: a page titled both invoice and credit, or by a credit title AP Coder does not
+  know, is read as printed with a warning, *Credit or invoice: sign to confirm*, always for a person. **A statement's
+  new charges are its total**, the earlier balance left out and named in a warning. **"S/H" below the subtotal** that
+  is also a row adds up.
+
+## The AI reviewer pauses when the computer is too slow for it, and can answer at once (D-413, D-414)
+
+- **After three reviews in a row get no answer in its minutes, the AI reviewer pauses** and says so on Settings →
+  Reading, the review queue and Add invoices; invoices wait for a person meanwhile, and **Try again** lets it go on.
+  Under *For IT* it can be set to answer at once, without thinking first, for a computer with a small graphics card:
+  an invoice it agrees with then still goes to a person.
+
+## The supplier an invoice is filed under, when it prints a trade name
+
+- **Another GST/HST account of the same business.** An invoice printing RT0002 when the supplier list keeps the
+  supplier with RT0001 (the same nine-digit business number) is that supplier's, proposed for a person to check.
+- **One GST/HST number, several supplier numbers.** The postal code printed (not the bill-to's) or the e-mail domain,
+  when the vendor information list has it for one of them only, picks that supplier with its number, always for a
+  person to confirm (*Supplier picked by its address*); otherwise the finding lists every supplier with the number.
+- **A trade name corrected once is known next time** when the invoice printed the supplier's own GST/HST number
+  (D-409): proposed as that supplier, never approved without a person on the name alone. An invoice under the trade
+  name that prints no GST/HST number of the supplier's says *Supplier by its trade name*: a person checks it, it is
+  never approved in bulk.
+- **Your company's name with more words** ("... (Canada) Inc.") is never read as the supplier either, unless the
+  supplier list has a supplier of that name.
+- **Not in the vendor master** names up to three suppliers whose name starts with the name's first word, for you to
+  look at; none is put in the box.
+
 ## Your user folder shows only the data folder (D-335)
 
 - **AP Coder's own notes folder is hidden, and says what it is.** `C:\Users\<you>\.ap_coder` (where your data folder

@@ -97,7 +97,7 @@ RESEND_MARGIN = 60.0
 PAID = "P"  # JD Edwards' pay status of a paid voucher (UDC 00/PS, J-59): never sent (``settings_problems``, J-19)
 # What the settings carry that is read with them, never saved: report 9's currencies, F4008's tax areas, the supplier
 # master's companies of the group and G/L offset classes.
-NOT_SAVED = ("company_currencies", "tax_areas", "group_suppliers", "gl_offsets")
+NOT_SAVED = ("company_currencies", "tax_areas", "group_suppliers", "gl_offsets", "due_from_supplier")
 
 PST_PROVINCES = ("BC", "SK", "MB")
 HST_PROVINCES = ("ON", "NB", "NL", "NS", "PE")
@@ -541,6 +541,9 @@ class JdeSettings:
     # {supplier number, as JD Edwards' number: its G/L offset class} of the supplier master loaded
     # (``Store.supplier_offsets``): read with the settings while ``send_gl_offset`` is on (``load``), never saved.
     gl_offsets: dict[str, str] = field(default_factory=dict)
+    # The due date from the supplier's own terms (Settings → Review, ``Store.due_from_supplier``, D-406): a standard
+    # voucher goes with neither a terms code nor a due date. Read with the settings (``load``), never saved.
+    due_from_supplier: bool = False
     # With several companies (D-301): {company: {"open_from", "open_to", "default_bu", "header_bu": its own,
     # "bank_glba": {Pay from code: its VLGLBA}}}, only what is set; its vouchers take them, else the values above
     # (``of_company``).
@@ -835,11 +838,13 @@ def load(store: Any) -> JdeSettings:
 def with_suppliers(settings: JdeSettings, store: Any) -> JdeSettings:
     """``settings`` with what the supplier master says that they use: the companies of the group, while an
     intercompany terms code is set (``group_suppliers``); each supplier's G/L offset class, while it is sent
-    (``gl_offsets``). Read only then: nothing is read for settings that don't."""
+    (``gl_offsets``). Read only then: nothing is read for settings that don't. And where the due date comes from
+    (``due_from_supplier``, Settings → Review)."""
     if settings.intercompany_terms_code:
         settings.group_suppliers = {supplier_number(n): why for n, why in store.intercompany_suppliers().items()}
     if settings.send_gl_offset:
         settings.gl_offsets = {supplier_number(n): code for n, code in store.supplier_offsets().items()}
+    settings.due_from_supplier = store.due_from_supplier()
     return settings
 
 
@@ -874,7 +879,7 @@ def from_texts(text: str | None, companies: str | None, areas: str | None = None
 
 # What a save may hold and still be no JD Edwards setup (``set_up``): the keying set-up keeps them as they are.
 NO_SETUP = ("an8_overrides", "terms_codes", "payment_terms_code", "answers", "bank_glba", "company_currencies",
-            "tax_areas", "group_suppliers", "gl_offsets")  # fmt: skip
+            "tax_areas", "group_suppliers", "gl_offsets", "due_from_supplier")  # fmt: skip
 
 
 def set_up(settings: JdeSettings) -> bool:
@@ -993,6 +998,24 @@ def receipts_none_said() -> str:
             "PO line received is taken from the open PO lines' file alone. Load the receivers on the JD Edwards files "
             f"page ({RECEIVERS.card}), or choose PO lines (2-way) if JD Edwards here matches vouchers to purchase "
             "order lines without receipts.")  # fmt: skip
+
+
+def po_none(store: Any) -> bool:
+    """Whether Settings → JD Edwards E1 makes PO-matched vouchers with no purchase order loaded (``po_none_said``):
+    every invoice a PO number is read on then goes with no G/L lines (B-2921). JD Edwards in use only; computed, not
+    saved (B-3654)."""
+    return in_use(store) and load(store).po_matched and not store.has_purchase_orders()
+
+
+def po_none_said() -> str:
+    """What is said when PO-matched vouchers is on with no purchase order loaded (``po_none``), the open PO lines'
+    card named as the JD Edwards files page names it (``import_specs.PURCHASE_ORDERS.card``)."""
+    from .import_specs import PURCHASE_ORDERS  # (it reads this module's tables)
+
+    return ("PO-matched vouchers is on, but no purchase order has been loaded: every invoice a PO number is read on "
+            "goes with no G/L lines, to be matched in JD Edwards by hand. Load the open PO lines on the JD Edwards "
+            f"files page ({PURCHASE_ORDERS.card}), or turn PO-matched vouchers off if this company does not match "
+            "vouchers to purchase orders.")  # fmt: skip
 
 
 def receipts_checked(store: Any) -> bool:

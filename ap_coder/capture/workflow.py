@@ -17,6 +17,7 @@ from __future__ import annotations
 import datetime as dt
 import hashlib
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -73,12 +74,18 @@ def printed_vendor_name(capture: CaptureResult | dict[str, Any] | None) -> str:
 
 
 ALIAS_VOUCHED = 2  # approvals under the corrected name, after the correction, before it is vouched for (verified)
+BY_TRADE_NAME = "VENDOR_BY_TRADE_NAME"  # a capture check: the supplier proposed by a trade name alone (B-3697)
 
 
 def apply_vendor_alias(store: Any, capture: CaptureResult | None) -> str:
     """A vendor name read as AP corrected it on an earlier invoice (``Store.vendor_alias``): the name AP gave, with
     the one printed in the reasons. At most likely until AP has approved it so (a name corrected once may be a slip);
-    verified once AP has approved it under that name ``ALIAS_VOUCHED`` times since the correction. In place; returns the name given ("" when none)."""
+    verified once AP has approved it under that name ``ALIAS_VOUCHED`` times since the correction. A name unlike
+    the vendor's (a trade name, remembered on its GST/HST number) is never more than likely, and a capture check
+    (``BY_TRADE_NAME``) for a person when the page prints no GST/HST number of the vendor's business to confirm it.
+    In place; returns the name given ("" when none)."""
+    from ..core.keys import other_tax_account, same_tax_number
+    from ..core.store.vendors import alike_names
     from .types import LIKELY, VERIFIED
 
     fr = capture.fields.get("vendor_name") if capture is not None else None
@@ -96,15 +103,32 @@ def apply_vendor_alias(store: Any, capture: CaptureResult | None) -> str:
     fr.sources = {VENDOR_ALIAS: name, **fr.sources}
     fr.reasons = [*fr.reasons, f"the name AP corrected it to on an earlier invoice (printed: {printed})"]
     fr.value = name
-    confirmed = int(alias.get("confirmed") or 0)
-    if confirmed < 2 and fr.status == VERIFIED:
+    confirmed, alike = int(alias.get("confirmed") or 0), alike_names(printed, name)
+    if (confirmed < 2 or not alike) and fr.status == VERIFIED:
         fr.status, fr.confidence = LIKELY, min(fr.confidence, 0.97)
-    elif confirmed >= 1 + ALIAS_VOUCHED and fr.status == LIKELY:
+    elif confirmed >= 1 + ALIAS_VOUCHED and alike and fr.status == LIKELY:
         # Read exactly so again, and AP approved it under that name twice since correcting it: vouched for, as the
         # page itself never can (it prints the misread). Else the vendor could never skip review (B-1437).
         fr.status, fr.confidence = VERIFIED, max(fr.confidence, 0.99)
         fr.reasons = [*fr.reasons, f"AP approved it under this name {confirmed} times"]
+    number = gst.value if gst is not None else None
+    if not alike and not any(same_tax_number(number, n) or other_tax_account(number, n)
+                             for n in (alias.get("gst_number"), _listed_number(store, name, number))):  # fmt: skip
+        said = (f"{printed} is the trade name AP corrected to {name} on an earlier invoice, and this invoice prints no "
+                f"GST/HST number of {name}'s to confirm it: check {name} is the supplier to pay, else pick the right "
+                "one")  # fmt: skip
+        capture.checks.append({"code": BY_TRADE_NAME, "ok": True, "fields": ["vendor_name"], "severity": "warning",
+                               "detail": said})  # fmt: skip
     return name
+
+
+def _listed_number(store: Any, name: str, number: Any) -> str:
+    """The GST/HST number the vendor list has for the vendor ``name`` ("" when none, or not looked up)."""
+    try:
+        return str((store.find_vendor(name, number) or {}).get("expected_gst") or "")
+    except Exception as exc:  # an older store: none
+        log.warning("vendor's GST/HST number not looked up (%s)", exc)
+        return ""
 
 
 VENDOR_BY_NUMBER = "supplier list (GST/HST number)"  # a vendor name's source: the supplier its GST/HST number is
@@ -120,33 +144,90 @@ def our_name_keys(store: Any) -> frozenset[str]:
     return frozenset(k for k in (vendor_key(n) for n in names) if k)
 
 
-def apply_supplier_by_number(store: Any, capture: CaptureResult | None) -> str:
-    """The supplier the GST/HST number printed is: ONE supplier in use of the vendor master has it
-    (``Store.supplier_of_tax_number``, D-219), not read only in the bill-to block. A name read that another supplier
-    goes by is "check", both named; with the number read sure enough (not "check"), a name read that no supplier goes
-    by, the company's own (``Store.our_names``) or none becomes that supplier's, "likely" (B-2643). The company's own
-    name with no supplier to put in its place is taken off, for a person to fill (B-2642). In place; returns the
-    name given ("" when none)."""
+PICKED_BY_ADDRESS = "VENDOR_PICKED_BY_ADDRESS"  # a capture check: the supplier of several picked by its address
+_POSTAL_CODE = re.compile(r"\b([ABCEGHJ-NPRSTVXY]\d[ABCEGHJ-NPRSTV-Z]) ?(\d[ABCEGHJ-NPRSTV-Z]\d)\b")
+_DOMAIN = re.compile(r"(?:@|\bwww\.)((?:[a-z0-9-]+\.)+[a-z]{2,})\b")
+# Mailboxes anyone can have: a domain of theirs says nothing of which supplier it is.
+PUBLIC_MAIL = frozenset({
+    "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.ca", "live.com", "live.ca", "msn.com",
+    "yahoo.com", "yahoo.ca", "icloud.com", "me.com", "aol.com", "protonmail.com", "proton.me", "shaw.ca",
+    "telus.net", "rogers.com", "bell.net", "sympatico.ca", "videotron.ca", "cogeco.ca", "eastlink.ca", "sasktel.net",
+    "mts.net", "xplornet.com", "gmx.com",
+})  # fmt: skip
+
+
+def _postal_codes(text: str) -> set[str]:
+    return {a + b for a, b in _POSTAL_CODE.findall(text.upper())}
+
+
+def _domains(text: str) -> set[str]:
+    return set(_DOMAIN.findall(text.lower())) - PUBLIC_MAIL
+
+
+def picked_by_address(store: Any, several: list[dict[str, Any]], text: str) -> tuple[dict[str, Any] | None, str]:
+    """(the one of ``several`` suppliers sharing a GST/HST number that the page's text says, what said it): a
+    Canadian postal code printed outside the bill-to and ship-to blocks (``offline_coder.customer_block``) that the
+    vendor information list (``Store.vendor_info``, by supplier number) gives one of them, else an e-mail or web
+    domain printed that is one of theirs' e-mail domain (never a public mailbox's, ``PUBLIC_MAIL``). (None, "") when
+    none or more than one is left."""
+    from ..ai.offline_coder import customer_block
+
+    rest = customer_block(text)[1]
+    postal, domains = _postal_codes(rest), _domains(rest)
+    info = {str(v["erp_id"]).strip(): store.vendor_info(v["erp_id"]) or {} for v in several}
+    left, said = several, ""
+    by_postal = [v for v in left if _postal_codes(info[str(v["erp_id"]).strip()].get("postal_code") or "") & postal]
+    if by_postal:
+        code = sorted(_postal_codes(info[str(by_postal[0]["erp_id"]).strip()]["postal_code"]) & postal)[0]
+        left, said = by_postal, f"the postal code {code[:3]} {code[3:]} printed"
+    if len(left) > 1:
+        by_domain = [v for v in left if _domains(info[str(v["erp_id"]).strip()].get("email") or "") & domains]
+        if by_domain:
+            mail = sorted(_domains(info[str(by_domain[0]["erp_id"]).strip()]["email"]) & domains)[0]
+            left, said = by_domain, f"the domain {mail} printed"
+    return (left[0], said) if len(left) == 1 and said else (None, "")
+
+
+def apply_supplier_by_number(store: Any, capture: CaptureResult | None, text: str = "") -> str:
+    """The supplier the GST/HST number printed is: ONE supplier in use of the vendor master has it, or, none having
+    it, another account of its business (``Store.suppliers_of_tax_number``, D-219), not read only in the bill-to
+    block. A name read that another supplier goes by is "check", both named; with the number read sure enough (not
+    "check"), a name read that no supplier goes by, the company's own (``Store.our_names``) or none becomes that
+    supplier's, "likely" (B-2643); so does a name whose words start with one of the company's own, no supplier's
+    in the list. A number several suppliers in use share: the one the page's ``text`` says by its address
+    (``picked_by_address``), with its supplier number and a capture check (``PICKED_BY_ADDRESS``) for a person to
+    confirm. The company's own name with no supplier to put in its place is taken off, for a person to fill
+    (B-2642). In place; returns the name given ("" when none)."""
     from ..core.memory import vendor_key
     from ..core.store.vendor_master import with_number
     from .confidence import BILL_TO_REASON
     from .types import CHECK, LIKELY, MISSING, FieldResult
 
-    if store is None or capture is None or not hasattr(store, "supplier_of_tax_number"):
+    if store is None or capture is None or not hasattr(store, "suppliers_of_tax_number"):
         return ""
     fr = capture.fields.get("vendor_name")
     read = str(fr.value or "").strip() if fr is not None else ""
-    own = bool(read) and vendor_key(read) in our_name_keys(store)
+    key, ours = vendor_key(read), our_name_keys(store)
+    own = bool(read) and key in ours
     gst = capture.fields.get("gst_hst_registration_number")
     number = gst.value if gst is not None and gst.value and BILL_TO_REASON not in gst.reasons else None
     try:
-        one = store.supplier_of_tax_number(number) if number else None
+        several = store.suppliers_of_tax_number(number) if number else []
+        one = several[0] if len(several) == 1 else None
         found = store.find_vendor(read, number) if read and not own else None
     except Exception as exc:  # an older store: the name as read stands
         log.warning("supplier not looked up by its GST/HST number (%s)", exc)
         return ""
+    if read and found is None and any(key.startswith(f"{k} ") for k in ours):
+        own = True  # the company's own name with more words ("... (Canada) Inc."), no supplier's in the list
     if one is not None and found is None and gst.status in (CHECK, MISSING):
         one = None  # a number in doubt names no supplier
+    picked = ""
+    if len(several) > 1 and found is None and gst.status not in (CHECK, MISSING) and text:
+        try:
+            one, picked = picked_by_address(store, several, text)
+        except Exception as exc:  # an older store: none picked, as before
+            log.warning("supplier not picked by its address (%s)", exc)
     if fr is not None and own and one is None:
         fr.reasons = [*fr.reasons, f"{read} is your company's own name (Settings → Review): the customer, not the "
                       "supplier"]  # fmt: skip
@@ -154,7 +235,7 @@ def apply_supplier_by_number(store: Any, capture: CaptureResult | None) -> str:
         return ""
     if one is None or (found is not None and found["vendor_key"] == one["vendor_key"]):
         return ""  # no supplier by the number, or the name read is its own
-    name = with_number(one) if store.vendors_sharing(one["display_name"]) else str(one["display_name"])
+    name = with_number(one) if picked or store.vendors_sharing(one["display_name"]) else str(one["display_name"])
     if found is not None and fr is not None:
         fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
         fr.reasons = [*fr.reasons, f"GST/HST number {gst.value} is {name}'s in the supplier list, not "
@@ -164,7 +245,15 @@ def apply_supplier_by_number(store: Any, capture: CaptureResult | None) -> str:
         fr = capture.fields["vendor_name"] = FieldResult("vendor_name", None, 0.0, MISSING)
     printed = f" (printed: {read})" if read else ""
     fr.sources = {VENDOR_BY_NUMBER: name, **fr.sources}
-    fr.reasons = [*fr.reasons, f"GST/HST number {gst.value} is this supplier's in the supplier list{printed}"]
+    if picked:
+        said = (f"GST/HST number {gst.value} is shared by {len(several)} suppliers in the supplier list; {picked} is "
+                f"in the vendor information list for supplier {str(one['erp_id']).strip()} ({one['display_name']}) "
+                "only: check it is the one to pay")  # fmt: skip
+        fr.reasons = [*fr.reasons, f"{said}{printed}"]
+        capture.checks.append({"code": PICKED_BY_ADDRESS, "ok": True, "fields": ["vendor_name"], "severity": "warning",
+                               "detail": said})  # fmt: skip
+    else:
+        fr.reasons = [*fr.reasons, f"GST/HST number {gst.value} is this supplier's in the supplier list{printed}"]
     fr.value, fr.status, fr.confidence = name, LIKELY, 0.9
     if own or not read:
         fr.boxes = list(gst.boxes)  # where the page says who it is: the number
@@ -627,8 +716,14 @@ def learn_from_approval(store: Any, invoice_id: int, final: dict[str, Any], *, a
         printed = printed_vendor_name(store.get_capture(invoice_id)) or str((inv.get("ai_output") or {}).get(
             "vendor_name") or "")  # fmt: skip
         # Approved in bulk, nobody looked at the name: it says nothing about it, unless AP corrected it before.
+        from ..core.memory import vendor_key
+
+        # A trade name is remembered on the GST/HST number as read, never the company's own name (D-409).
+        read_number = "" if vendor_key(printed) in our_name_keys(store) else (inv.get("ai_output") or {}).get(
+            "gst_hst_registration_number")  # fmt: skip
         if printed and (not bulk or "vendor_name" in corrected) and store.remember_vendor_alias(
-                printed, name, approved.get("gst_hst_registration_number"), invoice_id=invoice_id):  # fmt: skip
+                printed, name, approved.get("gst_hst_registration_number"), invoice_id=invoice_id,
+                read_number=read_number):  # fmt: skip
             learned["alias"] = printed
     except Exception as exc:  # learning must never block an approval
         log.warning("invoice %s: vendor name as read not remembered (%s)", invoice_id, exc)

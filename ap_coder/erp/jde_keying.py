@@ -247,10 +247,18 @@ def vouchers(
         printed = str(final.get("payment_terms") or "").strip()
         if source == jde_voucher.TERMS_GROUP:  # (the supplier master's mark, D-353; the code Settings', J-47)
             notes.insert(0, _group_terms(final, settings, an8, terms, key, printed))
-        if not terms and printed:  # never the printed terms in JD Edwards' 3-character code (B-2618)
+        printed_due = str(final.get("due_date") or "").strip()
+        if source == jde_voucher.TERMS_SUPPLIER and (printed or printed_due):  # (D-406)
+            notes.insert(0, "Payment terms and Due date are left blank, as the batch files send them: JD Edwards "
+                         "takes the supplier's own terms and works out the due date from them (Settings → Review). "
+                         "Printed: " + ", ".join(([f"“{printed}”"] if printed else [])
+                                                 + ([f"due {printed_due}"] if printed_due else [])) + ".")  # fmt: skip
+        elif not terms and printed:  # never the printed terms in JD Edwards' 3-character code (B-2618)
+            due = jde_voucher.due_sent(final, settings, an8, inv)  # keyed: used as given (J-65, B-3666)
+            given = f"; the Due date keyed, {due}, is the invoice's, and JD Edwards uses it as given" if due else ""
             notes.insert(0, f"Payment terms “{printed}” are printed and have no JD Edwards code (Settings → JD Edwards "
                          "E1): Payment terms is left blank, as the batch files send it, so JD Edwards takes the "
-                         "supplier's own terms. Type their code if they differ.")  # fmt: skip
+                         f"supplier's own terms{given}. Type their code if they differ.")  # fmt: skip
         bank = None
         if bank_accounts:
             code = str(final.get("pay_from_account") or "")
@@ -296,7 +304,8 @@ def _group_terms(final: dict[str, Any], settings: jde_settings.JdeSettings, an8:
     other = jde_voucher.terms_code(final, replace(settings, intercompany_terms_code=""), an8)[0]
     why = settings.group_suppliers.get(supplier_number(an8), "")
     instead = (f"{key}'s {other}" if other and key else f"{other}" if other
-               else f"the printed “{printed}”" if printed else "the supplier's own terms")  # fmt: skip
+               else f"the printed “{printed}”" if printed and not settings.due_from_supplier  # (D-406, B-3683)
+               else "the supplier's own terms")  # fmt: skip
     return (
         f"Intercompany: the supplier master marks supplier {an8} a company of the group"
         f"{f' ({why})' if why else ''}, so Payment terms is {code} (Settings → JD Edwards E1), not {instead}."

@@ -123,6 +123,14 @@
     <div><b>The AI reviewer waits:</b> {{ servers.untrusted }}. Until then no invoice is approved without a person
       on its word.</div></div>
   {% endif %}
+  {% if reviewer_paused %}
+  <div class="flash warn" role="status"><span class="ms" aria-hidden="true">pause_circle</span>
+    <div>{{ reviewer_paused }}
+      <form method="post" action="/settings/reading/reviewer" data-busy="Trying again…">
+        <input type="hidden" name="resume" value="1">
+        <button class="btn" type="submit"><span class="ms" aria-hidden="true">replay</span>Try again</button>
+      </form></div></div>
+  {% endif %}
   <form method="post" action="/settings/reading/reviewer" class="stack" data-busy="Saving…">
     <label class="check"><input type="checkbox" name="on" value="1"{% if ai_reviewer.on %} checked{% endif %}> On (recommended)</label>
     <label class="field">What it reviews
@@ -140,8 +148,15 @@
           <input type="number" name="minutes" min="0.5" max="{{ reviewer_limits.minutes }}" step="0.5" value="{{ '%g' | format(ai_reviewer.minutes) }}"
                  title="On a laptop without a graphics card a round takes one to three minutes."></label>
       </div>
-      <p class="muted">It thinks first, and is asked again about anything it disputed until it is sure. It runs in the
-        background, between OvisOCR2's invoices.</p>
+      <label class="field">How it answers
+        <select name="thinking">
+          <option value="on"{% if ai_reviewer.thinking %} selected{% endif %}>Thinks first: catches more, slower (recommended)</option>
+          <option value="off"{% if not ai_reviewer.thinking %} selected{% endif %}>Answers at once: for a computer with a small graphics card</option>
+        </select></label>
+      <p class="muted">Answering at once, it still marks what it reads differently, but it never lets an invoice
+        through on its own: a person approves each invoice it agrees with.</p>
+      <p class="muted">{% if ai_reviewer.thinking %}It thinks first, and is{% else %}It is{% endif %} asked again about
+        anything it disputed until it is sure. It runs in the background, between OvisOCR2's invoices.</p>
     </details>
     <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save</button>
   </form>

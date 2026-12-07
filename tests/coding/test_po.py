@@ -1398,7 +1398,7 @@ def test_the_voucher_match_names_each_po_line_and_guesses_none(tmp_path):
         "number, or match it in JD Edwards by hand"]  # fmt: skip
     assert po_mod.voucher_match(None, "40918").held == [
         "PO 40918 is not in the purchase orders loaded: load its open lines from JD Edwards (Purchase orders), then "
-        "make the keying sheet again"]  # fmt: skip
+        "make the keying sheet again, or clear the PO number if the invoice is on no purchase order"]  # fmt: skip
     # (the same order, D-267: its company and type, loaded again without JD Edwards' line numbers)
     store.import_purchase_orders([{**r, "erp_line": "", "order_type": "OP", "order_company": "00210"}
                                   for r in rows_from_records(

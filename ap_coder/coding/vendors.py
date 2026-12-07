@@ -60,6 +60,7 @@ from ..core.keys import (  # noqa: F401  (the names this module had: imported fr
     same_tax_number,
 )
 from ..core.keys import BUSINESS_NUMBER as _BUSINESS_NUMBER
+from ..core.memory import vendor_key
 from ..core.store.vendor_master import NEVER_TAKEN  # (X: the search types never taken unless the company lists others)
 
 if TYPE_CHECKING:
@@ -346,10 +347,13 @@ def vendor_findings(
         by_number = store.master_by_tax_number(number) if real else []
         if by_number:
             master = by_number[0]
+            who = (f"{master['display_name']} ({master['erp_id'] or 'no ID'})" if len(by_number) == 1 else
+                   f"shared by {len(by_number)} suppliers, each with its own supplier number: "
+                   + "; ".join(f"{v['erp_id'] or 'no ID'} {v['display_name']}" for v in by_number)
+                   + ": pick the one the invoice is from")  # fmt: skip
             findings.append(
                 (INFO, "VENDOR_MATCHED_BY_TAX_NUMBER",
-                 f"not found by name in the vendor master, but GST/HST {coding.gst_hst_registration_number} is "
-                 f"{master['display_name']} ({master['erp_id'] or 'no ID'})")
+                 f"not found by name in the vendor master, but GST/HST {coding.gst_hst_registration_number} is {who}")
             )  # fmt: skip
         else:
             findings.append(_not_in_master(store, coding))
@@ -632,9 +636,13 @@ def _not_in_master(store: Store, coding: InvoiceCoding) -> tuple[str, str, str]:
     (the most used said). The name alone is none of them: the one picked from the list carries its number (B-2161)."""
     several = store.vendors_sharing(coding.vendor_name)
     if not several:
+        # The suppliers whose name starts with the name's first long word: words only, never put in the box.
+        word = next((w for w in vendor_key(coding.vendor_name or "").split() if sum(c.isalpha() for c in w) >= 5), "")
+        like = "; ".join(f"{str(v['erp_id']).strip()} {v['display_name']}" for v in store.suppliers_starting(word))
+        named = f". In the list, starting “{word.capitalize()}”: {like}" if like else ""
         return (ERROR, "VENDOR_NOT_IN_MASTER",
                 "this vendor is not in the vendor list imported from the ERP: pick it from the list, or add it as a "
-                "new vendor")  # fmt: skip
+                f"new vendor{named}")  # fmt: skip
     used: dict[str, int] = {}
     for row in store.journal_suppliers():
         number = str(row.get("supplier_number") or "").strip().lstrip("0")

@@ -77,8 +77,10 @@ RECOVERABLE_BY_CODE: dict[str, frozenset[str]] = {
 # the PST use tax areas (``JdeSettings.pst_use_tax_areas``), with nothing charged.
 MAP_CODES = frozenset({"V", "C", "B", "E", ""})
 
-# Where a voucher's terms code comes from (``terms_code``); a credit memo is sent without one (B-896).
+# Where a voucher's terms code comes from (``terms_code``); a credit memo is sent without one (B-896); with the due
+# date from the supplier's own terms (D-406), none: JD Edwards takes the supplier master's.
 TERMS_TABLE, TERMS_DEFAULT, TERMS_CREDIT, TERMS_GROUP = "table", "default", "credit", "group"
+TERMS_SUPPLIER = "supplier"
 PTC_WIDTH = 3  # VLPTC
 
 
@@ -179,7 +181,7 @@ def sent_due(final: dict[str, Any], invoice: dict[str, Any] | None = None) -> dt
     """The due date a voucher sends (VLDDJ, B-924): printed on the invoice, or worked out from the terms printed; None
     when there are none (or none understood), so E1 works it out from the supplier's own terms instead of being told
     AP Coder's default days to pay. A credit memo: its invoice date, as E1 needs one."""
-    from ..coding.terms import payment
+    from ..coding.terms import DUE_KEPT_FROM_SUPPLIER, payment
 
     invoice_date = _date(final.get("invoice_date"))
     if _negative(final.get("grand_total")):
@@ -189,7 +191,10 @@ def sent_due(final: dict[str, Any], invoice: dict[str, Any] | None = None) -> dt
         return printed
     if payment(final).source != "terms":  # no terms printed, or not understood: the due date would be a guess
         return None
-    return _date((invoice or {}).get("due_date")) or payment(final).due
+    kept = (invoice or {}).get("due_date")  # the printed terms' as the build that approved it read them
+    if ((invoice or {}).get("meta") or {}).get(DUE_KEPT_FROM_SUPPLIER):
+        kept = None  # kept from the supplier's own terms (D-406): the printed terms give it
+    return _date(kept) or payment(final).due
 
 
 def terms_code(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> tuple[str, str, str]:
@@ -197,12 +202,16 @@ def terms_code(final: dict[str, Any], settings: JdeSettings, an8: str = "") -> t
     a company of the group's, Settings' intercompany terms code (``TERMS_GROUP``); else the code of the printed terms'
     meaning in the table ("30 days" and "N30" are "Net 30"), else the default code, else blank (E1 takes the
     supplier's own terms). A credit memo: blank, as its due date is not sent: a code can carry a discount (2/10 Net
-    30) that E1 would work out on the credit (B-896; to confirm with the JDE team, D-91)."""
+    30) that E1 would work out on the credit (B-896; to confirm with the JDE team, D-91). With the due date from the
+    supplier's own terms (``JdeSettings.due_from_supplier``, D-406): blank (``TERMS_SUPPLIER``), E1 takes the
+    supplier master's."""
     key = terms_key(str(final.get("payment_terms") or ""))
     if _negative(final.get("grand_total")):
         return "", key, TERMS_CREDIT
     if settings.intercompany_terms_code and is_group_supplier(settings, an8):
         return settings.intercompany_terms_code, key, TERMS_GROUP
+    if settings.due_from_supplier:
+        return "", key, TERMS_SUPPLIER
     code = settings.terms_codes.get(key, "").strip() if key else ""
     if code:
         return code, key, TERMS_TABLE
@@ -214,8 +223,9 @@ def due_sent(final: dict[str, Any], settings: JdeSettings, an8: str = "",
              invoice: dict[str, Any] | None = None) -> dt.date | None:  # fmt: skip
     """The due date a voucher for supplier ``an8`` sends (VLDDJ) and the keying sheet keys: ``sent_due``'s; None with
     Settings' due date not sent, or with the intercompany terms code (``TERMS_GROUP``): JD Edwards works the due date
-    out from the terms code when none is given (J-65), and a date of the printed terms would override the code's."""
-    if not settings.send_due_date or terms_code(final, settings, an8)[2] == TERMS_GROUP:
+    out from the terms code when none is given (J-65), and a date of the printed terms would override the code's; None
+    with the due date from the supplier's own terms (``TERMS_SUPPLIER``, D-406): E1 works it out from the supplier's."""
+    if not settings.send_due_date or terms_code(final, settings, an8)[2] in (TERMS_GROUP, TERMS_SUPPLIER):
         return None
     return sent_due(final, invoice)
 
@@ -224,7 +234,7 @@ def terms_unmapped(final: dict[str, Any], settings: JdeSettings, an8: str = "") 
     """The meaning of the printed terms when the terms table is in use and has no code for them, nor a default: ""
     otherwise (no table: E1 takes the supplier's own terms, as before D-91; terms not understood: TERMS_NOT_FOUND)."""
     code, key, source = terms_code(final, settings, an8)
-    return key if settings.terms_codes and key and not code and source != TERMS_CREDIT else ""
+    return key if settings.terms_codes and key and not code and source not in (TERMS_CREDIT, TERMS_SUPPLIER) else ""
 
 
 def an8_problem(reason: str) -> bool:
@@ -993,7 +1003,8 @@ def _check_header(v: _Voucher, final: dict[str, Any], settings: JdeSettings, an8
     # matched an order (its voucher match kept), whose number VLPO sends (B-2921, B-2951). As a reference only, it is
     # left out of VLPO and kept in AP Coder (``po_not_sent``, D-87).
     if po and len(po) > PO_WIDTH and settings.po_matched and len(_matched_order(final) or po) > PO_WIDTH:
-        add(f"PO number {po!r} is longer than 8 characters (VLPO)", "JDE_PO_LONG")
+        add(f"PO number {po!r} is longer than 8 characters (VLPO): type JD Edwards' order number, or clear the PO "
+            "number if the invoice is on no purchase order", "JDE_PO_LONG")  # fmt: skip
     invoice_date = _date(final.get("invoice_date"))
     if invoice_date is None:
         add("no invoice date", "INVOICE_DATE_INVALID")

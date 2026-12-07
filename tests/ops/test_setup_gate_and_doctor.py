@@ -364,6 +364,28 @@ def test_the_doctor_says_when_vouchers_are_matched_to_receipts_and_no_receipt_is
     assert line() == []
 
 
+def test_the_doctor_says_when_po_matched_vouchers_is_on_and_no_purchase_order_is_loaded(store):
+    """Settings → JD Edwards E1 → PO-matched vouchers on and no purchase order ever loaded: the doctor warns, saying
+    what to do, as it does for receipts; off, or with an open PO line kept, it says nothing of it (B-3654)."""
+    from ap_coder.erp import jde_settings
+    from ap_coder.ops.doctor import WARN, store_checks
+
+    def line():
+        return [c for c in store_checks(store, server=False) if c.area == "JD Edwards purchase orders"]
+
+    store.set_setting(jde_settings.SHOW_SETTING, "1")
+    jde_settings.save(store, jde_settings.JdeSettings())
+    assert line() == []
+    jde_settings.save(store, jde_settings.JdeSettings(po_matched=True))
+    (said,) = line()
+    assert said.status == WARN and said.detail == jde_settings.po_none_said()
+    order_line = {"po_number": "41007", "vendor_name": "Northwind Supply", "line_number": 1, "description": "Gravel",
+            "quantity": 3, "unit_price": 12.5, "amount": 37.5, "received_quantity": 0, "gl_code": "",
+            "cost_center": "", "status": "open"}  # fmt: skip
+    store.import_purchase_orders([order_line])
+    assert line() == []
+
+
 def test_the_doctor_starts_on_a_env_holding_a_null_character_and_says_which_line_to_fix(
     tmp_path, monkeypatch, capsys, caplog
 ):

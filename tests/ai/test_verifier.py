@@ -750,3 +750,43 @@ def test_a_line_it_disputed_is_no_longer_reported_once_the_clerk_recodes_it(stor
     lines[0]["predicted_gl_code"] = "6100"
     assert not any("line 1" in m for _, _, m in verifier.issues(result, {**output, "line_items": lines}))
     assert any("line 1" in message for _, _, message in verifier.issues(result))  # no screen: as stored
+
+
+def test_the_readers_tally_counts_the_reviews_that_could_not_be_done(store, touchless, monkeypatch):  # noqa: F811
+    """B-3673: Settings → Reading's line for the AI reviewer counted those agreed, disagreeing, not sure and waiting,
+    never those that failed: once every review had failed it showed no count at all."""
+    from ap_coder.ai import reading
+
+    iid = _held_for_the_reviewer(store, monkeypatch)
+    for _ in range(verifier.MAX_TRIES):
+        verifier.verify_one(_settings(), store, coder=DownCoder("stopped"))
+    assert store.verification(iid)["status"] == "failed"
+    out = reading.ReadingStatus(page_reader_ready=True, gl_model="gemma-4-12b", lm_studio=True)
+    assert "1 couldn't be checked" in reading._reviewer(store, out).detail
+
+
+def test_the_last_try_after_time_outs_does_not_say_to_start_lm_studio(store, touchless, monkeypatch):  # noqa: F811
+    """B-3674: after its last time-out the review said to check again "once LM Studio is running with the model
+    loaded": it was running, only too slow for the minutes given."""
+    iid = _held_for_the_reviewer(store, monkeypatch)
+    for _ in range(verifier.MAX_TRIES):
+        verifier.verify_one(_settings(), store, coder=DownCoder("timeout"))
+    error = store.verification(iid)["error"]
+    assert "LM Studio is running" not in error
+    assert "too slow" in error and "5 min" in error and "Settings → Reading" in error
+
+
+def test_the_last_try_after_lm_studio_stopped_still_says_to_start_it(store, touchless, monkeypatch):  # noqa: F811
+    iid = _held_for_the_reviewer(store, monkeypatch)
+    for _ in range(verifier.MAX_TRIES):
+        verifier.verify_one(_settings(), store, coder=DownCoder("stopped"))
+    assert "once LM Studio is running with the model loaded" in store.verification(iid)["error"]
+
+
+def test_no_usable_answer_is_never_cut_in_the_middle_of_a_word():
+    """B-3675: the reason a reply could not be read was cut at 160 characters, part way through a word."""
+    from ap_coder.ai.local_llm import THINKING_MESSAGE
+
+    said = THINKING_MESSAGE.format(limit=" (it stopped at the 12,000-token limit)")
+    found = verifier.review(Script(RuntimeError(said)), SHOWN)
+    assert found.why == f"no usable answer ({said})"

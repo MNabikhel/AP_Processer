@@ -168,6 +168,7 @@
     </div>
     <label class="check"><input type="checkbox" name="po_matched" value="1"{% if js.po_matched %} checked{% endif %}>
       PO-matched vouchers: invoices with a PO number get no G/L lines, to be matched in E1 (the keying sheet gives each one's Voucher Match rows, a row for each PO line, from the purchase orders loaded)</label>
+    {% if po_none %}<p class="flash warn" role="status">{{ po_none }}</p>{% endif %}
     <fieldset class="st-radios" data-po-match-to><legend>Match to</legend>
       {% for key, text in po_match_to.items() %}
       <label class="check"><input type="radio" name="po_match_to" value="{{ key }}"{% if js.po_match_to == key %} checked{% endif %}> {{ text }}</label>
@@ -370,6 +371,13 @@
       {% else %}<p class="muted">The payable and tax objects come from the past invoice coding once it is loaded ({{ page_title("learning") }}).</p>{% endif %}
       <label class="field">Other control accounts (retainage payable, for example) and accounts never offered: an object, object.subsidiary, or business unit.object.subsidiary (commas between; * stands for any characters, so *.7701 is that subsidiary of any object)
         <input type="text" name="never_offered" value="{{ posting.never_offered }}" autocomplete="off" spellcheck="false"></label>
+    </fieldset>
+    <fieldset class="stack"><legend>When only the business unit is unknown</legend>
+      <label class="check"><input type="checkbox" name="fill_usual_account" value="on"{% if posting.fill_usual %} checked{% endif %}> Fill the supplier's usual account when only the business unit is unknown</label>
+      <small class="muted">Off: such a line is left for you to pick its business unit. On: when nearly all of a supplier's
+        past lines went to one object.subsidiary over several business units, a line is filled with the business unit
+        the line names, else the first offered. It is a guess: marked "Business unit guessed: check it", never approved
+        without a person, never in bulk approval.</small>
     </fieldset>
     <div class="row"><button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save the accounts AP posts to</button></div>
   </form>

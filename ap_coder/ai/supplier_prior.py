@@ -230,6 +230,21 @@ class Prior:
             return None
         return top
 
+    def one_code(self) -> tuple[AccountUse, ...]:
+        """The supplier's accounts of the one object.subsidiary that has ``SURE_SHARE`` of its lines (by weight), of
+        ``SURE_LINES`` lines at least, when they are on several business units: its code is known and only the unit
+        is open. Nothing is coded by it (D-212): it says why a line was left. () when there is none."""
+        if self.lines < SURE_LINES or not self.weight:
+            return ()
+        by_code: dict[str, list[AccountUse]] = {}
+        for use in self.accounts:
+            by_code.setdefault(use.code, []).append(use)
+        for uses in by_code.values():
+            if (sum(u.weight for u in uses) / self.weight >= SURE_SHARE
+                    and len({u.business_unit for u in uses if u.business_unit}) > 1):  # fmt: skip
+                return tuple(uses)
+        return ()
+
     @property
     def weighed(self) -> str:
         """What its counts are said with when its shares are not theirs: its lines of different ages count for
@@ -272,6 +287,7 @@ class Candidate:
     example: str = ""  # a remark AP usually wrote for it, as written
     reasons: list[str] = field(default_factory=list)
     recent: bool = False  # its supplier's lines count by their age: ``share`` is not ``lines`` over ``of`` (D-251)
+    named: str = ""  # put first for the line because the line or its ship-to names its business unit, said (B-2253)
 
     def decided(self) -> dict[str, Any]:
         """What decided a line coded to this candidate with no one picking (``LineItem.decided_by``): where the

@@ -61,6 +61,27 @@ def test_totals_reconciliation(reference, ground_truth):
     assert report.adjusted_confidence < 0.5
 
 
+def test_a_total_not_read_is_said_so_and_never_worked_out(reference, ground_truth):
+    """B-3656: no total was read off the page: the coding's total is 0.00. TOTAL_MISMATCH says that none was read
+    (not that the invoice's total is 0.00), stays hard, and the total stays as read: nothing adds the lines and the
+    tax up."""
+    from ap_coder.web.invoice_findings import is_hard
+
+    gt = copy.deepcopy(ground_truth)
+    gt["grand_total"] = 0.0
+    report = validate_coding(InvoiceCoding.model_validate(gt), reference)
+    (found,) = [i for i in report.issues if i.code == "TOTAL_MISMATCH"]
+    worked = gt["subtotal"] + gt["tax_total"]
+    assert found.message == (f"No total was read from the page (subtotal + tax = {worked:.2f}): type the total as "
+                             "printed")  # fmt: skip
+    assert found.severity == "error" and is_hard(found) and "POSTING_UNBALANCED" in _codes(report)
+    # A total read that is off keeps its own words.
+    gt["grand_total"] = 1.0
+    (found,) = [i for i in validate_coding(InvoiceCoding.model_validate(gt), reference).issues
+                if i.code == "TOTAL_MISMATCH"]  # fmt: skip
+    assert found.message == f"subtotal + tax = {worked:.2f} but the total is 1.00"
+
+
 def test_line_math_and_numbering(reference, ground_truth):
     gt = copy.deepcopy(ground_truth)
     gt["line_items"][2]["quantity"] = 2
@@ -206,3 +227,18 @@ def test_a_duplicate_says_which_came_first_and_where_the_other_stands():
         "this one, waiting for review): possible duplicate payment. This one came first: if it is the same bill, "
         "reject the others"
     )
+
+
+def test_an_invoice_whose_every_account_is_on_a_guessed_business_unit_is_held(reference, ground_truth):
+    """Lines filled with the supplier's usual account on a guessed business unit (the chart setting to fill them):
+    guesses, as the chat model's are, even under the supplier's source."""
+    from ap_coder.ai.offline_coder import WEAK_MATCH
+
+    gt = copy.deepcopy(ground_truth)
+    for li in gt["line_items"]:
+        li["decided_by"] = {"source": "supplier", "unit": "guessed"}
+        li["reasoning_justification"] = f"{WEAK_MATCH}: the business unit is a guess"
+    assert "ACCOUNTS_ALL_GUESSED" in _codes(validate_coding(InvoiceCoding.model_validate(gt), reference))
+    gt["line_items"][0]["decided_by"] = {"source": "supplier"}
+    gt["line_items"][0]["reasoning_justification"] = "10 of this supplier's 10 lines posted in JD Edwards"
+    assert "ACCOUNTS_ALL_GUESSED" not in _codes(validate_coding(InvoiceCoding.model_validate(gt), reference))

@@ -65,6 +65,7 @@ class ReadingStatus:
     lm_studio: bool = False  # LM Studio (or another local model server) answers
     refused: str = ""  # its address isn't contacted by this offline build: why, and what to set
     gl_model: str = ""  # the chat model that suggests GL accounts ("" when none answers)
+    reviewer_paused: str = ""  # the AI reviewer paused itself: why, and what to do ("" while it goes on)
 
     def reader(self, name: str) -> ReaderLine | None:
         """The row named ``name`` (one of the names above), or None."""
@@ -251,12 +252,14 @@ def _reviewer(store: Any, out: ReadingStatus) -> ReaderLine:
     counts = store.verification_counts() if store is not None else {}
     waiting = counts.get("waiting", 0) + counts.get("verifying", 0)
     tally = ""
-    if counts.get("done") or waiting:
+    if counts.get("done") or waiting or counts.get("failed"):
         tally = (
             f" So far: {counts.get('agreed', 0)} agreed, {counts.get('disagrees', 0)} read something "
-            f"differently, {counts.get('unsure', 0)} not sure; {waiting} waiting."
+            f"differently, {counts.get('unsure', 0)} not sure, {counts.get('failed', 0)} couldn't be checked; "
+            f"{waiting} waiting."
         )
-    how = (f"Checks every invoice against its pages with the chat model, thinking first, asked again until it is sure "
+    way = "thinking first" if cfg.thinking else "answering at once (a person approves what it agrees with)"
+    how = (f"Checks every invoice against its pages with the chat model, {way}, asked again until it is sure "
            f"(up to {cfg.rounds} rounds and {cfg.minutes:g} min an invoice); no invoice is approved without a person "
            "until it agrees.")  # fmt: skip
     if not out.gl_model and not out.lm_studio and out.refused:  # its address isn't contacted (said above)
@@ -268,6 +271,9 @@ def _reviewer(store: Any, out: ReadingStatus) -> ReaderLine:
     if not out.gl_model:
         return ReaderLine(REVIEWER, WARN, f"{how} No chat model is running in LM Studio: load Gemma 4 12B; until "
                                           f"then invoices wait for a person.{tally}")  # fmt: skip
+    out.reviewer_paused = verifier.pause_notice(verifier.paused(store))
+    if out.reviewer_paused:  # it gave no answer in time to reviews in a row: said on the banner too
+        return ReaderLine(REVIEWER, WARN, f"{out.reviewer_paused}{tally}")
     return ReaderLine(REVIEWER, OK, f"{how}{tally}")
 
 
@@ -289,9 +295,10 @@ def _queue(settings: Any, store: Any, out: ReadingStatus) -> None:
 
 
 def _banner(out: ReadingStatus) -> str:
-    """One line for the top of every page while the page reader isn't ready; "" when it is."""
+    """One line for the top of every page while the page reader isn't ready; once it is, while the AI reviewer is
+    paused; "" when all is well."""
     if out.page_reader_ready:
-        return ""
+        return out.reviewer_paused
     if out.self_test == "no model":
         if not out.lm_studio and out.refused:
             return f"{out.refused} Until then invoices are read by OCR only and wait for a person."

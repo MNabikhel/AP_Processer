@@ -447,8 +447,14 @@ def store_checks(store: Any, server: bool) -> list[Check]:
         from .health import store_rows
 
         checks += [Check(*row) for row in store_rows(store)]
+    from ..ai import verifier
+
+    if paused := verifier.pause_notice(verifier.paused(store)):  # it gave no answer in time to reviews in a row
+        checks.append(Check("AI reviewer", WARN, paused))
     if jde_settings.receipts_none(store):
         checks.append(Check("JD Edwards receipts", WARN, jde_settings.receipts_none_said()))
+    if jde_settings.po_none(store):
+        checks.append(Check("JD Edwards purchase orders", WARN, jde_settings.po_none_said()))
     cfg = jde_ais.load(store)
     from ..web.core import page_meta  # (the page as the menu of this set-up names it, B-3630)
 

@@ -324,6 +324,25 @@ def test_saving_your_name_says_your_name_was_saved(client):
     assert "Nothing changed." in client.get(answer["redirect"]).text
 
 
+def test_where_the_due_date_comes_from_is_chosen_beside_the_days_to_pay(client, store):
+    """The supplier's own terms in the supplier list may give the due date over the printed ones: a choice on
+    Settings → Review, the invoice's by default; what the page says of the due dates already kept (D-406)."""
+    from html import unescape
+
+    tab = unescape(client.get("/settings/review").text.split('class="st-tab"', 1)[1])
+    choice = tab.split('name="due_date_from"', 1)[1].split("</select>", 1)[0]
+    assert tab.index('name="terms_days"') < tab.index('name="due_date_from"')
+    assert '<option value="invoice" selected>' in choice and '<option value="supplier">' in choice
+    assert "already approved keeps its own" in tab
+    assert not store.due_from_supplier()
+    answer = client.post("/settings/review", data={"due_date_from": "supplier"}, headers=PAGE).json()
+    assert "Saved where the due date comes from." in unescape(client.get(answer["redirect"]).text)
+    assert store.get_setting("due_date_from") == "supplier" and store.due_from_supplier()
+    assert '<option value="supplier" selected>' in client.get("/settings/review").text
+    client.post("/settings/review", data={"due_date_from": "whatever"}, headers=PAGE)  # (not one of the two)
+    assert store.get_setting("due_date_from") == "invoice" and not store.due_from_supplier()
+
+
 def test_the_companys_own_names_are_saved_one_a_line(client, store):
     """B-2642: the company's own names, never an invoice's supplier, are set on Settings → Review."""
     form = {"approval_limit": "0", "terms_days": "30", "fx_rates": "", "why_after": "3", "our_province": "",

@@ -882,6 +882,48 @@ def test_printed_terms_with_no_jd_edwards_code_are_never_put_in_the_payment_term
     assert field(plain, "Payment terms").value == "N30" and not said(plain, "Note")
 
 
+def test_the_note_on_printed_terms_without_a_code_says_the_due_date_keyed_is_used_as_given():
+    """The note under a voucher whose printed terms have no JD Edwards code said JD Edwards takes the supplier's own
+    terms, while the Due date keyed beside it is the invoice's, which JD Edwards uses as given (J-65): read as the
+    supplier's terms giving the due date too. It names the date keyed; with none keyed, it is as before (B-3666)."""
+    printed = one_line(due_date="2026-11-03")
+    printed["final_output"]["payment_terms"] = "2/10 Net 30"
+    (block,) = blocks(workbook([printed])[jde_keying.SHEET])
+    assert field(block, "Due date").value == dt.datetime(2026, 11, 3)
+    (note,) = [n for n in said(block, "Note") if "2/10 Net 30" in n]
+    assert note == (
+        "Payment terms “2/10 Net 30” are printed and have no JD Edwards code (Settings → JD Edwards E1): Payment terms "
+        "is left blank, as the batch files send it, so JD Edwards takes the supplier's own terms; the Due date keyed, "
+        "2026-11-03, is the invoice's, and JD Edwards uses it as given. Type their code if they differ."
+    )
+    (unsent,) = blocks(workbook([printed], settings(send_due_date=False))[jde_keying.SHEET])
+    assert field(unsent, "Due date").value is None
+    assert [n for n in said(unsent, "Note") if "2/10 Net 30" in n] == [
+        "Payment terms “2/10 Net 30” are printed and have no JD Edwards code (Settings → JD Edwards E1): Payment terms "
+        "is left blank, as the batch files send it, so JD Edwards takes the supplier's own terms. Type their code if "
+        "they differ."
+    ]
+
+
+def test_with_the_suppliers_own_terms_the_sheet_leaves_terms_and_due_date_to_jd_edwards_and_says_what_was_printed():
+    """D-406: with the due date from the supplier's own terms (Settings → Review), Payment terms and Due date are
+    blank, as the batch files send them, and a note gives what the invoice printed; the amounts as before."""
+    printed = one_line(due_date="2026-11-01")  # Net 30 printed, and its date
+    (own,) = blocks(workbook([printed], settings(due_from_supplier=True))[jde_keying.SHEET])
+    (as_before,) = blocks(workbook([printed])[jde_keying.SHEET])
+    assert (field(own, "Payment terms").value, field(own, "Due date").value) == (None, None)
+    assert field(as_before, "Payment terms").value == "N30"
+    assert field(as_before, "Due date").value == dt.datetime(2026, 11, 1)
+    assert said(own, "Note") == [
+        "Payment terms and Due date are left blank, as the batch files send them: JD Edwards takes the supplier's "
+        "own terms and works out the due date from them (Settings → Review). Printed: “Net 30”, due 2026-11-01."
+    ]
+    assert lines_and_check(own) == lines_and_check(as_before)
+    assert field(own, "Gross amount").value == field(as_before, "Gross amount").value == 252
+    head = jde_zfiles.voucher_rows(printed, "40417", settings(due_from_supplier=True))[0][0]
+    assert (head["VLPTC"], head["VLDDJ"]) == ("", "")
+
+
 def test_a_document_type_other_than_the_standard_voucher_is_on_the_sheet():
     """B-2621: the batch files send a credit note with the credit document type when one is set (Settings → JD Edwards
     E1), but the keying sheet did not say it: the credit was typed as a standard voucher (PV). The sheet gives the
@@ -1080,7 +1122,8 @@ def test_a_po_matched_voucher_with_a_line_on_no_po_line_is_not_ready_and_says_wh
         (9, ["line 2 “Artwork proof” matches no line of PO 40917 (none is guessed): correct the line or the PO "
              "number, or match it in JD Edwards by hand"]),
         (10, ["PO 40918 is not in the purchase orders loaded: load its open lines from JD Edwards (Purchase orders), "
-              "then make the keying sheet again"])]  # fmt: skip
+              "then make the keying sheet again, or clear the PO number if the invoice is on no purchase "
+              "order"])]  # fmt: skip
     (gl,), held = jde_keying.vouchers([odd], settings(), promo_lookup, on=ON_DAY,
                                       po_matches=jde_keying.po_matches(store, [odd]))  # fmt: skip
     assert held == [] and len(gl.lines) == 3 and gl.matches == []

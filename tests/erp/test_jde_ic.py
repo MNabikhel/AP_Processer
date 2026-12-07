@@ -325,3 +325,15 @@ def test_a_due_date_not_sent_with_the_intercompany_terms_code_is_not_held_for_it
     trade = invoice("Prairie Office Supply Ltd.", inv_id=2, due_date="3026-06-19")
     (problems,) = jde.validate([trade], js, lambda _final: TRADE).values()
     assert any("outside what JD Edwards dates hold" in p for p in problems)
+
+
+def test_with_the_suppliers_own_terms_a_company_of_the_groups_note_names_them_not_the_printed_terms():
+    """B-3683: with the due date from the supplier's own terms (D-406), a voucher of a company of the group still goes
+    with the intercompany terms code IM (D-377), but the keying sheet's note said it was IM "not the printed “Net
+    30”", while without the intercompany code it would have gone with none, JD Edwards taking the supplier's own
+    terms."""
+    (group,) = sheet([invoice()], settings(intercompany_terms_code="IM", due_from_supplier=True))
+    assert field(group, "Payment terms").value == "IM"
+    assert said(group, "Note")[0] == (
+        "Intercompany: the supplier master marks supplier 20001 a company of the group (its G/L offset class ZIC), so "
+        "Payment terms is IM (Settings → JD Edwards E1), not the supplier's own terms.")  # fmt: skip

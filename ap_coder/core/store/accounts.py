@@ -31,6 +31,7 @@ from ._base import (
     _now,
     parse_fx_rates,
 )
+from .dialect import like
 from .summary import PAID_FROM, fetch_rows
 
 # How the reason for a second approval starts when it is the currency changed from the one read (D-132).
@@ -58,9 +59,9 @@ _REFERENCE_STAMP = """SELECT
     (SELECT group_concat(key || '=' || value, char(10))
      FROM (SELECT * FROM settings WHERE key IN ('our_province', 'site_provinces', 'policy_notes', 'chart_version',
            'chart_hash', 'postable_codes', 'never_offered', 'skip_words', 'home_business_unit', 'account_labels',
-           'closed_codes', 'pilot_companies', 'jde_companies',
+           'closed_codes', 'pilot_companies', 'fill_usual_account', 'jde_companies',
            'journal_payable_trade', 'journal_payable_intercompany', 'journal_payable_retainage',
-           'journal_tax_objects', 'intercompany_elected', 'intercompany_elected_qst')
+           'journal_tax_objects', 'intercompany_elected', 'intercompany_elected_qst', 'supplier_exempt_code')
            ORDER BY key))"""
 
 # What the checks read besides the reference data, as the queue's re-check compares them (``Store.checks_stamp``,
@@ -68,11 +69,11 @@ _REFERENCE_STAMP = """SELECT
 # so an export changes no check, D-155), the days to pay, and the count of changes to the vendor master and the POs
 # (``masters_version``, B-842; their receipts too), the PO amount tolerance, our bank accounts (the account an invoice
 # is paid from, D-66, B-958), and our names (a name written "name = company" decides an invoice's company, D-267,
-# B-2681).
+# B-2681), and where the due date comes from (D-406).
 _CHECKS_STAMP = """SELECT
     (SELECT group_concat(key || '=' || value, char(10))
      FROM (SELECT * FROM settings WHERE key IN ('jde_e1', 'show_jde_settings', 'default_terms_days', 'masters_version',
-           'our_names', 'po_amount_tolerance') ORDER BY key)),
+           'our_names', 'po_amount_tolerance', 'due_date_from') ORDER BY key)),
     (SELECT EXISTS (SELECT 1 FROM export_batches WHERE format = 'jde')),
     (SELECT group_concat(code || '|' || currency || '|' || gl_account || '|' || is_default || '|' || active, char(10))
      FROM (SELECT * FROM bank_accounts ORDER BY code))"""
@@ -649,6 +650,17 @@ class AccountsMixin:
         with self._conn() as conn:
             return conn.execute("SELECT COUNT(*) FROM gl_accounts").fetchone()[0] > 0
 
+    def exempt_code_suppliers(self) -> tuple[int, int]:
+        """(how many suppliers the vendor information list puts on an exempt tax explanation code, ``exempt_code``:
+        one beginning with E; how many it lists), counted in one query, for GL accounts & tax's switch."""
+        with self._conn() as conn:
+            on_e, listed = conn.execute(
+                f"SELECT COALESCE(SUM(CASE WHEN {like('TRIM(tax_code)')} THEN 1 ELSE 0 END), 0), COUNT(*) "
+                "FROM vendor_info",
+                ("E%",),
+            ).fetchone()
+        return int(on_e), int(listed)
+
     def reference_data(self) -> ReferenceData:
         """The GL accounts, cost centers, tax setup and policy notes, as the coder and the checks use them: kept and
         shared until one of them, or the tax-rate file, changes (every page and every invoice read asks for it, and the
@@ -739,6 +751,7 @@ class AccountsMixin:
                 meals_gl_codes=frozenset(r["code"] for r in gl if r.get("meals")),
                 elected=self.intercompany_elected(),
                 elected_qst=self.intercompany_elected(qst=True),
+                supplier_exempt=self.get_setting(_tax.SUPPLIER_EXEMPT_SETTING) == "1",
             ),
             notes=parse_policy_notes(self.get_setting("policy_notes")),
             pairs=self._account_pairs(),  # None with no chart imported (chart.py, D-209)

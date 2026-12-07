@@ -206,7 +206,10 @@ def test_the_fifteen_line_invoice_is_left_with_the_account_on_the_business_unit_
     invoice, page, stored = _arrived(chart_company, chart_company_client, "fifteen_lines")
     history = _last_year(chart_company.truth, invoice.supplier)
     assert (len(history), len(set(history))) == (23, 13)
-    reason = SEVERAL.format(lines=23, accounts=13, shares="26% / 13% / 9% / 9% / ...")
+    reason = (
+        "This supplier's 23 lines posted in JD Edwards all went to 7510.5107 Cell Phones & Plans, on 13 business "
+        "units (26% / 13% / 9% / 9% / ...): pick the business unit."
+    )  # (B-3655: only the unit is to pick)
     assert [(row.account, row.reason) for row in page.lines] == [("", reason)] * 15
     right = [line.parts[0].account for line in invoice.lines]
     _left(stored, reason, right)

@@ -108,6 +108,7 @@ SETTING_KEYS = (
     "account_labels",
     "closed_codes",
     "pilot_companies",
+    "fill_usual_account",
 )
 COMPANIES_KEY = "jde_companies"  # report 9 as loaded (``coding/companies.COMPANIES_SETTING``): read, never saved here
 VERSION_KEY = "chart_version"
@@ -136,7 +137,9 @@ class ChartSettings:
     to ``never_offered``. ``closed_codes``: posting edit codes a person decided are never posted
     to (an unknown code is closed until decided either way: ``undecided``). ``pilot``: the companies in the pilot
     (none: every company); ``companies``: report 9's, read with the settings (never saved with them): an account of
-    a company outside them is never offered (``company_held``, D-272)."""
+    a company outside them is never offered (``company_held``, D-272). ``fill_usual_account``: a line whose
+    supplier's lines nearly all went to one object.subsidiary over several business units is filled with the first
+    offer, a guess on its business unit for a person to check (off: left blank, D-212)."""
 
     postable_codes: tuple[str, ...] = POSTABLE
     never_offered: tuple[str, ...] = ()
@@ -147,6 +150,7 @@ class ChartSettings:
     closed_codes: tuple[str, ...] = ()
     pilot: tuple[str, ...] = ()
     companies: tuple[str, ...] = ()
+    fill_usual_account: bool = False
 
     def undecided(self, codes: Iterable[str]) -> list[str]:
         """The posting edit codes of ``codes`` AP Coder does not know (``KNOWN_EDITS``) and no setting names, in
@@ -208,6 +212,7 @@ class ChartSettings:
             closed_codes=tuple(dict.fromkeys(c.upper() for c in _listed(saved.get("closed_codes")))),
             pilot=tuple(sorted({company_code(c) for c in pilot if company_code(c)})),
             companies=tuple(sorted(company_code(c) for c in table)) if isinstance(table, dict) else (),
+            fill_usual_account=str(saved.get("fill_usual_account") or "").strip().lower() == "on",
         )
 
     def saved(self) -> dict[str, str]:
@@ -220,6 +225,7 @@ class ChartSettings:
             "account_labels": ", ".join(self.account_labels),
             "closed_codes": ", ".join(self.closed_codes),
             "pilot_companies": ", ".join(self.pilot),
+            "fill_usual_account": "on" if self.fill_usual_account else "off",
         }
 
 

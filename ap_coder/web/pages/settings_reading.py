@@ -451,6 +451,7 @@ def reading_context(request: Request) -> dict[str, Any]:
     from ap_coder.ai import verifier
 
     context["ai_reviewer"] = verifier.load_settings(store)
+    context["reviewer_paused"] = verifier.pause_notice(verifier.paused(store))
     context["reviewer_limits"] = {"rounds": verifier.MAX_ROUNDS, "minutes": verifier.MAX_MINUTES}
     if context["developer"]:
         context["azure"] = azure_context(settings, request)
@@ -461,12 +462,16 @@ def reading_context(request: Request) -> dict[str, Any]:
 
 
 @router.post("/settings/reading/reviewer")
-def save_reviewer(
-    request: Request, on: str = Form(""), rounds: str = Form("3"), minutes: str = Form("5"), scope: str = Form("")
-) -> JSONResponse:
-    """The AI reviewer: on or off, which invoices, how many rounds and how long an invoice at most."""
+def save_reviewer(request: Request, on: str = Form(""), rounds: str = Form("3"), minutes: str = Form("5"),
+                  scope: str = Form(""), resume: str = Form(""), thinking: str = Form("")) -> JSONResponse:  # fmt: skip
+    """The AI reviewer: on or off, which invoices, how many rounds and how long an invoice at most, and whether it
+    thinks first ("on", "off"; none: as it is). ``resume`` (its
+    Try again, saving nothing) or any save lets it go on after it paused itself (``verifier.resume``)."""
     from ap_coder.ai import verifier
 
+    if resume:
+        back = ui.plural(verifier.resume(get_store(request)), "invoice")
+        return done(request, URL + "#reviewer", f"The {verifier.NAME} goes on: {back} back in line.")
     try:
         n, m = int(float(rounds)), float(minutes)
     except (TypeError, ValueError, OverflowError):
@@ -476,11 +481,16 @@ def save_reviewer(
     store = get_store(request)
     before = verifier.load_settings(store)
     after = verifier.save_settings(store, on=on in ("1", "on", "true"), rounds=n, minutes=m, actor=reviewer(),
-                                   scope=scope or None)  # fmt: skip
+                                   scope=scope or None, thinking={"on": True, "off": False}.get(thinking))  # fmt: skip
     changed = before != after
     if changed:
         store.log_event("settings_changed", actor=reviewer(), detail={"keys": ["verifier"]})
-    return done(request, URL + "#reviewer", "Saved." if changed else "Nothing changed.")
+    said = "Saved." if changed else "Nothing changed."
+    if verifier.paused(store):
+        said += f" The {verifier.NAME} goes on: {ui.plural(verifier.resume(store), 'invoice')} back in line."
+    else:
+        verifier.resume(store)  # (its count of reviews in a row with no answer starts over)
+    return done(request, URL + "#reviewer", said)
 
 
 @router.post("/settings/reading/check")

@@ -151,6 +151,25 @@ as in the vendor master): their invoices are not told that no tax was charged, a
 check. The election is GST/HST only: their PST is still checked. Quebec's QST has its own election (form FP-4616-V),
 listed in a second box. A company of the group without an election charges GST/HST as any supplier does.
 
+## Suppliers on an exempt tax explanation code in JD Edwards
+
+JD Edwards' supplier master gives each supplier a tax explanation code, which voucher entry offers; code E (or a code
+of the company's own beginning with E) works out no tax. It is the company's default for the supplier, not the law's
+"exempt": a supply bears no GST/HST when it is exempt, zero-rated, or made by a small supplier not registered. On **GL
+accounts & tax**, the switch "A supplier on an exempt tax explanation code in JD Edwards charges no tax" (off by
+default) takes such a supplier at its code: an invoice from it that charges no tax, supplied where no PST or QST is
+due (Alberta, the territories, the HST provinces), has its lines marked Exempt when it is read, and "No tax charged"
+is information with the reason; a person still approves it, never in bulk nor touchless. In British Columbia,
+Saskatchewan, Manitoba and Quebec nothing changes: the PST, RST or QST not charged is still said and self-assessed.
+Each line marked so says it in its reason ("Marked Exempt as it was read"): if the place of supply is then set to one
+of those four provinces, or the supplier to outside Canada, the lines go back to "No tax charged" before it is
+approved; a line a person set to Exempt stays Exempt.
+The card says how many suppliers loaded are on such a code: if most are, the code is likely how vouchers are keyed
+(tax on G/L lines), and the switch is best left off. An invoice that charges tax from such a supplier is coded with
+the tax it charges, switch on or off, and the review screen says under the tax sentence that JD Edwards will offer
+the supplier's code (not when the voucher is itself keyed on that code, as with the tax on G/L lines: nothing differs
+then); the voucher is keyed as before.
+
 ## Registration numbers
 
 GST/HST, QST and PST numbers printed on an invoice are compared with the vendor's (the vendor list, else its earlier

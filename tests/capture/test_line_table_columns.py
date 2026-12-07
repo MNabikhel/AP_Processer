@@ -564,6 +564,67 @@ def test_the_suppliers_account_in_the_table_is_no_line_and_one_finding_names_its
     assert "ACCOUNT_ROWS_LEFT_OUT" in CHECKS
 
 
+SUMMARIES = [
+    ("Previous balance", "New charges", "Total amount due"),
+    ("Balance forward", "Current charges", "Please pay this amount"),
+    ("Overdue balance", "Current charges", "Amount due"),
+    ("Solde reporté", "Nouveaux frais", "Montant dû"),
+]
+
+
+@pytest.mark.parametrize("earlier, charges, due", SUMMARIES)
+def test_a_statements_new_charges_are_the_total_and_the_earlier_balance_is_said(earlier, charges, due, pipe,
+                                                                                 tmp_path):  # fmt: skip
+    """B-3667: a bill whose summary prints an earlier balance, the new charges and an amount due of both, its detail on
+    page 2: the amount due, the account's balance, was read as the invoice's total (TOTAL_MISMATCH,
+    POSTING_UNBALANCED). The new charges are the total, and a warning names the earlier balance and the amount due
+    left out."""
+    from ap_coder.ops.help import CHECKS
+
+    items = [*_top("ST-31", AB), (50, 230, "Account summary"), (50, 250, earlier), (560, 250, "215.00", "r"),
+             (50, 266, charges), (560, 266, "882.00", "r"), (50, 282, due), (560, 282, "$1,097.00", "r"),
+             (50, 60, "Detail of this month's charges", "l", 2), (50, 90, "Description", "l", 2),
+             (560, 90, "Amount", "r", 2), (50, 110, "Monthly service", "l", 2), (560, 110, "840.00", "r", 2),
+             (380, 150, "Subtotal", "l", 2), (560, 150, "840.00", "r", 2), (380, 166, "GST 5%", "l", 2),
+             (560, 166, "42.00", "r", 2)]  # fmt: skip
+    result = pipe.process(_pdf(tmp_path / "st.pdf", items, pages=2), save=False)
+    assert (result.output["subtotal"], result.output["grand_total"]) == (840.0, 882.0)
+    assert not _codes(result) & {"TOTAL_MISMATCH", "POSTING_UNBALANCED", "SUBTOTAL_MISMATCH"}
+    (said,) = [i for i in result.report.issues if i.code == "ACCOUNT_ROWS_LEFT_OUT"]
+    assert said.severity == "warning" and "215.00" in said.message and "1,097.00" in said.message
+    assert "summary" in CHECKS["ACCOUNT_ROWS_LEFT_OUT"].meaning
+
+
+def test_a_charge_below_the_subtotal_that_is_also_a_row_adds_up(pipe, tmp_path):
+    """B-3668: "S/H 18.00" printed as a row of the table and again below the subtotal: "S/H" was no charge's label, so
+    the coded subtotal was the goods alone and SUBTOTAL_MISMATCH and TOTAL_MISMATCH closed Approve. A charge under a
+    label AP Coder does not know ("Pallet charge") is still left for a person, as read."""
+    heads = [("Description", 50), ("Amount", 550, "r")]
+    for label, adds_up in (("S/H", True), ("Pallet charge", False)):
+        totals = [("Sub-total", "760.00"), (label, "18.00"), ("GST 5%", "38.90"), ("Invoice total", "816.90")]
+        result = pipe.process(_invoice(tmp_path, f"SH-{adds_up}", AB, heads, [["Valves", "760.00"], [label, "18.00"]],
+                                       totals), save=False)  # fmt: skip
+        assert _amounts(result) == [760.0, 18.0] and not any(li["description"] == MADE_UP
+                                                             for li in result.output["line_items"])  # fmt: skip
+        if adds_up:
+            assert result.output["subtotal"] == 778.0
+            assert not _codes(result) & {"SUBTOTAL_MISMATCH", "TOTAL_MISMATCH", "POSTING_UNBALANCED", FOUND}
+        else:
+            assert {"SUBTOTAL_MISMATCH", FOUND} <= _codes(result)
+
+
+def test_a_bills_current_charges_before_tax_are_its_subtotal(pipe, tmp_path):
+    """A telephone bill: "Current charges" before the tax, "Total current charges" after it. Its amount due is the
+    same: no earlier balance, nothing said."""
+    items = [*_top("TL-8", AB), (50, 250, "Monthly plan"), (560, 250, "840.00", "r"), (380, 280, "Current charges"),
+             (560, 280, "840.00", "r"), (380, 296, "GST 5%"), (560, 296, "42.00", "r"),
+             (380, 312, "Total current charges"), (560, 312, "882.00", "r"), (380, 328, "Total amount due"),
+             (560, 328, "882.00", "r")]  # fmt: skip
+    result = pipe.process(_pdf(tmp_path / "tl.pdf", items), save=False)
+    assert (result.output["subtotal"], result.output["grand_total"]) == (840.0, 882.0)
+    assert not _codes(result) & {"TOTAL_MISMATCH", "POSTING_UNBALANCED", "ACCOUNT_ROWS_LEFT_OUT"}
+
+
 # --- A description wrapped onto lines above its amount (B-2374) ------------------------------------------------------
 
 WRAPPED = [(["Managed network services for the", "head office, monthly fee"], "1", "900.00", "900.00"),

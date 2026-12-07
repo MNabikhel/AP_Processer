@@ -486,10 +486,11 @@ def _clean_code(value: Any) -> str:
     return text[:-2] if re.fullmatch(r"\d+\.0", text) else text
 
 
-def _due(coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, vendor_terms: str = "") -> str | None:
+def _due(coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, vendor_terms: str = "",
+         supplier_first: bool = False) -> str | None:  # fmt: skip
     if float(coding.get("grand_total") or 0) <= 0:
         return None  # a credit note is not paid: it has no due date
-    due = payment(coding, default_days, vendor_terms).due
+    due = payment(coding, default_days, vendor_terms, supplier_first).due
     return due.isoformat() if due else None
 
 

@@ -50,3 +50,30 @@ def test_the_quick_run_scores_the_held_out_lines_by_kind_of_vendor(tmp_path):
     assert remarks["lines"] > 150 and 0 < remarks["exact"] <= remarks["same_shape"] < 1
     assert "exactly its remark" in (tmp_path / "report.md").read_text(encoding="utf-8")
     assert main(["coding", "--quick", "--out", str(tmp_path / "x")]) == 0  # the vendors' own wording, as before
+
+
+def test_a_filled_guess_is_not_scored_as_coded_and_a_unit_left_to_pick_is_counted():
+    """B-3660: a line filled with a guess (its reason a weak match, or a guess's source) is a person's to check, not
+    coded with no one picking: never counted as coded, however right. A line left whose supplier's lines all went to
+    one object.subsidiary over several business units is counted as a business unit to pick."""
+    from types import SimpleNamespace
+
+    from ap_coder.ai.offline_coder import WEAK_MATCH
+
+    truth, offered = SimpleNamespace(account="00001.6420.110"), [{"account": "00001.6420.110"}]
+    guess = SimpleNamespace(predicted_gl_code="6420.110", predicted_cost_center="00001", candidates=offered,
+                            reasoning_justification=f"{WEAK_MATCH}: the business unit is a guess",
+                            decided_by={"source": "supplier", "unit": "guessed"})  # fmt: skip
+    model = SimpleNamespace(predicted_gl_code="6420.110", predicted_cost_center="00001", candidates=[],
+                            reasoning_justification="Suggested by the local model",
+                            decided_by={"source": "model"})  # fmt: skip
+    left = SimpleNamespace(predicted_gl_code=cj.UNASSIGNED, predicted_cost_center=cj.UNASSIGNED, candidates=offered,
+                           reasoning_justification="pick the business unit.", decided_by={})  # fmt: skip
+    line = SimpleNamespace(text="Data plan")
+    rows = [cj._scored(line, truth, li, [], unit_open=True) for li in (guess, model, left)]
+    assert [(r["coded"], r["coded_right"], r["unit_to_pick"]) for r in rows] == [
+        (False, False, True), (False, False, True), (False, False, True)]  # fmt: skip
+    assert [r["kept"] for r in rows] == [True, False, True]
+    stats = cj.line_stats([{**r, "supplier": 20001} for r in rows])
+    assert (stats["coded"], stats["unit_to_pick"]) == (0, 3)
+    assert cj._scored(line, truth, left, [])["unit_to_pick"] is False  # (a supplier with no one object.subsidiary)

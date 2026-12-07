@@ -38,6 +38,7 @@ from ap_coder.coding import banks, rules, vendor_mail
 from ap_coder.coding import po as po_mod
 from ap_coder.coding.claim import totals_follow
 from ap_coder.coding.companies import PICKED
+from ap_coder.coding.line_tax import EXEMPT_AS_READ, charged_types, tax_code_of
 from ap_coder.coding.po import match_invoice
 from ap_coder.coding.review import codes_to_pick, coding_from_inputs, to_number, uses_cost_centers
 from ap_coder.coding.tax import PLACE_OF_SUPPLY
@@ -113,6 +114,9 @@ class Analysis:
     live: dict[str, Any] = field(default_factory=dict)
     filled: dict[str, str] = field(default_factory=dict)  # details the server filled in (``settle_header``)
     taxes: Any = None  # each line's taxes (``taxmath.invoice_taxes``), worked out once, with a chart of accounts
+    # The lines whose Exempt mark of the reading the checks took back (B-3670), a row of the screen each: None, or
+    # {"code", "reason"} as checked, which its boxes take; empty when none was.
+    marks_back: list[Any] = field(default_factory=list)
 
 
 def keep_taxes_read(coding: InvoiceCoding, stored: list[dict[str, Any]]) -> None:
@@ -289,6 +293,47 @@ def _company_again(draft: Draft, filled: dict[str, Any], coding: InvoiceCoding) 
     draft.company_how = coding.company_how
 
 
+def _marks_back(draft: Draft, coding: InvoiceCoding) -> list[Any]:
+    """The reading's Exempt mark the checks took off a line (``line_tax.exempt_mark_stands``, B-3670: a provincial tax
+    is due where the invoice is now supplied): the draft's row takes the line's code and reason as checked, so the
+    screen shows what is checked and approved. For each row of the draft, None or what it took ({"code", "reason"});
+    empty when no row did."""
+    checked = {str(li.line_number): li for li in coding.line_items}
+    took: list[Any] = [None] * len(draft.lines)
+    for at, row in enumerate(draft.lines):
+        if EXEMPT_AS_READ not in str(row.get("reasoning_justification") or ""):
+            continue
+        li = checked.get(str(row.get("line_number") or "").strip())
+        if li is not None and EXEMPT_AS_READ not in str(li.reasoning_justification or ""):
+            row.update(taxes_applied=list(li.taxes_applied), tax_exempt=list(li.tax_exempt or []),
+                       tax_status=li.tax_status, reasoning_justification=li.reasoning_justification)  # fmt: skip
+            took[at] = {"code": tax_code_of(li), "reason": li.reasoning_justification}
+    return took if any(took) else []
+
+
+def _tax_said(
+    store: Store, taxes: Any, issues: Any, coding: Any, output: dict[str, Any], an8: str, js: Any = None
+) -> dict[str, Any] | None:
+    """The tax check under the lines with a chart of accounts (``account_lines.tax_said``; None without one), with the
+    note of a supplier on an exempt tax explanation code whose invoice charges tax (``exempt_note``, D-411): its code
+    found by the voucher's supplier number (``an8``, with JD Edwards in use; else the vendor master's). No note when
+    the voucher is itself keyed on that code (``js``: JD Edwards' settings, the tax on G/L lines): JD Edwards offers
+    what is keyed, as the keying sheet has it (``jde_tax_areas.offered_said``, B-3671)."""
+    from ap_coder.erp import jde_accounts, jde_review, jde_settings
+
+    if taxes is None:
+        return None
+    note = ""
+    if charged := charged_types(coding.tax_lines):
+        number = an8 or jde_accounts.resolve_an8(output, store.vendor_ids(), jde_settings.JdeSettings())
+        code = str((store.vendor_info(number) or {}).get("tax_code") or "") if number else ""
+        note = account_lines.exempt_note(code, charged)
+        if note and js is not None:
+            keyed = str(jde_review.voucher_view(output, js, an8).get("tax_code") or "")
+            note = "" if keyed.strip().upper() == code.strip().upper() else note
+    return account_lines.tax_said(taxes, issues, note)
+
+
 def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dict[str, Any], draft: Draft,
             signature: str = "", capture: CaptureResult | None = _UNREAD) -> Analysis:  # fmt: skip
     """The screen's coding, checked as approval checks it. ``signature``: the reviewer's name, for the email to the
@@ -366,11 +411,11 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
     live = {
         "ok": True,
         "account": taxes is not None,  # a chart of accounts: the review screen of D-214
-        "tax_said": account_lines.tax_said(taxes, report.issues) if taxes is not None else None,
+        "tax_said": _tax_said(store, taxes, report.issues, coding, output, an8, js),
         "problems": [],
         "amount_line": _amount_line(header),
         "summary": summary(coding, report, errors, warnings, default_days, terms, reference.tax,
-                           canadian=COMPANY_TAX not in output),
+                           canadian=COMPANY_TAX not in output, supplier_first=store.due_from_supplier()),
         "checks": checks_summary(report, errors, warnings, taxes is not None),
         "details": checks_details(report, menu_names(store)),  # the hints' pages named as the menu shows them
         "rules_applied": [rules.describe(c) for c in meta.get("rules_applied") or []],
@@ -408,7 +453,7 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
     }  # fmt: skip
     return Analysis(coding=coding, problems=[], output=output, report=report, errors=errors, warnings=warnings,
                     allow=allow, changed=differs_from_stored(coding, start, cost_centers=has_cc, filled=auto),
-                    live=live, filled=filled, taxes=taxes)  # fmt: skip
+                    live=live, filled=filled, taxes=taxes, marks_back=_marks_back(draft, coding))  # fmt: skip
 
 
 def _amount_line(header: dict[str, Any]) -> dict[str, Any] | None:

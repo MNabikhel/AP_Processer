@@ -69,6 +69,16 @@
       <label class="field">Days to pay when an invoice prints no due date and no terms
         <input type="number" name="terms_days" min="0" max="180" step="1" value="{{ terms_days }}"
                title="Used to show when an invoice is due, to sort the queue by due date and in exports."></label>
+      <label class="field">Due date and payment terms from
+        <select name="due_date_from">
+          <option value="invoice"{% if not due_from_supplier %} selected{% endif %}>The invoice: its printed due date or terms (as before)</option>
+          <option value="supplier"{% if due_from_supplier %} selected{% endif %}>The supplier's own terms in the supplier list</option>
+        </select></label>
+      <p class="muted">The supplier's own terms: AP Coder works the due date and any discount out from the supplier's
+        terms code in the JD Edwards supplier list (with its payment terms loaded), and a JD Edwards voucher goes with
+        neither a terms code nor a due date, so JD Edwards works both out from its own supplier master. The review
+        screen follows a change at once; the due date kept for sorting the queue and for exports is worked out again
+        when an invoice is read again or approved, and one already approved keeps its own.</p>
       <label class="field">Exchange rates to CAD (optional)
         <input type="text" name="fx_rates" value="{{ fx_rates }}" placeholder="e.g. USD=1.37, EUR=1.50"></label>
       <p class="muted">CAD per unit of each foreign currency you are billed in, for the second approval's limit and

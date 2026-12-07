@@ -433,6 +433,14 @@ match. **Both the extra columns and the match file are unconfirmed**: E1's stand
 match receipts by itself, so the JDE team must say how they want PO invoices (a custom match program, P4314
 by hand, or an orchestration; see below). Invoices without a PO still get their G/L lines.
 
+A company that matches no vouchers to purchase orders leaves *PO-matched vouchers* off (as it starts): every voucher
+is then keyed with its G/L lines, and a PO number longer than 8 characters is only a warning, kept in AP Coder (D-87).
+It may also untick *Send the PO number as a reference on other vouchers*, so that no number read as a PO reaches VLPO.
+With the box on and no purchase order loaded, Settings → JD Edwards E1 and the doctor say so: every invoice a PO
+number is read on would go with no G/L lines (B-3654). A PO number the chat model alone read, printed with no PO label
+beside it or nowhere, is not taken (B-3659). Several companies in one AP Coder, some matching to purchase orders and
+some not, share the one setting (D-408).
+
 Typed by hand from the **keying sheet** instead (D-264, D-265), each PO-matched voucher has its Voucher Match rows
 (P4314, opened with Add from Match Voucher to Open Receipt's Supplier Ledger Inquiry, P0411, J-134): a row per PO
 line billed, the amount matched before tax, each row's Tax Y/N, explanation code and tax area from what the invoice
@@ -584,8 +592,8 @@ document type that is not 2 characters, a domestic currency that is not a 3-lett
 | VLCTXN | Foreign non-taxable amount | *tax amounts* mode, foreign |
 | VLCTAM | Foreign tax amount | *tax amounts* mode, foreign |
 | VLFNRT | Foreign share not recoverable (as VLNRTA) | only with meals tax areas set; foreign |
-| VLPTC | Payment terms code: a company of the group's, the intercompany terms code if set (D-377); else the printed terms' code in the payment terms table, else the default code (blank on a credit memo) | blank: the supplier's terms (D-91) |
-| VLDDJ | Due date (Julian): printed or worked out; the invoice date for a credit | setting can leave it blank |
+| VLPTC | Payment terms code: a company of the group's, the intercompany terms code if set (D-377); else the printed terms' code in the payment terms table, else the default code (blank on a credit memo; blank with the due date from the supplier's own terms, D-406) | blank: the supplier's terms (D-91) |
+| VLDDJ | Due date (Julian): printed or worked out; the invoice date for a credit | setting can leave it blank; blank with the due date from the supplier's own terms (D-406) |
 | VLPST | Pay status (default `A`) | |
 | VLPO | PO number (≤8): a PO-matched voucher's, its order's number as the purchase orders loaded give it (as the keying sheet keys it, not as typed: `40917` for `PO-40917`, B-2921); else as typed | as a reference, or for PO-matched vouchers; blank when the PO is longer (D-87) |
 | VLPDCT | PO document type: a PO-matched voucher's, its order's as the purchase orders loaded give it (as the keying sheet keys it, D-284); else Settings' (default `OP`) | with VLPO |
@@ -666,6 +674,18 @@ the invoice is due by the days to pay in Settings → Review and says "JD Edward
 (...), check the due date" (JDE_TERMS_UNSUPPORTED). The card and its load list each code as it is worked out. These
 due dates are AP Coder's own (the review queue, the discounts, overdue): VLDDJ is still sent only from what the
 invoice prints.
+
+**The due date from the supplier's own terms (D-406).** Settings → Review → *Due date and payment terms from* is *The
+invoice* by default: everything above. Set it to *The supplier's own terms in the supplier list* when your AP keys
+vouchers with the supplier master's terms whatever the invoice prints. Then a supplier's terms code, worked out
+through the payment terms loaded (card 7), gives the due date and any early-payment discount AP Coder shows, keeps
+and exports (the Excel/CSV *Due date* is the one kept at approval); the terms and due date read off the invoice stay
+as read, and a note (TERMS_FROM_SUPPLIER, information only) says where they differ from the supplier's, or where
+the supplier's code can't be worked out (then the printed date is shown, as before). A standard voucher goes with
+VLPTC and VLDDJ blank, whatever the terms table, the default code and *Send the due date* say: JD Edwards works both
+out from its own supplier master (J-65). A credit memo and a company of the group's code are as before. The keying
+sheet leaves *Payment terms* and *Due date* blank with a note of what the invoice printed. Due dates already kept
+are not worked out again when the setting changes: an invoice gets the new one when it is read again or approved.
 
 ## F0911Z1: G/L distribution lines
 

@@ -181,12 +181,14 @@ def validate_coding(
     erp_posts_tax: frozenset[str] = frozenset(),
     canadian_tax: bool = True,
     supplier: str = "",
+    supplier_code: str = "",
 ) -> ValidationReport:
     """``history`` is ``memory.compare_with_history`` output; ``duplicate_of`` lists stored invoice ids
     with the same vendor and invoice number; ``remarks_typed``: the lines' remarks go to JD Edwards as typed;
     ``erp_posts_tax``: the taxes JD Edwards posts itself from the pay item (no sales-tax GL account of ours);
     ``canadian_tax``: False for a company not checked for Canadian tax (``companies.canadian``, D-267);
-    ``supplier``: the supplier's number, for its closely related election with us (``tax.check_taxes``, T-16)."""
+    ``supplier``: the supplier's number, for its closely related election with us (``tax.check_taxes``, T-16);
+    ``supplier_code``: its tax explanation code in JD Edwards' supplier master (``tax.check_taxes``, D-410)."""
     issues: list[Issue] = []
 
     def add(severity: str, code: str, message: str, line: int | None = None) -> None:
@@ -207,7 +209,10 @@ def validate_coding(
     _line_issues(coding, reference, add)
     for severity, code, message, line in posting_edits.findings(coding, reference):  # an account's L or U (D-268)
         add(severity, code, message, line)
-    guesses = [li for li in coding.line_items if (li.decided_by or {}).get("source") in GUESS_SOURCES]
+    from ..ai.offline_coder import unit_guessed
+
+    guesses = [li for li in coding.line_items if (li.decided_by or {}).get("source") in GUESS_SOURCES
+               or unit_guessed(li.decided_by, li.reasoning_justification)]  # fmt: skip
     if guesses and len(guesses) == len(coding.line_items):
         # Not one account a person, a rule, the past invoice coding or an approval decided: "Approve anyway" with a
         # reason passes it, or changing an account (then a person decided that one).
@@ -220,9 +225,8 @@ def validate_coding(
     known = set(reference.chart_of_accounts.codes)
     # a progress billing's holdback as read (D-274): a tax may be charged on the work less it (B-3045)
     holdback = ((extraction.progress if extraction is not None else None) or {}).get("holdback") or 0.0
-    for f in check_taxes(
-        coding, reference.tax, known, erp_posts_tax, canadian=canadian_tax, holdback=holdback, supplier=supplier
-    ):
+    for f in check_taxes(coding, reference.tax, known, erp_posts_tax, canadian=canadian_tax, holdback=holdback,
+                         supplier=supplier, supplier_code=supplier_code):  # fmt: skip
         add(f.severity, f.code, f.message, f.line_number)
     checks["tax_lines"] = [f"{t.tax_type} {t.province} {t.rate:g}".strip() for t in coding.tax_lines]
 
@@ -421,11 +425,11 @@ def _totals_checks(coding: InvoiceCoding, reference: ReferenceData, add: Any) ->
     if not within(computed_total, coding.grand_total, CENT) and not cash_rounded(
         computed_total, coding.grand_total, (li.amount for li in coding.line_items)
     ):
-        add(
-            ERROR,
-            "TOTAL_MISMATCH",
-            f"subtotal + tax = {computed_total:.2f} but the total is {coding.grand_total:.2f}",
-        )
+        # A total of nil is one not read off the page: said so, and left for a person to type, never worked out.
+        said = (f"No total was read from the page (subtotal + tax = {computed_total:.2f}): type the total as printed"
+                if nil(coding.grand_total) else
+                f"subtotal + tax = {computed_total:.2f} but the total is {coding.grand_total:.2f}")  # fmt: skip
+        add(ERROR, "TOTAL_MISMATCH", said)
     # The GL posting (line amounts + tax lines) must equal the amount payable to the cent. The checks
     # above each allow a little rounding; this catches small differences that add up (e.g. a misread line).
     # Added up from the posting itself, which rounds each line to the cent: two lines of 10.005 post as

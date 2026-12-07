@@ -17,7 +17,7 @@ from ap_coder.ai.offline_coder import code_from_capture
 from ap_coder.ai.pipeline import InvoicePipeline
 from ap_coder.core.reference_data import UNASSIGNED
 from tests.ai.test_local_llm import chat_reply, lm_studio, local_settings, real_fetch  # noqa: F401 (fixtures)
-from tests.books import FACILITIES, MAIN, captured, load_chart, load_journal, monthly
+from tests.books import CLOSED, FACILITIES, IT, MAIN, captured, load_chart, load_journal, monthly
 from tests.conftest import make_completion
 
 JANITOR, CARPET, COURIER = f"{MAIN}.7340.3307", f"{MAIN}.7340.3313", f"{MAIN}.7420.4207"
@@ -164,3 +164,65 @@ def test_a_chat_model_this_offline_build_does_not_contact_is_said_as_not_asked_o
     assert line.predicted_gl_code == UNASSIGNED and line.reasoning_justification.endswith(
         f"The chat model wasn't asked: {why}.")  # fmt: skip
     assert "was asked" not in line.reasoning_justification
+
+
+PHONE = "7510.5107"
+
+
+def test_the_chat_model_is_told_which_business_unit_the_line_names(lm_studio, store):  # noqa: F811
+    """B-3657: a supplier whose lines all went to one object.subsidiary on three business units: the model is told,
+    on the line, the business unit the line names (it was told only how often each was used), and what to do when
+    the accounts offered differ only by their unit. Its answer on the named unit is taken; one on a unit not offered
+    for the line still leaves the line, said."""
+    reference = load_chart(store)
+    store.import_vendor_master([{"vendor_name": "QUILLFERN MOBILE INC.", "erp_id": "10023", "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    spread = ((MAIN, 4), (FACILITIES, 3), (IT, 3))
+    printed = "QUILLFERN MOBILE INC."
+    load_journal(store, [v for unit, n in spread for v in monthly(10023, printed, f"{unit}.{PHONE}", "cell", n)])
+    result = code_from_capture(captured("Quillfern Mobile Inc.", "Smartphone balance - IT - Service Desk",
+                                        "Data plan - 12 lines"), reference, store.feedback_rows(), store)  # fmt: skip
+    assert [li.predicted_gl_code for li in result.coding.line_items] == [UNASSIGNED, UNASSIGNED]
+    named, closed = f"{IT}.{PHONE}", f"{CLOSED}.{PHONE}"
+    server = lm_studio(["qwen2.5-7b-instruct"], MODELS, reply=_answers(named, closed))
+    notes: dict[int, str] = {}
+    picks = _ask(server, reference, result, notes)
+    assert picks == {1: (PHONE, IT, "what was bought")}
+    assert notes == {
+        2: f"The chat model answered {closed}: that account was offered, but not on business unit {CLOSED}"
+    }
+    system, question = (m["content"] for m in server.chats[0]["messages"][:2])
+    rule = ("When the accounts offered for a line differ only in their business unit, choose the one whose business "
+            f'unit the line or the invoice names; when nothing names one, answer "{NONE_OF_THESE}".')  # fmt: skip
+    assert rule in system
+    listed = {line.split(". ", 1)[0]: line for line in question.splitlines() if re.match(r"^\d+\. ", line)}
+    assert listed["1"].endswith(f" | the line names the business unit IT - Service Desk: {named}")
+    assert "names the business unit" not in listed["2"]
+
+
+def test_a_line_filled_on_a_guessed_business_unit_is_still_asked_of_the_chat_model(store, monkeypatch):
+    """With the chart setting to fill the supplier's usual account, the chat model is asked about the filled line as
+    about a blank one: its pick replaces the guess (still a guess, its own), its silence leaves the guess, said."""
+    from dataclasses import replace
+
+    reference = load_chart(store)
+    store.import_vendor_master([{"vendor_name": "QUILLFERN MOBILE INC.", "erp_id": "10023", "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    printed = "QUILLFERN MOBILE INC."
+    load_journal(store, [v for unit, n in ((MAIN, 4), (FACILITIES, 3), (IT, 3))
+                         for v in monthly(10023, printed, f"{unit}.{PHONE}", "cell", n)])  # fmt: skip
+    store.save_chart_settings(replace(store.chart_settings(), fill_usual_account=True))
+    reference = store.reference_data()
+    result = code_from_capture(captured("Quillfern Mobile Inc.", "Data plan - 12 lines", "Roaming charges"),
+                               reference, store.feedback_rows(), store)  # fmt: skip
+    assert [li.decided_by.get("unit") for li in result.coding.line_items] == ["guessed", "guessed"]
+
+    def one_of_two(coder, vendor, lines, history="", kept=None, within=None, offered=None, notes=None):
+        assert [n for n, _, _ in lines] == [1, 2]
+        notes[2] = "The chat model found that none of the accounts offered fits"
+        return {1: (PHONE, FACILITIES, "the plan")}
+
+    first, second = _pipeline_asks(monkeypatch, result, one_of_two)
+    assert (first.predicted_cost_center, first.decided_by) == (FACILITIES, {"source": "model", "model": "qwen"})
+    assert (second.predicted_cost_center, second.decided_by["unit"]) == (MAIN, "guessed")
+    assert second.reasoning_justification.endswith("The chat model found that none of the accounts offered fits.")

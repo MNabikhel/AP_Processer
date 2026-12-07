@@ -165,6 +165,17 @@ pilot, Phase 1, with up to 10 people).
     settings that build does not know are not saved: the update again shows them at their defaults. After a
     rollback, leave those unsaved if you can; if one was saved, set those settings again on Settings → JD Edwards E1
     once the newer build is back.
+    - With Settings → Review's due date from the supplier's own terms, an approved invoice keeps the due date those
+      terms give. The older build sends that date to JD Edwards as the invoice's own (its batch files and keying
+      sheet), where this build sends none, or the printed terms' once the choice is back on the invoice (B-3691).
+      Before a rollback, send the approved invoices' vouchers; or after it, reopen those invoices and approve them
+      again there.
+    - With GL accounts & tax's switch for suppliers on an exempt code on, the lines of an invoice that charges no tax
+      are marked Exempt as it is read, where no provincial tax is due; this build takes the mark back if the invoice
+      is then moved to British Columbia, Saskatchewan, Manitoba or Quebec. The older build keeps it, as if a person
+      had picked Exempt: the PST, RST or QST not charged is left off the Tax check and the Self-assessment report,
+      and the warning asks to confirm an exemption nobody picked. After a rollback, read again the invoices still in
+      the queue that were read with the switch on, or set their lines back to "No tax charged".
 14. **A pay item a G/L line** (Settings → JD Edwards E1, line numbering Match header), in the batch files:
     - On a meals tax area, each pay item keeps half of its own tax in the expense, as JD Edwards would for that pay
       item, so the files' G/L lines can add up to a cent more or less than the one pay item the keying sheet keys.

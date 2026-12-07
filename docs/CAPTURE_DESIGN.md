@@ -441,7 +441,8 @@ Automation):
   foreign currency is converted at the Settings → Review exchange rates; with no rate for it, it goes to a person), a
   total over the second-approver limit, an invoice the page reader has not read yet (or not every page of it), and a
   text file (.md, .txt), which the page reader cannot look at. On top of these, as before,
-  any failed check, any printed header field below *verified*, a line with no GL account or cost center yet (which
+  any failed check, any printed header field below *verified*, a header field left empty though a reader read it
+  (the chat model's PO number printed beside no PO label, B-3680), a line with no GL account or cost center yet (which
   a person could not approve either), or a line whose account only the local chat model chose or other vendors'
   approvals decided (`decided_by` "others", D-241; the touchless bar measures the header fields, not line coding) sends the invoice to a person (`should_auto_approve`,
   `invoice_gates`).
@@ -459,7 +460,10 @@ Automation):
   Northwind Supply) is remembered with that approval (`vendor_aliases`, `Store.vendor_alias`): the next invoice that
   reads so is that vendor's, under its name, with its template, vendor master record, coding memory and lessons; the
   name is *likely* until AP has approved it so twice. Only a name that looks like the one read is remembered (not the
-  customer's name read as the vendor's), and not for an invoice whose GST/HST number is another's. Withdrawing an
+  customer's name read as the vendor's), or a trade name when the invoice was read with that vendor's own GST/HST
+  number, never *verified* on the name alone (D-409): kept apart (a `trade_name/` setting, not `vendor_aliases`, which
+  an older build reads as the vendor's own names), it files the invoice under the vendor but never confirms the vendor
+  in the vendor master (B-3692, B-3695); and not for an invoice whose GST/HST number is another's. Withdrawing an
   approval takes back what it taught even after a later approval changed the template: the template is learned again
   from the later approvals (their pages read again, text layers only; a scan's is kept as it is).
 - **What the page does not print** (D-121): the payment terms or currency AP sets on a vendor's invoices that do not

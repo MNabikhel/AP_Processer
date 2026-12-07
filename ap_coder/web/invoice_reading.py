@@ -189,6 +189,9 @@ def reviewer_state(store: Store, inv: dict[str, Any]) -> dict[str, Any]:
             f"The {name} checks this invoice against its pages when the chat model is free (after OvisOCR2). "
             "It isn't approved without a person until it agrees."
         )
+        if verifier.paused(store):  # it gave no answer in time to reviews in a row
+            text = (f"The {name} is paused (see Settings → Reading): it checks this invoice once it goes on. It "
+                    "isn't approved without a person until it agrees.")  # fmt: skip
         lines = [("hourglass_top", text)]
         if row.get("error"):
             lines.append(("sync_problem", f"Last time: {row['error']}"))
@@ -200,7 +203,10 @@ def reviewer_state(store: Store, inv: dict[str, Any]) -> dict[str, Any]:
         return {"state": state, "lines": [("info", f"Not checked by the {name}: {row.get('error')}.")], "again": True}
     took = f"{plural(int(result.get('rounds') or 0), 'round')}, {float(result.get('seconds') or 0):.0f} s"
     status = result.get("status")
-    if status == verifier.AGREED:
+    if status == verifier.AGREED and result.get("thinking") is False:  # (asked to answer at once: D-414)
+        line = ("verified", f"The {name} checked every field and line against the pages and agrees ({took}), "
+                            "answering at once, without thinking first: a person approves the invoice.")  # fmt: skip
+    elif status == verifier.AGREED:
         line = ("verified", f"The {name} checked every field and line against the pages and agrees ({took}).")
     elif status == verifier.DISAGREES:
         what = ", ".join(verifier.FIELDS.get(f, f) for f in result.get("fields") or {})

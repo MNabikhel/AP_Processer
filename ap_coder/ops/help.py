@@ -79,7 +79,8 @@ CHECKS: dict[str, CheckHelp] = {
         "vouchers on, the PO must be JD Edwards' order number, so it holds the invoice back, unless it matched an "
         "order of the purchase orders loaded: the order's number is sent then.",
         "Nothing to do for a reference. For a PO-matched voucher, type the PO number as JD Edwards has it (its order "
-        "number, 8 characters or fewer).",
+        "number, 8 characters or fewer), or clear the PO number if the invoice is on no purchase order. A company "
+        "that matches no vouchers to purchase orders turns PO-matched vouchers off (Settings → JD Edwards E1).",
     ),
     "JDE_TERMS_NO_CODE": CheckHelp(
         ERP, "Payment terms with no JD Edwards code",
@@ -537,6 +538,15 @@ CHECKS: dict[str, CheckHelp] = {
         "The credit note is for more than the total of the invoice it credits.",
         "Check the amounts with the vendor before applying it.",
     ),
+    "SIGN_TO_CONFIRM": CheckHelp(
+        READING, "Credit or invoice: sign to confirm",
+        "The first page is titled both an invoice and a credit (\"INVOICE\" with a credit memo's number, or a total "
+        "labelled a credit), or carries a title that may say credit but is not one AP Coder reads a credit by "
+        "(\"CREDIT ADJUSTMENT\", \"RETURN CREDIT\"). One clue never turns the signs round: the amounts are read as "
+        "printed.",
+        "Look at the page: if it is a credit, make its amounts negative (or confirm they are); if it is an invoice to "
+        "pay, nothing to change.",
+    ),
     "AMOUNT_UNUSUAL": CheckHelp(
         FRAUD, "Unusually large",
         "The total is far above what this vendor usually bills.",
@@ -550,14 +560,30 @@ CHECKS: dict[str, CheckHelp] = {
         "check lists them, with how many vouchers each had in the past invoice coding when it is loaded).",
         "Pick the vendor from the list on the review screen (it may be there under another name). Of several "
         "suppliers under one name, each is offered with its number (\u201cLAKESIDE CATERING LTD #2004\u201d): pick "
-        "the one the invoice is from, by its address or by which one you usually pay. A vendor that is really new: add "
-        "it with \u201cAdd new vendor\u201d, and have it set up (and verified) in JD Edwards.",
+        "the one the invoice is from, by its address or by which one you usually pay. The check names up to three "
+        "suppliers whose name starts with the name's first word, to look at (none is picked for you). A vendor that is "
+        "really new: add it with \u201cAdd new vendor\u201d, and have it set up (and verified) in JD Edwards.",
     ),
     "VENDOR_MATCHED_BY_TAX_NUMBER": CheckHelp(
         FRAUD, "Known vendor under another name",
         "The name differs from the vendor master, but the GST/HST number belongs to a vendor in it. "
         "Information only, but never approved without a person.",
         "Check it is the same company (a trade name or a new legal name).",
+    ),
+    "VENDOR_PICKED_BY_ADDRESS": CheckHelp(
+        FRAUD, "Supplier picked by its address",
+        "Several supplier numbers in the supplier list share the GST/HST number printed (one business with a remit-to "
+        "or a branch of its own). The postal code printed outside the bill-to, or an e-mail or web domain printed, is "
+        "only one of them's in the vendor information list, so that one is proposed with its number. A warning: "
+        "never approved without a person, nor in bulk: a payment address can be another supplier number's.",
+        "Check the supplier number is the one the invoice is to be paid to; else pick the right one from the list.",
+    ),
+    "VENDOR_BY_TRADE_NAME": CheckHelp(
+        FRAUD, "Supplier by its trade name",
+        "The supplier is proposed from a trade name AP corrected to it on an earlier invoice that printed the "
+        "supplier's GST/HST number. This invoice prints no GST/HST number to confirm it: another business may use "
+        "the same name. A warning: never approved without a person, nor in bulk.",
+        "Check the supplier is the one the invoice is to be paid to; else pick the right one from the list.",
     ),
     "VENDOR_NEW": CheckHelp(
         FRAUD, "First invoice from this vendor",
@@ -642,7 +668,7 @@ CHECKS: dict[str, CheckHelp] = {
         "rows, for the reason said (most often the tax on a line and the tax area its rows would be keyed with): it "
         "would be on the sheet's Not ready list.",
         "Fix what is said (the line's tax, the tax areas, the purchase orders loaded), or approve it anyway and match "
-        "it in JD Edwards by hand.",
+        "it in JD Edwards by hand. A PO number read where the invoice is on no purchase order: clear it.",
     ),
     "PO_CLOSED": CheckHelp(
         PO, "PO is closed",
@@ -790,6 +816,16 @@ CHECKS: dict[str, CheckHelp] = {
         "Check the due date against the supplier's terms; type it in Due date if it matters, or the terms in Payment "
         "terms (e.g. Net 45).",
     ),
+    "TERMS_FROM_SUPPLIER": CheckHelp(
+        PAYMENT, "Due date from the supplier's own terms",
+        "Information only, with Settings → Review's due date from the supplier's own terms: the terms or due date "
+        "printed on the invoice differ from the supplier's terms in the supplier list, which give the due date and "
+        "any discount; or the supplier's terms can't be worked out (no JD Edwards payment terms loaded, a code not in "
+        "them, or none in the supplier list), so the date shown is the invoice's. Either way a JD Edwards voucher goes "
+        "with no terms code and no due date: JD Edwards works them out from its own supplier master.",
+        "Nothing to do for JD Edwards. If the supplier's terms have changed, ask for the supplier list to be updated; "
+        "if they can't be worked out, load JD Edwards' payment terms (JD Edwards files).",
+    ),
     "DUE_BEFORE_INVOICE": CheckHelp(
         PAYMENT, "Due before it was issued",
         "The due date is earlier than the invoice date, so one of the two dates was probably misread.",
@@ -803,8 +839,9 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "TOTAL_MISMATCH": CheckHelp(
         TOTALS, "Total doesn't add up",
-        "Subtotal plus tax does not equal the invoice total.",
-        "Check the subtotal, tax lines and total against the document.",
+        "Subtotal plus tax does not equal the invoice total, or no total was read from the page (it is then 0.00, "
+        "never worked out from the lines and the tax).",
+        "Check the subtotal, tax lines and total against the document; with no total read, type the total as printed.",
     ),
     "POSTING_UNBALANCED": CheckHelp(
         TOTALS, "Posting doesn't balance",
@@ -857,9 +894,11 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "ACCOUNTS_ALL_GUESSED": CheckHelp(
         CODING, "Every account is a guess",
-        "Every line's GL account on this invoice was chosen by the chat model, from the words of an account's name "
-        "or from other vendors' lines: not one comes from what AP approved for this vendor, from the past invoice "
-        "coding or from a coding rule. One click would approve them all and teach them as this vendor's coding.",
+        "Every line's GL account on this invoice was chosen by the chat model, from the words of an account's name, "
+        "from other vendors' lines, or is the supplier's usual account on a business unit only guessed (a setting, "
+        "Settings → JD Edwards E1 → Accounts AP posts to): not one comes from what AP approved for this vendor, from "
+        "the past invoice coding or from a coding rule. One click would approve them all and teach them as this "
+        "vendor's coding.",
         "Look at each line's account. Change the wrong ones (a line you change is yours, and the finding goes once "
         "one is); to keep them all as they are, tick Approve anyway and say why.",
     ),
@@ -1031,7 +1070,10 @@ CHECKS: dict[str, CheckHelp] = {
         "whose GST/HST is paid at the border on goods and self-assessed on services when it is due. The provincial "
         "tax of British Columbia, Saskatchewan and "
         "Manitoba is still due on taxable lines whoever the vendor is: it is self-assessed, and the Self-assessment "
-        "report counts those lines unless they are marked exempt.",
+        "report counts those lines unless they are marked exempt. With GL accounts & tax's switch on, a supplier on "
+        "tax explanation code E (or a code of yours beginning with E) in JD Edwards' supplier master is taken as "
+        "charging no tax: where no PST or QST is due, this is information and its lines are marked Exempt when the "
+        "invoice is read; a person still approves it.",
         "Confirm the items are exempt or zero-rated (e.g. basic groceries, some services) and mark them so, or that "
         "the vendor is not registered for GST/HST; otherwise query it. Leave taxable lines unmarked: their PST or RST "
         "is self-assessed (in Quebec a QST registrant generally owes nothing net). A company of your group in a "
@@ -1251,7 +1293,9 @@ CHECKS: dict[str, CheckHelp] = {
         "The invoice's table also prints the supplier's account, as a statement does: what was owed before this "
         "invoice (\"Previous balance\", \"Balance forward\") or what was paid since (\"Payment received - thank "
         "you\"). These rows are no lines of this invoice, so they were not read as lines and are not coded; the "
-        "finding names them.",
+        "finding names them. As a warning: the page's summary prints an amount due with such an earlier balance in "
+        "it (\"Previous balance 215.00 | New charges 882.00 | Total amount due 1,097.00\"), and the total read is the "
+        "new charges alone, the earlier balance left out; the finding names both.",
         "Nothing to do when the invoice's own total is right. An earlier balance still owing is that earlier "
         "invoice's to pay, not this one's: check that the total here is this invoice's alone.",
     ),
@@ -1285,6 +1329,14 @@ CHECKS: dict[str, CheckHelp] = {
         "no usable answer. It never approves an invoice it is not sure of.",
         "Check the fields it names (or the whole invoice) against the page, then approve. Have it check again from "
         "the review screen if the chat model was busy or not loaded.",
+    ),
+    "VERIFIER_NO_THINKING": CheckHelp(
+        READING, "The AI reviewer agrees, answering at once",
+        "The AI reviewer is set to answer at once, without thinking first (Settings → Reading → AI reviewer → For IT: "
+        "for a computer with a small graphics card). It checked the invoice against its pages and agrees, but an "
+        "answer given that way may miss what thinking first would catch, so it never lets an invoice through on its "
+        "own: the invoice waits for a person even when touchless processing would approve it.",
+        "Check the invoice against its page as for any other, then approve.",
     ),
     "VERIFIER_CORRECTED": CheckHelp(
         READING, "The AI reviewer corrected what was read",

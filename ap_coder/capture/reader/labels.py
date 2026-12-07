@@ -70,7 +70,7 @@ LABELS: dict[str, list[tuple[str, float]]] = {
     "qst_amount": [(rf"(?:qc\s+)?{_A('qst')}", 1.0), (rf"{_A('tvq')}", 1.0), (r"quebec\s*sales\s*tax", 1.0)],
     "other_charges": [
         (r"(?:freight|shipping|delivery|handling|transport|livraison|frais\s*de\s*(?:livraison|transport|manutention)|"
-         r"environmental\s*(?:fee|levy|handling)|eco\s*-?\s*fees?|ecofrais|fuel\s*surcharge)", 0.9),
+         r"environmental\s*(?:fee|levy|handling)|eco\s*-?\s*fees?|ecofrais|fuel\s*surcharge|s\s*[/&]\s*h\b)", 0.9),
         (r"(?:volume\s*|promotional\s*|early\s*payment\s*)?discount|escompte|rabais|remise", 0.9),
         # Paid before the invoice: "Posted Pre-Payments (519.35)", "Less deposit", "Deposit applied".
         (r"(?:less\s*:?\s*)?(?:posted\s*)?pre\s*-?\s*payments?(?:\s*(?:applied|received|posted))?|"
@@ -98,6 +98,12 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (r"total\s*a\s*payer", 1.0), (r"montant\s*(?:total|du|a\s*payer)", 1.0), (r"grand\s*total", 1.0),
         (r"invoice\s*total", 1.0), (r"total\s*de\s*la\s*facture", 1.0), (r"total\s*(?:cad|usd|\$)", 0.95),
         (r"net\s*payable", 0.9), (r"please\s*pay", 0.85), (r"total\s*(?:amount|invoice)", 0.95),
+        # "Please remit 882.00", not "Please remit to:" over an address nor "Please remit payment upon receipt".
+        (r"please\s*remit(?:\s*(?:this\s*)?amount)?(?!\s*[a-z/])", 0.85),
+        # A bill's or a statement's charges of this period: the invoice's total, not the account's balance due with an
+        # earlier one in it ("Previous balance 215.00 | New charges 882.00 | Total amount due 1,097.00"). The solver
+        # still takes the total that adds up: "Current charges" before the tax is a subtotal.
+        (r"(?:total\s*)?(?:current|new)\s*charges|total\s*des\s*frais\s*courants|nouveaux\s*frais", 0.95),
         (r"total\s*this\s*invoice", 1.0), (r"net\s*(?:amount|balance)\s*(?:due|payable)", 1.0),
         (r"credit\s*total", 0.9), (r"amount\s*credited", 1.0), (r"total\s*credited", 1.0), (r"montant\s*credite", 1.0), (r"total\s*(?:du\s*)?credit", 0.9), (r"total\b", 0.75),
     ],
@@ -130,7 +136,8 @@ DISTRACTORS: dict[str, list[str]] = {
                   r"date\s*de\s*commande"],
     "grand_total": [r"sub\s*-?\s*total", r"sous\s*-?\s*total", r"total\s*(?:tax|taxes|des\s*taxes)", r"previous",
                     rf"total\s*(?:{_A('gst')}|{_A('hst')}|{_A('pst')}|{_A('qst')}|{_A('tps')}|{_A('tvh')}|{_A('tvq')})(?!\s*(?:incl|inclus))",
-                    r"solde\s*(?:precedent|anterieur)", r"payments?\s*(?:received|recu)", r"paiements?\s*recus?",
+                    r"solde\s*(?:precedent|anterieur|reporte)", r"payments?\s*(?:received|recu)", r"paiements?\s*recus?",
+                    r"(?:total\s*)?balance\s*(?:forward|brought\s*forward)", r"(?:total\s*)?(?:overdue|past\s*due)\s*(?:balance|amount)",
                     r"total\s*(?:qty|quantity|quantite|items|articles|hours|heures|weight|poids)", r"discount",
                     r"escompte", r"remise", r"credit\s*applied", r"total\s*ht\b", r"total\s*(?:before|avant|hors|excl)",
                     r"net\s*total", r"total\s*partiel", r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b"],

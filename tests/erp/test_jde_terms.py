@@ -210,3 +210,113 @@ def test_the_review_screen_shows_the_code_beside_the_terms(tmp_path):
     assert "Sent to JD Edwards as code N30" in page  # under the Payment terms box
     block = page.split('aria-label="JD Edwards voucher"')[1]
     assert "N30 (Net 30)" in block and "Not sent" not in block.split("VLCRCD")[0]
+
+
+def test_with_the_suppliers_own_terms_a_voucher_sends_neither_a_terms_code_nor_a_due_date(tmp_path):
+    """D-406: with the due date from the supplier's own terms (Settings → Review), a standard voucher goes with VLPTC
+    and VLDDJ blank, so JD Edwards works both out from its supplier master (J-65), whatever the terms table, the
+    default code and "Send the due date" say; a credit memo and the intercompany code as before; the amounts as
+    before; the saved JD Edwards settings unchanged."""
+    import datetime as dt
+
+    from ap_coder.erp.jde_formats import julian
+    from tests.erp.test_jde import CREDIT
+
+    base = {"amount_mode": jde_settings.AMOUNT_GROSS, "terms_codes": {"Net 30": "N30"}, "payment_terms_code": "ZP"}
+    printed = jde_settings.JdeSettings(**base)
+    own = jde_settings.JdeSettings(**base, due_from_supplier=True)
+    inv = _invoice(ON)  # Net 30 printed, due 2026-10-14
+    sent, left = _files([inv], printed), _files([inv], own)
+    head, blank = sent[jde_zfiles.HEADER_FILE][0], left[jde_zfiles.HEADER_FILE][0]
+    assert (head["VLPTC"], head["VLDDJ"]) == ("N30", str(julian(dt.date(2026, 10, 14))))
+    assert (blank["VLPTC"], blank["VLDDJ"]) == ("", "")
+    assert jde_voucher.due_sent(inv["final_output"], own, "10023") is None  # (so pilot-score compares none, B-933)
+    assert {k: v for k, v in head.items() if k not in ("VLPTC", "VLDDJ")} == {
+        k: v for k, v in blank.items() if k not in ("VLPTC", "VLDDJ")}  # fmt: skip
+    assert sent[jde_zfiles.DIST_FILE] == left[jde_zfiles.DIST_FILE]
+    no_code = _invoice(ON, payment_terms="Net 60")["final_output"]
+    table = {"amount_mode": jde_settings.AMOUNT_GROSS, "terms_codes": {"Net 30": "N30"}}
+    assert _terms_findings(no_code, jde_settings.JdeSettings(**table))
+    assert not _terms_findings(no_code, jde_settings.JdeSettings(**table, due_from_supplier=True))
+    credit = _invoice(CREDIT, 3)
+    for js in (printed, own):  # a credit memo: no code, its invoice date (B-896)
+        row = _files([credit], js)[jde_zfiles.HEADER_FILE][0]
+        assert (row["VLPTC"], row["VLDDJ"]) == ("", str(julian(dt.date(2026, 9, 28))))
+    group = {"intercompany_terms_code": "IM", "group_suppliers": {"10023": "a company of the group"}}
+    for flag in (False, True):  # the intercompany code (D-377): its code, no due date
+        row = _files([inv], jde_settings.JdeSettings(**base, **group, due_from_supplier=flag))
+        assert (row[jde_zfiles.HEADER_FILE][0]["VLPTC"], row[jde_zfiles.HEADER_FILE][0]["VLDDJ"]) == ("IM", "")
+    view = jde_review.voucher_view(inv["final_output"], own, "10023")
+    rows = {r["column"]: r["value"] for r in view["rows"]}
+    assert rows["VLPTC"] == "Not sent: JD Edwards uses the supplier's own terms (Settings → Review)"
+    assert rows["VLDDJ"] == "Not sent: JD Edwards works it out from the supplier's own terms (Settings → Review)"
+    assert "payment terms Net 30 -> none (Settings → Review: JD Edwards uses the supplier's own terms)" in (
+        jde.dry_run_text(jde.dry_run([inv], own, AN8)))  # fmt: skip
+    assert own.to_json() == printed.to_json()  # never saved with the JD Edwards settings
+    store = Store(tmp_path / "a.db")
+    assert not jde_settings.load(store).due_from_supplier
+    store.set_setting("due_date_from", "supplier")
+    assert jde_settings.load(store).due_from_supplier
+
+
+def test_a_due_date_kept_from_the_suppliers_terms_is_never_sent_once_the_choice_is_back_on_the_invoice(tmp_path):
+    """An invoice approved with the due date from the supplier's own terms (D-406) keeps that date for the queue and
+    the exports; with the choice put back to the invoice, its voucher sends and keys the date its printed terms give,
+    not the kept one, and the keying sheet's note names that date. Under the supplier's terms: neither sent (B-3691)."""
+    import dataclasses
+    import datetime as dt
+
+    from ap_coder.erp import jde_keying
+    from ap_coder.erp.jde_formats import julian
+
+    store = Store(tmp_path / "t.db")
+    final = _invoice(ON, due_date="")["final_output"]  # dated 2026-09-14, "Net 30" printed: 2026-10-14
+    store.import_vendor_master([{"vendor_name": final["vendor_name"], "erp_id": "10023", "terms": "Net 60",
+                                 "gst": final["gst_hst_registration_number"], "status": "active"}])  # fmt: skip
+    store.set_setting("due_date_from", "supplier")
+    iid = store.add_invoice(tmp_path / "a.pdf", final, {})
+    store.approve_invoice(iid, final, "Pat Tester")
+    inv = store.get_invoice(iid)
+    assert inv["due_date"] == "2026-11-13"  # the supplier's Net 60, kept for the queue and the exports
+
+    def sent():
+        settings = dataclasses.replace(jde_settings.load(store), amount_mode=jde_settings.AMOUNT_GROSS)
+        head = _files([inv], settings)[jde_zfiles.HEADER_FILE][0]
+        ready, held = jde_keying.vouchers([inv], settings, AN8, on=dt.date(2026, 9, 20))
+        assert not held
+        return head["VLPTC"], head["VLDDJ"], ready[0].due, " ".join(ready[0].notes)
+
+    code, vlddj, keyed, _ = sent()
+    assert (code, vlddj, keyed) == ("", "", None)  # as D-406 built it
+    store.set_setting("due_date_from", "invoice")
+    code, vlddj, keyed, notes = sent()
+    assert (code, vlddj, keyed) == ("", str(julian(dt.date(2026, 10, 14))), dt.date(2026, 10, 14))
+    assert "the Due date keyed, 2026-10-14, is the invoice's" in notes
+    assert store.get_invoice(iid)["due_date"] == "2026-11-13"  # (the kept date itself stays)
+
+
+def test_a_due_date_kept_under_the_invoices_terms_is_sent_as_before(tmp_path):
+    """With the due date from the invoice, the date kept at approval goes to JD Edwards as before, even one an older
+    build worked out otherwise from the same printed terms; an invoice approved under the supplier's terms, then
+    reopened and approved again under the invoice's, keeps and sends the printed terms' date."""
+    import dataclasses
+    import datetime as dt
+
+    from ap_coder.erp.jde_formats import julian
+
+    store = Store(tmp_path / "t.db")
+    final = _invoice(ON, due_date="")["final_output"]  # dated 2026-09-14, "Net 30" printed: 2026-10-14
+    store.import_vendor_master([{"vendor_name": final["vendor_name"], "erp_id": "10023", "terms": "Net 60",
+                                 "gst": final["gst_hst_registration_number"], "status": "active"}])  # fmt: skip
+    store.set_setting("due_date_from", "supplier")
+    iid = store.add_invoice(tmp_path / "a.pdf", final, {})
+    store.approve_invoice(iid, final, "Pat Tester")
+    store.set_setting("due_date_from", "invoice")
+    store.reopen(iid, "Pat Tester")
+    store.approve_invoice(iid, final, "Pat Tester")
+    inv = store.get_invoice(iid)
+    assert inv["due_date"] == "2026-10-14" and "due_from_supplier" not in inv["meta"]
+    settings = dataclasses.replace(jde_settings.load(store), amount_mode=jde_settings.AMOUNT_GROSS)
+    assert _files([inv], settings)[jde_zfiles.HEADER_FILE][0]["VLDDJ"] == str(julian(dt.date(2026, 10, 14)))
+    older = {**inv, "due_date": "2026-09-15"}  # as an older reading of the printed terms kept it
+    assert jde_voucher.due_sent(final, settings, "10023", older) == dt.date(2026, 9, 15)

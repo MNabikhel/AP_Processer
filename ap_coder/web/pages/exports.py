@@ -293,7 +293,8 @@ def batch_file(store: Store, batch: int, fmt: str) -> tuple[bytes, str, str]:
     invoices = store.get_invoices(store.batch_invoice_ids(batch))
     return exports.build(fmt, invoices, gl_names(store), batch, store.vendor_ids(), layout=layout(store),
                          tax_treatments=store.tax_treatments(), bank_accounts=bank_accounts(store),
-                         joined=account_lines.in_use(reference_or_none(store)))  # fmt: skip
+                         joined=account_lines.in_use(reference_or_none(store)),
+                         supplier_first=store.due_from_supplier())  # fmt: skip
 
 
 def register_name(store: Store) -> str:
@@ -373,7 +374,7 @@ def layout_preview(store: Store, new: export_layout.Layout, ready: list[dict[str
     sample = ready[:3] or [{"id": i} for i in store.batch_invoice_ids(1)[:3]]
     invoices = store.get_invoices([i["id"] for i in sample])
     rows = exports.custom_rows(invoices, gl_names(store), "", store.vendor_ids(), store.tax_treatments(),
-                               bank_accounts(store))  # fmt: skip
+                               bank_accounts(store), store.due_from_supplier())  # fmt: skip
     if not rows or not new.columns:
         return ""
     return export_layout.build(rows[:6], new).decode("utf-8-sig")

@@ -99,6 +99,7 @@ function applySections(answer, posted = null) {
   showBarState();
   // the lines' tax codes where the invoice is supplied now, and the lines the Tax check points at (D-64)
   if (Array.isArray(answer.tax_codes)) setTaxCodeOptions(answer.tax_codes, answer.tax_code_labels);
+  if (Array.isArray(answer.line_codes)) applyLineCodes(answer.line_codes, posted);
   titleTaxCodes();
   if (answer.tax_marks && typeof answer.tax_marks === "object") showTaxMarks(answer.tax_marks);
   // the accounts of the vendor now in the vendor field: the account lists' "Used for this vendor" (B-596)
@@ -480,7 +481,7 @@ document.addEventListener("click", (e) => {
 // in one change Undo puts back; a line with an account, or words typed, keeps them. Its reason says so, in place of
 // why it was left for a person: what decided it is then the offer taken with one click, not a person's pick.
 const FIRST_OFFER = "First offer, taken with one click."; // coding/review.py FIRST_OFFER
-const LEFT_FOR_A_PERSON = /^[\s\S]*?: pick the account\./; // coding/review.py _LEFT
+const LEFT_FOR_A_PERSON = /^[\s\S]*?: pick the (?:account|business unit)\./; // coding/review.py _LEFT
 function saidFirstOffer(row) {
   const reason = row.querySelector('input[name="line_reason"]');
   if (!reason) return;
@@ -513,6 +514,23 @@ function applyTaxRows(taxes, posted) {
     const want = taxes[i].province || "";
     if (box.value === want || (sent && box.value !== sent[i])) return;
     if ([...box.options].some((o) => o.value === want)) box.value = want;
+  });
+}
+
+/** The lines whose Exempt mark of the reading the server took back (a provincial tax is due where the invoice is now
+    supplied, B-3670): each one's tax code box and reason take what was checked (``codes``: a row each, null for a line
+    left as it is). Only a box that still holds what was sent is changed, and only when the rows are those sent. */
+function applyLineCodes(codes, posted) {
+  const rows = gridRows();
+  const sent = posted ? posted.getAll("line_tax_code") : null;
+  if (rows.length !== codes.length || (sent && sent.length !== rows.length)) return;
+  rows.forEach((row, i) => {
+    const select = row.querySelector("select[data-tax-code]");
+    const want = codes[i]?.code || "";
+    if (!select || !want || select.value === want || (sent && select.value !== sent[i])) return;
+    setTaxCode(select, want);
+    const reason = row.querySelector('[name="line_reason"]');
+    if (reason) reason.value = codes[i].reason || "";
   });
 }
 
@@ -2669,6 +2687,7 @@ function showTaxMarks(marks) {
 
 const GUESS_NOTE = "Tax code worked out from the tax charged: check it."; // line_tax.GUESS_NOTE
 const LEARNED_NOTE = "Tax code learned from past approvals of this vendor."; // line_tax.LEARNED_NOTE
+const EXEMPT_AS_READ = "Marked Exempt as it was read: the supplier is on an exempt tax explanation code in JD Edwards."; // line_tax.EXEMPT_AS_READ
 const INFERRED = /\b(PST|RST) exemption inferred \(charged on the other lines, not this one\): confirm it\./; // line_tax._INFERRED
 const CONFIRMED = /\b(PST|RST) exemption confirmed on review\./; // line_tax._CONFIRMED_RE
 
@@ -2684,7 +2703,7 @@ function confirmTaxCode(tr) {
     // line_tax.confirm_line: the "check it" note goes; a PST exemption inferred and still in the code is recorded as
     // confirmed on review (B-715), and goes when the code no longer exempts it.
     // The inference is kept on the row, so picking the exemption again after another code is still confirmed (B-723).
-    let text = reason.value.replace(GUESS_NOTE, " ").replace(LEARNED_NOTE, " ");
+    let text = reason.value.replace(GUESS_NOTE, " ").replace(LEARNED_NOTE, " ").replace(EXEMPT_AS_READ, " ");
     const code = tr.querySelector("select[data-tax-code]")?.value || "";
     const still = (code.split("~")[1] || "").split("+").includes("PST");
     const found = text.match(INFERRED) || text.match(CONFIRMED);
