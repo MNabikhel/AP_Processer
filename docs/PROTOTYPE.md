@@ -265,7 +265,9 @@ codes take an invoice line (blank, and L, U and X ticked: a line coded to an L a
 type, one coded to a U account for its units, under the line, filled from the PO or the past coding when they can be;
 one coded to an X account keeps no subledger) and
 lists the control accounts the past coding gives (the payable and tax objects), never suggested; add any other there
-(retainage payable, for example), or take them from the AAIs (below).
+(retainage payable, for example), or take them from the AAIs (below). Its last box, *Fill the supplier's usual
+account when only the business unit is unknown*, is off: on, such a line arrives filled with the unit the line names,
+else the first offered, marked "Business unit guessed: check it", never approved without a person (D-412).
 
 What the files do not say, or say for you to choose, is offered on the page, each with one click:
 
@@ -376,7 +378,8 @@ and how what it proposed compares with what was keyed; `proposed_score.md` has e
      three accounts offered: pick one, or type a number or a word of the account's name. A string the chart does not
      have is refused, never replaced. The Account box's list has every account kept for the line: for a supplier
      billed to many business units, each unit its lines went to, the one the line or the invoice's ship-to or "Attn:"
-     names first. A supplier not in the past invoice coding is offered the accounts other suppliers' lines like it went to.
+     names first; when nearly all its lines went to one object.subsidiary, why names it and says to pick the
+     business unit. A supplier not in the past invoice coding is offered the accounts other suppliers' lines like it went to.
    - **Remark:** suggested from the supplier's past remarks, 30 characters at most, yours to change.
    - **Tax:** every line says which tax it carries and how much, each tax its own amount ("read" when the invoice
      prints it on the line). A line taxed differently from the rest is marked. A sum that does not match the invoice

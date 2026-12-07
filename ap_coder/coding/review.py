@@ -43,7 +43,8 @@ PICKED = "Picked by a person."  # a line's reason once a person picked its accou
 # A line's reason once the review screen's "Use each line's first offer" filled its account (D5): the button writes it
 # (invoice.js), in place of why the line was left for a person.
 FIRST_OFFER = "First offer, taken with one click."
-_LEFT = re.compile(r"^.*?: pick the account\.", re.S)  # why a line was left for a person (``ai.suggest.why_left``)
+# why a line was left for a person (``ai.suggest.why_left``: its account, or only its business unit, B-3655)
+_LEFT = re.compile(r"^.*?: pick the (?:account|business unit)\.", re.S)
 
 
 def first_offer_taken(line: dict[str, Any], before: dict[str, Any] | None) -> bool:
@@ -65,10 +66,10 @@ def decided_on_screen(line_items: list[dict[str, Any]], proposed: list[dict[str,
     what was proposed, and ``candidate``, the place from 1 of the pick among the accounts offered, when it was one of
     them), or by a fixed coding rule a person applied (the rule that codes it so). The accounts offered stay with
     the line: what the person chose among. A line without an account has no decision. A line left for a person
-    ("…: pick the account.") whose account a person picked says that instead (``PICKED``); what its reason says
-    after (its tax code) is kept. A line "Use each line's first offer" filled (``first_offer_taken``, D5) says so:
-    ``first_offer`` in what decided it, ``FIRST_OFFER`` in its reason, what an approval learns as a suggestion
-    taken (``Store.approve_invoice``)."""
+    ("…: pick the account.", or "…: pick the business unit." also after a guessed one, D-412) whose account a person
+    picked says that instead (``PICKED``); what its reason says after (its tax code) is kept. A line "Use each
+    line's first offer" filled (``first_offer_taken``, D5) says so: ``first_offer`` in what decided it,
+    ``FIRST_OFFER`` in its reason, what an approval learns as a suggestion taken (``Store.approve_invoice``)."""
     for before, li in pair_lines(proposed, line_items):
         before = before or {}
         li["candidates"] = list(before.get("candidates") or [])

@@ -216,7 +216,7 @@ def test_a_supplier_is_corrected_only_to_one_in_the_supplier_list(store, tmp_pat
     GST/HST number printed, one supplier's in the list, names it; its name, not printed, can't."""
     from ap_coder.ai import offline_coder
 
-    monkeypatch.setattr(offline_coder, "apply_supplier_by_number", lambda store, capture: "")
+    monkeypatch.setattr(offline_coder, "apply_supplier_by_number", lambda store, capture, text="": "")
     store.import_vendor_master([{"vendor_name": ONE_ROW_SUPPLIER, "erp_id": "4471001", "gst": ONE_ROW_GST,
                                  "status": "active"}], by_erp_id=True)  # fmt: skip
     iid = _processed(store, one_row_totals(tmp_path, supplier=False, customer="unlabelled"))

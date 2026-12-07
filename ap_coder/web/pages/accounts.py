@@ -25,7 +25,13 @@ from ap_coder.core import import_lock, ui
 from ap_coder.core.reference_data import short_name
 from ap_coder.core.safe import csv_cell
 from ap_coder.core.store import Store, load_sample_setup
-from ap_coder.core.tax_setup import ELECTED_QST_SETTING, ELECTED_SETTING, TAX_SETUP_CHOSEN, supplier_number
+from ap_coder.core.tax_setup import (
+    ELECTED_QST_SETTING,
+    ELECTED_SETTING,
+    SUPPLIER_EXEMPT_SETTING,
+    TAX_SETUP_CHOSEN,
+    supplier_number,
+)
 from ap_coder.erp.import_specs import BANK_ACCOUNTS, COST_CENTERS, GL_ACCOUNTS
 from ap_coder.web.core import (
     STALE_PAGE,
@@ -169,6 +175,8 @@ def tax_context(store: Store) -> dict[str, Any]:
         "elected": store.get_setting(ELECTED_SETTING),
         "elected_qst": store.get_setting(ELECTED_QST_SETTING),
         "group": group_offered(store),
+        "supplier_exempt": store.get_setting(SUPPLIER_EXEMPT_SETTING) == "1",
+        "exempt_suppliers": store.exempt_code_suppliers(),
     }
 
 
@@ -537,12 +545,19 @@ def _save_tax(request: Request, form: Any) -> JSONResponse:
 
 @router.post("/accounts/intercompany")
 def save_intercompany(request: Request, elected: str = Form(""), elected_qst: str = Form(""),
+                      exempt_shown: str = Form(""), supplier_exempt_code: str = Form(""),
                       add: list[str] = Form([]), add_qst: list[str] = Form([])) -> JSONResponse:  # noqa: B008  # fmt: skip
     """The suppliers in a closely related election with us (T-16): their numbers, one a line; the QST's apart; and the
-    companies of the group the supplier master marks that were ticked (``add``, ``add_qst``), added to them."""
+    companies of the group the supplier master marks that were ticked (``add``, ``add_qst``), added to them. The
+    switch beside them (``SUPPLIER_EXEMPT_SETTING``) is saved from its own form, which says it is (``exempt_shown``)
+    and leaves the lists as they are; any other post is the lists' form, which leaves the switch: a box emptied comes
+    as not sent (the form reader's way with an empty field), and clears its list (B-3669)."""
     store = get_store(request)
     lists = {}
-    for key, text, ticked in ((ELECTED_SETTING, elected, add), (ELECTED_QST_SETTING, elected_qst, add_qst)):
+    switch = {SUPPLIER_EXEMPT_SETTING: "1" if supplier_exempt_code == "1" else ""} if exempt_shown else {}
+    given = not exempt_shown
+    boxes = ((ELECTED_SETTING, elected, add), (ELECTED_QST_SETTING, elected_qst, add_qst))
+    for key, text, ticked in boxes if given else ():
         typed = [line.strip() for line in text.splitlines() if line.strip()]
         have = {supplier_number(n) for n in typed}
         numbers = list(dict.fromkeys([*typed, *(n.strip() for n in ticked
@@ -550,12 +565,13 @@ def save_intercompany(request: Request, elected: str = Form(""), elected_qst: st
         if bad := next((n for n in numbers if any(c.isspace() or c in ",;" for c in n)), None):
             return refuse(f"Not saved: “{bad}” is not one supplier number. Write one supplier number per line.")
         lists[key] = "\n".join(numbers)
+    lists |= switch
     changed = [key for key, value in lists.items() if value != store.get_setting(key)]
     for key in changed:
         store.set_setting(key, lists[key], actor=reviewer())
     if changed:
         store.log_event("settings_changed", actor=reviewer(), detail={"keys": changed})
-    return done(request, "/accounts?tab=tax", "Election lists saved.")
+    return done(request, "/accounts?tab=tax", "Election lists saved." if given else "Saved.")
 
 
 @router.post("/accounts/policy")

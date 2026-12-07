@@ -563,6 +563,41 @@ def test_matching_to_receipts_with_no_receipt_loaded_is_said_on_the_settings_pag
     assert said not in client.get("/settings/jde").text
 
 
+def test_po_matched_vouchers_on_with_no_purchase_orders_loaded_is_said_on_the_settings_page(client, store):
+    """PO-matched vouchers on while no purchase order has been loaded: every invoice a PO number is read on goes with
+    no G/L lines, to be matched in JD Edwards by hand, so the Settings page says so beside the box, and what to do;
+    off, or once an open PO line is kept, it says nothing of it (B-3654)."""
+    from markupsafe import escape
+
+    said = str(escape(jde_settings.po_none_said()))
+    assert "PO-matched vouchers is on" in jde_settings.po_none_said()
+    assert said not in client.get("/settings/jde").text
+    follow(client, post(client, "/settings/jde", general_form(po_matched="1")))
+    assert jde_settings.po_none(store)
+    assert said in client.get("/settings/jde").text
+    line = {"po_number": "41007", "vendor_name": "Northwind Supply", "line_number": 1, "description": "Gravel",
+            "quantity": 3, "unit_price": 12.5, "amount": 37.5, "received_quantity": 0, "gl_code": "",
+            "cost_center": "", "status": "open"}  # fmt: skip
+    store.import_purchase_orders([line])
+    assert not jde_settings.po_none(store)
+    assert said not in client.get("/settings/jde").text
+
+
+def test_the_guide_says_a_company_that_matches_no_vouchers_to_purchase_orders_leaves_po_matched_vouchers_off(client):
+    """docs/JDE_E1.md's PO-matched vouchers part says what a company that matches no vouchers to purchase orders does:
+    leaves the box off, and may untick sending the PO number on other vouchers, each named as the page labels it
+    (D-408)."""
+    from pathlib import Path
+
+    guide = (Path(__file__).resolve().parents[2] / "docs" / "JDE_E1.md").read_text(encoding="utf-8")
+    part = " ".join(guide.split("### PO-matched vouchers", 1)[1].split("\n### ", 1)[0].split())
+    text = client.get("/settings/jde").text
+    for name in ("po_matched", "send_po_reference"):
+        label = " ".join(text.split(f'name="{name}"', 1)[1].split(">", 1)[1].split("</label>", 1)[0].split())
+        assert label.split(":")[0].split(" (")[0] in part, (name, label)
+    assert "matches no vouchers to purchase orders" in part and "leaves *PO-matched vouchers* off" in part
+
+
 def test_jde_po_line_statuses_that_close_a_line_are_980_until_a_company_types_its_own(client, store):
     """D-344, gate PO-LIN-27: the last statuses that close a PO line are JD Edwards' 980 (cancelled) by default; a
     company types its own close and cancel statuses (made-up 985) beside it; a form without the field keeps them;
@@ -1207,6 +1242,20 @@ def test_jde_companies_in_the_pilot_typed_with_spaces_between_are_each_a_company
     assert store.chart_settings().pilot == ("00210", "00220", "00310")
     card = client.get("/settings/jde").text.split('id="posting"', 1)[1].split("</section>", 1)[0]
     assert 'name="pilot_companies" value="00210, 00220, 00310"' in card
+
+
+def test_jde_filling_the_usual_account_when_only_the_business_unit_is_unknown_is_off_until_ticked(client, store):
+    """The chart setting to fill a supplier's usual account on a guessed business unit: off by default (an older
+    database has no such row), on when ticked on the Accounts AP posts to card, off again when saved unticked."""
+    assert store.chart_settings().fill_usual_account is False
+    card = client.get("/settings/jde").text.split('id="posting"', 1)[1].split("</section>", 1)[0]
+    assert 'name="fill_usual_account" value="on">' in card
+    follow(client, post(client, "/settings/jde/posting", {"code": ["L", "U"], "fill_usual_account": "on"}))
+    assert store.chart_settings().fill_usual_account is True
+    card = client.get("/settings/jde").text.split('id="posting"', 1)[1].split("</section>", 1)[0]
+    assert 'name="fill_usual_account" value="on" checked>' in card
+    follow(client, post(client, "/settings/jde/posting", {"code": ["L", "U"]}))
+    assert store.chart_settings().fill_usual_account is False
 
 
 def test_settings_about_says_how_this_kind_of_install_is_updated(client, store, tmp_path, monkeypatch):

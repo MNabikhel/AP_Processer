@@ -114,7 +114,7 @@ def test_the_z_files_name_the_order_and_its_lines_as_the_keying_sheet_does_whate
     left_out = jde.validate(invoices, js, lookup)
     long = [inv["id"] for inv in invoices if len(inv["final_output"]["po_number"].strip()) > 8]
     assert long and [h.invoice_id for h in held] == long == sorted(left_out)
-    assert all(why[0].endswith("is longer than 8 characters (VLPO)") for why in left_out.values())
+    assert all("is longer than 8 characters (VLPO)" in why[0] for why in left_out.values())
     files = jde_zfiles.export_batch([inv for inv in invoices if inv["id"] not in left_out], js, lookup,
                                     po_matches=matches)  # fmt: skip
     heads = {h["VLEDTN"].split("-")[0]: h for h in _csv(files[jde_zfiles.HEADER_FILE])}

@@ -313,7 +313,8 @@ QUESTIONS = [
     Question(
         "send_due_date",
         "Dates",
-        "Send the due date printed on the invoice? (no: E1 calculates it from the terms)",
+        "Send the due date printed on the invoice? (no: E1 calculates it from the terms; none is sent with the due "
+        "date from the supplier's own terms, Settings → Review)",
         "VLDDJ",
         BOOL,
     ),

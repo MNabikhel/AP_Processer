@@ -69,6 +69,10 @@ WEAK_MATCH = "A weak match, for a person to confirm"
 # A line's account that no approval backs (the chat model's own pick, or an older weak match): a guess for a person to
 # check. Marked on the review screen, and a guess kept is the reviewer's coding, not "coded as suggested" (B-463).
 GUESSED = (MODEL_SUGGESTED, WEAK_MATCH)
+# A line filled with the supplier's usual account on a business unit nothing backs (``ChartSettings
+# .fill_usual_account``, off by default, D-412): ``decided_by["unit"]`` says whether the unit is the first offered or
+# the one the line names, and its reason starts with ``WEAK_MATCH``, so every build takes it for a guess.
+UNIT_GUESSES = ("guessed", "named")
 
 
 RENAMED = "described as AP approved it on an earlier invoice"  # a line read as AP named it before (D-120)
@@ -83,6 +87,12 @@ def renamed_from(reason: Any) -> str:
 def guessed(reason: Any) -> bool:
     """Whether a line's reasoning says its account is a guess (``GUESSED``), not learned from AP's approvals."""
     return str(reason or "").startswith(GUESSED)
+
+
+def unit_guessed(decided_by: Any, reason: Any) -> bool:
+    """Whether a line's account is the supplier's usual one on a business unit only guessed (``UNIT_GUESSES``): a
+    person checks it, the queue says so and bulk approval leaves it."""
+    return (decided_by or {}).get("unit") in UNIT_GUESSES and guessed(reason)
 
 
 def unsure(reason: Any) -> bool:
@@ -173,7 +183,7 @@ def read_invoice(path: str | Path, store: Any = None, layout: DocLayout | None =
     if template:  # a verified value its template read: as sure as this supplier's record of it (D-89)
         apply_supplier_record(capture.fields, supplier_record(store, key))
     apply_vendor_alias(store, capture)  # a vendor name read as AP corrected it before (D-119)
-    apply_supplier_by_number(store, capture)  # the supplier its GST/HST number is, never our own name (B-2642, B-2643)
+    apply_supplier_by_number(store, capture, layout.text())  # its GST/HST number's, never our own name (B-2642, B-2643)
     apply_header_lessons(store, capture)  # what AP taught about its header fields, without the chat model (D-121)
     apply_line_memory(store, capture)  # its lines read as AP named them before (D-120)
     return capture, key, profile
@@ -687,6 +697,23 @@ def kept_offered(found: list[Candidate], reference: ReferenceData) -> list[Candi
     return kept + more[: CANDIDATES_MOST - len(kept)]
 
 
+def _unit_to_guess(top: Candidate | None, prior: Prior | None, reference: ReferenceData) -> str:
+    """With the chart setting to fill the supplier's usual account (``ChartSettings.fill_usual_account``, off by
+    default): "named" or "guessed" (``UNIT_GUESSES``) when the line left for a person has only its business unit
+    open (``Prior.one_code``) and its first offer is the supplier's own account of that object.subsidiary, on a unit
+    the line or its ship-to names or on the first otherwise; else "". A guess for a person to check, never coded
+    alone (D-212)."""
+    pairs = reference.pairs
+    if pairs is None or not pairs.settings.fill_usual_account or top is None or prior is None:
+        return ""
+    if top.guess or top.check or top.source not in OWN:
+        return ""
+    one = prior.one_code()
+    if not one or top.account not in {u.account for u in one if u.business_unit}:
+        return ""
+    return "named" if top.named else "guessed"
+
+
 def _coded_line(number: int, reading: tuple[str, float, float, float], ev: _Evidence, printed: str,
                 hints: dict[int, str], offered: dict[int, list[Candidate]], worked: str = "") -> LineItem:  # fmt: skip
     """One line of the invoice: coded when the evidence is strong enough (``Candidate.auto``), else left for a
@@ -703,17 +730,23 @@ def _coded_line(number: int, reading: tuple[str, float, float, float], ev: _Evid
     best = top if top is not None and top.auto else None
     if top is not None and best is None:
         hints[number] = top.code
+    unit = ""  # the business unit of the supplier's usual account filled as a guess (``_unit_to_guess``)
     if best is not None:
         why = "; ".join(best.reasons)
     elif by_pairs(reference, ev.prior):
         why = why_left(ev.prior, found, reference, description)
         offered[number] = found
+        unit = _unit_to_guess(top, ev.prior, reference)
+        if unit:
+            said = f" ({top.named})" if unit == "named" else ", the first offered"
+            why = f"{WEAK_MATCH}: the business unit is a guess{said}: check it. {why}"
     else:
         why = not_sure(top) if top is not None else NO_HISTORY
     if printed:
         why = f"{why}; {RENAMED} (read “{printed}”)"
     if worked:
         why = f"{why}; quantity {quantity:g} worked out from {worked}: {QUANTITY_NOTE}"
+    filled = best or (top if unit else None)
     kept = [] if best is not None else [
         {**c.kept(), "name": c.name or account_name(reference, c.business_unit, c.code)}
         for c in kept_offered(found, reference)
@@ -724,12 +757,12 @@ def _coded_line(number: int, reading: tuple[str, float, float, float], ev: _Evid
         quantity=quantity,
         unit_price=round(unit_price, 4),
         amount=round(amount, 2),
-        predicted_gl_code=best.code if best else UNASSIGNED,
-        predicted_cost_center=(best.business_unit if best else "")
+        predicted_gl_code=filled.code if filled else UNASSIGNED,
+        predicted_cost_center=(filled.business_unit if filled else "")
         or (UNASSIGNED if reference.cost_centers is not None else ""),
         reasoning_justification=why,
         candidates=kept,
-        decided_by=best.decided() if best else {},
+        decided_by=best.decided() if best else {**filled.decided(), "unit": unit} if filled else {},
     )
 
 
@@ -805,7 +838,7 @@ def code_from_capture(capture: CaptureResult, reference: ReferenceData, feedback
     )  # fmt: skip
     # Freight read beside the subtotal is part of the coded subtotal (lines + charges, before tax) and taxed.
     charges = None if progress else capture.fields.get("other_charges")  # (a progress billing's: its holdback)
-    freight = _amount(values, "other_charges") if charges is not None and charges.status in (VERIFIED, LIKELY) else 0.0
+    freight = _freight(charges, values, readings, subtotal)
     # (the company's own names but the supplier's: a company of the group billing another, its letterhead its own)
     own = vendor_key(without_number(vendor))  # (its supplier number off, as one of a name's is picked: B-2794)
     supplier_province, ship_to_province = provinces(text, layout, our_name_keys(store) - {own})
@@ -908,6 +941,25 @@ def code_from_capture(capture: CaptureResult, reference: ReferenceData, feedback
     )
     return CodingResult(coding=coding, raw_response="", model=MODEL_NAME, attempts=0, hints=hints,
                         offered=offered)  # fmt: skip
+
+
+def _freight(charges: Any, values: dict[str, Any], readings: list[Any], subtotal: float) -> float:
+    """The charge read beside the subtotal that the coded subtotal counts: one read verified or likely; one read with
+    doubt that the line table holds too ("S/H 18.00" below the subtotal and as a row) only when it is, to the cent,
+    what the lines exceed the printed subtotal by, and the subtotal, it and the tax are the total read. Else 0.0.
+    Nothing is worked out and no line added; a doubtful reading stays one to check (B-3668)."""
+    if charges is None:
+        return 0.0
+    read = _amount(values, "other_charges")
+    if charges.status in (VERIFIED, LIKELY):
+        return read
+    if not readings or "subtotal" not in values:
+        return 0.0
+    over = round(sum(float(li.amount) for li in readings) - subtotal, 2)
+    taxed = _amount(values, "tax_total") or round(sum(_amount(values, f) for f, _t in _TAXES), 2)
+    if read and abs(over - read) < 0.005 and abs(subtotal + read + taxed - _amount(values, "grand_total")) < 0.005:
+        return read
+    return 0.0
 
 
 def _progress_values(values: dict[str, Any], layout: DocLayout | None) -> tuple[dict[str, Any], dict[str, Any] | None]:

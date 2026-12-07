@@ -30,6 +30,12 @@ from ..core.safe import parse_amount
 from .money import times
 
 DEFAULT_TERMS_DAYS = 30
+# Where the due date comes from (Settings → Review): the invoice, its printed due date or terms (as always), or the
+# supplier's own terms in the supplier list, as JD Edwards keys a voucher with none given (J-65): a company's choice.
+DUE_FROM_SETTING = "due_date_from"
+DUE_FROM_INVOICE, DUE_FROM_SUPPLIER = "invoice", "supplier"
+# An approved invoice's meta: its kept due date followed the supplier's own terms, never sent as the invoice's
+DUE_KEPT_FROM_SUPPLIER = "due_from_supplier"
 WARNING, INFO = "warning", "info"
 DUE_SOON_DAYS = 7
 
@@ -387,13 +393,19 @@ def _start(invoice_date: dt.date, terms: Terms) -> dt.date:
     return (invoice_date.replace(day=1) + dt.timedelta(days=32)).replace(day=1) - dt.timedelta(days=1)
 
 
-def payment(coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, vendor_terms: str = "") -> Payment:
+def payment(coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, vendor_terms: str = "",
+            supplier_first: bool = False) -> Payment:  # fmt: skip
     """Due date and discount for an invoice (``coding`` as stored: ai_output / final_output). Terms printed on
-    the invoice come first, then ``vendor_terms`` (the vendor master's), then ``default_days``."""
+    the invoice come first, then ``vendor_terms`` (the vendor master's), then ``default_days``. ``supplier_first``
+    (Settings → Review, ``Store.due_from_supplier``, D-406): the vendor master's terms, once understood, come before
+    the printed due date and terms, their discount too; the printed ones are left as read."""
     printed_terms = (coding.get("payment_terms") or "").strip()
     terms = parse_terms(printed_terms)
     from_vendor = False
-    if vendor_terms and terms.net_days is None and not terms.on_receipt:  # none printed, or unreadable ("As agreed")
+    own = parse_terms(vendor_terms) if supplier_first and vendor_terms else Terms()
+    if own.net_days is not None or own.on_receipt:
+        terms, from_vendor = own, True
+    elif vendor_terms and terms.net_days is None and not terms.on_receipt:  # none printed, or unreadable ("As agreed")
         vendor = parse_terms(vendor_terms)
         if vendor.net_days is not None or vendor.on_receipt:
             if terms.discount_pct:  # "2% 10 days" printed: the vendor master gives the net days, not the discount
@@ -414,7 +426,8 @@ def payment(coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, vend
                     _prox(invoice_date, day)
     except OverflowError:
         invoice_date = None
-    printed = _date(coding.get("due_date"))
+    # The supplier's own terms count from the invoice date: with none to count from, the printed date stands (B-3678)
+    printed = None if from_vendor and supplier_first and invoice_date else _date(coding.get("due_date"))
     if printed:
         due, source = printed, "printed"
     elif invoice_date and terms.net_days is not None:
@@ -472,18 +485,20 @@ def describe(p: Payment, today: dt.date | None = None) -> str:
 
 def payment_findings(
     coding: dict[str, Any], default_days: int = DEFAULT_TERMS_DAYS, today: dt.date | None = None,
-    vendor_terms: str = "", received: dt.date | None = None,
+    vendor_terms: str = "", received: dt.date | None = None, supplier_first: bool = False,
 ) -> list[tuple[str, str, str]]:  # fmt: skip
     """(severity, code, message) for ``validate_coding``: discounts on offer, due dates passed or odd.
     ``received``: the day AP Coder read the invoice (default ``today``): an invoice dated more than a year before it
     is noted (OLD_INVOICE_DATE, information only, B-476); one dated after ``today`` is a warning
     (FUTURE_INVOICE_DATE, B-811)."""
     today = today or dt.date.today()
-    p = payment(coding, default_days, vendor_terms)
+    p = payment(coding, default_days, vendor_terms, supplier_first)
     findings: list[tuple[str, str, str]] = []
     invoice_date = _date(coding.get("invoice_date"))
-    if p.source == "printed" and invoice_date and p.due and p.due < invoice_date:
-        findings.append((WARNING, "DUE_BEFORE_INVOICE", f"due date {p.due} is before the invoice date {invoice_date}"))
+    printed_due = _date(coding.get("due_date"))  # the date printed, whichever terms give the due date (D-406)
+    if printed_due and invoice_date and printed_due < invoice_date:
+        findings.append((WARNING, "DUE_BEFORE_INVOICE", f"due date {printed_due} is before the invoice date "
+                         f"{invoice_date}"))  # fmt: skip
     if p.discount_open(today) and p.discount_by is not None:
         findings.append(
             (INFO, "DISCOUNT_AVAILABLE",
@@ -499,6 +514,9 @@ def payment_findings(
             what = f"Payment terms “{printed}” not understood" if printed else "Payment terms not found"
             findings.append((INFO, "TERMS_NOT_FOUND", f"{what}: the due date assumes {default_days} days (Settings → "
                              "Review, Days to pay). Check the invoice."))  # fmt: skip
+    said = _from_supplier(coding, p, vendor_terms, default_days) if supplier_first else ""
+    if said and float(coding.get("grand_total") or 0) > 0:
+        findings.append((INFO, "TERMS_FROM_SUPPLIER", said))  # information only: it holds nothing back (D-406)
     left = p.days_left(today)
     if left is not None and left < 0 and float(coding.get("grand_total") or 0) > 0:
         ago = f"overdue since {overdue_since(p.due)}" if left < -LONG_OVERDUE_DAYS else f"{-left} days ago"
@@ -514,6 +532,28 @@ def payment_findings(
                          f"dated {invoice_date}, more than a year before it was received: check the date on the "
                          "page"))  # fmt: skip
     return findings
+
+
+def _from_supplier(coding: dict[str, Any], p: Payment, vendor_terms: str, default_days: int) -> str:
+    """TERMS_FROM_SUPPLIER's words, with the due date from the supplier's own terms (D-406): the printed terms or due
+    date that differ from the supplier's, which give it; or the supplier's not worked out, so the invoice's give it
+    (or, with none printed, the days to pay: B-3681). "" when there is nothing to say."""
+    shown = ("no due date is shown" if p.due is None
+             else f"the due date shown counts {default_days} days to pay (Settings → Review)" if p.source == "default"
+             else "the due date shown is the invoice's")  # fmt: skip
+    shown += "; JD Edwards works out its own from its supplier master (Settings → Review)"
+    if p.source != "vendor":
+        if vendor_terms:
+            return f"The supplier's own terms “{vendor_terms}” are not worked out: {shown}"
+        return f"The supplier list has no terms for this supplier: {shown}"
+    printed, printed_due = (coding.get("payment_terms") or "").strip(), _date(coding.get("due_date"))
+    differ = printed and terms_key(printed) != terms_label(p.terms) or printed_due not in (None, p.due)
+    if p.due is None or not differ:
+        return ""
+    what = [f"“{printed}”"] if printed else []
+    what += [f"due {printed_due:%b} {printed_due.day}"] if printed_due else []
+    return (f"Printed {', '.join(what)}; the supplier's own terms, {terms_label(p.terms)}, make it due {p.due:%b} "
+            f"{p.due.day}: the due date follows the supplier's terms (Settings → Review)")  # fmt: skip
 
 
 # --- JD Edwards' payment terms table (F0014, D-266) ---------------------------------------------------------------

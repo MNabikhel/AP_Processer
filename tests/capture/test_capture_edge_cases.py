@@ -196,6 +196,238 @@ def test_a_learned_template_reads_a_positive_credit_memo_as_a_credit(tmp_path):
     assert read["grand_total"][0].value == -1050.0 and read["subtotal"][0].value == -1000.0
 
 
+def _sign(capture) -> list[str]:
+    from ap_coder.capture.bridge import review_issues
+
+    return [words for severity, code, words in review_issues(capture, "CAD") if code == "SIGN_TO_CONFIRM"]
+
+
+def _totals(capture) -> tuple:
+    return tuple(capture.fields[f].value for f in ("subtotal", "gst_amount", "grand_total"))
+
+
+_RETURNED = ("310.00", "310.00", "15.50", "325.50")
+
+
+def _titled(title: str) -> list[tuple[float, float, str]]:
+    """A credit under ``title`` alone: its number under a label that says nothing of a credit."""
+    return [(x, y, "Document No: CR-2045" if t.startswith("Credit Memo No") else t)
+            for x, y, t in _credit_memo(title, "Total", _RETURNED)]  # fmt: skip
+
+
+def test_an_invoice_with_an_empty_credit_memo_number_field_stays_an_invoice(tmp_path):
+    """B-3663: an invoice's form with a "Credit memo no.:" field left "N/A", "-" or blank was read as a credit: its
+    subtotal, tax, total and line all turned negative, with nothing said. A credit's number field with no number is no
+    clue."""
+    for i, blank in enumerate(["N/A", "-", ""]):
+        cells = [(x, y, "INVOICE" if t == "CREDIT MEMO" else t) for x, y, t in _credit_memo("CREDIT MEMO", "Total Due",
+                 _RETURNED) if not t.startswith(("Credit Memo No", "Original"))]  # fmt: skip
+        cells += [(380, 100, "Invoice No: AC-1040"), (380, 145, "Credit memo no.:"), (470, 145, blank)]
+        capture = analyze(_pdf(tmp_path, [c for c in cells if c[2]], f"blank{i}.pdf"), ocr=False, today=TODAY)
+        assert _totals(capture) == (310.0, 15.5, 325.5), blank
+        assert not capture.credit_note and not _sign(capture)
+
+
+@pytest.mark.parametrize("title", ["CREDIT MEMO:", "CREDIT NOTE #", "CREDIT MEMO NO.:"])
+def test_a_credit_whose_number_is_on_the_line_below_its_title_stays_a_credit(title, tmp_path):
+    """A credit titled "CREDIT MEMO:" with its number printed on the line below, its amounts without signs: the title
+    is the clue, its number field blank only on its own row. With no invoice title on the page it is a credit, as
+    before; only an invoice's form with such a field blank is no credit (B-3663)."""
+    cells = [*_titled(title), (400, 74, "CM-5512")]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    assert not _sign(capture)
+
+
+def test_a_page_titled_both_invoice_and_credit_is_read_as_printed_for_a_person(tmp_path):
+    """An INVOICE that also carries a credit memo's number, or a total labelled "Total credit": one clue against the
+    other never turns the signs round. Read as printed, and SIGN_TO_CONFIRM sends it to a person (B-3663)."""
+    from ap_coder.capture.supplier import touchless_gates
+    from ap_coder.coding.bulk import AFTER_PROCESSING
+    from ap_coder.ops.help import CHECKS
+
+    assert "SIGN_TO_CONFIRM" in AFTER_PROCESSING and "SIGN_TO_CONFIRM" in CHECKS  # kept when checked again
+
+    base = [(x, y, "INVOICE" if t == "CREDIT MEMO" else t) for x, y, t in _credit_memo("CREDIT MEMO", "Total Due",
+            _RETURNED) if not t.startswith(("Credit Memo No", "Original"))]  # fmt: skip
+    numbered = [*base, (380, 100, "Credit Memo No: CM-3381")]
+    credit_total = [(x, y, "Total credit" if t == "Total Due" else t) for x, y, t in base]
+    for i, cells in enumerate([numbered, credit_total]):
+        capture = analyze(_pdf(tmp_path, cells, f"both{i}.pdf"), ocr=False, today=TODAY)
+        assert _totals(capture) == (310.0, 15.5, 325.5) and not capture.credit_note
+        (said,) = _sign(capture)
+        assert "both an invoice and a credit" in said
+        gates = touchless_gates([{"code": "SIGN_TO_CONFIRM", "severity": "warning"}], grand_total=325.5)
+        assert any("credit" in g for g in gates)
+
+
+@pytest.mark.parametrize("title", ["CREDIT", "CREDIT ADJUSTMENT", "Credit Notice", "RETURN CREDIT"])
+def test_a_credit_title_the_reader_does_not_know_is_read_as_printed_for_a_person(title, tmp_path):
+    """A credit printed with positive amounts under a title AP Coder does not know was read as an invoice to pay, with
+    no finding. It is not turned negative on that one word: SIGN_TO_CONFIRM sends it to a person."""
+    capture = analyze(_pdf(tmp_path, _titled(title)), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and not capture.credit_note
+    (said,) = _sign(capture)
+    assert title in said
+
+
+@pytest.mark.parametrize("title", ["TAX CREDIT NOTE", "RETURN CREDIT MEMO", "CREDIT MEMO / NOTE DE CRÉDIT"])
+def test_a_title_ending_credit_note_or_memo_is_a_credit(title, tmp_path):
+    """ "TAX CREDIT NOTE" and "RETURN CREDIT MEMO" (a credit title after a word or two) printed without signs were
+    read as invoices to pay."""
+    capture = analyze(_unicode_pdf(tmp_path, _titled(title), "t.pdf"), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    assert not _sign(capture)
+
+
+def test_credit_words_on_an_invoice_say_nothing_of_its_sign(tmp_path):
+    """ "Credit card payments accepted", "Net 30 on approved credit" and a "Less credit memo" line keep an invoice an
+    invoice, and say nothing."""
+    cells = [*_ACME, (60, 105, "Credit card payments accepted"), (60, 150, "Terms: Net 30 on approved credit")]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
+@pytest.mark.parametrize("title", ["CREDIT MEMO", "CREDIT NOTE"])
+@pytest.mark.parametrize("label", ["Invoice #:", "Invoice:", "Invoice #"])
+def test_a_credit_naming_the_invoice_it_credits_stays_a_credit(title, label, tmp_path):
+    """A credit memo printed without signs names the invoice it credits in a field of its own ("Invoice #:" with the
+    number in the cell beside it): that label is no invoice's title, so the page is not titled both, and its amounts
+    stay negative with nothing to confirm (B-3677)."""
+    cells = [(x, y, t) for x, y, t in _credit_memo(title, "Total", _RETURNED) if not t.startswith("Original")]
+    capture = analyze(_pdf(tmp_path, [*cells, (380, 130, label), (470, 130, "LK-0998")]), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    assert not _sign(capture)
+
+
+@pytest.mark.parametrize("words", ["Refer to credit memo", "Request a credit memo", "Previous credit memo",
+                                   "Against credit note"])  # fmt: skip
+def test_words_ending_in_credit_memo_on_an_invoice_do_not_turn_its_sign(words, tmp_path):
+    """A line at the top of an invoice that ends in "credit memo" but is no title ("Refer to credit memo") is one clue
+    alone: the invoice's amounts stay as printed (B-3677)."""
+    capture = analyze(_pdf(tmp_path, [*_ACME, (60, 150, words)]), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note
+
+
+@pytest.mark.parametrize("cells", [[(60, 150, "Payment method:"), (200, 150, "Credit")],
+                                   [(60, 150, "Terms:"), (60, 165, "CREDIT")]])  # fmt: skip
+def test_credit_as_the_value_of_a_field_says_nothing_of_the_sign(cells, tmp_path):
+    """ "Credit" printed as a field's value ("Payment method: Credit", "Terms:" over "CREDIT") is no title: no
+    SIGN_TO_CONFIRM on every invoice of a supplier paid on credit (B-3677)."""
+    capture = analyze(_pdf(tmp_path, [*_ACME, *cells]), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
+@pytest.mark.parametrize("headings", [("Invoice", "Date", "Customer PO"), ("Invoice", "Invoice Date", "Amount")])
+def test_a_credit_whose_reference_table_has_an_invoice_column_stays_a_credit(headings, tmp_path):
+    """A credit memo printed without signs that lists the invoice it credits in a small table at its top, its first
+    column headed "Invoice" beside "Date" and "Customer PO": that heading is no invoice's title, so the page is not
+    titled both, and its amounts stay negative with nothing to confirm (B-3682)."""
+    cells = [(x, y, t) for x, y, t in _credit_memo("CREDIT MEMO", "Total", _RETURNED) if not t.startswith("Original")]
+    table = [(60, 150, headings[0]), (160, 150, headings[1]), (260, 150, headings[2]),
+             (60, 163, "AC-0998"), (160, 163, "2026-09-01"), (260, 163, "PO-4471")]  # fmt: skip
+    capture = analyze(_pdf(tmp_path, [*cells, *table]), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    assert not _sign(capture)
+
+
+@pytest.mark.parametrize("cells", [
+    [(380, 145, "Invoice"), (445, 145, "QV-3310")],
+    [(60, 150, "Invoice"), (60, 163, "QV-3310")],
+    [(60, 150, "Invoice"), (160, 150, "Inv. Date"), (260, 150, "Reason"),
+     (60, 163, "QV-3310"), (160, 163, "2026-08-27"), (260, 163, "Wrong size")],
+    [(60, 150, "Invoice"), (160, 150, "Customer No."), (60, 163, "QV-3310"), (160, 163, "K-204")],
+    [(60, 150, "Invoice"), (160, 150, "Customer No.")],
+    [(60, 150, "Invoice"), (160, 150, "Reason"), (60, 163, "QV-3310"), (160, 163, "Damaged")],
+    [(60, 150, "Sales Invoice"), (160, 150, "Reason")],
+])  # fmt: skip
+def test_a_credit_naming_its_invoice_in_a_cell_or_column_stays_a_credit(cells, tmp_path):
+    """A credit memo printed without signs, under its own title and number, that names the invoice it credits: in the
+    cell beside "Invoice", under "Invoice" in one box, or in a small table headed "Invoice | Reason", "Invoice |
+    Customer No.", "Sales Invoice | Reason". "Invoice" there has its number beside or under it, or a column's heading
+    beside it: no invoice's title, so the page is not titled both, and its amounts stay negative with nothing to
+    confirm (B-3689)."""
+    memo = [(x, y, t) for x, y, t in _credit_memo("CREDIT MEMO", "Total", _RETURNED) if not t.startswith("Original")]
+    capture = analyze(_pdf(tmp_path, [*memo, *cells]), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    assert not _sign(capture)
+
+
+def test_an_invoice_title_over_its_number_field_is_still_a_title(tmp_path):
+    """An INVOICE title beside the company's name on its row, with "Invoice No: ..." just under it, is still the
+    page's title: with a credit memo's number on the page too, it is read as printed for a person (B-3663, B-3689)."""
+    base = [(x, y, "INVOICE" if t == "CREDIT MEMO" else t) for x, y, t in _credit_memo("CREDIT MEMO", "Total Due",
+            _RETURNED) if not t.startswith(("Credit Memo No", "Original", "Date"))]  # fmt: skip
+    cells = [*base, (400, 74, "Invoice No: AC-1162"), (380, 115, "Credit Memo No: CM-4410")]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and not capture.credit_note
+    (said,) = _sign(capture)
+    assert "both an invoice and a credit" in said
+
+
+@pytest.mark.parametrize("beside", ["2026-11-12", "11/12/2026", "1/2", "Nov-12-2026"])
+def test_an_invoice_title_with_a_date_or_page_beside_it_is_still_a_title(beside, tmp_path):
+    """An INVOICE title with the date or the page ("1/2") printed beside it on its row is still the page's title: a
+    date or a page is no document's number, so with a credit memo's number on the page too it is read as printed for
+    a person, never turned negative on that one clue (B-3663, B-3700)."""
+    base = [(x, y, "INVOICE" if t == "CREDIT MEMO" else t) for x, y, t in _credit_memo("CREDIT MEMO", "Total Due",
+            _RETURNED) if not t.startswith(("Credit Memo No", "Original"))]  # fmt: skip
+    cells = [*base, (470, 60, beside), (380, 145, "Credit Memo No: CM-5127")]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and not capture.credit_note
+    (said,) = _sign(capture)
+    assert "both an invoice and a credit" in said
+
+
+@pytest.mark.parametrize("ways", [("CASH", "CHEQUE", "CREDIT"), ("CASH", "CHARGE", "CREDIT", "ON ACCOUNT")])
+def test_credit_as_a_way_to_pay_on_an_invoice_form_says_nothing_of_the_sign(ways, tmp_path):
+    """ "CREDIT" printed as one of the ways to pay on an invoice's form, beside "CASH" and "CHEQUE" on its row, is no
+    title: no SIGN_TO_CONFIRM on every invoice of a supplier whose form prints it (B-3682)."""
+    cells = [*_ACME, *((60 + 80 * i, 150, w) for i, w in enumerate(ways))]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
+@pytest.mark.parametrize("heading", ["Credit", "CREDIT"])
+def test_a_credit_column_of_an_invoices_line_table_says_nothing_of_the_sign(heading, tmp_path):
+    """An invoice's line table headed "Description | Qty | Credit | Amount" near the top of the page: "Credit" is a
+    column's heading beside the others on its row, no title, so no SIGN_TO_CONFIRM on every invoice of that supplier
+    (B-3686)."""
+    cells = [*_ACME, (420, 250, heading)]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+    # A field's label beside a title ("Date:") is no column's heading: the credit-like title is still for a person.
+    capture = analyze(_pdf(tmp_path, [*_titled("CREDIT ADJUSTMENT"), (545, 60, "Date:")], "dated.pdf"), ocr=False,
+                      today=TODAY)  # fmt: skip
+    assert _totals(capture) == (310.0, 15.5, 325.5) and _sign(capture)
+
+
+@pytest.mark.parametrize("titled", [True, False])
+@pytest.mark.parametrize("headings", [
+    ("Item", "Unit Price", "Credit", "Total"),
+    ("Item #", "Price", "Credit", "Extended"), ("Part", "Credit", "Net"),
+])  # fmt: skip
+def test_a_credit_column_among_any_headings_says_nothing_of_the_sign(headings, titled, tmp_path):
+    """An invoice's line table near the top of its page headed "Item | Unit Price | Credit | Total" or "Part | Credit
+    | Net": "Credit" on a row of other cells is a table's heading whatever the others are called, no title, so no
+    SIGN_TO_CONFIRM on every invoice of that supplier, with or without an INVOICE title (B-3686, B-3690)."""
+    cells = [c for c in _ACME if c[1] != 250] + [(60 + 110 * i, 250, h) for i, h in enumerate(headings)]
+    cells += [(400, 60, "INVOICE")] if titled else []
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
+def test_credit_beside_its_label_without_a_colon_says_nothing_of_the_sign(tmp_path):
+    """ "Paid by | Credit" on a TAX INVOICE: "Credit" is the value of the field labelled just left of it, though its
+    label has no ":", no title (B-3677, B-3690)."""
+    cells = [*_ACME, (400, 60, "TAX INVOICE"), (60, 150, "Paid by"), (125, 150, "Credit")]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+    # A credit-like title with the company's name far left of it on its row is still for a person (B-3663).
+    capture = analyze(_pdf(tmp_path, _titled("CREDIT ADJUSTMENT"), "adjusted.pdf"), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and _sign(capture)
+
+
 def test_a_canadian_supplier_billing_in_usd_keeps_03_04_ambiguous(tmp_path):
     """A Toronto supplier billing in US dollars may well print 03/04/2026 day first: the currency alone does
     not make it March 4 (that is for a supplier with a US address), so it is settled like any other 03/04."""
@@ -638,3 +870,111 @@ def test_a_total_in_another_currency_for_reference_never_makes_it_that_currency(
         found = currency_evidence(f"Northwind Supply Ltd.\nSubtotal 125.00\nGST 6.25\nTotal 131.25\n{note}")
         assert found is None or found[0] == "CAD" or found[1] < 0.8, (note, found)
     assert currency_evidence("Total 131.25 CAD\nTotal in USD: 98.21 (for reference only)") == ("CAD", 0.8)
+
+
+_CEDAR = [(50, 60, "Cedar Ridge Aggregates Ltd."), (50, 75, "41 Quarry Rd, Kamloops, BC V2C 1A4"),
+          (380, 60, "Invoice #: CR-30417"), (380, 75, "Invoice Date: 2026-05-12"),
+          (380, 320, "Subtotal"), (500, 320, "240.00"), (380, 335, "GST 5%"), (500, 335, "12.00"),
+          (380, 350, "Total"), (500, 350, "252.00")]  # fmt: skip
+
+
+def test_a_po_number_the_chat_model_alone_read_with_no_po_label_beside_it_does_not_fill_the_field(tmp_path):
+    """The chat model's PO number filled an empty PO field wherever its value was printed, or when it was printed
+    nowhere: a "Ref/Order" or sales order number, or an invented one, became the PO (and, with PO-matched vouchers
+    on, a voucher with no G/L lines). Printed with no PO label beside or above any copy, or nowhere, it is left as a
+    rival in the reasons, the field empty; beside its own label it fills as before (B-3659)."""
+    from ap_coder.capture.types import MISSING
+
+    def po(name, lines, model):
+        return analyze(_pdf(tmp_path, _CEDAR + lines, name), ocr=False, ai_values={"po_number": model},
+                       today=TODAY).fields["po_number"]  # fmt: skip
+
+    for name, lines, model in (("ref.pdf", [(380, 90, "Ref/Order: KT55120Q")], "KT55120Q"),
+                               ("sales.pdf", [(380, 90, "Sales Order: SO-44120")], "SO-44120"),
+                               ("nowhere.pdf", [], "ZX-7781")):  # fmt: skip
+        fr = po(name, lines, model)
+        assert fr.status == MISSING and fr.value is None, (name, fr)
+        assert any(model in why for why in fr.reasons), (name, fr.reasons)
+    for name, lines, model in (("po.pdf", [(380, 90, "P.O. #: 77120345")], "77120345"),
+                               ("yours.pdf", [(380, 90, "Your Order #: JOB-88")], "JOB-88")):  # fmt: skip
+        fr = po(name, lines, model)
+        assert fr.value == model and fr.status != MISSING, (name, fr)
+
+
+def test_the_invoice_number_and_date_the_chat_model_alone_read_fill_their_fields_as_before(tmp_path):
+    """Only the PO number waits for its label: the chat model's invoice number printed beside an account label, and
+    its date beside a billing period's, fill an empty field as they did (B-3659)."""
+    lines = [(50, 60, "Cedar Ridge Aggregates Ltd."), (50, 75, "41 Quarry Rd, Kamloops, BC V2C 1A4"),
+             (380, 60, "Account Number: 6612447002"), (380, 75, "Billing Period: 2026-04-01"),
+             (380, 320, "Subtotal"), (500, 320, "240.00"), (380, 335, "GST 5%"), (500, 335, "12.00"),
+             (380, 350, "Total"), (500, 350, "252.00")]  # fmt: skip
+    fields = analyze(_pdf(tmp_path, lines), ocr=False, ai_values={"invoice_number": "6612447002",
+                     "invoice_date": "2026-04-01"}, today=TODAY).fields  # fmt: skip
+    assert fields["invoice_number"].value == "6612447002", fields["invoice_number"]
+    assert fields["invoice_date"].value == "2026-04-01", fields["invoice_date"]
+
+
+def test_which_label_is_printed_beside_each_copy_of_a_value_and_whether_it_is_printed_at_all(tmp_path):
+    """``locate.labels_beside``: each copy of the value with the field's own label beside or above it, one of the
+    labels the field's value never follows (``DISTRACTORS``), or none; no copy at all when it is printed nowhere."""
+    from ap_coder.capture.locate import NO_LABEL, OTHER_LABEL, OWN_LABEL, labels_beside
+
+    lines = [*_CEDAR, (380, 90, "Sales Order: SO-44120"), (380, 105, "P.O. #: 77120345"),
+             (50, 400, "Thank you for order SO-44120"), (50, 415, "Ref/Order: KT55120Q")]  # fmt: skip
+    layout = build_layout(_pdf(tmp_path, lines), ocr=False)
+    sales = labels_beside(layout, "po_number", "SO-44120")
+    assert sorted(b.kind for b in sales) == sorted([OTHER_LABEL, NO_LABEL]), sales
+    assert any(b.kind == OTHER_LABEL and b.label.lower().startswith("sales order") for b in sales), sales
+    assert [b.kind for b in labels_beside(layout, "po_number", "77120345")] == [OWN_LABEL]
+    assert [b.kind for b in labels_beside(layout, "po_number", "KT55120Q")] == [NO_LABEL]
+    assert labels_beside(layout, "po_number", "ZX-7781") == []
+
+
+def test_a_po_number_the_chat_model_alone_read_right_after_a_po_label_inside_a_line_fills_the_field(tmp_path):
+    """A PO label inside a line set one space apart ("Ship Via: Truck PO: 77120345", "Job/PO: 77120345") is no label
+    the rule reader finds, so only the chat model reads the number: printed right after a PO label, it fills the
+    field as it did before PO numbers waited for their label; one after "Sales Order" on such a line still does not
+    (B-3679)."""
+    from ap_coder.capture.locate import OTHER_LABEL, OWN_LABEL, labels_beside
+    from ap_coder.capture.types import MISSING
+
+    for name, line in (("via.pdf", "Ship Via: Truck PO: 77120345"), ("job.pdf", "Job/PO: 77120345")):
+        pdf = _pdf(tmp_path, [*_CEDAR, (50, 110, line)], name)
+        assert analyze(pdf, ocr=False, today=TODAY).fields["po_number"].value is None, name  # (the rules: none)
+        assert [b.kind for b in labels_beside(build_layout(pdf, ocr=False), "po_number", "77120345")] == [OWN_LABEL]
+        fr = analyze(pdf, ocr=False, ai_values={"po_number": "77120345"}, today=TODAY).fields["po_number"]
+        assert fr.value == "77120345" and fr.status != MISSING, (name, fr)
+    pdf = _pdf(tmp_path, [*_CEDAR, (50, 110, "Ship Via: Truck Sales Order: SO-44120")], "sales_mid.pdf")
+    assert [b.kind for b in labels_beside(build_layout(pdf, ocr=False), "po_number", "SO-44120")] == [OTHER_LABEL]
+    fr = analyze(pdf, ocr=False, ai_values={"po_number": "SO-44120"}, today=TODAY).fields["po_number"]
+    assert fr.status == MISSING and fr.value is None, fr
+
+
+def test_a_po_number_the_chat_model_alone_read_under_another_label_is_not_taken_below_a_po_line(tmp_path):
+    """Labels set one under another ("P.O. Number: 77120345", then "Sales Order: SO-44120"): the PO line just above
+    the sales order's number counted as its label, so the chat model's sales order number was taken over the PO the
+    rule reader read beside its label. A copy printed right after a label of its own line is that label's: the
+    model's number stays a rival (B-3679)."""
+    from ap_coder.capture.locate import NO_LABEL, OTHER_LABEL, labels_beside
+
+    for name, line, model, kind in (("sales_below.pdf", "Sales Order: SO-44120", "SO-44120", OTHER_LABEL),
+                                    ("ref_below.pdf", "Ref/Order: KT55120Q", "KT55120Q", NO_LABEL)):  # fmt: skip
+        pdf = _pdf(tmp_path, [*_CEDAR, (380, 90, "P.O. Number: 77120345"), (380, 105, line)], name)
+        assert [b.kind for b in labels_beside(build_layout(pdf, ocr=False), "po_number", model)] == [kind], name
+        fr = analyze(pdf, ocr=False, ai_values={"po_number": model}, today=TODAY).fields["po_number"]
+        assert fr.value == "77120345", (name, fr)
+
+
+def test_a_po_number_the_chat_model_read_and_was_not_taken_sends_the_invoice_to_a_person(tmp_path):
+    """The chat model's PO number printed beside no PO label is not taken (B-3659), but the field left empty read as
+    one not printed on the invoice, so an autonomous supplier's invoice every other field of which was verified went
+    through with no person, where the model's PO had held it for one: whether it is a PO is a person's call. With no
+    PO read by any reader it goes through as before (B-3680)."""
+    pdf = _pdf(tmp_path, [*_CEDAR, (50, 90, "GST/HST No. 123456782 RT0001"), (380, 90, "Ref/Order: KT55120Q")])
+    agreed = {"vendor_name": "Cedar Ridge Aggregates Ltd.", "invoice_number": "CR-30417", "invoice_date": "2026-05-12",
+              "subtotal": 240.0, "grand_total": 252.0, "gst_hst_registration_number": "123456782RT0001"}  # fmt: skip
+    assert should_auto_approve(AUTONOMOUS, analyze(pdf, ocr=False, ai_values=agreed, today=TODAY), True)[0]
+    capture = analyze(pdf, ocr=False, ai_values={**agreed, "po_number": "KT55120Q"}, today=TODAY)
+    assert capture.fields["po_number"].value is None, capture.fields["po_number"]
+    ok, why = should_auto_approve(AUTONOMOUS, capture, True)
+    assert not ok and "po number" in why and "KT55120Q" in why, why

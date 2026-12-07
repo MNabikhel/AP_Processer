@@ -255,6 +255,7 @@ SETTING_LABELS = {
     "show_developer_tools": "Show developer tools", "our_province": "Our province",
     "site_provinces": "Our sites' provinces", "approval_limit": "Second approval limit", "fx_rates": "Exchange rates",
     "default_terms_days": "Days to pay when no terms are printed", "why_after": "When to ask why",
+    "due_date_from": "Due date and payment terms from",
     "why_surprise": "Ask why after a surprising correction",
     "touchless_limit": "Touchless limit", "touchless_processing": "Touchless processing",
     "export_layout": "Export layout", "verifier": "AI reviewer", "backup_copy_dir": "Backup copy folder",

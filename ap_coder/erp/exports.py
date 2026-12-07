@@ -108,10 +108,11 @@ def pay_from(final: dict[str, Any], bank_accounts: dict[str, dict[str, Any]] | N
 
 def invoice_rows(
     invoices: list[dict[str, Any]], batch: int | str = "", vendor_ids: dict[str, str] | None = None,
-    bank_accounts: dict[str, dict[str, Any]] | None = None,
+    bank_accounts: dict[str, dict[str, Any]] | None = None, supplier_first: bool = False,
 ) -> list[dict[str, Any]]:  # fmt: skip
     """``invoices``: store.get_invoice() dicts of approved invoices; ``vendor_ids``: ``Store.vendor_ids()``;
-    ``bank_accounts``: our bank accounts by code (``Store.bank_accounts``), for Pay from."""
+    ``bank_accounts``: our bank accounts by code (``Store.bank_accounts``), for Pay from; ``supplier_first``: the due
+    date comes from the supplier's own terms (``Store.due_from_supplier``, D-406): the one kept at approval first."""
     vendor_ids = vendor_ids or {}
     rows = []
     for inv in invoices:
@@ -126,7 +127,12 @@ def invoice_rows(
                 # the ship-to printed, else the place of supply worked out when it was coded (pipeline)
                 "ship_to_province": final.get("ship_to_province") or final.get(PLACE_OF_SUPPLY) or "",
                 # printed, else worked out from the terms / vendor master / default when it was approved
-                "due_date": final.get("due_date") or inv.get("due_date") or "",
+                "due_date": (
+                    inv.get("due_date") or final.get("due_date")
+                    if supplier_first
+                    else final.get("due_date") or inv.get("due_date")
+                )
+                or "",
                 "reviewer": inv.get("reviewer"),
                 "reviewed_at": (inv.get("reviewed_at") or "").replace("T", " "),
                 "second_reviewer": inv.get("second_reviewer") or "",
@@ -240,11 +246,12 @@ def gl_summary(lines: list[dict[str, Any]], joined: bool = False) -> list[dict[s
 def build_xlsx(
     invoices: list[dict[str, Any]], gl_names: dict[str, str] | None = None, batch: int | str = "",
     vendor_ids: dict[str, str] | None = None, tax_treatments: dict[str, TaxTreatment] | None = None,
-    bank_accounts: dict[str, dict[str, Any]] | None = None, joined: bool = False,
+    bank_accounts: dict[str, dict[str, Any]] | None = None, joined: bool = False, supplier_first: bool = False,
 ) -> bytes:  # fmt: skip
     lines = line_rows(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts)
     wb = Workbook()
-    _sheet(wb.active, "Invoices", INVOICE_COLUMNS, invoice_rows(invoices, batch, vendor_ids, bank_accounts))
+    _sheet(wb.active, "Invoices", INVOICE_COLUMNS,
+           invoice_rows(invoices, batch, vendor_ids, bank_accounts, supplier_first))  # fmt: skip
     _sheet(wb.create_sheet(), "GL lines", LINE_COLUMNS, lines)
     _sheet(
         wb.create_sheet(), "By GL account",
@@ -486,10 +493,10 @@ def build_csv(
 def custom_rows(
     invoices: list[dict[str, Any]], gl_names: dict[str, str] | None = None, batch: int | str = "",
     vendor_ids: dict[str, str] | None = None, tax_treatments: dict[str, TaxTreatment] | None = None,
-    bank_accounts: dict[str, dict[str, Any]] | None = None,
+    bank_accounts: dict[str, dict[str, Any]] | None = None, supplier_first: bool = False,
 ) -> list[dict[str, Any]]:  # fmt: skip
     """Posting lines, each with its invoice's fields too (for a custom layout)."""
-    heads = {r["invoice_id"]: r for r in invoice_rows(invoices, batch, vendor_ids, bank_accounts)}
+    heads = {r["invoice_id"]: r for r in invoice_rows(invoices, batch, vendor_ids, bank_accounts, supplier_first)}
     lines = line_rows(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts)
     return [{**heads.get(r["invoice_id"], {}), **r} for r in lines]
 
@@ -498,11 +505,12 @@ def build(
     fmt: str, invoices: list[dict[str, Any]], gl_names: dict[str, str] | None = None, batch: int | str = "",
     vendor_ids: dict[str, str] | None = None, layout: Any = None,
     tax_treatments: dict[str, TaxTreatment] | None = None, bank_accounts: dict[str, dict[str, Any]] | None = None,
-    joined: bool = False,
+    joined: bool = False, supplier_first: bool = False,
 ) -> tuple[bytes, str, str]:  # fmt: skip
     """(file bytes, file name, mime type). ``tax_treatments``: ``Store.tax_treatments()``, for the posting lines of
     an invoice approved without them stored (``distribution``); ``bank_accounts``: our bank accounts by code, for the
-    Pay from columns (D-66); ``joined``: a chart of accounts is imported (the workbook's ``gl_summary``)."""
+    Pay from columns (D-66); ``joined``: a chart of accounts is imported (the workbook's ``gl_summary``);
+    ``supplier_first``: the Due date column is the one kept at approval (``invoice_rows``)."""
     name = f"ap_coder_export_{batch}" if batch != "" else "ap_coder_export"
     if fmt == "jde":  # needs its settings and checks: see ap_coder.erp.jde.build_zip
         raise ValueError("JD Edwards files are built with ap_coder.erp.jde.build_zip")
@@ -517,12 +525,12 @@ def build(
     if fmt == "custom":
         from . import export_layout
 
-        rows = custom_rows(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts)
+        rows = custom_rows(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts, supplier_first)
         return (
             export_layout.build(rows, layout or export_layout.Layout(export_layout.default_columns())),
             (f"{name}_custom.csv"),
             "text/csv",
         )
     mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    data = build_xlsx(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts, joined)
+    data = build_xlsx(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts, joined, supplier_first)
     return data, f"{name}.xlsx", mime

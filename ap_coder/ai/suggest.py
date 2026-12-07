@@ -908,7 +908,8 @@ def _named_unit_first(description: str, ordered: list[Candidate], own: set[str],
     if not first:
         return ordered
     for c in first:
-        c.reasons.insert(0, named[c.business_unit][1])
+        c.named = named[c.business_unit][1]
+        c.reasons.insert(0, c.named)
         c.reason = "; ".join(c.reasons)
     first.sort(key=lambda c: -named[c.business_unit][0])
     return [*first, *(c for c in ordered if not any(c is f for f in first))]
@@ -1109,6 +1110,18 @@ def _meal_accounts(line: frozenset[str], reference: ReferenceData, meals: frozen
     return out
 
 
+def _unit_to_pick(prior: Prior, one: tuple[AccountUse, ...], reference: ReferenceData) -> str:
+    """Why a line was left when the supplier's lines nearly all went to one object.subsidiary over several business
+    units (``Prior.one_code``): the account is known, the business unit is to pick, the units' shares said."""
+    lines, units = sum(u.lines for u in one), [u for u in one if u.business_unit]
+    went = "all went" if lines == prior.lines else "went"
+    said = f"{lines} of this supplier's" if lines < prior.lines else "This supplier's"
+    name = account_name(reference, units[0].business_unit, one[0].code)
+    shares = " / ".join(f"{100 * u.share:.0f}%" for u in units[:4]) + (" / ..." if len(units) > 4 else "")
+    return (f"{said} {prior.total_said()} {went} to {one[0].code}{f' {name}' if name else ''}, on {len(units)} "
+            f"business units ({shares}){prior.weighed}: pick the business unit.")  # fmt: skip
+
+
 def why_left(prior: Prior | None, ranked: list[Candidate], reference: ReferenceData,
              description: str | None = None) -> str:  # fmt: skip
     """Why a line was left for a person to code, said specifically (with a journal loaded: D-212): the supplier is
@@ -1133,6 +1146,8 @@ def why_left(prior: Prior | None, ranked: list[Candidate], reference: ReferenceD
         elsewhere = next((c for c in ranked if c.source == "vendor" and c.account != use.account), None)
         if gone and use.share >= SURE_SHARE:
             said = f"The supplier's usual account {use.account} is no longer in the chart ({gone})"
+        elif len(prior.accounts) > 1 and use.share < SURE_SHARE and (one := prior.one_code()):
+            return _unit_to_pick(prior, one, reference)
         elif len(prior.accounts) > 1 and use.share < SURE_SHARE:
             more = " / ..." if len(prior.accounts) > 4 else ""
             said = (f"This supplier's {prior.total_said()} went to {len(prior.accounts)} accounts: "

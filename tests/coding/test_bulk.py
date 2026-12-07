@@ -251,3 +251,32 @@ def test_a_scan_hard_to_read_or_read_otherwise_by_azure_is_never_approved_in_bul
     out = bulk.bulk_approve(store, store.reference_data(), web_settings(), [clean, *ids], "Pat")
     assert out["approved"] == [clean] and [i for i, _ in out["skipped"]] == ids, out
     assert {store.get_invoice(i)["status"] for i in ids} == {REVIEW}
+
+
+def test_lines_filled_on_a_guessed_business_unit_are_never_ready_nor_touchless(store):
+    """The chart setting to fill the supplier's usual account: the queue says to check the guessed accounts, bulk
+    approval leaves the invoice for a person, and touchless processing never takes it."""
+    from ap_coder.ai.offline_coder import WEAK_MATCH
+    from ap_coder.capture.workflow import invoice_gates
+    from ap_coder.web.pages.review import first_to_fix
+
+    guess = {"predicted_gl_code": "7510.5107", "predicted_cost_center": "00001",
+             "reasoning_justification": f"{WEAK_MATCH}: the business unit is a guess",
+             "decided_by": {"source": "supplier", "unit": "guessed"}}  # fmt: skip
+    sure = {
+        "predicted_gl_code": "7510.5107",
+        "predicted_cost_center": "00001",
+        "reasoning_justification": "10 of this supplier's 10 lines",
+        "decided_by": {"source": "supplier"},
+    }
+    lines = [{**sure, "line_number": 1}, {**guess, "line_number": 2}, {**guess, "line_number": 3}]
+    facts = bulk.queue_facts({"status": REVIEW, "validation": {"issues": []}, "meta": None, "final_output": None,
+                              "ai_output": {"line_items": lines}, "vendor_name": ""})  # fmt: skip
+    assert facts["q_others"] == "check 2 guessed accounts: the business units of lines 2 and 3 are guesses"
+    said = first_to_fix(("", "", 0, 0, False, facts["q_others"]), [], {"line_items": lines}, "")
+    assert said == "Check 2 guessed accounts: the business units of lines 2 and 3 are guesses"
+    gates = invoice_gates(store, None, None, {"line_items": lines, "grand_total": 10.0, "currency": "CAD"})
+    assert any("weak match" in gate for gate in gates)
+    plain = bulk.queue_facts({"status": REVIEW, "validation": {"issues": []}, "meta": None, "final_output": None,
+                              "ai_output": {"line_items": [lines[0]]}, "vendor_name": ""})  # fmt: skip
+    assert plain["q_others"] is None

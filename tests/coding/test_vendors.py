@@ -226,6 +226,31 @@ def test_a_vendor_master_with_only_the_business_number(tmp_path, ground_truth, r
     assert "VENDOR_MATCHED_BY_TAX_NUMBER" in codes and "VENDOR_NOT_IN_MASTER" not in codes
 
 
+def test_a_vendor_not_in_the_master_offers_the_suppliers_whose_name_starts_with_its_first_word(
+    tmp_path, ground_truth, reference
+):
+    """A name printed that is no supplier's, and no GST/HST number to find it by (a trade name): VENDOR_NOT_IN_MASTER
+    said only to pick it from the list. It names, in words only, up to three suppliers of the list whose name starts
+    with the name's first long word; none when more do. The vendor box is left as read (B-3665)."""
+    store = Store(tmp_path / "ap.db")
+    listed = [
+        {"vendor_name": "LARKSPUR GRAPHICS LTD", "erp_id": "10023", "gst": "", "status": "active"},
+        {"vendor_name": "Foothills Print Co.", "erp_id": "20001", "gst": "100000009RT0001", "status": "active"},
+    ]
+    store.import_vendor_master(listed, by_erp_id=True)
+    doc = {**_variant(ground_truth, "L-1", gst=""), "vendor_name": "Larkspur Signage"}
+    output, report = finalise_coding(InvoiceCoding.model_validate(doc), reference, Settings(), store=store)
+    said = next(i.message for i in report.issues if i.code == "VENDOR_NOT_IN_MASTER")
+    assert "10023 LARKSPUR GRAPHICS LTD" in said and "Foothills" not in said, said
+    assert output["vendor_name"] == "Larkspur Signage"
+    more = [{"vendor_name": f"LARKSPUR {kind}", "erp_id": str(30001 + n), "gst": "", "status": "active"}
+            for n, kind in enumerate(("PAVING INC", "ROOFING LTD", "SEPTIC SERVICES"))]  # fmt: skip
+    store.import_vendor_master(listed + more, by_erp_id=True)
+    _, report = finalise_coding(InvoiceCoding.model_validate(doc), reference, Settings(), store=store)
+    said = next(i.message for i in report.issues if i.code == "VENDOR_NOT_IN_MASTER")
+    assert "LARKSPUR" not in said, said
+
+
 def test_a_hold_on_the_name_survives_a_match_by_tax_number(tmp_path, ground_truth, reference):
     """S2-T2: a name AP put on hold (not in the ERP master) that prints a master vendor's GST/HST number still
     shows the hold, and its note."""

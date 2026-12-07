@@ -806,9 +806,10 @@ class VendorMasterMixin:
         key = vendor_key(name or "")
         return sharing(self._vendors_like(key)) if key else []
 
-    def master_by_tax_number(self, number: Any) -> list[dict[str, Any]]:
+    def master_by_tax_number(self, number: Any, accounts: bool = False) -> list[dict[str, Any]]:
         """The vendor master's vendors whose GST/HST number is the registration ``number`` is (``same_tax_number``),
-        in the list's order: for an invoice not found by name. Only those vendors are read, found by the master's
+        in the list's order: for an invoice not found by name. ``accounts``: those whose number is another GST/HST
+        account of its business instead (``other_tax_account``). Only those vendors are read, found by the master's
         numbers kept in each process until the vendor list changes (``changes/vendors``, D-159)."""
         text = norm_tax_number(number)
         if not text:
@@ -822,7 +823,17 @@ class VendorMasterMixin:
                 "SELECT * FROM vendors WHERE rowid IN (SELECT value FROM json_each(?)) AND in_master = 1 "
                 "ORDER BY rowid", (json.dumps(sorted(found)),),
             )]  # fmt: skip
-        return [r for r in rows if same_tax_number(r["expected_gst"], number)]
+        same = other_tax_account if accounts else same_tax_number
+        return [r for r in rows if same(r["expected_gst"], number)]
+
+    def suppliers_of_tax_number(self, number: Any) -> list[dict[str, Any]]:
+        """The suppliers in use of the vendor master whose GST/HST number ``number`` is (``same_tax_number``); when
+        the master has no vendor with it, those with another GST/HST account of its business (a branch's RT0002 for
+        the master's RT0001: ``other_tax_account``, T-36). [] when it is no number."""
+        if sum(c.isdigit() for c in norm_tax_number(number)) < 9:
+            return []
+        found = self.master_by_tax_number(number) or self.master_by_tax_number(number, accounts=True)
+        return [v for v in found if not erp_stopped(v)]
 
     def supplier_of_tax_number(self, number: Any) -> dict[str, Any] | None:
         """The ONE supplier in use of the vendor master whose GST/HST number ``number`` is (a business number with
@@ -870,6 +881,18 @@ class VendorMasterMixin:
             return fetch_rows(conn, "SELECT * FROM vendors WHERE vendor_key = ? OR (vendor_key >= ? AND vendor_key "
                               f"< ?) ORDER BY {ROWID}", (key, f"{key} " if more else f"{key} #",
                                                          f"{key}!" if more else f"{key} $"))  # fmt: skip
+
+    def suppliers_starting(self, word: str, most: int = 3) -> list[dict[str, Any]]:
+        """The suppliers in use of the vendor master whose name's key starts with ``word`` as a whole word, in the
+        key's order: at most ``most`` of them; [] when more do. A seek in the vendor key's index, reading at most
+        ``most`` + 1 rows (B-1582)."""
+        if not word:
+            return []
+        with self._conn() as conn:
+            # (from the word itself up to before "<word>!": the word, and the word and a space, the keys in order)
+            rows = fetch_rows(conn, "SELECT * FROM vendors WHERE vendor_key >= ? AND vendor_key < ? AND in_master = 1 "
+                              "ORDER BY vendor_key LIMIT ?", (word, f"{word}!", most + 1))  # fmt: skip
+        return [] if len(rows) > most else [r for r in rows if not erp_stopped(r)]
 
     def _vendor_named_otherwise(self, name: str) -> dict[str, Any] | None:
         """The vendor of a name no vendor is kept under as it is written (``named_otherwise``: a name with its

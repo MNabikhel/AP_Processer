@@ -320,6 +320,7 @@ def finalise_coding(
 
         js = jde_settings.load(store) if jde_settings.in_use(store) else None
     company_said, canadian_tax, decision = _company_checks(store, coding, extraction, js)
+    _exempt_marks_that_stand(coding, reference, canadian_tax)
     remarks_typed = js is not None and js.remarks == jde_settings.REMARKS_TYPED
     fill_remarks(coding, store, reference, wanted=reference.pairs is not None or remarks_typed)
     posting_edits.fill(coding, store, reference, exclude_invoice_id)  # an account's subledger or units (D-268)
@@ -345,6 +346,8 @@ def finalise_coding(
     output["gl_distribution"] = build_gl_distribution(coding, reference.tax)
     # JD Edwards in use: what its batch would hold back, asked before approval (D-75).
     erp_findings, po_match = _erp_findings(coding, output, js, store, exclude_invoice_id)
+    tax = reference.tax  # its supplier's number for the election lists (T-16) and the exempt code's switch (D-410)
+    supplier = _supplier_number(store, output, js) if tax.elected or tax.elected_qst or tax.supplier_exempt else ""
     report = validate_coding(
         coding,
         reference,
@@ -360,13 +363,15 @@ def finalise_coding(
             store.default_terms_days() if store is not None else 30,
             vendor_terms=store.vendor_terms(key or vendor_key(coding.vendor_name)) if store is not None else "",
             received=received,
+            supplier_first=store is not None and store.due_from_supplier(),
         ),
         po_findings=po_findings(coding, store, exclude_invoice_id, po_match) if store is not None else None,
         erp_findings=erp_findings,
         remarks_typed=remarks_typed,
         erp_posts_tax=jde_review.taxes_e1_posts(output, js) if js is not None else frozenset(),
         canadian_tax=canadian_tax,
-        supplier=_supplier_number(store, output, js) if reference.tax.elected or reference.tax.elected_qst else "",
+        supplier=supplier,
+        supplier_code=_supplier_code(store, supplier) if tax.supplier_exempt else "",
     )
     if decision is not None:  # (why this company, for the review screen's company box)
         report.checks["company"] = {"company": companies.company_code(coding.company), "how": decision.how,
@@ -384,6 +389,68 @@ def _supplier_number(store: Store | None, output: dict[str, Any], js: Any) -> st
     from ..erp import jde_accounts, jde_settings
 
     return jde_accounts.resolve_an8(output, store.vendor_ids(), js or jde_settings.JdeSettings())
+
+
+def _supplier_code(store: Store | None, number: str) -> str:
+    """The tax explanation code JD Edwards' supplier master gives the supplier of this number (F0401 EXR2, as loaded:
+    ``Store.vendor_info``); "" when none is loaded."""
+    info = store.vendor_info(number) if store is not None and number else None
+    return str((info or {}).get("tax_code") or "")
+
+
+def _exempt_by_supplier(coding: InvoiceCoding, reference: ReferenceData, store: Store | None) -> None:
+    """An invoice charging no tax as it is read, from a supplier on an exempt tax explanation code in JD Edwards with
+    GL accounts & tax's switch on (D-410), supplied in Canada where no provincial tax is due (none to self-assess,
+    T-09, T-10, T-12): its lines left at "No tax charged" (no code printed or learned said otherwise) are marked
+    Exempt, each saying so in its reason (``line_tax.EXEMPT_AS_READ``). Marked only here, as it is read: a person's
+    pick afterwards stands at every check, and a mark left as read is taken back where a provincial tax turns out to
+    be due (``_exempt_marks_that_stand``)."""
+    from ..coding.line_tax import CODE_NONE, charged_types, exempt_as_read, tax_code_of, tax_learned
+    from ..coding.money import nil
+    from ..core.tax_setup import exempt_code
+    from ..erp import jde_settings
+
+    if store is None or not reference.tax.supplier_exempt or charged_types(coding.tax_lines):
+        return
+    if not nil(coding.tax_total or 0) or _own_tax_due(coding, reference.tax) is not False:
+        return
+    js = jde_settings.load(store) if jde_settings.in_use(store) else None
+    if not exempt_code(_supplier_code(store, _supplier_number(store, coding.to_output(), js))):
+        return
+    coding.line_items = [exempt_as_read(li) if tax_code_of(li) == CODE_NONE and not tax_learned(li)
+                         else li for li in coding.line_items]  # fmt: skip
+
+
+def _own_tax_due(coding: InvoiceCoding, tax: Any) -> bool | None:
+    """Whether a tax is due that an Exempt mark made for the supplier's code would hide: the invoice is supplied
+    where the province has a sales tax of its own (the PST, RST or QST: self-assessed when not charged, T-09, T-10,
+    T-12), or its supplier or ship-to is outside Canada (the GST/HST paid at the border or self-assessed, B-2875).
+    None: the place of supply is not known."""
+    from ..coding.tax import OUTSIDE_CANADA, regime_on
+
+    if OUTSIDE_CANADA in (coding.supplier_province, coding.ship_to_province):
+        return True
+    prov, _ = supply_source(coding, tax)
+    if not prov:
+        return None
+    try:
+        on: dt.date | None = dt.date.fromisoformat(coding.invoice_date)
+    except (TypeError, ValueError):
+        on = None
+    return bool(regime_on(prov, on, tax.rates) & {"PST", "QST"})
+
+
+def _exempt_marks_that_stand(coding: InvoiceCoding, reference: ReferenceData, canadian_tax: bool) -> None:
+    """The reading's own Exempt marks (``_exempt_by_supplier``), at each check: a line still Exempt by one, where the
+    invoice is now supplied in a province with a sales tax of its own, from outside Canada, or under a company not
+    checked for Canadian tax (the ship-to, the lines' cost centers or the company set since it was read), is back to
+    "No tax charged", as it would have been read there (B-3670). A person's pick carries no mark and is left."""
+    from ..coding.line_tax import EXEMPT_AS_READ, exempt_mark_stands
+
+    if not any(EXEMPT_AS_READ in (li.reasoning_justification or "") for li in coding.line_items):
+        return
+    stands = canadian_tax and _own_tax_due(coding, reference.tax) is not True
+    coding.line_items = [exempt_mark_stands(li, stands) for li in coding.line_items]
 
 
 def _erp_findings(coding: InvoiceCoding, output: dict[str, Any], js: Any, store: Store | None,
@@ -587,13 +654,16 @@ class InvoicePipeline:
         the page reader's pass asks again."""
         from ..core.reference_data import UNASSIGNED
         from .inference import ChatTimeout, suggest_accounts
+        from .offline_coder import unit_guessed
 
         coding = result.coding
         # Lines nothing could code, weak matches included (an account's name: never put in a line on its own, B-463).
         # Each is numbered by its place on the invoice, not its printed line number: those can repeat (a second
         # page that numbers from 1 again), and a suggestion must never land on a line already coded. A line the model
         # gives no account stays blank, its weak match shown as a suggestion on the review screen.
-        todo = {n: li for n, li in enumerate(coding.line_items, start=1) if li.predicted_gl_code == UNASSIGNED}
+        # A line filled on a guessed business unit (``offline_coder.unit_guessed``, a setting) is asked as a blank one.
+        todo = {n: li for n, li in enumerate(coding.line_items, start=1) if li.predicted_gl_code == UNASSIGNED
+                or unit_guessed(li.decided_by, li.reasoning_justification)}  # fmt: skip
         hints = getattr(result, "hints", None) or {}
         if not todo:
             return False
@@ -950,6 +1020,7 @@ class InvoicePipeline:
         if self.store is not None:  # fixed coding rules set by AP win over the AI
             coded, result.rules_applied = apply_rules(result.coding.coding, self.store.coding_rules())
             result.coding.coding = coded
+        _exempt_by_supplier(result.coding.coding, self.reference, self.store)  # (as it is read only: D-410)
 
         result.output, result.report = finalise_coding(
             result.coding.coding,

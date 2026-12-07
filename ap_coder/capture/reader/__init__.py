@@ -42,6 +42,7 @@ from .line_items import (  # noqa: F401
     inside_tables,
     listed_items,
     read_line_items,
+    sign_to_confirm,
     spaced_whole,
     straightened,
     tax_code_column,

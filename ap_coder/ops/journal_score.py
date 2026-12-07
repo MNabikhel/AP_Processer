@@ -191,6 +191,7 @@ def simulate(live: Any, journal: jr.Journal, months: int = HOLD_OUT_MONTHS) -> t
                 feedback = store.learning_rows(vendor)
                 captured = _capture(vendor, "", dt.date.fromisoformat(voucher.gl_date[:10]), printed)
                 coded = code_from_capture(captured, reference, feedback, store, text="").coding.line_items
+                unit_open = measure._unit_open(store, reference, vendor)
                 for line, li in zip(keyed, coded, strict=True):
                     account = account_of(line)
                     top = measure._ranked(store, reference, vendor, li.description, feedback)
@@ -200,7 +201,7 @@ def simulate(live: Any, journal: jr.Journal, months: int = HOLD_OUT_MONTHS) -> t
                         "seen_before": number in known, "one_line": len(keyed) == 1,
                         "unit": line.business_unit, "class": classes.get(line.business_unit, ""),
                         **measure._scored(SimpleNamespace(text=li.description), SimpleNamespace(account=account),
-                                          li, top),
+                                          li, top, unit_open),
                     })  # fmt: skip
     counts["vouchers"] = len({r["voucher"] for r in rows})
     counts["lines"] = len(rows)

@@ -105,7 +105,8 @@ class CaptureMixin:
 
     def supplier_key_for(self, vendor_name: str, gst_number: str | None = None) -> str:
         """The supplier key for an invoice, with the vendor master's ERP id when the master knows it."""
-        vendor_name = self._aliased(vendor_name, gst_number) or vendor_name  # a name AP corrected (D-119)
+        # a name AP corrected (D-119), or a trade name (D-409)
+        vendor_name = self._aliased(vendor_name, gst_number, trade_names=True) or vendor_name
         return supplier_key(vendor_name, gst_number, master_vendor_id(self.vendor_ids(), vendor_name, gst_number))
 
     @staticmethod

@@ -18,7 +18,7 @@ from ...coding.terms import JDE_TERMS_SETTING, jde_meaning, jde_table_of
 from ..caches import MB, Bounded, size_of
 from ..chart import SKIP_WORDS_SAVED as SKIP_WORDS  # noqa: F401  (the default as the setting holds it)
 from ..chart import SKIP_WORDS_SETTING  # noqa: F401  (imported from here by the Vendors page)
-from ..keys import ADDED_HERE, norm_tax_number, same_tax_number
+from ..keys import ADDED_HERE, norm_tax_number, other_tax_account, same_tax_number
 from ..memory import vendor_key
 from ..tax_setup import ELECTED_QST_SETTING, ELECTED_SETTING, supplier_number
 from ._base import (
@@ -29,6 +29,7 @@ from ._base import (
     _now,
 )
 from .capture import capture_lookup
+from .dialect import begin_write
 from .learning import one_snapshot
 from .reports import OWN_WORK
 from .summary import fetch_rows
@@ -138,78 +139,168 @@ def alike_names(printed: str, name: str) -> bool:
     return min(len(wa), len(wb)) >= 1 and (wa <= wb or wb <= wa) and len("".join(wa & wb)) >= 4
 
 
+# A trade name AP corrected (an alias unlike its vendor's name, D-409) is kept as a setting of its own,
+# ``trade_name/<the name's key>``: its approvals as a JSON list, the newest first. Never in ``vendor_aliases``: an
+# older build reads every row there as a name of the vendor, and vouches for it (B-3695). Its newest approvals kept
+# (withdrawing the newest leaves the one before it), and at most so many trade names, the oldest going first.
+TRADE_NAME = "trade_name/"
+TRADE_KEPT = 2
+TRADE_NAMES_KEPT = 1000
+_TRADE_NAMES = (TRADE_NAME, TRADE_NAME[:-1] + chr(ord("/") + 1))  # every key starting "trade_name/", in order
+
+
+def _rows_of(value: Any) -> list[dict[str, Any]]:
+    try:
+        rows = json.loads(value) if value else []
+    except ValueError:
+        return []
+    return [r for r in rows if isinstance(r, dict)] if isinstance(rows, list) else []
+
+
+def _trade_rows(conn: Any, key: str) -> list[dict[str, Any]]:
+    """The approvals that gave the name ``key`` a vendor of a name unlike it, the newest first ([] when none)."""
+    row = conn.execute("SELECT value FROM settings WHERE key = ?", (TRADE_NAME + key,)).fetchone()
+    return _rows_of(row[0] if row else "")
+
+
+def _keep_trade_rows(conn: Any, key: str, rows: list[dict[str, Any]]) -> None:
+    if rows:
+        conn.execute("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = "
+                     "excluded.value", (TRADE_NAME + key, json.dumps(rows[:TRADE_KEPT])))  # fmt: skip
+    else:
+        conn.execute("DELETE FROM settings WHERE key = ?", (TRADE_NAME + key,))
+
+
+def _all_trade_rows(conn: Any) -> list[tuple[str, list[dict[str, Any]]]]:
+    """(setting, its approvals) of every trade name kept."""
+    found = conn.execute("SELECT key, value FROM settings WHERE key >= ? AND key < ?", _TRADE_NAMES).fetchall()
+    return [(k, _rows_of(v)) for k, v in found]
+
+
+def _fewer_trade_names(conn: Any, key: str) -> None:
+    """The oldest trade names gone, past ``TRADE_NAMES_KEPT``, never ``key``'s (the one just kept)."""
+    kept = _all_trade_rows(conn)
+    if len(kept) > TRADE_NAMES_KEPT:
+        kept.sort(key=lambda kr: (kr[0] == TRADE_NAME + key, str(kr[1][0].get("at") or "") if kr[1] else ""))
+        gone = [k for k, _ in kept[: len(kept) - TRADE_NAMES_KEPT]]
+        conn.execute(f"DELETE FROM settings WHERE {_in_list('key')}", (json.dumps(gone),))
+
+
+def forget_trade_names(conn: Any, invoice_id: int) -> None:
+    """The trade names an invoice's approval taught, withdrawn with it (``_forget_learning``)."""
+    for setting, rows in _all_trade_rows(conn):
+        if any(r.get("invoice_id") == invoice_id for r in rows):
+            left = [r for r in rows if r.get("invoice_id") != invoice_id]
+            _keep_trade_rows(conn, setting[len(TRADE_NAME) :], left)
+
+
+def _alias_of(rows: list[dict[str, Any]], key: str, gst_number: Any) -> dict[str, Any] | None:
+    """``vendor_alias`` of the approvals ``rows`` of the name ``key``, the newest first."""
+    if not rows or vendor_key(rows[0]["vendor_name"]) == key:
+        return None
+    target = vendor_key(rows[0]["vendor_name"])
+    confirmed = 0
+    for r in rows:
+        if vendor_key(r["vendor_name"]) != target:
+            break
+        confirmed += 1
+    number, known = str(gst_number or "").strip(), str(rows[0]["gst_number"] or "")
+    if number and known and not same_tax_number(number, known):
+        return None
+    return {"vendor_name": rows[0]["vendor_name"], "gst_number": known, "printed": rows[0]["printed"],
+            "confirmed": confirmed}  # fmt: skip
+
+
 class VendorsMixin:
     # --- A vendor name read wrong the same way, as AP corrected it (D-119) -------------------------------------------
 
     def remember_vendor_alias(self, printed: str, vendor_name: str, gst_number: Any = "", *,
-                              invoice_id: int | None = None) -> bool:  # fmt: skip
+                              invoice_id: int | None = None, read_number: Any = "") -> bool:  # fmt: skip
         """An approval that corrected the vendor name read (``printed``) to ``vendor_name``: the next invoice that reads
         so is that vendor's (``vendor_alias``). With ``vendor_name`` the name read itself (kept as read), a name AP
         corrected before is no longer taken for another. Kept with the approval (``invoice_id``): withdrawn with it.
-        False when nothing was remembered (the names do not look alike)."""
+        False when nothing was remembered: the names do not look alike, unless the GST/HST number the invoice was
+        read with (``read_number``; none given for a name printed that is the company's own) is that vendor's own
+        (``_numbered_alias``: a trade name, T-35, kept apart: ``TRADE_NAME``)."""
         key = vendor_key(printed or "")
         same = key == vendor_key(vendor_name or "")
-        if not key or not vendor_name or (not same and not alike_names(printed, vendor_name)):
+        unlike = not same and not alike_names(printed, vendor_name)
+        if not key or not vendor_name or (unlike and not self._numbered_alias(vendor_name, read_number)):
             return False
+        row = {"printed": str(printed).strip(), "vendor_name": str(vendor_name).strip(),
+               "gst_number": str(gst_number or "").strip(), "invoice_id": invoice_id, "at": _now()}  # fmt: skip
         with self._conn() as conn:
-            if (
-                same
-                and conn.execute("SELECT 1 FROM vendor_aliases WHERE alias_key = ? LIMIT 1", (key,)).fetchone() is None
-            ):
+            begin_write(conn)  # the trade name's approvals read and written in one go
+            traded = _trade_rows(conn, key)
+            listed = conn.execute("SELECT 1 FROM vendor_aliases WHERE alias_key = ? LIMIT 1", (key,)).fetchone()
+            if same and not traded and listed is None:
                 return False  # a name approved as read, and never corrected: nothing to undo
+            if unlike or (same and traded):  # a trade name, or one AP now keeps as read
+                others = [r for r in traded if invoice_id is None or r.get("invoice_id") != invoice_id]
+                _keep_trade_rows(conn, key, [row, *others])
+                if not traded:
+                    _fewer_trade_names(conn, key)
+            if unlike or (same and listed is None):
+                return True
             if invoice_id is not None:
                 conn.execute("DELETE FROM vendor_aliases WHERE invoice_id = ? AND alias_key = ?", (invoice_id, key))
             conn.execute(
                 "INSERT INTO vendor_aliases (alias_key, printed, vendor_name, gst_number, invoice_id, at) "
                 "VALUES (?, ?, ?, ?, ?, ?)",
-                (
-                    key,
-                    str(printed).strip(),
-                    str(vendor_name).strip(),
-                    str(gst_number or "").strip(),
-                    invoice_id,
-                    _now(),
-                ),
+                (key, row["printed"], row["vendor_name"], row["gst_number"], invoice_id, row["at"]),
             )
         return True
 
-    def vendor_alias(self, name: str | None, gst_number: Any = None) -> dict[str, Any] | None:
+    def _numbered_alias(self, vendor_name: str, read_number: Any) -> bool:
+        """Whether a name unlike the vendor's may still be remembered for it: the GST/HST number read on the invoice
+        is the vendor's own in the vendor list (the same registration, or another account of its business number:
+        T-36)."""
+        if sum(c.isdigit() for c in norm_tax_number(read_number)) < 9:
+            return False
+        listed = str((self.find_vendor(vendor_name, read_number) or {}).get("expected_gst") or "")
+        return same_tax_number(read_number, listed) or other_tax_account(read_number, listed)
+
+    def vendor_alias(self, name: str | None, gst_number: Any = None, *, trade_names: bool = True
+                     ) -> dict[str, Any] | None:  # fmt: skip
         """The vendor an invoice whose vendor name reads ``name`` is, as AP corrected that name on an earlier invoice:
         {"vendor_name", "gst_number", "printed", "confirmed": approvals that said so since it was last approved
         otherwise}. None when AP never corrected this name, when its last approval kept it as read, or when the invoice
-        shows a GST/HST number that is not that vendor's."""
+        shows a GST/HST number that is not that vendor's. ``trade_names``: a trade name AP corrected too (D-409)."""
         key = vendor_key(name or "")
         if not key:
             return None
         with self._conn() as conn:
             rows = [dict(r) for r in conn.execute(
                 "SELECT * FROM vendor_aliases WHERE alias_key = ? ORDER BY id DESC LIMIT 50", (key,))]  # fmt: skip
-        if not rows or vendor_key(rows[0]["vendor_name"]) == key:
+            traded = _trade_rows(conn, key) if trade_names else []
+            # A trade name that is a listed vendor's own name: that vendor's, unless the invoice prints the number
+            # the trade name was taught with (B-3703).
+            named = bool(traded) and conn.execute(
+                "SELECT 1 FROM vendors WHERE vendor_key = ? OR (vendor_key >= ? AND vendor_key < ?) LIMIT 1",
+                (key, f"{key} #", f"{key} $")).fetchone() is not None  # fmt: skip
+        alias = _alias_of(rows, key, gst_number)
+        if alias:
+            return alias
+        alias = _alias_of(traded, key, gst_number)
+        known = (alias or {}).get("gst_number")
+        if alias and named and not (same_tax_number(gst_number, known) or other_tax_account(gst_number, known)):
             return None
-        target = vendor_key(rows[0]["vendor_name"])
-        confirmed = 0
-        for r in rows:
-            if vendor_key(r["vendor_name"]) != target:
-                break
-            confirmed += 1
-        number, known = str(gst_number or "").strip(), str(rows[0]["gst_number"] or "")
-        if number and known and not same_tax_number(number, known):
-            return None
-        return {"vendor_name": rows[0]["vendor_name"], "gst_number": known, "printed": rows[0]["printed"],
-                "confirmed": confirmed}  # fmt: skip
+        return alias
 
-    def _aliased(self, name: str | None, gst_number: Any = None) -> str | None:
-        """The vendor name ``name`` reads as, AP corrected (``vendor_alias``), when no vendor goes by ``name`` itself;
-        None otherwise."""
+    def _aliased(self, name: str | None, gst_number: Any = None, *, trade_names: bool = False) -> str | None:
+        """The vendor name ``name`` reads as, AP corrected (``vendor_alias``; ``trade_names``: a trade name too), when
+        no vendor goes by ``name`` itself; None otherwise."""
         key = vendor_key(name or "")
         if not key:
             return None
         with self._conn() as conn:
-            if conn.execute("SELECT 1 FROM vendor_aliases WHERE alias_key = ? LIMIT 1", (key,)).fetchone() is None:
+            if conn.execute("SELECT 1 FROM vendor_aliases WHERE alias_key = ? LIMIT 1", (key,)).fetchone() is None and (
+                not trade_names or not _trade_rows(conn, key)
+            ):
                 return None  # the usual case: one look, no other
             if conn.execute("SELECT 1 FROM vendors WHERE vendor_key = ?", (key,)).fetchone() is not None:
                 return None  # a vendor of that very name
-        alias = self.vendor_alias(name, gst_number)
+        alias = self.vendor_alias(name, gst_number, trade_names=trade_names)
         return alias["vendor_name"] if alias else None
 
     # --- Vendors ----------------------------------------------------------------------------------------
@@ -241,7 +332,9 @@ class VendorsMixin:
         if not key:
             return None
         aliased = self._aliased(name, gst_number)
-        if aliased:  # a name AP corrected to this vendor's (D-119)
+        # A name AP corrected to this vendor's (D-119); a trade name (D-409) never: the vendor list would then
+        # confirm the vendor by it (B-3692).
+        if aliased and alike_names(name or "", aliased):
             name, key = aliased, vendor_key(aliased)
         with self._conn() as conn:
             # The keys starting "<key> #" are those from "<key> #" up to "<key> $": a seek in the vendor key's index,
@@ -292,7 +385,8 @@ class VendorsMixin:
         found = self.find_vendor(name, gst_number)
         if found:
             return found["vendor_key"]
-        aliased = self._aliased(name, gst_number)  # a name AP corrected, of a vendor not in the list (D-119)
+        # a name AP corrected, of a vendor not in the list (D-119), or a trade name (D-409)
+        aliased = self._aliased(name, gst_number, trade_names=True)
         return vendor_key(aliased) if aliased else key
 
     def save_vendor(

@@ -167,7 +167,12 @@ def invoice_page(request: Request, invoice_id: int) -> Any:
 
             # the terms of the vendor it is filed under, as processing looks them up (``Store.vendor_key_for``)
             key = store.vendor_key_for(draft.header.get("vendor_name"), draft.header.get("gst_hst_registration_number"))
-            computed = payment({**start, **draft.header}, store.default_terms_days(), store.vendor_terms(key)).due
+            computed = payment(
+                {**start, **draft.header},
+                store.default_terms_days(),
+                store.vendor_terms(key),
+                store.due_from_supplier(),
+            ).due
     except (TypeError, ValueError):
         computed = None
     if lm_studio_off(status):  # one short note in the top row: the queue's banner says the rest (B-467)

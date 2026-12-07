@@ -191,6 +191,9 @@ class TaxSetup:
     # As JD Edwards' numbers, leading zeros dropped (``Store.intercompany_elected``).
     elected: frozenset[str] = frozenset()
     elected_qst: frozenset[str] = frozenset()
+    # A supplier on an exempt tax explanation code in JD Edwards charges no tax (GL accounts & tax, D-407, off by
+    # default: ``SUPPLIER_EXEMPT_SETTING``): its invoices charging none, where no provincial tax is due, said quietly.
+    supplier_exempt: bool = False
 
     def elected_taxes(self, supplier: str) -> frozenset[str]:
         """The taxes the supplier numbered ``supplier`` charges none of under an election with us (T-16)."""
@@ -221,6 +224,16 @@ class TaxSetup:
 
 # The Store settings of the election lists (GL accounts & tax): supplier numbers, one a line.
 ELECTED_SETTING, ELECTED_QST_SETTING = "intercompany_elected", "intercompany_elected_qst"
+# The Store setting of the switch beside them: "1", a supplier whose tax explanation code in JD Edwards' supplier master
+# is an exempt one (``exempt_code``) is taken to charge no tax; "" (off) by default. Whether a supplier's code may be
+# trusted so is each company's practice, not law (TaxSetup.supplier_exempt).
+SUPPLIER_EXEMPT_SETTING = "supplier_exempt_code"
+
+
+def exempt_code(code: object) -> bool:
+    """Whether a tax explanation code works as JD Edwards' E, no tax worked out (J-07): E, or a company's own code
+    beginning with E (J-06)."""
+    return str(code or "").strip().upper().startswith("E")
 
 
 def supplier_number(text: str) -> str:

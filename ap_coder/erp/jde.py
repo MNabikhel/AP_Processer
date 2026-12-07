@@ -86,6 +86,7 @@ from .jde_voucher import (
     TERMS_CREDIT,
     TERMS_DEFAULT,
     TERMS_GROUP,
+    TERMS_SUPPLIER,
     _accounts_once,
     _Voucher,
     _vouchers,
@@ -629,6 +630,8 @@ def _terms_shown(final: dict[str, Any], settings: JdeSettings, an8: str = "") ->
         return f"payment terms {printed} -> {code} (the default code)"
     if source == TERMS_GROUP:
         return f"payment terms {printed} -> {code} (a company of the group: the intercompany terms code)"
+    if source == TERMS_SUPPLIER:
+        return f"payment terms {printed} -> none (Settings → Review: JD Edwards uses the supplier's own terms)"
     if code:
         return f"payment terms {printed} -> {code}"
     return f"payment terms {printed} -> none (no code: JD Edwards uses the supplier's own terms)"

@@ -41,7 +41,16 @@ from collections.abc import Callable
 from typing import Any
 
 from .prompts import DOCUMENT_IS_DATA
-from .verifier import CORRECTED_BY, CORRECTED_CODE, MIN_CALL_SECONDS, NAME, READER, proposal, vendor_record
+from .verifier import (
+    CORRECTED_BY,
+    CORRECTED_CODE,
+    MIN_CALL_SECONDS,
+    NAME,
+    READER,
+    proposal,
+    said_whole,
+    vendor_record,
+)
 
 log = logging.getLogger(__name__)
 
@@ -175,21 +184,23 @@ def question(shown: dict[str, Any], wrong: list[str], text: str, earlier: dict[s
     return "\n".join(parts)
 
 
-def ask_model(coder: Any, images: list[Any], seconds_left: Callable[[], float]) -> Callable[[str], dict[str, Any]]:
-    """One call to the local chat model with the page images, thinking on, each given the time left to it."""
+def ask_model(coder: Any, images: list[Any], seconds_left: Callable[[], float],
+              thinking: bool = True) -> Callable[[str], dict[str, Any]]:  # fmt: skip
+    """One call to the local chat model with the page images, thinking on (``thinking`` False: as the AI reviewer is
+    asked then, ``verifier.ask_model``), each given the time left to it."""
     from . import local_llm
     from .inference import CodingError
-    from .verifier import response_limit
+    from .verifier import instructions, response_limit
 
     model = coder._prepare_local()
 
     def ask(text: str) -> dict[str, Any]:
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
         content += [{"type": "image_url", "image_url": {"url": img.to_data_url(), "detail": "high"}} for img in images]
-        messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+        messages = [{"role": "system", "content": instructions(SYSTEM, thinking)}, {"role": "user", "content": content}]
         timeout = max(MIN_CALL_SECONDS, float(seconds_left()))
-        response = coder._local_create(model, messages, schema(), thinking=True, timeout=timeout)
-        reply = local_llm.read_reply(response.choices[0], response_limit(coder), strict=True)
+        response = coder._local_create(model, messages, schema(), thinking=thinking, timeout=timeout)
+        reply = local_llm.read_reply(response.choices[0], response_limit(coder, thinking), strict=True)
         if reply.data is None:
             raise CodingError(reply.problem)
         return reply.data
@@ -580,13 +591,13 @@ def _store(store: Any, inv: dict[str, Any], output: dict[str, Any], report: Any,
 
 def correct(settings: Any, store: Any, inv: dict[str, Any], coder: Any, images: list[Any], *, rounds: int,
             seconds_left: Callable[[], float], identity: Any, model: str,
-            names: dict[str, str] | None = None) -> dict[str, Any] | None:  # fmt: skip
+            names: dict[str, str] | None = None, thinking: bool = True) -> dict[str, Any] | None:  # fmt: skip
     """Ask the AI reviewer to correct an invoice with a problem, and apply what the page and the math confirm. What
     was asked and what came of it ({"problems", "applied", "refused", "message", "rounds", ...}); None when nothing
     was asked (no problem, a person's coding on it, parked, open or drafted: never applied then, text addressed to
     software on it, no page text). Never raises."""
     try:
-        return _correct(settings, store, inv, coder, images, rounds, seconds_left, identity, model, names)
+        return _correct(settings, store, inv, coder, images, rounds, seconds_left, identity, model, names, thinking)
     except Exception as exc:  # noqa: BLE001 - the corrections are an extra: the review goes on
         log.warning("%s: invoice %s not corrected (%s: %s)", NAME, inv.get("id"), type(exc).__name__, str(exc)[:200])
         return None
@@ -594,7 +605,7 @@ def correct(settings: Any, store: Any, inv: dict[str, Any], coder: Any, images: 
 
 def _correct(settings: Any, store: Any, inv: dict[str, Any], coder: Any, images: list[Any], rounds: int,
              seconds_left: Callable[[], float], identity: Any, model: str,
-             names: dict[str, str] | None) -> dict[str, Any] | None:  # fmt: skip
+             names: dict[str, str] | None, thinking: bool = True) -> dict[str, Any] | None:  # fmt: skip
     from ..capture.workflow import has_draft
     from ..core.store import REVIEW
 
@@ -617,7 +628,7 @@ def _correct(settings: Any, store: Any, inv: dict[str, Any], coder: Any, images:
     outcome: dict[str, Any] = {"problems": wrong, "applied": [], "refused": [], "rounds": 0}
     earlier: dict[str, Any] | None = None
     try:
-        ask = ask_model(coder, images, seconds_left)
+        ask = ask_model(coder, images, seconds_left, **({} if thinking else {"thinking": False}))
     except Exception as exc:  # noqa: BLE001 - the chat model isn't there: the review says so
         outcome["why"] = str(exc)[:200]
         return outcome
@@ -629,7 +640,7 @@ def _correct(settings: Any, store: Any, inv: dict[str, Any], coder: Any, images:
         try:
             data = ask(question(shown, wrong, text, earlier))
         except Exception as exc:  # noqa: BLE001 - no correction: the review goes on as before
-            outcome["why"] = f"no usable answer ({str(exc)[:160]})"
+            outcome["why"] = f"no usable answer ({said_whole(exc)})"
             if getattr(exc, "temporary", False):
                 break
             continue

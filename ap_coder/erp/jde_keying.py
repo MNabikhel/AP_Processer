@@ -49,7 +49,7 @@ from openpyxl.worksheet.pagebreak import Break
 
 from ..coding import banks
 from ..coding import po as po_mod
-from ..coding.taxreturn import self_assessed_base
+from ..coding.taxreturn import self_assessed_base, self_assessed_rates
 from ..core.safe import neutralise_sheet, xlsx_row
 from ..core.tax_setup import supplier_number
 from . import (
@@ -247,10 +247,18 @@ def vouchers(
         printed = str(final.get("payment_terms") or "").strip()
         if source == jde_voucher.TERMS_GROUP:  # (the supplier master's mark, D-353; the code Settings', J-47)
             notes.insert(0, _group_terms(final, settings, an8, terms, key, printed))
-        if not terms and printed:  # never the printed terms in JD Edwards' 3-character code (B-2618)
+        printed_due = str(final.get("due_date") or "").strip()
+        if source == jde_voucher.TERMS_SUPPLIER and (printed or printed_due):  # (D-406)
+            notes.insert(0, "Payment terms and Due date are left blank, as the batch files send them: JD Edwards "
+                         "takes the supplier's own terms and works out the due date from them (Settings → Review). "
+                         "Printed: " + ", ".join(([f"“{printed}”"] if printed else [])
+                                                 + ([f"due {printed_due}"] if printed_due else [])) + ".")  # fmt: skip
+        elif not terms and printed:  # never the printed terms in JD Edwards' 3-character code (B-2618)
+            due = jde_voucher.due_sent(final, settings, an8, inv)  # keyed: used as given (J-65, B-3666)
+            given = f"; the Due date keyed, {due}, is the invoice's, and JD Edwards uses it as given" if due else ""
             notes.insert(0, f"Payment terms “{printed}” are printed and have no JD Edwards code (Settings → JD Edwards "
                          "E1): Payment terms is left blank, as the batch files send it, so JD Edwards takes the "
-                         "supplier's own terms. Type their code if they differ.")  # fmt: skip
+                         f"supplier's own terms{given}. Type their code if they differ.")  # fmt: skip
         bank = None
         if bank_accounts:
             code = str(final.get("pay_from_account") or "")
@@ -296,7 +304,8 @@ def _group_terms(final: dict[str, Any], settings: jde_settings.JdeSettings, an8:
     other = jde_voucher.terms_code(final, replace(settings, intercompany_terms_code=""), an8)[0]
     why = settings.group_suppliers.get(supplier_number(an8), "")
     instead = (f"{key}'s {other}" if other and key else f"{other}" if other
-               else f"the printed “{printed}”" if printed else "the supplier's own terms")  # fmt: skip
+               else f"the printed “{printed}”" if printed and not settings.due_from_supplier  # (D-406, B-3683)
+               else "the supplier's own terms")  # fmt: skip
     return (
         f"Intercompany: the supplier master marks supplier {an8} a company of the group"
         f"{f' ({why})' if why else ''}, so Payment terms is {code} (Settings → JD Edwards E1), not {instead}."
@@ -535,10 +544,13 @@ def _said(v: jde_voucher._Voucher, settings: jde_settings.JdeSettings, taxed: bo
                      "again, key the lines without it.")  # fmt: skip
     # Code B on an area with no PST: E1 accrues none (B-2343); none owed (charged on every line): nothing to say
     # (Quebec's the QST, as the Self-assessment report lists it, said where the PST's note was, never more: not on a
-    # tax on insurance premiums alone, which bears no QST, T-26; B-3582)
+    # tax on insurance premiums alone, which bears no QST, T-26; B-3582); only where that report lists it: never in
+    # a province that levies none: an HST one, Alberta, the territories (T-02, T-15)
     own, lines = "QST" if v.province == "QC" else "PST", v.final.get("line_items") or []
+    day = jde_formats._date(v.final.get("invoice_date"))
     if (
         jde_voucher.self_assessed_pst(v.final, settings)
+        and own in self_assessed_rates(v.province, day, jde_voucher._rates())
         and abs(self_assessed_base(v.final, lines, "PST")) >= 0.005
         and abs(base := self_assessed_base(v.final, lines, own)) >= 0.005
     ):

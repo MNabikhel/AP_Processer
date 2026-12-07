@@ -239,3 +239,39 @@ def test_in_a_browser_picking_the_inferred_exemption_again_confirms_it_b723(brow
     reason = line.locator("[name=line_reason]").input_value()
     assert "RST exemption confirmed on review" in reason and "inferred" not in reason
     assert errors == []
+
+
+def test_in_a_browser_the_readings_exempt_mark_follows_the_place_of_supply_until_a_person_picks_b3670(browser, store):
+    """B-3670: lines the reading marked Exempt for the supplier's exempt tax explanation code in JD Edwards say so in
+    their reason. A person's pick takes the note off its line (line 2: zero-rated, then Exempt again: theirs). The
+    place of supply then set to British Columbia, the check takes the reading's marks back: the boxes of the lines
+    left as read show "No tax charged" with the note gone, and the person's Exempt stays."""
+    from ap_coder.coding.line_tax import EXEMPT_AS_READ, exempt_as_read
+    from tests.web.test_web_ctxmenu import _set_output
+
+    invoice_id = _invoice(store, RED_RIVER)
+    output = store.get_invoice(invoice_id)["ai_output"]
+    output.update(tax_lines=[], tax_total=0.0, grand_total=output["subtotal"], ship_to_province="AB",
+                  line_items=[exempt_as_read(li) for li in output["line_items"]])  # fmt: skip
+    _set_output(store, invoice_id, output)
+    page, errors = _review(browser, invoice_id)
+
+    def reasons():
+        return page.eval_on_selector_all("[data-grid=lines] > tr [name=line_reason]", "r => r.map(x => x.value)")
+
+    assert _codes(page) == ["EXEMPT"] * 4 and all(EXEMPT_AS_READ in reason for reason in reasons())
+    select = page.locator("[data-grid=lines] select[data-tax-code]").nth(1)
+    select.select_option("ZERO")
+    select.select_option("EXEMPT")
+    settle(page)
+    assert [EXEMPT_AS_READ in reason for reason in reasons()] == [True, False, True, True]
+    details = page.locator(".inv-supply-pick")
+    if not details.evaluate("d => d.open"):
+        details.locator("summary").click()
+    with page.expect_response(lambda r: r.url.endswith("/check")):
+        page.locator('select[name="ship_to_province"]').select_option("BC")
+    settle(page)
+    wait_until(page, lambda: _codes(page) == ["NONE", "EXEMPT", "NONE", "NONE"])
+    assert _codes(page) == ["NONE", "EXEMPT", "NONE", "NONE"], _codes(page)
+    assert not any(EXEMPT_AS_READ in reason for reason in reasons())
+    assert errors == []

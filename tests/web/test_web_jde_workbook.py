@@ -1343,6 +1343,55 @@ def test_load_all_of_csv_files_with_a_file_of_no_report_never_says_every_file_is
     assert "Every file is loaded." in said and "flash ok" in said, said
 
 
+def test_load_all_of_a_workbook_names_a_report_sheet_its_preview_refused(client, store, workbook):
+    """Every card loaded, Load all of a workbook whose tax areas sheet lacks its Tax Rate/Area column (refused by the
+    preview) beside a payment terms sheet that loads said "Loaded 1 sheet of book.xlsx. Every file is loaded." in
+    green, naming the tax areas sheet nowhere; the same files as CSV gave a warning naming it. The refused sheet is now
+    counted as not loaded and named with the preview's reason, in a warning's colours. A sheet of no report is left
+    out as before, said by the preview alone (B-3643)."""
+    from ap_coder.ops import jde_loads
+    from ap_coder.ops.jde_import import WHOLE_CARDS
+
+    def box(page: str) -> str:
+        return html.unescape(page.split('id="workbook-said"', 1)[0].rsplit("<div", 1)[1] + page.split(
+            'id="workbook-said"', 1)[1].split("</details>", 1)[0])  # fmt: skip
+
+    def book(*sheets: tuple[str, list[str], list[list]]) -> bytes:
+        made_book = openpyxl.Workbook()
+        made_book.remove(made_book.active)
+        for title, titles, rows in sheets:
+            sheet = made_book.create_sheet(title)
+            sheet.append(titles)
+            for row in rows:
+                sheet.append(row)
+        out = io.BytesIO()
+        made_book.save(out)
+        return out.getvalue()
+
+    token, _page = _upload(client, workbook)
+    follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE))
+    areas_before = len(jde_loads.kept_table(store, WHOLE_CARDS["tax_areas"]))
+    terms_titles = made._titles("payment_terms")
+    terms = made._rows_of("payment_terms", _set_up_rows()["payment_terms"])
+    titles = made._titles("tax_areas")
+    cut = titles.index("Tax Rate/Area")
+    areas = [row[:cut] + row[cut + 1 :] for row in made._rows_of("tax_areas", _set_up_rows()["tax_areas"])]
+    upload = book(("Terms now", terms_titles, terms), ("Areas now", titles[:cut] + titles[cut + 1 :], areas))
+    token, page = _upload(client, upload, "book.xlsx")
+    assert "Tax Rate/Area" in html.unescape(page)
+    said = box(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    assert "Every file is loaded" not in said and "flash warn" in said and "flash ok" not in said, said
+    assert "Loaded 1 sheet of book.xlsx; 1 sheet could not be loaded (each says why below)." in said, said
+    assert "Areas now: not loaded (why is said below)." in said, said
+    assert said.count("Areas now (Tax areas): Not loaded: this file has no “Tax Rate/Area”") == 1, said
+    assert len(jde_loads.kept_table(store, WHOLE_CARDS["tax_areas"])) == areas_before
+    notes = ("Notes", ["Made up", "Notes"], [["1", "2"]])  # (no report: said by the preview alone, as before)
+    token, _page = _upload(client, book(("Terms now", terms_titles, terms), notes), "book.xlsx")
+    said = box(follow(client, client.post("/jde-files/workbook/load", data={"token": token}, headers=PAGE)))
+    assert "Loaded 1 sheet of book.xlsx.<" in said and "Every file is loaded." in said and "flash ok" in said, said
+    assert "Notes" not in said, said
+
+
 def test_load_all_of_csv_files_says_two_refusals_in_the_pages_words_not_the_commands(client, store, truth,
                                                                                     monkeypatch):  # fmt: skip
     """Load all of a pull's CSV files said two refusals as ``jde import`` says them: open PO lines without their line

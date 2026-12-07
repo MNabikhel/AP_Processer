@@ -1438,7 +1438,8 @@ def voucher_match(match: PoMatch | None, number: str, charge_account: str = "") 
         return out
     if match is None or not match.found or match.po is None:
         out.held.append(f"{label} is not in the purchase orders loaded: load its open lines from JD Edwards "
-                        "(Purchase orders), then make the keying sheet again")  # fmt: skip
+                        "(Purchase orders), then make the keying sheet again, or clear the PO number if the invoice "
+                        "is on no purchase order")  # fmt: skip
         out.said = list(out.held) if match is not None else []  # (PO_UNKNOWN; with no POs loaded, no PO check)
         return out
     if match.po.get("status") == CLOSED:  # (none of its lines matched: gate PO-LIN-27)

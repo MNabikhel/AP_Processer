@@ -191,7 +191,10 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     (`erp/jde_zfiles.py` `voucher_rows`); `erp/jde.py` `_gross_of` reads a blank gross as the three amounts added up.
     Every way a voucher's taxes are keyed is checked against these identities by the readiness tests
     (tests/erp/test_e1_readiness.py). Whether R04110ZA puts the tax amount in a blank gross is asked of the JD Edwards
-    team on the settings worksheet (`erp/jde_worksheet.py` `info:blank_gross`, B-3178). With tax amounts, a tax on
+    team on the settings worksheet (`erp/jde_worksheet.py` `info:blank_gross`, B-3178). With the gross only, a tax
+    charged other than what E1 works out of the gross is held (`erp/jde_voucher.py` `_gross_problems`, B-921): at
+    the rates of the area's row in force on the invoice date (J-63) when JD Edwards' tax areas are loaded, under B
+    its PST left out (J-33), else the province's by law (B-3652). With tax amounts, a tax on
     the pay item whose tax line has no taxable amount (not read, or 0.00) is held to key by hand, as it would go as a
     tax on no taxable amount (`erp/jde_voucher.py` `_check_taxable`, TAX_BASE_BY_HAND on the review screen). With a
     pay item a G/L line, each pay item's tax amount is its own line's, a tax kept in the expense that is not the pay
@@ -755,6 +758,15 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaga/subledger-type-codes-00-st.html>
   - AP Coder: keeps a subledger (8 characters) and its type (1) as given (`coding/posting_edits.py`
     `SUBLEDGER_MOST`, `TYPE_MOST`); checks neither against a table.
+- **J-138** · confirmed · An account number is business unit.object.subsidiary (business unit.object without a
+  subsidiary): the business unit "designates the accounting entity to charge", the object "is required for
+  transaction entry", the subsidiary is optional. An object.subsidiary alone is not an account.
+  - Sources: <https://docs.oracle.com/cd/E16582_01/doc.91/e15109/undrstnd_the_chart_of_accts.htm> (6.1, 6.2);
+    <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/business-unit-object-subsidiary-format.html>
+  - AP Coder: a line is never filled with an object.subsidiary alone (`core/chart.py` `split_account` reads its first
+    part as the business unit, and the voucher holds a line without a whole account). A supplier whose lines nearly
+    all went to one object.subsidiary over several business units is said so, the business unit left to pick
+    (`supplier_prior.Prior.one_code`, B-3655); filling it with a guessed business unit is a setting, off by default (D-412).
 
 ## Suppliers (F0101, F0401) and banks (F0030)
 
@@ -822,7 +834,10 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     keyed, and with none keyed, or no business unit's area loaded (B-3315), says the supplier's area "unless the
     business unit has one" (unverifiable: a note only). The build sheet asks for all three (`bench/jde_exports.py`
     `BUILD_SHEET`: the business units' `MCTXA1`, the supplier master's `A6TXA2` and `A6EXR2`). Whether AP keeps what
-    Voucher Entry offers is a question in the JDE worksheet (`erp/jde_worksheet.py`, B-3364).
+    Voucher Entry offers is a question in the JDE worksheet (`erp/jde_worksheet.py`, B-3364). With GL accounts &
+    tax's switch on (off by default, D-407), a supplier whose `EXR2` begins with E (J-06) is taken as charging no
+    tax on an invoice that charges none: NO_TAX_CHARGED is information and its lines Exempt where no PST or QST is due
+    (D-410, TAX_LAW_FACTS.md T-34); the voucher is keyed as before.
 - **J-48** · confirmed · F0030's record type `BKTP`: G a company's G/L bank account, V a supplier's bank account
   (others: C customer, B transit, D drafts).
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/understanding-bank-account-setup.html>;
@@ -1117,14 +1132,20 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   - AP Coder: reads and keeps each supplier's `PYIN` (`coding/vendor_info.py` `IN_MASTER`, D-353), and sends none: a
     blank `VLPYIN` takes the supplier's (J-16).
 - **J-65** · confirmed · A voucher's due date left blank is worked out from its invoice date and its payment terms
-  code (with no code, the supplier's terms in its supplier master); one given is used as given. On the batch file,
+  code (with no code, the supplier's terms in its supplier master: the payment terms of its Supplier Master Revision,
+  F0401 `TRAP`, Payment Terms - A/P); one given is used as given (a discount due date entered by hand, the net due
+  date `DDJ` is given the same date). On the batch file,
   `VLDDJ` (and the discount due date `VLDDNJ`) is to be left blank when `VLPTC` is completed: the voucher's processing
   works it out from the code.
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/entering-standard-vouchers.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/required-fields-for-processing-discounts.html>
   - AP Coder: sends and keys the due date printed or worked out from the printed terms (B-924; none when it would
     be a guess), unless Settings send none; with the intercompany terms code (J-47, D-377) none, so JD Edwards works
-    it out from that code (`erp/jde_voucher.py` `due_sent`, B-3186).
+    it out from that code (`erp/jde_voucher.py` `due_sent`, B-3186). With the due date from the supplier's own terms
+    (Settings → Review, D-406) a standard voucher sends neither `VLPTC` nor `VLDDJ`, so JD Edwards works both out
+    from the supplier master; AP Coder's own due date is the supplier's code worked out through the loaded F0014
+    (`coding/terms.py` `payment`; `erp/jde_voucher.py` `TERMS_SUPPLIER`). Which terms a company keys, the printed or
+    the supplier's, is company practice: a setting, the invoice's by default.
 
 ## Fiscal patterns and companies (F0008, F0010)
 

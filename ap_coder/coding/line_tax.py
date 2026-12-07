@@ -54,6 +54,10 @@ GUESS_NOTE = "Tax code worked out from the tax charged: check it."
 # A line's code taken from what AP approved on the vendor's similar lines before (``learned_codes``): said on the review
 # screen, and checked by the Tax check like any other (D-70).
 LEARNED_NOTE = "Tax code learned from past approvals of this vendor."
+# A line marked Exempt as it was read because its supplier is on an exempt tax explanation code in JD Edwards (GL
+# accounts & tax's switch, D-410): said on the line, so the mark is known as the reading's own, taken back where a
+# provincial tax turns out to be due (``exempt_mark_stands``, B-3670), until a person picks the line's code.
+EXEMPT_AS_READ = "Marked Exempt as it was read: the supplier is on an exempt tax explanation code in JD Edwards."
 MIN_AGREEING = 2  # approvals (of different invoices, on different days) of one code, none for another, before use
 # A BC, SK or MB PST (RST) exemption inferred from the vendor charging it on other lines and not this one: exempt, or
 # missed and to self-assess? A person says which: approval waits until they pick or confirm it (B-715), and the
@@ -82,6 +86,7 @@ def confirm_line(reason: str, code: str, inferred: str | None = None) -> str:
     reasoning as first worked out, so that picking the exemption again after picking another code is still recorded
     as confirmed on review (B-723)."""
     text = str(reason or "").replace(GUESS_NOTE, " ").replace(LEARNED_NOTE, " ")  # the person's code now
+    text = text.replace(EXEMPT_AS_READ, " ")
     parsed = parse_code(code)
     still = parsed is not None and "PST" in parsed[1]
     m = _INFERRED.search(text) or _CONFIRMED_RE.search(text)
@@ -950,6 +955,33 @@ def approved_code(line: Any, lines: Sequence[Any] = (), tax_lines: Iterable[Any]
     return "" if code == CODE_NONE else code
 
 
+def exempt_as_read(line: Any) -> Any:
+    """``line`` marked Exempt by the reading for its supplier's exempt tax explanation code (D-410), said in its
+    reasoning (``EXEMPT_AS_READ``)."""
+    return _with_note(apply_tax_code(line, CODE_EXEMPT), EXEMPT_AS_READ)
+
+
+def exempt_mark_stands(line: Any, stands: bool) -> Any:
+    """``line`` as the reading's Exempt mark leaves it at a later check (B-3670). No mark, or one that ``stands``
+    (still Exempt, where no provincial tax is due): as it is. Still Exempt where it does not stand (the invoice is
+    now supplied where a PST or the QST is due, or from outside Canada): back to "No tax charged", as it would have
+    been read there, so the tax not charged stays said and self-assessed. Its note goes with the mark, and from a
+    line whose code is another since."""
+    reason = str(_get(line, "reasoning_justification") or "")
+    if EXEMPT_AS_READ not in reason:
+        return line
+    marked = tax_code_of(line) == CODE_EXEMPT
+    if marked and stands:
+        return line
+    update = {"reasoning_justification": " ".join(reason.replace(EXEMPT_AS_READ, " ").split())}
+    if marked:
+        update.update(taxes_applied=[], tax_exempt=[], tax_status="")
+    if isinstance(line, dict):
+        line.update(update)
+        return line
+    return line.model_copy(update=update)
+
+
 def tax_learned(line: Any) -> bool:
     """Whether a line's code was taken from what AP approved on the vendor's similar lines (``LEARNED_NOTE``)."""
     return LEARNED_NOTE in str(_get(line, "reasoning_justification") or "")
@@ -1023,9 +1055,11 @@ def tax_vote(
 ) -> tuple[str, str]:
     """(``final_tax_code``, ``tax_source``) of an approved line: its code and who decided it, or "" for the code when
     the approval is no vote on it: a code learned or guessed and left as it was (it would only count itself again,
-    and a mistake would entrench itself), or a bulk approval (B-764). ``suggestion``: the line as proposed (None: a
-    person added it), ``proposed`` and ``proposed_taxes`` its invoice's lines and tax lines; ``lines`` and
-    ``tax_lines``: the approved invoice's."""
+    and a mistake would entrench itself), or a bulk approval (B-764); nor is Exempt left by the reading's own mark
+    (``EXEMPT_AS_READ``: the supplier's code said it, nobody judged the supply, B-3672), while Exempt a person picked
+    there (the note off the line) is their pick. ``suggestion``: the line as proposed (None: a person added it),
+    ``proposed`` and ``proposed_taxes`` its invoice's lines and tax lines; ``lines`` and ``tax_lines``: the approved
+    invoice's."""
     code = approved_code(line, lines, tax_lines)
     if not code:
         return "", ""
@@ -1034,6 +1068,9 @@ def tax_vote(
     if _get(line, "tax_exempt") is None and EXEMPT_MARK in code:
         return code, LEGACY  # an exemption read from a line stored before tax_exempt: inferred, not confirmed
     was = approved_code(suggestion, proposed, proposed_taxes) if suggestion is not None else None
+    if was == code and EXEMPT_AS_READ in str(_get(suggestion, "reasoning_justification") or ""):
+        marked = EXEMPT_AS_READ in str(_get(line, "reasoning_justification") or "")
+        return ("", KEPT) if marked else (code, PICKED)
     if was != code or _CONFIRMED_RE.search(str(_get(line, "reasoning_justification") or "")):
         return code, PICKED
     if tax_learned(suggestion):

@@ -35,7 +35,7 @@ from ._base import (
     _now,
     _same_row,
 )
-from .dialect import begin_write
+from .dialect import begin_write, like
 from .page_queue import _stale
 
 # The order the AI reviewer takes its queue in (D-171), as the page reader's (``page_queue``): a person's ask first (the
@@ -334,12 +334,24 @@ class LessonsMixin:
             )
             return cur.rowcount > 0
 
-    def next_verification(self, *, after_page_reader: bool = True, reader: str = "") -> dict[str, Any] | None:
+    def requeue_unanswered_verifications(self, tries: int) -> int:
+        """Put back in line, their tries at zero, the reviews that failed after ``tries`` tries the model server gave
+        no answer to (``verifier.resume``: the AI reviewer goes on), of invoices still in review; a review failed for
+        another reason (none of those tries) is left as it is. How many."""
+        with self._conn() as conn:
+            return conn.execute(
+                "UPDATE verifications SET status = 'waiting', error = '', tries = 0, updated_at = ? WHERE status = "
+                "'failed' AND tries >= ? AND invoice_id IN (SELECT id FROM invoices WHERE status IN (?, ?))",
+                (_now(), int(tries), REVIEW, PARKED),
+            ).rowcount
+
+    def next_verification(self, *, after_page_reader: bool = True, reader: str = "",
+                          asked_only: bool = False) -> dict[str, Any] | None:  # fmt: skip
         """The invoice the AI reviewer takes next (in the queue's order: a person's ask first, then one touchless
         processing waits on, then the earliest due, then the one waiting longest), marked as being reviewed (by
         ``reader``, the process: ``page_worker.READER_ID``); None when nothing waits. ``after_page_reader``: leave
         invoices still waiting for the page reader (it reads them first, then the reviewer reviews them as they then
-        stand)."""
+        stand). ``asked_only``: only one a person asked for (the reviewer is paused)."""
         now, stale = _now(), _stale()
         later = (
             " AND NOT EXISTS (SELECT 1 FROM page_reads p WHERE p.invoice_id = verifications.invoice_id "
@@ -347,14 +359,16 @@ class LessonsMixin:
             if after_page_reader
             else ""
         )
+        asked = f" AND {like('verifications.reason')}" if asked_only else ""
         with self._conn() as conn:
             # Its own: the claim commits before the review starts (minutes, outside any transaction), so its heartbeat
             # (``renew_verification``, on another thread's connection) finds it and other writers don't wait for it.
             self._begin_alone(conn, "next_verification")
             row = conn.execute(
                 f"SELECT verifications.invoice_id FROM verifications LEFT JOIN invoices i ON i.id = "
-                f"verifications.invoice_id WHERE {_VERIFY_IN_LINE}{later} ORDER BY {', '.join(_REVIEW_ORDER)} LIMIT 1",
-                stale,
+                f"verifications.invoice_id WHERE {_VERIFY_IN_LINE}{later}{asked} ORDER BY {', '.join(_REVIEW_ORDER)} "
+                "LIMIT 1",
+                (*stale, *(("asked by %",) if asked_only else ())),
             ).fetchone()
             if row is None:
                 return None
@@ -587,7 +601,7 @@ class LessonsMixin:
             capture = capture.to_dict()
         # The vendor's own key, of two whose names read alike (B-1021): as ``add_invoice`` keeps it (B-1311).
         key = self.vendor_key_for(output.get("vendor_name", ""), output.get("gst_hst_registration_number"))
-        due = _due(output, self.default_terms_days(), self.vendor_terms(key))
+        due = _due(output, self.default_terms_days(), self.vendor_terms(key), self.due_from_supplier())
         with self._conn() as conn:
             begin_write(conn)  # checked and changed in one go: an approval cannot slip in between
             row = conn.execute(

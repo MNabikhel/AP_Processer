@@ -116,14 +116,15 @@ def sort_queue(rows: list[dict[str, Any]], order: str) -> list[dict[str, Any]]:
     return rows
 
 
-def due_note(ai: dict[str, Any], default_days: int, vendor_terms: str = "") -> tuple[str, str]:
+def due_note(ai: dict[str, Any], default_days: int, vendor_terms: str = "",
+             supplier_first: bool = False) -> tuple[str, str]:  # fmt: skip
     """(text, tone) of when the invoice is due: tone err (overdue), warn (soon), ok (an early-payment discount still
     open) or "" (plain)."""
     if (ai.get("grand_total") or 0) < 0:  # a credit note is not paid: no due date, no discount
         return "Credit note", ""
     if (ai.get("grand_total") or 0) == 0:
         return "", ""
-    p = payment(ai, default_days, vendor_terms)
+    p = payment(ai, default_days, vendor_terms, supplier_first)
     if p.discount_open():
         return f"{p.terms.discount_pct:g}% off until {p.discount_by:%b} {p.discount_by.day}", "ok"
     left = p.days_left()
@@ -307,7 +308,7 @@ def queue_rows(store: Store, shown: list[dict[str, Any]], threshold: float, reas
                                              reasons.get(i, "")) for i in said}}  # fmt: skip
     sources = store.layout_sources(ids)
     vendor_checks = store.vendor_name_checks(ids)
-    default_days = store.default_terms_days()
+    default_days, supplier_first = store.default_terms_days(), store.due_from_supplier()
     # every vendor's terms (20,000 at 100,000 invoices), read once a change of the vendor list, not on each visit
     # (B-1733); shared, read-only
     terms = store.summary_memo("vendor_terms", store.all_vendor_terms, topic="", changes="vendors")
@@ -315,7 +316,7 @@ def queue_rows(store: Store, shown: list[dict[str, Any]], threshold: float, reas
     for inv in shown:
         ai = outputs.get(inv["id"], {})
         key = filed.get(inv["id"]) or vendor_key(ai.get("vendor_name") or "")
-        due, tone = due_note(ai, default_days, terms.get(key, ""))
+        due, tone = due_note(ai, default_days, terms.get(key, ""), supplier_first)
         prov = stored_supply(ai)
         confidence = max(0.0, min(1.0, inv.get("adjusted_confidence") or 0.0))
         rows.append({

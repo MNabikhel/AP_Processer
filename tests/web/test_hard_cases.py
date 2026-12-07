@@ -187,7 +187,10 @@ def test_e_a_usd_invoice(chart_company, drop, hard):
     invoice, path = hard["usd"]
     got = drop(path)
     assert (got.output["currency"], got.output["grand_total"], got.output["tax_total"]) == ("USD", 1630.0, 0.0)
-    reason = SEVERAL.format(lines=4, accounts=2, shares="50% / 50%")
+    reason = (
+        "This supplier's 4 lines posted in JD Edwards all went to 7550.5507 Managed Services, on 2 business "
+        "units (50% / 50%): pick the business unit."
+    )  # (one object.subsidiary: only the unit to pick, B-3655)
     assert (got.accounts, got.reasons) == (["", ""], [reason, reason])
     assert all(set(offered[:2]) == set(invoice.supplier.accounts) for offered in got.offered)
     # (A US supplier's invoice is checked for Canadian tax like a domestic one: the audit's finding 16, for the user;

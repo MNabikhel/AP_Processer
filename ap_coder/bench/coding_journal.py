@@ -181,10 +181,29 @@ def _approve(store: Any, tmp: str, coding: Any, voucher: jde_company.Voucher) ->
     store.approve_invoice(invoice_id, final, REVIEWER)
 
 
-def _scored(line: Any, posted: jde_company.CodingLine, li: Any, top: list[Any]) -> dict[str, Any]:
-    """One line's score: what was proposed and offered against the account it was posted to."""
+def _unit_open(store: Any, reference: Any, vendor: str) -> bool:
+    """Whether the supplier's lines nearly all went to one object.subsidiary over several business units
+    (``Prior.one_code``): a line of it left for a person has only its business unit to pick."""
+    from ap_coder.ai.offline_coder import supplier_evidence
+
+    found = store.find_vendor(vendor)
+    prior, _ = supplier_evidence(store, found or vendor, (found or {}).get("vendor_key") or vendor_key(vendor),
+                                 reference)  # fmt: skip
+    return bool(prior and prior.one_code())
+
+
+def _scored(line: Any, posted: jde_company.CodingLine, li: Any, top: list[Any], unit_open: bool = False,
+            ) -> dict[str, Any]:  # fmt: skip
+    """One line's score: what was proposed and offered against the account it was posted to. A line filled with a
+    guess (a guess's source, or a reason that says it is one) is a person's to check: not coded. ``unit_open``: the
+    supplier's lines went to one object.subsidiary over several units (``_unit_open``), so a line not coded has its
+    business unit to pick."""
+    from ap_coder.ai.offline_coder import guessed
+    from ap_coder.coding.validation import GUESS_SOURCES
+
     unit, code = chart.split_account(posted.account)
-    coded = li.predicted_gl_code != UNASSIGNED
+    guess = (li.decided_by or {}).get("source") in GUESS_SOURCES or guessed(li.reasoning_justification)
+    coded = li.predicted_gl_code != UNASSIGNED and not guess
     proposed_unit = "" if li.predicted_cost_center == UNASSIGNED else li.predicted_cost_center
     proposed = chart.join_account(proposed_unit, li.predicted_gl_code) if coded else ""
     accounts = [c.account for c in top]
@@ -197,6 +216,7 @@ def _scored(line: Any, posted: jde_company.CodingLine, li: Any, top: list[Any]) 
         "kept": (coded and proposed == posted.account) or posted.account in [c.get("account") for c in li.candidates],
         "code_right": first is not None and first.code == code,
         "unit_right": first is not None and first.business_unit == unit,
+        "unit_to_pick": not coded and unit_open,
         "why": li.reasoning_justification, "source": (li.decided_by or {}).get("source", ""),
         # the share and the lines the supplier's first account has, when it is the first offered (``sure_grid``)
         "share": round(first.share, 4) if first is not None and first.source == "supplier" else 0.0,
@@ -253,10 +273,12 @@ def simulate(seed: int = 1, size: str = "year", how: str = JOURNAL, approve: boo
             captured = _capture(vendor, voucher.invoice_number, voucher.invoice_date, lines)
             coding = code_from_capture(captured, reference, feedback, store, text="").coding
             took = (time.perf_counter() - began) / len(lines)
+            unit_open = _unit_open(store, reference, vendor)
             for line, posted, li in zip(lines, voucher.lines, coding.line_items, strict=True):
                 top = _ranked(store, reference, vendor, line.text, feedback)
                 rows.append({"supplier": supplier.number, "vendor": vendor, "kind": kinds[supplier.number],
-                             "document": voucher.document, **_scored(line, posted, li, top), "seconds": took,
+                             "document": voucher.document, **_scored(line, posted, li, top, unit_open),
+                             "seconds": took,
                              "first_of_vendor": vendor not in met,
                              **_remark(store, reference, vendor, coding, li, posted)})  # fmt: skip
             met.add(vendor)
@@ -275,8 +297,8 @@ def line_stats(rows: list[dict[str, Any]]) -> dict[str, Any]:
             "coded_right": count["coded_right"], "coded_share": share["coded"],
             "coded_right_share": count["coded_right"] / count["coded"] if count["coded"] else 0.0,
             "first_right": share["first_right"], "in_top3": share["in_top3"], "kept": share["kept"],
-            "code_right": share["code_right"],
-            "unit_right": share["unit_right"]}  # fmt: skip
+            "code_right": share["code_right"], "unit_right": share["unit_right"],
+            "unit_to_pick": sum(1 for r in rows if r.get("unit_to_pick"))}  # fmt: skip
 
 
 def sure_grid(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -320,13 +342,14 @@ def _pct(x: float) -> str:
 def table(report: dict[str, Any]) -> str:
     """The scores by kind of vendor, as a markdown table."""
     head = ["Held-out lines", "lines (suppliers)", "coded alone", "of those right", "first candidate right",
-            "in the first 3", "kept with the line", "object.subsidiary right", "business unit right"]  # fmt: skip
+            "in the first 3", "kept with the line", "object.subsidiary right", "business unit right",
+            "business unit to pick"]  # fmt: skip
     body = []
     for name, s in [*report["summary"]["by_kind"].items(), ("all", report["summary"]["all"])]:
         body.append([name, f"{s['lines']} ({s['suppliers']})", _pct(s["coded_share"]),
                      f"{_pct(s['coded_right_share'])} ({s['coded_right']}/{s['coded']})" if s["coded"] else "-",
                      _pct(s["first_right"]), _pct(s["in_top3"]), _pct(s["kept"]), _pct(s["code_right"]),
-                     _pct(s["unit_right"])])  # fmt: skip
+                     _pct(s["unit_right"]), str(s["unit_to_pick"])])  # fmt: skip
     return _table(head, body)
 
 
@@ -349,7 +372,9 @@ def render_markdown(report: dict[str, Any]) -> str:
         "# GL coding from last year's journal\n",
         f"The made-up company, seed {cfg['seed']}, size {cfg['size']}: {taught}; the last {HOLD_OUT_MONTHS} months "
         "held out and coded from invoices in the suppliers' own wording, no AI model. The first candidate is right "
-        f"when both its object.subsidiary and its business unit are.{approving}\n",
+        f"when both its object.subsidiary and its business unit are. A line filled with a guess is not coded alone. "
+        "Business unit to pick: the lines left whose supplier's lines nearly all went to one object.subsidiary over "
+        f"several business units (``Prior.one_code``).{approving}\n",
         table(report),
         "\n## The sure rule at other bars\n",
         "A line is coded with no one picking when one account has a share of the supplier's lines, of a number of "

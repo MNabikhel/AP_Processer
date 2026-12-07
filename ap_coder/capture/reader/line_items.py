@@ -12,6 +12,7 @@ from typing import Any
 from ..normalize import (
     CREDIT_TITLES,
     looks_like_money,
+    parse_date,
 )
 from ..types import (
     Box,
@@ -124,11 +125,179 @@ def credit_stated(layout: DocLayout) -> bool:
     return bool(layout.pages) and any(_CREDIT_STATED.search(plain(ln.text)) for ln in layout.pages[0].lines)
 
 
+# A title ending in a credit's after a word or two that name the kind of credit: "TAX CREDIT NOTE", "RETURN CREDIT
+# MEMO", "INVOICE CREDIT NOTE"; not a line taking a credit off an invoice ("Less credit memo") nor words about one
+# ("Refer to credit memo", "Previous credit memo"): one such line alone never turns an invoice's sign round.
+_CREDIT_TITLE_LAST = re.compile(
+    r"^(?:(?:tax|gst|hst|sales|returns?|returned|goods|price|invoice|supplier|vendor)\s+){1,2}"
+    r"credit\s*(?:note|memo(?:randum)?)\W*$"
+)
+
+# The label of a credit's number after its title: "Credit Memo No.: CM-2045", "Credit note #", "CREDIT MEMO:".
+_CREDIT_NUMBER_LABEL = re.compile(r"\s*(?:(?:no|nbr|number|num|numero|n\s?°)(?![a-z])\.?|#)\s*[:#]?|\s*:")
+
+# No number in such a field: an invoice's form with it left blank ("N/A", "-", "None", "____").
+_NO_NUMBER = re.compile(r"[\W_]*(?:n\s*/?\s*a|none|nil)?[\W_]*$")
+
+# An invoice's own title: "INVOICE", "TAX INVOICE", "FACTURE", "Invoice / Facture"; not a field's label ("Invoice #:",
+# "Invoice:" naming the invoice a credit memo credits).
+_INVOICE_TITLE = re.compile(
+    r"^(?:(?:tax|sales|commercial|gst|hst)\s+)?(?:invoice|facture)(?:\s*/\s*(?:invoice|facture))?[^\w:#]*$"
+)
+_INVOICE_WORD = re.compile(r"(?<![a-z])(?:invoice|facture)(?![a-z])")
+
+# A title that may say credit, not one AP Coder reads a credit by: "CREDIT", "CREDIT ADJUSTMENT", "Credit Notice",
+# "RETURN CREDIT". Read as printed, for a person to confirm (``sign_to_confirm``).
+_CREDIT_LIKE = re.compile(
+    r"^(?:(?:return|returns|price|tax|sales|customer)\s+)?credit"
+    r"(?:\s+(?:adjustments?|notice|advice|slip|voucher|request|document))?\W*$"
+)
+
+
+@dataclass
+class _Titles:
+    """What the top of the first page calls the document, each as printed."""
+
+    credit: list[str]  # a credit's title: "CREDIT MEMO", "TAX CREDIT NOTE", "Note de crédit 051527-CR"
+    numbered: list[str]  # a credit's number field with a number in it: "Credit Memo No: CM-2045"
+    invoice: list[str]  # an invoice's title: "INVOICE", "TAX INVOICE"
+    unknown: list[str]  # a credit-like title AP Coder does not read a credit by: "CREDIT ADJUSTMENT"
+    blank: list[str]  # a credit's number field with nothing on its row: "CREDIT MEMO:", its number on the line below
+
+
+def _top_titles(layout: DocLayout) -> _Titles:
+    found = _Titles([], [], [], [], [])
+    if not layout.pages:
+        return found
+    page = layout.pages[0]
+    for ln in page.lines:
+        if ln.box.cy >= 0.35:
+            continue
+        p, said = plain(ln.text).strip(), ln.text.strip()
+        m = _CREDIT_TITLE.match(p)
+        if m:
+            rest = p[m.end() :]
+            if _CREDIT_TITLE.match(rest.lstrip(" /|-")):
+                rest = ""  # "CREDIT MEMO / NOTE DE CRÉDIT": one title in two languages
+            label = _CREDIT_NUMBER_LABEL.match(rest)
+            if label and label.group().strip():
+                value = rest[label.end() :]
+                if not value.strip(" :#."):  # its number in the cell beside it, if any
+                    beside = sorted((o for o in page.lines if o is not ln and abs(o.box.cy - ln.box.cy) < 0.006
+                                     and o.box.x0 >= ln.box.x1), key=lambda o: o.box.x0)  # fmt: skip
+                    value = plain(beside[0].text) if beside else ""
+                if not _NO_NUMBER.match(value):  # "Credit memo no.: N/A" on an invoice's form: no clue
+                    found.numbered.append(said)
+                elif not value.strip(" :#."):
+                    found.blank.append(said)  # its number may be on the line below: a credit's title on no invoice
+            elif _NO_NUMBER.match(rest):
+                found.credit.append(said)
+            else:
+                found.numbered.append(said)  # its title with its number: "Note de crédit 051527-CR"
+        elif _CREDIT_TITLE_LAST.match(p):
+            found.credit.append(said)
+            if _INVOICE_WORD.search(p):
+                found.invoice.append(said)  # "INVOICE CREDIT NOTE": both on one line
+        elif _INVOICE_TITLE.match(p) and not _beside(page, ln, _COLUMN_HEADING) and not _numbered(page, ln):
+            found.invoice.append(said)
+        elif (_CREDIT_LIKE.match(p) and not _a_fields_value(page, ln) and not _beside(page, ln, _NO_TITLE_BESIDE)
+              and not _in_a_table(page, ln)):  # fmt: skip
+            found.unknown.append(said)
+    return found
+
+
+# A column's heading beside "Invoice" or "Credit" on its row: the heading of a table listing the invoice a credit
+# credits ("Invoice | Date | Customer PO"), or an invoice's line table ("Description | Qty | Credit | Amount"): no title.
+_COLUMN_HEADING = re.compile(
+    r"^(?:invoice\s*|inv\s*\.?\s*|customer\s*|order\s*|due\s*)?(?:date|po|p\s*\.?\s*o\s*\.?|amount|terms|qty|quantity|"
+    r"reference|ref|order|account|ship\s*via|sales\s*(?:rep|person)|salesperson|description|reason|customer)"
+    r"(?:\s*(?:no|number|#))?[^\w:]*$"
+)  # (not a field's label: "Date:" beside a title is no column's heading)
+
+# A document's number: one word with a digit in it ("QV-3310", "#10442"); a page ("1/2") is none.
+_A_NUMBER = re.compile(r"^#?\s*[^\s:]*\d[^\s:]*$")
+_A_PAGE = re.compile(r"^\d+\s*/\s*\d+$")
+
+
+def _a_document_number(text: str) -> bool:
+    """One word with a digit that is no date nor page: a date beside an INVOICE title is no number of its own."""
+    return bool(_A_NUMBER.match(text)) and not _A_PAGE.match(text) and not parse_date(text, prefer_day_first=True)
+
+
+def _numbered(page: PageLayout, ln: Line) -> bool:
+    """ "Invoice" has a number in the cell beside it on its row ("Invoice | QV-3310") or just under it in its box: the
+    label of the invoice a credit names, not the page's title. A title stands alone (a date or a page beside it is no
+    number: B-3700)."""
+    for o in page.lines:
+        if o is ln or not _a_document_number(plain(o.text).strip()):
+            continue
+        if abs(o.box.cy - ln.box.cy) < 0.006 and 0 <= o.box.x0 - ln.box.x1 < 0.15:
+            return True
+        if 0 < o.box.cy - ln.box.cy < 0.03 and o.box.x0 < ln.box.x1 and ln.box.x0 < o.box.x1:
+            return True
+    return False
+
+
+# One of the ways to pay printed beside "CREDIT" on an invoice's form ("CASH | CHEQUE | CREDIT"): no credit's title.
+_WAY_TO_PAY = re.compile(
+    r"^\W*(?:cash|cheque|check|visa|master\s*card|amex|debit|interac|c\s*\.?\s*o\s*\.?\s*d\s*\.?|charge|"
+    r"(?:on\s*)?account|e\s*-?\s*transfer|eft|money\s*order)\W*$"
+)
+
+
+# What beside a credit-like word says it is no title: a way to pay, or a table's other column (B-3682, B-3686).
+_NO_TITLE_BESIDE = re.compile(f"{_WAY_TO_PAY.pattern}|{_COLUMN_HEADING.pattern}")
+
+
+def _beside(page: PageLayout, ln: Line, words: re.Pattern[str]) -> bool:
+    """Another cell on the line's row is ``words`` alone: "Date" beside "Invoice", "CASH" beside "CREDIT"."""
+    return any(o is not ln and abs(o.box.cy - ln.box.cy) < 0.006 and words.match(plain(o.text).strip())
+               for o in page.lines)  # fmt: skip
+
+
+# A cell of words alone, no field's label nor value ("Unit Price", "Paid by"; not "Date:", "Page 1").
+_WORDS = re.compile(r"^[^\d:]*[a-z][^\d:]*$")
+
+
+def _in_a_table(page: PageLayout, ln: Line) -> bool:
+    """Two or more other cells of words on the line's row: a table's headings ("Part | Credit | Net"), whatever they
+    say, not a title standing alone (a field's label beside a title, "Date:", is no heading)."""
+    return sum(o is not ln and abs(o.box.cy - ln.box.cy) < 0.006 and bool(_WORDS.match(plain(o.text).strip()))
+               for o in page.lines) >= 2  # fmt: skip
+
+
+def _a_fields_value(page: PageLayout, ln: Line) -> bool:
+    """The line is a field's value, not a title: a label ending in ":" beside it on its row ("Payment method:
+    Credit") or just above it ("Terms:" over "CREDIT"), or a label of words just left of it, though it has no ":"
+    ("Paid by | Credit")."""
+    for o in page.lines:
+        if o is ln:
+            continue
+        if (abs(o.box.cy - ln.box.cy) < 0.006 and 0 <= ln.box.x0 - o.box.x1 < 0.08
+                and _WORDS.match(plain(o.text).strip())):  # fmt: skip
+            return True
+        if not o.text.rstrip().endswith(":"):
+            continue
+        if abs(o.box.cy - ln.box.cy) < 0.006 and o.box.x1 <= ln.box.x0 + 0.001:
+            return True
+        if 0 < ln.box.cy - o.box.cy < 0.03 and o.box.x0 < ln.box.x1 and ln.box.x0 < o.box.x1:
+            return True
+    return False
+
+
 def _credit_titled(layout: DocLayout) -> bool:
     if not layout.pages:
         return False
-    if any(ln.box.cy < 0.35 and _CREDIT_TITLE.match(plain(ln.text).strip()) for ln in layout.pages[0].lines):
+    titles = _top_titles(layout)
+    if titles.invoice:
+        return False  # titled an invoice too: read as printed, for a person to confirm (``sign_to_confirm``)
+    if titles.credit or titles.numbered or titles.blank:
         return True
+    return bool(_credit_total(layout))
+
+
+def _credit_total(layout: DocLayout) -> str:
+    """The label of a total that says the document credits, as printed ("" with none)."""
     from ..normalize import find_amounts
 
     for page in layout.pages:
@@ -143,8 +312,26 @@ def _credit_titled(layout: DocLayout) -> bool:
                                    and o.box.x0 >= line.box.x0), key=lambda o: o.box.x0)  # fmt: skip
             got = next((amounts[id(o)] for o in row if amounts[id(o)]), [])
             if got and got[-1] >= largest - 0.005:
-                return True
-    return False
+                return line.text.strip()
+    return ""
+
+
+def sign_to_confirm(layout: DocLayout) -> str:
+    """Why the sign of what was read is for a person to confirm ("" when nothing says so): the first page is titled
+    both an invoice and a credit, or carries a credit-like title AP Coder does not read a credit by. Its amounts are
+    read as printed: one clue against another never turns them round."""
+    if not layout.pages or credit_titled(layout):
+        return ""
+    titles = _top_titles(layout)
+    credit = titles.credit + titles.numbered or ([total] if (total := _credit_total(layout)) else [])
+    if titles.invoice and credit:
+        named = ", ".join(f"“{t}”" for t in dict.fromkeys(titles.invoice[:1] + credit[:2]))
+        return (f"the page is titled both an invoice and a credit ({named}): its amounts are read as printed; check "
+                "whether it is a credit, and if it is, that its amounts are negative")  # fmt: skip
+    if titles.unknown:
+        return (f"its title “{titles.unknown[0]}” may say it is a credit: its amounts are read as printed; check "
+                "whether it is a credit, and if it is, that its amounts are negative")  # fmt: skip
+    return ""
 
 
 def credit_printed_positive(layout: DocLayout) -> bool:

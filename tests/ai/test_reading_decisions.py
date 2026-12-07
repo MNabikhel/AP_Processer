@@ -466,3 +466,137 @@ def test_the_address_under_the_companys_own_name_unlabelled_is_where_it_is_suppl
     page = ("Maple Ridge Constructors Ltd.\n1180 Marine Drive, Kamloops, BC V2C 1A4\nFRASER BEND CIVIL LTD.\n"
             "75 Quarry Road, Sudbury, ON P3A 4R7\n")  # fmt: skip
     assert provinces(page, ours=frozenset({vendor_key("Fraser Bend Civil Ltd.")})) == ("BC", "ON")
+
+
+# A supplier that prints its trade name over its own address, JD Edwards keeping it under its legal name.
+TRADE_NAME, LEGAL_NAME = "Larchmont Lift Rentals", "BRACKENRIDGE EQUIPMENT HOLDINGS LTD"
+
+
+def _trade_named(path: Path, gst: str, *, remit: str = "77 Foundry Lane, Red Deer AB T4P 3K2", name: str = TRADE_NAME,
+                 more: tuple[str, ...] = ()) -> Path:  # fmt: skip
+    """An invoice from ``name`` (at the top, over ``remit``, its address), its GST/HST number line ``gst`` ("" for
+    none), billed to the made-up company's own block (``tests.pdfs.ONE_ROW_CUSTOMER``, its own postal code)."""
+    from tests.pdfs import ONE_ROW_ADDRESS, ONE_ROW_CUSTOMER
+
+    return _pdf(path, [[name, remit, *more, "", "INVOICE", "Invoice No: LL-20417", "Invoice Date: 2026-10-06", gst,
+                        "Bill To:", ONE_ROW_CUSTOMER, ONE_ROW_ADDRESS, "",
+                        "Description            Qty   Unit Price    Amount",
+                        "Scissor lift rental    3      400.00     1200.00", "", (300, "Subtotal  1200.00"),
+                        (300, "GST 5%  60.00"), (300, "Total  1260.00")]])  # fmt: skip
+
+
+def test_another_gst_hst_account_of_one_business_names_its_supplier(tmp_path, reference):
+    """The invoice prints its trade name and its branch's GST/HST account (RT0002), the supplier list keeps the
+    business under its legal name with its first account (RT0001): the same business number (the CRA's nine digits,
+    T-36), but nothing matched, so the voucher had no supplier (VENDOR_NOT_IN_MASTER). The one supplier in use whose
+    business number it is gets the invoice, "likely", and the other account is said, as for any supplier (B-3658)."""
+    pipe, store = _offline(tmp_path, reference)
+    _listed(store, (LEGAL_NAME, "10023", "123456782RT0001"), ("Foothills Print Co.", "20001", "100000009RT0001"))
+    result = pipe.process(_trade_named(tmp_path / "branch.pdf", "GST/HST No: 123456782 RT0002"))
+    fr, codes = result.capture.fields["vendor_name"], {i.code for i in result.report.issues}
+    assert result.output["vendor_name"] == LEGAL_NAME and fr.status == "likely", (result.output["vendor_name"], codes)
+    assert any("GST/HST number 123456782RT0002" in r and TRADE_NAME in r for r in fr.reasons)
+    assert "VENDOR_TAX_ACCOUNT_DIFFERS" in codes and "VENDOR_NOT_IN_MASTER" not in codes
+    # Two suppliers in use with that business number under other accounts: neither, as before.
+    _listed(store, (LEGAL_NAME, "10023", "123456782RT0001"), ("Brackenridge Lifts Ltd.", "20001", "123456782RT0003"))
+    result = pipe.process(_trade_named(tmp_path / "two.pdf", "GST/HST No: 123456782 RT0002"))
+    assert result.output["vendor_name"] == TRADE_NAME
+
+
+def _sharing_one_number(store: Store, red_deer: dict[str, str], calgary: dict[str, str]) -> None:
+    """Two supplier numbers of one business with one GST/HST number (its legal name and a second of its names), and
+    what the vendor information list says of each (``red_deer`` for 10023, ``calgary`` for 20001)."""
+    rows = [{"vendor_name": LEGAL_NAME, "erp_id": "10023", "gst": "123456782RT0001", **red_deer},
+            {"vendor_name": "BRACKENRIDGE EQUIPMENT - SOUTH", "erp_id": "20001", "gst": "123456782RT0001",
+             **calgary}]  # fmt: skip
+    from ap_coder.coding import vendor_info
+
+    store.import_vendor_info(vendor_info.master_rows(rows), rows)
+
+
+def test_a_gst_hst_number_two_supplier_numbers_share_is_narrowed_by_the_remit_postal_code(tmp_path, reference):
+    """One business number under two supplier numbers (a remit-to and a branch): the GST/HST number picked neither,
+    so the voucher had no supplier number. The postal code printed outside the bill-to block, the vendor
+    information list's for one of them only, picks that one, with its number, "likely", and a finding that always
+    needs a person (VENDOR_PICKED_BY_ADDRESS); kept for the export as that supplier's number (B-3662)."""
+    from ap_coder.capture.supplier import touchless_gates
+    from ap_coder.coding.bulk import AFTER_PROCESSING, needs_a_person
+    from ap_coder.core.keys import master_vendor_id
+
+    pipe, store = _offline(tmp_path, reference)
+    _sharing_one_number(store, {"postal_code": "T4P 3K2", "email": "ar@brackenridge.ca"},
+                        {"postal_code": "T2E 8N4", "email": "billing@brackenridge-south.ca"})  # fmt: skip
+    result = pipe.process(_trade_named(tmp_path / "postal.pdf", "GST/HST No: 123456782 RT0001"))
+    fr, issues = result.capture.fields["vendor_name"], {i.code: i for i in result.report.issues}
+    assert result.output["vendor_name"] == f"{LEGAL_NAME} #10023" and fr.status == "likely", result.output
+    said = issues["VENDOR_PICKED_BY_ADDRESS"].message
+    assert "T4P 3K2" in said and "10023" in said, said
+    assert touchless_gates([{"code": "VENDOR_PICKED_BY_ADDRESS", "severity": "info"}])
+    assert needs_a_person("info", "VENDOR_PICKED_BY_ADDRESS") and "VENDOR_PICKED_BY_ADDRESS" in AFTER_PROCESSING
+    assert master_vendor_id(store.vendor_ids(), result.output["vendor_name"], "123456782RT0001") == "10023"
+    # No postal code of theirs printed: the e-mail's domain decides, never a public mailbox's.
+    page = _trade_named(tmp_path / "mail.pdf", "GST/HST No: 123456782 RT0001", remit="Box 40, Olds AB T4H 1P3",
+                        more=("billing@brackenridge-south.ca",))  # fmt: skip
+    assert pipe.process(page).output["vendor_name"] == "BRACKENRIDGE EQUIPMENT - SOUTH #20001"
+
+
+def test_a_supplier_picked_by_its_address_is_held_by_an_older_builds_bulk_approval_too(tmp_path, reference):
+    """The finding of a supplier picked by its address was information: an older build after a rollback, which does
+    not know its code, holds from bulk approval only an error or a warning (its ``needs_a_person``: a severity of
+    "error" or "warning", or a code it lists), so it approved in bulk an invoice this build leaves for a person. It is
+    a warning, stored so: every build holds it (B-3698)."""
+    pipe, store = _offline(tmp_path, reference)
+    _sharing_one_number(store, {"postal_code": "T4P 3K2"}, {"postal_code": "T2E 8N4"})
+    result = pipe.process(_trade_named(tmp_path / "postal.pdf", "GST/HST No: 123456782 RT0001"))
+    stored = {i["code"]: i for i in store.get_invoice(result.invoice_id)["validation"]["issues"]}
+    picked = stored["VENDOR_PICKED_BY_ADDRESS"]
+
+    def older_build_holds(severity: str, code: str) -> bool:  # a code it does not know: by its severity alone
+        return severity in ("error", "warning")
+
+    assert picked["severity"] == "warning" and older_build_holds(picked["severity"], picked["code"]), picked
+
+
+def test_a_shared_gst_hst_number_picks_no_supplier_on_an_address_that_does_not_tell_them_apart(tmp_path, reference):
+    """Both postal codes printed, none, the bill-to's postal code being one of theirs, or a public mailbox both use:
+    as before, no supplier is picked, and the finding names every supplier sharing the number, each with its
+    number (B-3662)."""
+    from tests.pdfs import ONE_ROW_ADDRESS
+
+    pipe, store = _offline(tmp_path, reference)
+    calgary = {"postal_code": ONE_ROW_ADDRESS[-7:], "email": "brackenridge@hotmail.ca"}
+    _sharing_one_number(store, {"postal_code": "T4P 3K2", "email": "brackenridge.ar@hotmail.ca"}, calgary)
+    pages = {"both": _trade_named(tmp_path / "both.pdf", "GST/HST No: 123456782 RT0001",
+                                  more=(f"Branch: 9 Bow Trail, Calgary AB {ONE_ROW_ADDRESS[-7:]}",)),
+             "public": _trade_named(tmp_path / "public.pdf", "GST/HST No: 123456782 RT0001",
+                                    remit="Box 40, Olds AB T4H 1P3", more=("brackenridge@hotmail.ca",)),
+             "bill-to": _trade_named(tmp_path / "billto.pdf", "GST/HST No: 123456782 RT0001",
+                                     remit="Box 40, Olds AB T4H 1P3")}  # fmt: skip
+    for case, page in pages.items():
+        result = pipe.process(page)
+        issues = {i.code: i for i in result.report.issues}
+        assert result.output["vendor_name"] == TRADE_NAME, case
+        assert "VENDOR_PICKED_BY_ADDRESS" not in issues, case
+        said = issues["VENDOR_MATCHED_BY_TAX_NUMBER"].message
+        assert "10023" in said and "20001" in said and "BRACKENRIDGE EQUIPMENT - SOUTH" in said, (case, said)
+
+
+def test_the_companys_own_name_with_more_words_is_never_the_supplier(tmp_path, reference):
+    """The company's own name (Settings → Review) printed with more words at the top ("... (Canada) Inc."), the
+    supplier's only in a logo: the exact name was never the supplier (B-2642), but this one was. A name whose words
+    start with one of the company's own names is the company's, unless the supplier list has a supplier of that
+    name: none for a person to fill, or the supplier its GST/HST number is (B-3664)."""
+    from tests.pdfs import ONE_ROW_CUSTOMER
+
+    pipe, store = _offline(tmp_path, reference)
+    store.set_setting("our_names", ONE_ROW_CUSTOMER)
+    ours = "Maple Ridge Holdings (Canada) Inc."
+    result = pipe.process(_trade_named(tmp_path / "ours.pdf", "", name=ours))
+    assert not result.output["vendor_name"] and "MISSING_VENDOR" in {i.code for i in result.report.issues}
+    _listed(store, (LEGAL_NAME, "10023", "123456782RT0001"))
+    result = pipe.process(_trade_named(tmp_path / "numbered.pdf", "GST/HST No: 123456782 RT0001", name=ours))
+    assert result.output["vendor_name"] == LEGAL_NAME
+    # A supplier of the list whose name starts with the company's stays the supplier.
+    _listed(store, ("Maple Ridge Holdings Supply Ltd.", "20001", "100000009RT0001"))
+    result = pipe.process(_trade_named(tmp_path / "supply.pdf", "", name="Maple Ridge Holdings Supply Ltd."))
+    assert result.output["vendor_name"] == "Maple Ridge Holdings Supply Ltd."

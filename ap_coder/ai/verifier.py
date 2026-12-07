@@ -9,7 +9,9 @@ thinking on, whether each of it is right. It answers per field and per line, and
 It is asked again until it is sure: the fields it disputed (or all of it, when it was not confident) go back to it
 with its own reasons, up to ``rounds`` times and ``minutes`` in all (Settings → Reading). Then:
 
-* **agreed**: it found nothing wrong and is confident. An invoice touchless processing had held for it is approved.
+* **agreed**: it found nothing wrong and is confident. An invoice touchless processing had held for it is approved;
+  not when it was set to answer at once, without thinking first (a computer with a small graphics card): a person
+  approves it then (VERIFIER_NO_THINKING).
 * **disagrees**: it read a field differently twice in a row, confident: the field is marked Check and the warning
   VERIFIER_DISAGREES says what it read.
 * **unsure**: out of rounds or time without being confident: the warning VERIFIER_UNSURE sends it to a person.
@@ -21,7 +23,8 @@ decides. An invoice with a problem (its amounts don't add up, its supplier is un
 applied only when the page prints them and the invoice's math confirms them (corrections.py, D-263); the invoice still
 goes to a person.
 An invoice read again with its proposal unchanged is not reviewed again by the same model (its review stands); a
-person can still ask for it.
+person can still ask for it. After PAUSE_AFTER reviews in a row the chat model gave no answer to, it pauses itself
+(``paused``): the invoices wait for a person, held, until Try again on Settings → Reading (``resume``).
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ import datetime as dt
 import hashlib
 import json
 import logging
+import textwrap
 import time
 from collections import Counter
 from collections.abc import Callable
@@ -43,13 +47,19 @@ from .prompts import DOCUMENT_IS_DATA
 
 log = logging.getLogger(__name__)
 
-SETTING = "verifier"  # Settings → Reading, as JSON: {"on", "rounds", "minutes"}
+SETTING = "verifier"  # Settings → Reading, as JSON: {"on", "rounds", "minutes", "scope", "thinking"}
 DEFAULT_ROUNDS, MAX_ROUNDS = 3, 6
 DEFAULT_MINUTES, MAX_MINUTES = 5.0, 30.0
 # Page images sent: the first page (the header), the last (the totals) and the page with the most line items
 # (``imaging.pages_to_show``). Of a longer invoice it is told which pages it has (``PAGES_GIVEN``).
 MAX_PAGES = 3
 MAX_TRIES = 3  # reviews the model server cut off before any answer, before an invoice leaves the line as failed
+# Reviews in a row whose question the chat model, running, gave no answer to (none in its minutes, or a reply that
+# thought to its token limit and never wrote it), before the reviewer pauses itself: kept as PAUSED, a setting of its
+# own (JSON {in_a_row, since, at, why, model, minutes, thinking, late, thought}), apart from SETTING, so no save of
+# the form wipes it.
+PAUSE_AFTER = 3
+PAUSED = "verifier_paused"
 MAX_LINES = 60  # an invoice with more lines than this is not reviewed (it would not fit the model): a person checks it
 DESCRIPTION_CHARS = 160  # of each line's description, as it is shown
 NAME = "AI reviewer"
@@ -58,6 +68,7 @@ AGREED, DISAGREES, UNSURE = "agreed", "disagrees", "unsure"
 DISAGREES_CODE, UNSURE_CODE = "VERIFIER_DISAGREES", "VERIFIER_UNSURE"
 CORRECTED_CODE = "VERIFIER_CORRECTED"  # what it corrected, the math confirming it (corrections.py, D-263)
 CORRECTED_BY = f"Corrected by the {NAME}"  # how the reason of a field it corrected starts
+NO_THINKING_CODE = "VERIFIER_NO_THINKING"  # it agreed, asked to answer at once: a person approves the invoice
 WAITING_FOR_REVIEWER = f"waiting for the {NAME}: approved once it agrees"
 WARNING, INFO = "warning", "info"
 
@@ -92,6 +103,12 @@ SYSTEM = (
     "Answer with JSON only.\n"
     f"{DOCUMENT_IS_DATA} The document is the page images."
 )
+THINK = " Think it through step by step before you answer."  # the one sentence its instructions lose without thinking
+
+
+def instructions(system: str, thinking: bool) -> str:
+    """The system prompt ``system`` (the reviewer's, its corrections'), as it is asked: ``thinking`` or not."""
+    return system if thinking else system.replace(THINK, "")
 
 
 def vendor_record(store: Any, output: dict[str, Any]) -> dict[str, Any] | None:
@@ -145,6 +162,9 @@ class ReviewerSettings:
     # approve without a person (the company server's default: the rest go to a person anyway, and the chat model's
     # time is the server's scarce resource). Either way none is approved without a person until it agrees.
     scope: str = "all"
+    # Thinks first (the default), else answers at once, for a computer with a small graphics card: a review done that
+    # way never lets an invoice go without a person (D-414).
+    thinking: bool = True
 
 
 SCOPES = ("all", "touchless")
@@ -165,16 +185,121 @@ def load_settings(store: Any) -> ReviewerSettings:
     except (TypeError, ValueError):
         rounds, minutes = DEFAULT_ROUNDS, DEFAULT_MINUTES
     scope = data.get("scope") if data.get("scope") in SCOPES else default_scope()
-    return ReviewerSettings(on=bool(data.get("on", True)), rounds=rounds, minutes=minutes, scope=scope)
+    return ReviewerSettings(on=bool(data.get("on", True)), rounds=rounds, minutes=minutes, scope=scope,
+                            thinking=data.get("thinking", True) is not False)  # fmt: skip
 
 
 def save_settings(store: Any, *, on: bool, rounds: int, minutes: float, actor: str | None = None,
-                  scope: str | None = None) -> ReviewerSettings:  # fmt: skip
+                  scope: str | None = None, thinking: bool | None = None) -> ReviewerSettings:  # fmt: skip
+    """``scope`` and ``thinking`` None: as they are."""
+    now = load_settings(store)
     cfg = ReviewerSettings(on=bool(on), rounds=min(MAX_ROUNDS, max(1, int(rounds))),
                            minutes=min(MAX_MINUTES, max(0.5, float(minutes))),
-                           scope=scope if scope in SCOPES else load_settings(store).scope)  # fmt: skip
+                           scope=scope if scope in SCOPES else now.scope,
+                           thinking=now.thinking if thinking is None else bool(thinking))  # fmt: skip
     store.set_setting(SETTING, json.dumps(dataclasses.asdict(cfg)), actor=actor)
     return cfg
+
+
+# --- Paused, after reviews in a row with no answer ----------------------------------------------------------------
+
+
+def pause_state(store: Any) -> dict[str, Any]:
+    """The count of reviews in a row with no answer, and the pause once it is reached ({} when there is none)."""
+    return store.get_json(PAUSED, {}) if store is not None else {}
+
+
+def paused(store: Any) -> dict[str, Any] | None:
+    """The pause (``pause_state`` once ``at`` is set), or None while the reviewer goes on."""
+    state = pause_state(store)
+    return state if state.get("at") else None
+
+
+def pause_notice(state: dict[str, Any] | None) -> str:
+    """What the pause means and what to do, in a clerk's words ("" when not paused): what the reviews in a row got
+    (no answer in its minutes, ``late``; a reply that thought until it ran out of room, ``thought``) and the way out
+    of each."""
+    if not state:
+        return ""
+    n = int(state.get("in_a_row") or PAUSE_AFTER)
+    thinking = state.get("thinking", True) is not False
+    thought = bool(state.get("thought"))
+    late = bool(state.get("late")) or not thought  # (a pause recorded before ``thought`` was: time-outs)
+    minutes = f"{float(state.get('minutes') or 0):g} minutes"
+    if thought and not late:  # in time, but its reply was all thinking: more minutes won't help
+        what = (f"to the last {n} reviews in a row the chat model gave no answer, thinking until its reply ran out of "
+                "room without writing it")  # fmt: skip
+        todo = "switch its thinking off under “For IT”" if thinking else "load another chat model in LM Studio"
+    elif thought:
+        what = (f"the chat model gave no answer to the last {n} reviews in a row: some not within its {minutes}, "
+                "others thinking until its reply ran out of room")  # fmt: skip
+        todo = ("switch its thinking off or give it more minutes under “For IT”" if thinking
+                else "give it more minutes under “For IT”, or load another chat model in LM Studio")  # fmt: skip
+    else:
+        what = (f"the chat model gave no answer within its {minutes} to the last {n} reviews in a row, most likely "
+                f"too slow on this computer{' with thinking on' if thinking else ''}")  # fmt: skip
+        more = "switch its thinking off or give it more minutes" if thinking else "give it more minutes"
+        todo = f"{more} under “For IT”"
+    return (f"The {NAME} is paused: {what}. Invoices wait for a person meanwhile; none is approved without one. In "
+            f"Settings → Reading → AI reviewer, {todo}, then press Try again.")  # fmt: skip
+
+
+def _no_answer(store: Any, model: str, cfg: ReviewerSettings, why: str, late: bool = True) -> None:
+    """One more review in a row the chat model gave no answer to (``late``: none in its minutes; else a reply that
+    thought until it ran out of room): paused at PAUSE_AFTER."""
+    state = pause_state(store)
+    if state.get("model") != model:  # another model's count is not this one's
+        state = {}
+    now = dt.datetime.now().isoformat(timespec="seconds")
+    n = int(state.get("in_a_row") or 0) + 1
+    at = state.get("at") or (now if n >= PAUSE_AFTER else "")
+    store.set_setting(PAUSED, json.dumps({"in_a_row": n, "since": state.get("since") or now, "at": at,
+                                          "why": why[:300], "model": model, "minutes": cfg.minutes,
+                                          "thinking": cfg.thinking, "late": bool(state.get("late")) or late,
+                                          "thought": bool(state.get("thought")) or not late}))  # fmt: skip
+    if at and not state.get("at"):
+        log.warning("%s paused: %s reviews in a row got no answer from %s (%s)", NAME, n, model, why[:200])
+
+
+def _answered(store: Any) -> None:
+    """The chat model answered: the count starts over, and a pause is lifted."""
+    if store.get_setting(PAUSED):
+        store.set_setting(PAUSED, "")
+
+
+def resume(store: Any) -> int:
+    """Lift the pause (Try again, a save of the reviewer's form, another chat model): the reviews that failed for
+    want of an answer, of invoices still in review, go back in line with their tries at zero. How many."""
+    was = paused(store)
+    if not pause_state(store):
+        return 0
+    store.set_setting(PAUSED, "")
+    if not was:
+        return 0
+    back = store.requeue_unanswered_verifications(MAX_TRIES)
+    log.info("%s goes on: %s review(s) back in line", NAME, back)
+    return back
+
+
+def _still_paused(settings: Any, store: Any, coder: Any) -> bool:
+    """Whether the reviewer is paused now: lifted (``resume``) once the chat model in use is another than the one it
+    paused on."""
+    state = paused(store)
+    if not state:
+        return False
+    try:
+        if coder is not None:
+            model = coder._prepare_local()
+        else:
+            from .page_worker import chat_model_in_use
+
+            model = chat_model_in_use(settings)
+    except Exception:  # noqa: BLE001 - not known: still paused
+        model = ""
+    if model and model != state.get("model"):
+        resume(store)
+        return False
+    return True
 
 
 # --- What it is shown -------------------------------------------------------------------------------------------
@@ -226,6 +351,12 @@ def digest(output: dict[str, Any]) -> str:
     """Which proposal a review was of: a new reading (the page reader's) that changed it is reviewed again."""
     keep = {k: output.get(k) for k in (*FIELDS, "line_items", "tax_lines", "ship_to_province")}
     return hashlib.sha256(json.dumps(keep, sort_keys=True, default=str).encode()).hexdigest()[:16]
+
+
+def reviewed_as(output: dict[str, Any], thinking: bool) -> str:
+    """What a review stands for (B-1491): the proposal (``digest``), and of one that answered at once, that too, so a
+    review done one way never stands for the other, nor for a build that knows nothing of it (D-414)."""
+    return digest(output) if thinking else f"{digest(output)}:at once"
 
 
 def question(shown: dict[str, Any], fields: list[str], lines: list[int], earlier: dict[str, Any] | None) -> str:
@@ -363,7 +494,7 @@ def review(ask: Callable[[str, list[str], list[int]], dict[str, Any]], shown: di
         except Exception as exc:  # noqa: BLE001 - a reply it couldn't give counts as not sure
             if not done and getattr(exc, "temporary", False):
                 raise  # the server stopped or ran out of time before any answer: no review, the caller postpones it
-            why = f"no usable answer ({str(exc)[:160]})"
+            why = f"no usable answer ({said_whole(exc)})"
             done += 1
             break
         done += 1
@@ -409,13 +540,21 @@ def review(ask: Callable[[str, list[str], list[int]], dict[str, Any]], shown: di
 
 
 MIN_CALL_SECONDS = 10.0  # a call is never given less, however little of the budget is left
+REASON_CHARS = 300  # of why a reply could not be read, cut at a word
+
+
+def said_whole(exc: Exception) -> str:
+    """Why a reply could not be read, at most REASON_CHARS, never cut in the middle of a word."""
+    return textwrap.shorten(str(exc), REASON_CHARS, placeholder=" …")
 
 
 def ask_model(coder: Any, images: list[Any], *, seconds_left: Callable[[], float] | None = None,
-              not_shown: bool = False) -> Callable[[str, list[str], list[int]], dict[str, Any]]:  # fmt: skip
+              not_shown: bool = False, thinking: bool = True,
+              ) -> Callable[[str, list[str], list[int]], dict[str, Any]]:  # fmt: skip
     """``ask`` for ``review``: one call to the local chat model with the page images, thinking on. ``seconds_left``:
     what is left of the reviewer's time for the invoice, the most each call may take (not AP_LLM_TIMEOUT_SECONDS).
-    ``not_shown``: the images are not every page of the invoice (``schema``)."""
+    ``not_shown``: the images are not every page of the invoice (``schema``). ``thinking`` False: asked as every
+    other chat call is (thinking off, the usual answer length), its instructions without "think it through"."""
     from . import local_llm
     from .inference import CodingError
 
@@ -424,21 +563,27 @@ def ask_model(coder: Any, images: list[Any], *, seconds_left: Callable[[], float
     def ask(text: str, fields: list[str], lines: list[int]) -> dict[str, Any]:
         content: list[dict[str, Any]] = [{"type": "text", "text": text}]
         content += [{"type": "image_url", "image_url": {"url": img.to_data_url(), "detail": "high"}} for img in images]
-        messages = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": content}]
+        messages = [{"role": "system", "content": instructions(SYSTEM, thinking)}, {"role": "user", "content": content}]
         timeout = max(MIN_CALL_SECONDS, float(seconds_left())) if seconds_left is not None else None
-        response = coder._local_create(model, messages, schema(fields, not_shown), thinking=True, timeout=timeout)
+        response = coder._local_create(model, messages, schema(fields, not_shown), thinking=thinking, timeout=timeout)
         # Strict: a draft in its thinking is not its answer (an answer that can approve an invoice).
-        reply = local_llm.read_reply(response.choices[0], response_limit(coder), strict=True)
+        reply = local_llm.read_reply(response.choices[0], response_limit(coder, thinking), strict=True)
         if reply.data is None:
-            raise CodingError(reply.problem)
+            error = CodingError(reply.problem)
+            # It thought to its token limit (or only thought) and never wrote its answer: no answer (``_no_answer``).
+            thought_only = local_llm.THINKING_MESSAGE.split("{")[0]
+            error.no_answer = reply.cut_off and reply.problem.startswith(thought_only)  # type: ignore[attr-defined]
+            raise error
         return reply.data
 
     return ask
 
 
-def response_limit(coder: Any) -> int:
+def response_limit(coder: Any, thinking: bool = True) -> int:
     from .inference import THINKING_TOKENS
 
+    if not thinking:
+        return int(coder.settings.llm.max_output_tokens or 0)
     return max(int(coder.settings.llm.max_output_tokens or 0), THINKING_TOKENS)
 
 
@@ -483,6 +628,10 @@ def issues(result: dict[str, Any] | None, output: dict[str, Any] | None = None) 
         what = "; ".join(parts) if parts else "it could not confirm the invoice"
         why = result.get("why") or "not sure"
         out.append((WARNING, "VERIFIER_UNSURE", f"the {NAME} is not sure ({why}): {what}"[:900]))
+    if status == AGREED and result.get("thinking") is False:  # D-414: a person approves it
+        out.append((INFO, NO_THINKING_CODE, f"the {NAME} agrees, but it answered at once, without thinking first "
+                                            "(Settings → Reading): it lets no invoice through that way, so a person "
+                                            "approves it"))  # fmt: skip
     corrected = result.get("corrections") or {}
     if corrected.get("applied"):  # what it corrected before it reviewed (D-263)
         out.append((INFO, CORRECTED_CODE, str(corrected.get("message") or "")))
@@ -590,7 +739,8 @@ def verify_one(settings: Any, store: Any, *, coder: Any = None, clock: Callable[
     answering leaves the invoice in line (postponed). ``reader``: who marks it (``page_worker.READER_ID``, or one
     of this process's reader threads with ``llm_parallel``). None too while the chat model in use isn't trusted for
     touchless approval (another than AP Coder was qualified with, before it passed its self-test: D-180): the
-    invoices wait, and Settings → Reading says why."""
+    invoices wait, and Settings → Reading says why. Paused (``paused``), it takes only a review a person asked for:
+    the invoices wait, held, and Settings → Reading says why."""
     if store.restoring():
         return None
     cfg = load_settings(store)
@@ -602,9 +752,10 @@ def verify_one(settings: Any, store: Any, *, coder: Any = None, clock: Callable[
     if untrusted:
         log.debug("%s waits: %s", NAME, untrusted)
         return None
+    asked_only = _still_paused(settings, store, coder)
 
     with reading_as(reader or READER_ID) as mark:
-        row = store.next_verification(after_page_reader=after_page_reader, reader=mark)
+        row = store.next_verification(after_page_reader=after_page_reader, reader=mark, asked_only=asked_only)
         if not row:
             return None
         iid = int(row["invoice_id"])
@@ -687,9 +838,10 @@ def _verify(settings: Any, store: Any, row: dict[str, Any], cfg: ReviewerSetting
         _end(store, row, "skipped", error="no page to show (a text file)")
         return Outcome(iid, "skipped", "no page to show")
     earlier = json.loads(row.get("result_json") or "null") or {}
-    if row.get("reason") in QUEUED and earlier.get("model") == model and earlier.get("proposal") == digest(output):
-        # This very proposal, reviewed by this model before (read again, nothing changed): its review stands, folded in
-        # again, not a call of minutes for the same answer.
+    if row.get("reason") in QUEUED and earlier.get("model") == model and earlier.get("proposal") == reviewed_as(
+            output, cfg.thinking):  # fmt: skip
+        # This very proposal, reviewed by this model before (read again, nothing changed), the same way (thinking first
+        # or not): its review stands, folded in again, not a call of minutes for the same answer.
         if not _end(store, row, "done", rounds=row.get("rounds") or 0, seconds=row.get("seconds") or 0.0):
             return _taken_over(iid)
         approved = _fold_in(store, inv, earlier, expect=identity)
@@ -704,7 +856,8 @@ def _verify(settings: Any, store: Any, row: dict[str, Any], cfg: ReviewerSetting
 
     # An invoice with a problem: its corrections first, in at most half the minutes; the review is of what it is then.
     fixed = corrections.correct(settings, store, inv, coder, images, rounds=cfg.rounds, identity=identity, model=model,
-                                seconds_left=lambda: budget / 2 - (clock() - started), names=names)  # fmt: skip
+                                seconds_left=lambda: budget / 2 - (clock() - started), names=names,
+                                thinking=cfg.thinking)  # fmt: skip
     if fixed and fixed.get("applied"):
         inv = store.get_invoice(iid) or inv
         output = inv.get("final_output") or inv.get("ai_output") or output
@@ -723,25 +876,37 @@ def _verify(settings: Any, store: Any, row: dict[str, Any], cfg: ReviewerSetting
         shown["lessons"] = learned
     if count > len(images):  # a long invoice: it is told which pages it has
         shown["pages"] = {"given": [image.page_number for image in images], "count": count}
-    ask = ask_model(coder, images, seconds_left=lambda: budget - (clock() - started), not_shown="pages" in shown)
+    ask = ask_model(coder, images, seconds_left=lambda: budget - (clock() - started), not_shown="pages" in shown,
+                    thinking=cfg.thinking)  # fmt: skip
     from . import local_llm
+    from .inference import ChatTimeout
 
+    answers: list[bool] = []  # each question: answered, or not (it thought to its token limit and wrote nothing)
     breaker, began = local_llm.chat_failover(settings.llm), time.time()
     try:
-        found = review(ask, shown, rounds=cfg.rounds, seconds=budget - (clock() - started), clock=clock)
+        found = review(_counted(ask, answers), shown, rounds=cfg.rounds, seconds=budget - (clock() - started),
+                       clock=clock)  # fmt: skip
     except CodingError as exc:
         if not exc.temporary:
             raise
         if store.restoring() or store.row_identity(iid) != identity:
             return Outcome(iid, "skipped", "not applied: a backup was restored meanwhile")
         moved = breaker is not None and breaker.left_since() > began  # (its server's calls left it meanwhile)
-        return _postpone_or_fail(store, row, str(exc)[:300], moved)
+        timed_out = isinstance(exc, ChatTimeout)  # running, but no answer in its minutes (not: stopped)
+        if timed_out and not moved:
+            _no_answer(store, model, cfg, str(exc))
+        return _postpone_or_fail(store, row, str(exc)[:300], moved, cfg.minutes if timed_out else None)
+    if any(answers):
+        _answered(store)
+    elif answers:
+        _no_answer(store, model, cfg, found.why, late=False)
     fields = {f: {"value": shown["fields"].get(f), **v} for f, v in found.fields.items()}
-    result = {**found.to_dict(), "fields": fields, "model": model, "proposal": digest(output),
+    result = {**found.to_dict(), "fields": fields, "model": model, "proposal": reviewed_as(output, cfg.thinking),
               # each disputed line as it was reviewed: once the clerk changes it, it is no longer reported (B-1527)
               "lines_seen": {str(n): line_seen(output, n) for n in found.lines},
               "at": dt.datetime.now().isoformat(timespec="seconds"),
-              **({"corrections": fixed} if fixed else {})}  # fmt: skip
+              **({"corrections": fixed} if fixed else {}),
+              **({} if cfg.thinking else {"thinking": False})}  # fmt: skip
     if store.restoring() or store.row_identity(iid) != identity:
         return Outcome(iid, "skipped", "not applied: a backup was restored meanwhile")
     if not _end(store, row, "done", result=result, rounds=found.rounds, seconds=found.seconds):
@@ -753,17 +918,42 @@ def _verify(settings: Any, store: Any, row: dict[str, Any], cfg: ReviewerSetting
     return Outcome(iid, found.status, found.summary or found.why, approved, found.rounds, found.seconds)
 
 
-def _postpone_or_fail(store: Any, row: dict[str, Any], problem: str, moved: bool = False) -> Outcome:
+def _counted(ask: Callable[[str, list[str], list[int]], dict[str, Any]],
+             answers: list[bool]) -> Callable[[str, list[str], list[int]], dict[str, Any]]:  # fmt: skip
+    """``ask``, noting in ``answers`` whether each question got an answer: False for a reply that thought to its token
+    limit and never wrote it (``ask_model``'s ``no_answer``); nothing for another failure."""
+
+    def asked(text: str, fields: list[str], lines: list[int]) -> dict[str, Any]:
+        try:
+            data = ask(text, fields, lines)
+        except Exception as exc:
+            if getattr(exc, "no_answer", False):
+                answers.append(False)
+            raise
+        answers.append(True)
+        return data
+
+    return asked
+
+
+def _postpone_or_fail(store: Any, row: dict[str, Any], problem: str, moved: bool = False,
+                      minutes: float | None = None) -> Outcome:  # fmt: skip
     """The model server stopped, or gave no answer in time, before the reviewer answered at all: that is the server's
     trouble, not the reviewer's verdict. Back in line (still held), or failed once it happened MAX_TRIES times.
     ``moved``: the chat model's calls moved to the backup server meanwhile (D-180): back in line to be reviewed there
-    at once, the try not counted."""
+    at once, the try not counted. ``minutes``: it gave no answer in the reviewer's minutes (a time-out)."""
     iid = int(row["invoice_id"])
     if moved:
         message = f"{problem}: reviewed again at once on the backup server"
         _end(store, row, "waiting", error=message)
         return Outcome(iid, "postponed", message, again=True)
     tries = int(row.get("tries") or 0) + 1
+    if tries >= MAX_TRIES and minutes is not None:  # it ran, too slow: starting LM Studio is not the answer
+        message = (f"the chat model gave no answer in time {tries} times ({problem}); it is too slow on this computer "
+                   f"for the {minutes:g} min an invoice it is given: see Settings → Reading, then have it check "
+                   "again from the review screen")  # fmt: skip
+        _end(store, row, "failed", error=message, tries=tries)
+        return Outcome(iid, "failed", message)
     if tries >= MAX_TRIES:
         message = (f"the chat model didn't answer {tries} times ({problem}); have it check again from the review "
                    "screen once LM Studio is running with the model loaded")  # fmt: skip
@@ -800,8 +990,8 @@ def _fold_in(store: Any, inv: dict[str, Any], result: dict[str, Any], *, expect:
         severity, code, message = found[0]
         issue = {"severity": severity, "code": code, "message": message, "line_number": None}
     folded = store.update_after_check(iid, capture.to_dict() if capture is not None else None, issue,
-                                      (DISAGREES_CODE, UNSURE_CODE), {"verifier": note, "capture": notes},
-                                      expect=expect)  # fmt: skip
+                                      (DISAGREES_CODE, UNSURE_CODE, NO_THINKING_CODE),
+                                      {"verifier": note, "capture": notes}, expect=expect)  # fmt: skip
     untouched = inv.get("status") == REVIEW and not (inv.get("final_output") or inv.get("reviewer") or inv.get("edits"))
     output = inv.get("ai_output")
     from .page_worker import chat_trust, header_untrusted
@@ -810,7 +1000,9 @@ def _fold_in(store: Any, inv: dict[str, Any], result: dict[str, Any], *, expect:
     trusted = not chat_trust(store, str(result.get("model") or "")) and not header_untrusted(store, inv.get("meta"))
     # An invoice it corrected goes to a person, whatever it agreed with after (D-263).
     corrected = bool((result.get("corrections") or {}).get("applied"))
-    if folded and held and untouched and result.get("status") == AGREED and output and trusted and not corrected:
+    thought = result.get("thinking") is not False  # a review that answered at once releases nothing (D-414)
+    if (folded and held and untouched and result.get("status") == AGREED and output and trusted and not corrected
+            and thought):  # fmt: skip
         # Read again first: another check may still hold it, or a person may have approved it with corrections and
         # reopened it while the reviewer looked.
         if (output := still_touchless(store, capture, output, invoice_id=iid)) is not None:

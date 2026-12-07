@@ -374,7 +374,11 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
                 more += [f"{sheet['title']} ({sheet['report']}): {lines[0]}", *lines[1:]]
     finally:
         current_store().drop_lease(jde_files.LOADING + token, owner)
-    left = len(sheets) - loaded
+    # (a report's sheet the preview refused: not loaded either, said with the preview's reason; a sheet of no report
+    # is said by the preview alone)
+    refused = [s for s in seen["sheets"] if s["problem"] and s["key"]]
+    more += [f"{s['title']} ({s['report']}): {s['problem']}" for s in refused]
+    left = len(sheets) - loaded + len(refused)
     said = [
         f"Loaded {ui.plural(loaded, 'sheet')} of {upload.name}"
         + (f"; {ui.plural(left, 'sheet')} could not be loaded (each says why below)." if left else ".")
@@ -382,7 +386,9 @@ def _load_all(request: Request, token: str, close_anyway: bool = False) -> JSONR
     current_store().drop_ephemeral(KIND, token)
     drop_upload(surveyed["upload"])
     jde_files._loaded(token)
-    return jde_files._said(request, CARD, said + more, [title for title in tried if title not in kept])
+    return jde_files._said(
+        request, CARD, said + more, [title for title in tried if title not in kept] + [s["title"] for s in refused]
+    )
 
 
 # (a sheet whose write waited for another program's past the database's busy timeout: its transaction kept nothing)

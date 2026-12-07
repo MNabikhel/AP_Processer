@@ -26,7 +26,7 @@ from typing import Any
 from .confidence import LABELS, TAKEN_OFF_REASON, TAX_FIELDS, fuse
 from .instructions import addressed_to_software
 from .layout import IMAGE_EXTENSIONS, CannotRead, build_layout, ocr_available, read_pages
-from .locate import locate
+from .locate import OWN_LABEL, labels_beside, locate
 from .normalize import find_amounts
 from .not_invoice import not_an_invoice, several_invoices
 from .reader import (
@@ -37,6 +37,7 @@ from .reader import (
     listed_items,
     read_fields,
     read_line_items,
+    sign_to_confirm,
     without_account_rows,
 )
 from .reader.progress import layout_rows, read_progress
@@ -46,6 +47,7 @@ from .types import (
     EXTRA_FIELDS,
     FIELDS,
     MISSING,
+    UNLABELLED,
     Box,
     CaptureResult,
     DocLayout,
@@ -343,18 +345,27 @@ def _with_di_lines(items: list[LineReading], di_items: list[LineReading]) -> lis
     return items
 
 
+# The fields the chat model's value fills only when a copy of it is printed beside the field's own label (B-3659).
+_ONLY_BESIDE_ITS_LABEL = ("po_number",)
+
+
 def _ai_readings(layout: DocLayout, ai_values: dict[str, Any]) -> dict[str, list[Reading]]:
     out: dict[str, list[Reading]] = {}
     for field, value in ai_values.items():
         if field not in FIELDS or value in (None, "", 0) and field not in ("subtotal", "grand_total"):
             continue
         found = locate(layout, field, value)
+        unlabelled = field in _ONLY_BESIDE_ITS_LABEL and not any(
+            copy.kind == OWN_LABEL for copy in labels_beside(layout, field, value)
+        )
         if found:
             best = found[0]
-            out[field] = [Reading(field, value, best.raw, best.boxes, min(1.0, 0.75 + 0.25 * best.score), "ai-located")]
+            out[field] = [Reading(field, value, best.raw, best.boxes, min(1.0, 0.75 + 0.25 * best.score),
+                                  "ai-located" + (UNLABELLED if unlabelled else ""))]  # fmt: skip
         else:
             # Not found on the page: weak evidence (it may be derived, or invented).
-            out[field] = [Reading(field, value, str(value), [], 0.45, "ai-not-on-page")]
+            out[field] = [Reading(field, value, str(value), [], 0.45,
+                                  "ai-not-on-page" + (UNLABELLED if unlabelled else ""))]  # fmt: skip
     return out
 
 
@@ -455,6 +466,10 @@ def _discounts_taken_off(items: list[LineReading], targets: list[float]) -> list
 
 ACCOUNT_ROWS_CHECK = "ACCOUNT_ROWS"
 
+ACCOUNT_BALANCE_CHECK = "ACCOUNT_BALANCE"  # an amount due with an earlier balance in it (``account_balance_check``)
+
+SIGN_CHECK = "CREDIT_SIGN"  # the sign of what was read is a person's to confirm (``reader.sign_to_confirm``)
+
 
 def account_rows_check(left_out: list[LineReading]) -> dict[str, Any]:
     """The check that names the rows of the line table left out as the supplier's account, not lines of the invoice
@@ -466,6 +481,51 @@ def account_rows_check(left_out: list[LineReading]) -> dict[str, Any]:
             "detail": f"{'a row' if one else 'rows'} of the line table left out: {named}{more}. "
                       f"{'It is' if one else 'They are'} the supplier's account (an earlier balance, a payment), as "
                       "on a statement: no line of this invoice, so not coded"}  # fmt: skip
+
+
+# A row of the supplier's account above this invoice's charges: what was owed before it.
+_EARLIER_BALANCE = re.compile(
+    r"^(?:previous\s*balance|(?:total\s*)?balance\s*(?:brought\s*)?forward|(?:overdue|past\s*due)\s*(?:balance|amount)|"
+    r"solde\s*(?:precedent|anterieur|reporte))(?![a-z])"
+)
+
+
+def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[str, Any] | None:
+    """The check that names the amount due printed above the total read, with an earlier balance of the supplier's
+    account in it (a statement's or a bill's summary: "Previous balance 215.00 | New charges 882.00 | Total amount
+    due 1,097.00"): this invoice's total leaves that balance out, which a person confirms (a warning,
+    ``bridge.review_issues``). None when the page prints no such amount."""
+    from .normalize import looks_like_money
+    from .reader import _LABELS, _distracted, plain
+
+    fr = fields.get("grand_total")
+    total = fr.value if fr is not None and fr.status != MISSING and isinstance(fr.value, (int, float)) else None
+    if total is None or total <= 0:
+        return None
+    earlier: list[tuple[str, float]] = []
+    due: list[float] = []
+    for page in layout.pages:
+        for line in page.lines:
+            p = plain(line.text).strip()
+            row = [line] + sorted((o for o in page.lines if o is not line and abs(o.box.cy - line.box.cy) < 0.006
+                                   and o.box.x0 >= line.box.x0), key=lambda o: o.box.x0)  # fmt: skip
+            money = next((m for o in row if (m := [v for v, a, b in find_amounts(o.text)
+                                                   if looks_like_money(o.text[a:b])])), [])  # fmt: skip
+            if not money:
+                continue
+            if _EARLIER_BALANCE.match(p):
+                if abs(money[-1]) >= 0.005:
+                    earlier.append((line.text.strip().rstrip(":"), money[-1]))
+            elif any(rx.match(p) for rx, _s in _LABELS["grand_total"]) and not _distracted("grand_total", p):
+                if money[-1] > total + 0.005:
+                    due.append(money[-1])
+    if not earlier or not due:
+        return None
+    named = ", ".join(f"“{words[:60]}” {amount:,.2f}" for words, amount in earlier[:3])
+    return {"code": ACCOUNT_BALANCE_CHECK, "ok": True, "fields": [], "severity": "warning",
+            "detail": f"the page also prints an amount due of {max(due):,.2f}, more than this invoice's total of "
+                      f"{total:,.2f}: it takes in the supplier's account ({named}), left out. That earlier balance is "
+                      "no charge of this invoice; check that the total is this invoice's alone"}  # fmt: skip
 
 
 def _labelled(items: list[LineReading], source: str) -> list[LineReading]:
@@ -798,7 +858,13 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
             if positive and fr.status not in (CHECK, MISSING):
                 fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
                 fr.reasons.append("read as a positive amount on a credit note: check its sign on the page")
+    sign = "" if credit else sign_to_confirm(layout)
+    if sign:  # titled both invoice and credit, or by a credit-like title not known: read as printed, for a person
+        checks.append({"code": SIGN_CHECK, "ok": True, "fields": [], "severity": "warning", "detail": sign})
     _held_back_total(layout, fields)
+    balance = account_balance_check(layout, fields)
+    if balance:
+        checks.append(balance)
     not_invoice = "" if credit else not_an_invoice(layout, fields, items)
     return CaptureResult(fields=fields, line_items=items, checks=checks, layout_source=layout.source,
                          page_count=len(layout.pages) + layout.pages_left_out,

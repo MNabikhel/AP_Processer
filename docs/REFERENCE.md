@@ -67,6 +67,11 @@ only disputes is never changed: a person decides. When an invoice's amounts don'
 it is asked what is wrong; a correction it gives (a freight charge the reading missed, a tax, the total, the
 supplier) is put in only when each amount is printed on the page and the invoice then adds up (a supplier only one
 in the supplier list), marked "AI reviewer", and the invoice still goes to a person (`VERIFIER_CORRECTED`, D-263).
+Its settings: on or off, which invoices it reviews, and under *For IT* its rounds, its minutes an invoice and how it
+answers: thinking first (recommended), or at once, for a computer with a small graphics card, when an invoice it
+agrees with still goes to a person (`VERIFIER_NO_THINKING`, D-414). After three reviews in a row the chat model gave
+no answer to in its minutes, it pauses itself and says so on Settings → Reading, the review queue and Add invoices;
+invoices wait for a person meanwhile, and **Try again** there lets it go on (D-413).
 Models and settings: [docs/LM_STUDIO.md](LM_STUDIO.md).
 
 ## The finance hub feed

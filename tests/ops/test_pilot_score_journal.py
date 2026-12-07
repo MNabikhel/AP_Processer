@@ -73,11 +73,13 @@ def _measured_as_the_bench_does(truth: jde_company.Truth, tmp) -> list[dict]:
             feedback = store.learning_rows(vendor)
             captured = _capture(vendor, "", dt.date.fromisoformat(voucher.gl_date), lines)
             coded = code_from_capture(captured, reference, feedback, store, text="").coding.line_items
+            unit_open = measure._unit_open(store, reference, vendor)
             for line, li in zip(keyed, coded, strict=True):
                 top = measure._ranked(store, reference, vendor, li.description, feedback)
                 posted = SimpleNamespace(account=journal_score.account_of(line))
                 rows.append({"supplier": supplier_key(voucher.supplier_number),
-                             **measure._scored(SimpleNamespace(text=li.description), posted, li, top)})  # fmt: skip
+                             **measure._scored(SimpleNamespace(text=li.description), posted, li, top,
+                                               unit_open)})  # fmt: skip
     return rows
 
 

@@ -21,7 +21,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any
 
-from ..coding.terms import parse_terms, payment
+from ..coding.terms import DUE_FROM_SUPPLIER, parse_terms, payment
 from ..core.memory import vendor_key
 from ..core.store import APPROVED, FAILED, PARKED, PENDING, REJECTED, REVIEW, Store, _in_list
 from ..core.store.reports import OWN_WORK
@@ -391,7 +391,9 @@ def shown_operations(store: Store, today: dt.date | None = None) -> dict[str, An
     (D-198). Shared: read it, don't change it."""
     today = today or dt.date.today()
     return store.shared_answer("insights_operations", lambda: operations(store, today), version=SHOWN_FORMAT,
-                               decode=_operations_of, changes=("vendors",), asked=(today, store.default_terms_days()),
+                               decode=_operations_of, changes=("vendors",),
+                               asked=(today, store.default_terms_days(),
+                                      *([DUE_FROM_SUPPLIER] if store.due_from_supplier() else [])),
                                settle=SETTLE_SECONDS, again=[today.isoformat()])  # fmt: skip
 
 
@@ -442,13 +444,15 @@ def operations(store: Store, today: dt.date | None = None) -> dict[str, Any]:
     taken_amount: Counter[str] = Counter()  # per currency: a yen discount is not dollars
     missed_amount: Counter[str] = Counter()
     default_days, vendor_terms = store.default_terms_days(), store.all_vendor_terms()
+    supplier_first = store.due_from_supplier()  # the supplier's own terms give the discount (D-406)
     # The coding's payment fields of those whose terms (or their vendor's) may give a discount: ``payment`` gives the
     # others none.
     found = {r["id"]: computed(store, r, "pay") for r in approved}
     maybe = [
         i
         for i, f in found.items()
-        if f["pay_terms"] is None or _may_discount(f["pay_terms"], vendor_terms.get(f["pay_vendor"], ""))
+        if f["pay_terms"] is None
+        or _may_discount(f["pay_terms"], vendor_terms.get(f["pay_vendor"], ""), supplier_first)
     ]
     pays = {r["id"]: computed(store, r, "pay")["pay"]
             for r in store.summary_rows(_in_list("id"), (json.dumps(maybe),), "id, broken, pay")}  # fmt: skip
@@ -456,7 +460,9 @@ def operations(store: Store, today: dt.date | None = None) -> dict[str, Any]:
         if r["id"] not in pays:
             continue  # no discount in its terms nor in its vendor's
         final = json.loads(pays[r["id"]]) if pays[r["id"]] is not None else {}
-        p = payment(final, default_days, vendor_terms.get(vendor_key(final.get("vendor_name") or ""), ""))
+        p = payment(
+            final, default_days, vendor_terms.get(vendor_key(final.get("vendor_name") or ""), ""), supplier_first
+        )
         if p.discount_by is None:
             continue
         if r["status"] == PENDING and today <= p.discount_by:
@@ -490,13 +496,13 @@ def payment_facts(final: dict[str, Any]) -> dict[str, Any]:
             "pay_vendor": vendor_key(final.get("vendor_name") or "")}  # fmt: skip
 
 
-def _may_discount(printed: str, vendor_terms: str) -> bool:
+def _may_discount(printed: str, vendor_terms: str, supplier_first: bool = False) -> bool:
     """Whether ``terms.payment`` can find an early-payment discount: in the printed terms, or in the vendor master's
-    when they take their place (none printed, or none understood)."""
+    when they take their place (none printed, or none understood; or ``supplier_first``, D-406)."""
     terms = parse_terms(printed)
     if terms.discount_pct:
         return True
-    if vendor_terms and terms.net_days is None and not terms.on_receipt:
+    if vendor_terms and (supplier_first or terms.net_days is None and not terms.on_receipt):
         vendor = parse_terms(vendor_terms)
         return bool((vendor.net_days is not None or vendor.on_receipt) and vendor.discount_pct)
     return False

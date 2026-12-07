@@ -312,6 +312,17 @@ def test_totals_labelled_in_german_dutch_and_french_are_read(tmp_path):
     assert _amounts(tmp_path / "fr.pdf", fr) == {"subtotal": 100.0, "tax_total": 20.0, "grand_total": 120.0}
 
 
+def test_the_amount_under_please_remit_is_the_total_but_a_remit_to_address_is_not(tmp_path):
+    """B-3656: a total printed only as "Please remit 882.00" was not read: the invoice's total was 0.00. "Please
+    remit to:" over an address, and "Please remit payment upon receipt", are no total."""
+    cells = [(60, 60, "Larchmont Fasteners Ltd."), (60, 75, "Please remit to: Larchmont Fasteners Ltd., 41 Kiln Road"),
+             (60, 90, "Please remit payment upon receipt."), (60, 250, "Hex bolts"), (500, 250, "840.00"),
+             (380, 400, "Subtotal"), (500, 400, "840.00"), (380, 414, "GST 5%"), (500, 414, "42.00")]  # fmt: skip
+    assert _amounts(tmp_path / "none.pdf", cells) == {"subtotal": 840.0, "tax_total": 42.0}
+    remit = [*cells, (380, 428, "Please remit"), (500, 428, "$882.00")]
+    assert _amounts(tmp_path / "remit.pdf", remit) == {"subtotal": 840.0, "tax_total": 42.0, "grand_total": 882.0}
+
+
 def test_a_totals_row_printed_across_the_page_is_read(tmp_path):
     # March of Dimes' sample (sweep 4): "Subtotal" at the left margin, "$3,050" at the right one, more than half the
     # page apart: the subtotal, HST and total were all missing.

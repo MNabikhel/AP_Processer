@@ -149,6 +149,38 @@ def test_a_line_a_person_coded_no_longer_says_to_pick_the_account(chart_company,
     assert [li["reasoning_justification"] for li in stored] == ["Picked by a person."] * 4
 
 
+def test_a_line_left_for_its_business_unit_no_longer_says_to_pick_it_once_coded(chart_company, chart_company_client):
+    """B-3676: B-3655 made the reason of a line whose supplier's lines all went to one object.subsidiary end "…:
+    pick the business unit.", which ``review._LEFT`` (and invoice.js) did not know: once a person picked the account
+    the line kept saying to pick it, and "Use each line's first offer" put its words after that sentence (B-2260,
+    D5)."""
+    from ap_coder.coding.review import FIRST_OFFER, PICKED
+
+    invoice, _ = chart_company.invoices["fifteen_lines"]
+    page = _page(chart_company, chart_company_client, "fifteen_lines")
+    assert all(row.reason.endswith(": pick the business unit.") for row in page.lines)
+    proposed = chart_company.store.get_invoice(page.id)["ai_output"]["line_items"]
+    page.take_first_offer(1, proposed[0]["candidates"][0]["account"])
+    for n, line in enumerate(invoice.lines[1:], start=2):
+        page.set_account(n, line.parts[0].account)
+    assert page.approve()["ok"]
+    stored = chart_company.store.get_invoice(page.id)["final_output"]["line_items"]
+    assert stored[0]["reasoning_justification"] == FIRST_OFFER
+    assert [li["reasoning_justification"] for li in stored[1:]] == [PICKED] * (len(stored) - 1)
+
+
+def test_the_review_screen_knows_a_line_left_for_a_person_as_the_server_does():
+    """invoice.js's ``LEFT_FOR_A_PERSON`` (what "Use each line's first offer" replaces) is ``review._LEFT``."""
+    from pathlib import Path
+
+    import ap_coder
+    from ap_coder.coding.review import _LEFT
+
+    js = (Path(ap_coder.__file__).parent / "web" / "static" / "js" / "invoice.js").read_text(encoding="utf-8")
+    found = re.search(r"const LEFT_FOR_A_PERSON = /(.+?)/;", js)
+    assert found and found.group(1).replace(r"[\s\S]", ".") == _LEFT.pattern
+
+
 def test_lines_the_first_offer_filled_say_so_and_are_learned_as_suggestions_taken(chart_company, chart_company_client):
     """D5: the lines "Use each line's first offer" filled said "picked by a person", and an approval learned them
     as a person's own coding (weighed as a correction in the supplier's coding, 5 against 3). They say "first offer,
@@ -676,3 +708,20 @@ def test_units_typed_over_the_proposed_ones_are_a_persons_though_the_corrected_q
     page.open()
     assert page.form["line_units"] == ["1"] and page.approve()["ok"]
     assert _ledger_rows(store, page.id) == [(1, 1.0, "person")]
+
+
+def test_a_line_filled_on_a_guessed_business_unit_is_marked_to_check(store):
+    """The chart setting to fill the supplier's usual account: the row says the business unit is guessed, to check
+    (its state CHECK), and what decided it; the same account a person picks is theirs."""
+    from ap_coder.ai.offline_coder import WEAK_MATCH
+    from tests.books import FACILITIES, load_chart
+
+    reference = load_chart(store)
+    row = {"predicted_gl_code": "7510.5107", "predicted_cost_center": FACILITIES}
+    before = {**row, "reasoning_justification": f"{WEAK_MATCH}: the business unit is a guess",
+              "decided_by": {"source": "supplier", "lines": 3, "of": 10, "share": 0.3, "unit": "guessed"}}  # fmt: skip
+    view = account_lines._view(reference, row, before, None)
+    assert (view["state"], view["note"]) == (account_lines.CHECK, "Business unit guessed: check it")
+    assert view["why"] == "this supplier's usual object.subsidiary, its business unit a guess"
+    picked = account_lines._view(reference, {**row, "predicted_cost_center": "0031061010"}, before, None)
+    assert picked["state"] != account_lines.CHECK

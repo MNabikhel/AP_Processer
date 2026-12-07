@@ -187,6 +187,26 @@
   </fieldset></form>
 </section>
 <section class="card">
+  <h4>Suppliers on an exempt tax explanation code</h4>
+  <p class="muted">JD Edwards' supplier master gives each supplier a tax explanation code, which voucher entry offers;
+    code E (or a code of yours beginning with E) works out no tax. It is a default, not the law's "exempt": a supply
+    bears no GST/HST when it is exempt, zero-rated, or made by a small supplier not registered. Ticked, an invoice that
+    charges no tax from a supplier on such a code has its lines marked Exempt when it is read, and "No tax charged" is
+    said as information, not a warning; a person still approves it. In British Columbia, Saskatchewan, Manitoba and
+    Quebec nothing changes: the PST, RST or QST not charged is still said and self-assessed. An invoice that charges
+    tax is coded with the tax it charges, ticked or not.</p>
+  {% set on_e, listed = exempt_suppliers %}
+  <p>{% if listed %}{{ on_e }} of the {{ listed }} suppliers loaded from JD Edwards {{ "is" if on_e == 1 else "are" }} on
+    an exempt code.{% if on_e * 2 > listed %} With most on one, the code is likely how vouchers are keyed
+    (tax on G/L lines), not what the suppliers charge: leave this off.{% endif %}{% else %}No supplier list with tax
+    explanation codes is loaded from JD Edwards yet.{% endif %}</p>
+  <form{% if edit %} method="post" action="/accounts/intercompany"{% endif %} class="stack" data-busy="Saving…"><fieldset class="ro-fieldset"{% if not edit %} disabled{% endif %}>
+    <input type="hidden" name="exempt_shown" value="1">
+    <label class="check"><input type="checkbox" name="supplier_exempt_code" value="1"{% if supplier_exempt %} checked{% endif %}> A supplier on an exempt tax explanation code in JD Edwards charges no tax</label>
+    {% if edit %}<button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save</button>{% endif %}
+  </fieldset></form>
+</section>
+<section class="card">
   <h4>Rates in force today</h4>
   <p class="muted small" title="{{ rates_help }}">From {{ rates_source }}.</p>
   <div class="table-wrap">

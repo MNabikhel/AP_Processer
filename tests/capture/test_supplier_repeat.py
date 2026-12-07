@@ -2,9 +2,12 @@
 like the ones it learned from, a vendor name read wrong the same way each time (remembered once AP corrects it), what
 an untouched bulk approval may teach, and a withdrawn approval's teaching taken back after a later one."""
 
+import datetime as dt
+import itertools
 from pathlib import Path
 
 import pymupdf
+import pytest
 
 from ap_coder.capture import build_layout
 from ap_coder.capture.supplier import apply_template, learn
@@ -136,6 +139,323 @@ def test_a_withdrawn_correction_forgets_the_name_and_another_vendor_is_never_tak
     store.remember_vendor_alias(PRINTED, NAME, "123456782", invoice_id=None)
     assert store.vendor_alias(PRINTED, "897654321RT0001") is None
     assert store.vendor_alias(PRINTED, "123456782 RT0001")["vendor_name"] == NAME
+
+
+TRADE, LEGAL, LISTED_GST = "Halyard Sign Works", "PEMBERTON VISUAL MEDIA INC", "123456782RT0001"
+
+
+def _trade_named(path: Path, number: str, gst: str = "") -> Path:
+    """An invoice under the supplier's trade name, its GST/HST number printed (``gst``) or not."""
+    return text_pdf(path, [
+        (40, 50, TRADE, 14), (330, 90, "Invoice No:"), (430, 90, number), (330, 105, "Date:"), (430, 105, "2026-10-19"),
+        *([(40, 70, f"GST/HST No. {gst}")] if gst else []),
+        (40, 300, "Description"), (450, 300, "Amount"), (40, 320, "Window decals"), (450, 320, "400.00"),
+        (330, 560, "Subtotal:"), (450, 560, "400.00"), (330, 575, "GST 5%:"), (450, 575, "20.00"),
+        (330, 595, "Total:"), (450, 595, "420.00"),
+    ])  # fmt: skip
+
+
+def test_a_trade_name_corrected_to_the_supplier_whose_gst_hst_number_it_prints_is_known_again(tmp_path, store):
+    """The invoice prints the supplier's trade name, nothing like the legal name the supplier list keeps, and the
+    supplier's own GST/HST number: AP corrected the name, but an unlike name was never remembered (D-119), so every
+    invoice from it came back under the trade name. A correction backed by the number printed (as read) is
+    remembered; the next invoice printing that name is the supplier's, "likely", and never vouched for (verified)
+    on the name alone, however often AP approves it so (D-409)."""
+    from ap_coder.ai.offline_coder import read_invoice
+
+    first = _trade_named(tmp_path / "a.pdf", "HS-501", "123456782 RT0001")
+    capture = read_invoice(first, store)[0]  # (no supplier list yet)
+    assert capture.fields["vendor_name"].value == TRADE
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"},
+                                {"vendor_name": "Foothills Print Co.", "erp_id": "20001", "gst": "100000009RT0001",
+                                 "status": "active"}], by_erp_id=True)  # fmt: skip
+    _approve(store, first, capture, {"vendor_name": LEGAL})
+    assert store.vendor_alias(TRADE)["vendor_name"] == LEGAL
+    statuses = []
+    for n in range(4):
+        path = _trade_named(tmp_path / f"{n}.pdf", f"HS-6{n}")
+        capture = read_invoice(path, store)[0]
+        statuses.append((capture.fields["vendor_name"].value, capture.fields["vendor_name"].status))
+        _approve(store, path, capture, {})
+    assert statuses == [(LEGAL, "likely")] * 4, statuses
+
+
+def _alias_rows(store, name: str) -> int:
+    """The rows of ``vendor_aliases`` for ``name``: what every build, an older one too, reads as its supplier's."""
+    from ap_coder.core.memory import vendor_key
+
+    with store._conn() as conn:
+        found = conn.execute("SELECT COUNT(*) FROM vendor_aliases WHERE alias_key = ?", (vendor_key(name),))
+        return found.fetchone()[0]
+
+
+def test_a_trade_name_is_kept_where_an_older_build_never_reads_it_as_the_suppliers_name(tmp_path, store):
+    """Each later invoice prints the number too, so each approval remembers the pair again. The trade name was kept
+    among the names AP corrected (``vendor_aliases``), which an older build reads as the supplier's own names: after
+    a rollback it found the supplier in the vendor master by it, and two readings agreeing made it verified and
+    touchless (B-3695, D-409). It is kept apart now: the supplier's here, "likely", but no row an older build reads;
+    its newest approval withdrawn, the one before it still says so; every one withdrawn, it is forgotten."""
+    from ap_coder.ai.offline_coder import read_invoice
+
+    first = _trade_named(tmp_path / "a.pdf", "HS-501", "123456782 RT0001")
+    capture = read_invoice(first, store)[0]  # (no supplier list yet)
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    ids = [_approve(store, first, capture, {"vendor_name": LEGAL})]
+    statuses = []
+    for n in range(3):
+        path = _trade_named(tmp_path / f"{n}.pdf", f"HS-6{n}", "123456782 RT0001")
+        capture = read_invoice(path, store)[0]
+        statuses.append((capture.fields["vendor_name"].value, capture.fields["vendor_name"].status))
+        ids.append(_approve(store, path, capture, {}))
+    later = read_invoice(_trade_named(tmp_path / "b.pdf", "HS-701"), store)[0].fields["vendor_name"]
+    assert statuses == [(LEGAL, "likely")] * 3 and (later.value, later.status) == (LEGAL, "likely"), statuses
+    assert _alias_rows(store, TRADE) == 0 and store.vendor_alias(TRADE, trade_names=False) is None
+    assert store.find_vendor(TRADE, LISTED_GST) is None  # the vendor master never confirms the supplier by it
+    # Filed under the supplier all the same: its history, its lessons, its template.
+    assert store.vendor_key_for(TRADE) == store.vendor_key_for(LEGAL)
+    assert store.supplier_key_for(TRADE, LISTED_GST) == store.supplier_key_for(LEGAL, LISTED_GST) == "id:10023"
+    store.reopen(ids[-1], "Ann", "checking")
+    assert store.vendor_alias(TRADE)["vendor_name"] == LEGAL
+    for invoice_id in ids[:-1]:
+        store.reopen(invoice_id, "Ann", "checking")
+    assert store.vendor_alias(TRADE) is None and store.vendor_key_for(TRADE) != store.vendor_key_for(LEGAL)
+
+
+def test_trade_names_kept_are_few_and_go_with_what_taught_them(tmp_path, store, monkeypatch):
+    """Two approvals kept a trade name, a thousand trade names at most (the oldest go first); an invoice deleted
+    with its lessons takes its trade name with it; approved as printed, the name is no longer taken for the
+    supplier."""
+    from ap_coder.core.store import vendors
+
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    monkeypatch.setattr(vendors, "TRADE_NAMES_KEPT", 2)
+    stamps = itertools.count(1)
+    monkeypatch.setattr(vendors, "_now", lambda: f"2026-11-01T09:{next(stamps):02d}:00")
+    names = ["Larchmont Banner Co.", "Sixpenny Print House", "Quillon Display Studio"]
+    for n, name in enumerate(names):
+        for k in range(3):
+            assert store.remember_vendor_alias(name, LEGAL, LISTED_GST, invoice_id=10 * n + k, read_number=LISTED_GST)
+    assert [bool(store.vendor_alias(name)) for name in names] == [False, True, True]
+    with store._conn() as conn:
+        assert [len(rows) for _, rows in vendors._all_trade_rows(conn)] == [2, 2]
+    store.delete_invoice(22, forget_lessons=True)
+    store.delete_invoice(21, forget_lessons=True)
+    assert store.vendor_alias(names[2]) is None and store.vendor_alias(names[1])["vendor_name"] == LEGAL
+    assert store.remember_vendor_alias(names[1], names[1], invoice_id=30)  # kept as printed: another business
+    assert store.vendor_alias(names[1]) is None and store.vendor_key_for(names[1]) != store.vendor_key_for(LEGAL)
+
+
+def _trade_page(path: Path, number: str, name: str = TRADE, subtotal: float = 612.0, footer: str = "") -> Path:
+    """An invoice printing ``name``, the supplier's own GST/HST number and its due date (``footer``: a line under
+    the totals)."""
+    tax = round(subtotal * 0.05, 2)
+    return text_pdf(path, [
+        (40, 50, name, 14), (40, 70, "GST/HST No. 123456782 RT0001"), (330, 90, "Invoice No:"), (430, 90, number),
+        (330, 105, "Date:"), (430, 105, "2026-10-19"), (330, 120, "Due Date:"), (430, 120, "2026-11-18"),
+        (40, 300, "Description"), (450, 300, "Amount"), (40, 320, "Vinyl lettering"), (450, 320, f"{subtotal:.2f}"),
+        (330, 560, "Subtotal:"), (450, 560, f"{subtotal:.2f}"), (330, 575, "GST 5%:"), (450, 575, f"{tax:.2f}"),
+        (330, 595, "Total:"), (450, 595, f"{subtotal + tax:.2f}"), *([(40, 700, footer)] if footer else []),
+    ])  # fmt: skip
+
+
+def _chat_reading(name: str, number: str, subtotal: float) -> dict:
+    """The chat model's reading of ``_trade_page``: what is printed, the name as printed."""
+    tax = round(subtotal * 0.05, 2)
+    return {"vendor_name": name, "gst_hst_registration_number": LISTED_GST, "invoice_number": number,
+            "invoice_date": "2026-10-19", "due_date": "2026-11-18", "subtotal": subtotal, "gst": tax,
+            "grand_total": round(subtotal + tax, 2)}  # fmt: skip
+
+
+def _trade_name_learned(store) -> None:
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    assert store.remember_vendor_alias(TRADE, LEGAL, LISTED_GST, read_number="123456782 RT0001")
+
+
+# (printed twice, the rule reader reads it off the "payable to" line: "check", one notch below "likely")
+@pytest.mark.parametrize(("read", "status"), [("two readers agree", "likely"), ("printed twice", "check")])
+def test_a_trade_name_however_many_readings_agree_on_it_is_never_verified(tmp_path, store, read, status):
+    """A trade name remembered on the supplier's GST/HST number (D-409) is never more than "likely". But the name
+    found the supplier in the vendor master as one of its own names, so the name check against the master passed
+    and the master's name came in verified as soon as two readings agreed on the trade name (the chat model and
+    the rule reader, or the name printed again in a "payable to" line): approved with no person for a touchless
+    supplier (B-3692)."""
+    from ap_coder.ai.offline_coder import read_invoice
+    from ap_coder.capture.supplier import AUTONOMOUS, should_auto_approve
+    from ap_coder.capture.workflow import capture_invoice
+
+    _trade_name_learned(store)
+    if read == "two readers agree":
+        path = _trade_page(tmp_path / "a.pdf", "HS-931", subtotal=734.0)
+        capture = capture_invoice(path, _chat_reading(TRADE, "HS-931", 734.0), store=store)[0]
+    else:
+        path = _trade_page(tmp_path / "a.pdf", "HS-931", subtotal=734.0,
+                           footer=f"Please make cheques payable to {TRADE}")  # fmt: skip
+        capture = read_invoice(path, store)[0]
+    name = capture.fields["vendor_name"]
+    assert (name.value, name.status) == (LEGAL, status), (name.status, name.reasons)
+    said = f"vendor name is {status}, not verified"
+    assert should_auto_approve(AUTONOMOUS, capture, True, [], False) == (False, said)
+
+
+def test_an_alike_name_ap_corrected_two_readers_agree_on_is_still_the_masters_verified(tmp_path, store):
+    """A misread of the supplier's own name (D-119) is as before: two readings agreeing on it, it is the vendor
+    master's name, verified by the name and the GST/HST number together."""
+    from ap_coder.capture.workflow import capture_invoice
+
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    misread = "PEMBERT0N VISUAL MED1A INC"
+    assert store.remember_vendor_alias(misread, LEGAL, LISTED_GST)
+    path = _trade_page(tmp_path / "a.pdf", "HS-932", misread, 856.0)
+    name = capture_invoice(path, _chat_reading(misread, "HS-932", 856.0), store=store)[0].fields["vendor_name"]
+    assert (name.value, name.status) == (LEGAL, "verified"), (name.status, name.reasons)
+
+
+def test_a_touchless_suppliers_invoice_under_its_trade_name_goes_to_a_person(tmp_path, store):
+    """End to end: the supplier touchless (its template learned from an approved invoice, 30 clean ones), its trade
+    name remembered. The invoice under its own name, read alike by the chat model and the rule reader, is approved
+    with no person; the same invoice under the trade name goes to a person."""
+    from ap_coder.ai.offline_coder import read_invoice
+    from ap_coder.ai.pipeline import finalise_coding
+    from ap_coder.capture.workflow import audit_pick, autonomy_decision, capture_invoice
+    from ap_coder.core.schema import InvoiceCoding
+    from ap_coder.core.store import load_sample_setup
+    from tests.webclient import web_settings
+
+    load_sample_setup(store, cost_centers=False)
+    _trade_name_learned(store)
+    first = _trade_page(tmp_path / "first.pdf", "HS-930", LEGAL, 505.0)
+    _approve(store, first, read_invoice(first, store)[0], {})
+    key = store.supplier_key_for(LEGAL, LISTED_GST)
+    store.set_touchless(True, "Mia")
+    store.set_touchless_limit(100_000, "Mia")
+    clean = [{"field": f"f{n}", "ai_value": "a", "final_value": "a", "correct": True} for n in range(13)]
+    later = dt.datetime.now() + dt.timedelta(seconds=5)  # after the approval's own
+    for i in range(30):
+        store.record_outcomes(key, 10_000 + i, clean, display_name=LEGAL,
+                              at=(later + dt.timedelta(seconds=i)).isoformat(timespec="seconds"))  # fmt: skip
+    decided, rate = {}, store.autonomy_policy().audit_rate  # (a file not picked for the audit sample)
+    for name, number, subtotal in ((LEGAL, "HS-933", 612.0), (TRADE, "HS-934", 734.0)):
+        # The audit sample is picked on the bytes of a file, new each time it is made: looked at once written (B-3702).
+        written = (_trade_page(tmp_path / f"{number}-{n}.pdf", number, name, subtotal) for n in range(200))
+        path = next(p for p in written if not audit_pick(p, rate))
+        reading = _chat_reading(name, number, subtotal)
+        capture, found, profile = capture_invoice(path, reading, store=store)
+        tax = reading["gst"]
+        coding = InvoiceCoding.model_validate({
+            **{k: v for k, v in reading.items() if k != "gst"}, "vendor_name": capture.fields["vendor_name"].value,
+            "currency": "CAD", "supplier_province": "AB", "ship_to_province": "AB", "tax_total": tax,
+            "confidence_score": 1.0,
+            "tax_lines": [{"tax_type": "GST", "province": "AB", "rate": 0.05, "taxable_amount": subtotal,
+                           "tax_amount": tax}],
+            "line_items": [{"line_number": 1, "description": "Vinyl lettering", "quantity": 1, "unit_price": subtotal,
+                            "amount": subtotal, "predicted_gl_code": "6000", "predicted_cost_center": "CC100",
+                            "taxes_applied": ["GST"]}],
+        })  # fmt: skip
+        _, report = finalise_coding(coding, store.reference_data(), web_settings(), store=store)
+        decided[name] = autonomy_decision(store, found, profile, capture, report, path, output=coding.model_dump(),
+                                          pages_read=1)  # fmt: skip
+    assert found == key and decided[LEGAL]["auto"], decided[LEGAL]  # the guard below is not vacuous
+    assert not decided[TRADE]["auto"] and decided[TRADE]["reason"] == "vendor name is likely, not verified"
+
+
+def _small_trade_invoice(path: Path, number: str, gst: str, address: str) -> Path:
+    """A small invoice under the trade name (no GST/HST number needed under $100, T-24), its number printed
+    (``gst``) or not."""
+    return text_pdf(path, [
+        (40, 50, TRADE, 14), (40, 85, address), *([(40, 70, f"GST/HST No. {gst}")] if gst else []),
+        (330, 90, "Invoice No:"), (430, 90, number), (330, 105, "Date:"), (430, 105, "2026-11-04"),
+        (330, 120, "Terms: Net 30"), (40, 300, "Description"), (450, 300, "Amount"), (40, 320, "Window decals"),
+        (450, 320, "18.00"), (330, 560, "Subtotal:"), (450, 560, "18.00"), (330, 575, "GST 5%:"), (450, 575, "0.90"),
+        (330, 595, "Total CAD:"), (450, 595, "18.90"),
+    ])  # fmt: skip
+
+
+@pytest.mark.parametrize("printed", ["", "123456782 RT0001"])
+def test_an_invoice_filed_by_a_trade_name_alone_is_never_bulk_approved(tmp_path, store, printed):
+    """A trade name AP corrected once (D-409) files a later invoice under the supplier. One that prints no GST/HST
+    number (none is needed under $100, T-24) may be another business of the same name: it was filed under the
+    supplier with no finding and bulk approval approved it. It is a warning now, a person checks the supplier; one
+    that prints the supplier's own number is as before (B-3697)."""
+    from ap_coder.ai.pipeline import InvoicePipeline
+    from ap_coder.capture.workflow import learn_from_approval
+    from ap_coder.coding.bulk import bulk_approve
+    from ap_coder.core.store import load_sample_setup
+    from tests.webclient import web_settings
+
+    load_sample_setup(store, cost_centers=False)
+    pipe = InvoicePipeline(web_settings(), store.reference_data(), store=store)
+    first = pipe.process(_trade_named(tmp_path / "a.pdf", "HS-480", "123456782 RT0001"))
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"}],
+                               by_erp_id=True)  # fmt: skip
+    coding = {**store.get_invoice(first.invoice_id)["ai_output"], "vendor_name": LEGAL}
+    for line in coding.get("line_items") or []:
+        line["predicted_gl_code"] = "6000"
+    store.approve_invoice(first.invoice_id, coding, "Ann")
+    learn_from_approval(store, first.invoice_id, coding, actor="Ann")
+    later = pipe.process(_small_trade_invoice(tmp_path / "b.pdf", "7731", printed, "9 Kettle Rd, Brooks, AB T1R 0B2"))
+    invoice = store.get_invoice(later.invoice_id)
+    found = {i["code"]: i for i in invoice["validation"]["issues"]}
+    assert invoice["ai_output"]["vendor_name"] == LEGAL
+    done = bulk_approve(store, store.reference_data(), web_settings(), [later.invoice_id], "Bob")
+    if printed:  # the number confirms the business: as before
+        assert "VENDOR_BY_TRADE_NAME" not in found and done["approved"] == [later.invoice_id], (found, done)
+        return
+    assert found["VENDOR_BY_TRADE_NAME"]["severity"] == "warning", found
+    assert f"{TRADE} is the trade name AP corrected to {LEGAL}" in found["VENDOR_BY_TRADE_NAME"]["message"]
+    assert done["approved"] == [] and [i for i, _ in done["skipped"]] == [later.invoice_id], done
+    from ap_coder.capture.supplier import touchless_gates
+    from ap_coder.coding.bulk import AFTER_PROCESSING
+
+    assert touchless_gates([{"code": "VENDOR_BY_TRADE_NAME", "severity": "warning"}])
+    assert "VENDOR_BY_TRADE_NAME" in AFTER_PROCESSING  # kept from the stored checks when today's are done again
+
+
+def test_a_trade_name_that_is_another_suppliers_own_name_leaves_that_suppliers_invoices_to_it(tmp_path, store):
+    """A trade name AP corrected to one supplier, on an invoice printing that supplier's GST/HST number, is also the
+    name another supplier goes by in the supplier list. That supplier's own invoice printing no number was proposed
+    as the first supplier: it stays the second's, by its own name. With the first supplier's number printed, the
+    trade name still gives the first supplier, as AP taught (D-409, B-3703)."""
+    from ap_coder.ai.offline_coder import read_invoice
+
+    store.import_vendor_master([
+        {"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"},
+        {"vendor_name": TRADE, "erp_id": "20001", "gst": "876543216RT0001", "status": "active"},
+    ], by_erp_id=True)  # fmt: skip
+    assert store.remember_vendor_alias(TRADE, LEGAL, LISTED_GST, invoice_id=7, read_number="123456782 RT0001")
+    own = read_invoice(_trade_named(tmp_path / "a.pdf", "HS-811"), store)[0]
+    name, codes = own.fields["vendor_name"], [c.get("code") for c in own.checks]
+    assert (name.value, "VENDOR_BY_TRADE_NAME" in codes) == (TRADE, False), (name.value, name.reasons, codes)
+    taught = read_invoice(_trade_named(tmp_path / "b.pdf", "HS-812", "123456782 RT0001"), store)[0]
+    assert taught.fields["vendor_name"].value == LEGAL
+
+
+def test_an_unlike_correction_without_the_suppliers_own_gst_hst_number_is_not_remembered(tmp_path, store):
+    """The number read another supplier's, none read, or the name printed the company's own: as before, an unlike
+    name is not remembered (D-119, D-409)."""
+    store.import_vendor_master([{"vendor_name": LEGAL, "erp_id": "10023", "gst": LISTED_GST, "status": "active"},
+                                {"vendor_name": "Foothills Print Co.", "erp_id": "20001", "gst": "100000009RT0001",
+                                 "status": "active"}], by_erp_id=True)  # fmt: skip
+    assert not store.remember_vendor_alias(TRADE, LEGAL, LISTED_GST, read_number="100000009RT0001")
+    assert not store.remember_vendor_alias(TRADE, LEGAL, LISTED_GST, read_number="")
+    assert not store.remember_vendor_alias(TRADE, LEGAL, LISTED_GST)  # the number filled from the list: not read
+    assert store.vendor_alias(TRADE) is None
+    # The company's own name read, the supplier's number printed, AP correcting the name: not remembered either.
+    from ap_coder.capture.workflow import learn_from_approval
+
+    ours = "Maple Ridge Holdings Ltd."
+    store.set_setting("our_names", ours)
+    read = {"vendor_name": ours, "invoice_number": "HS-701", "invoice_date": "2026-10-19", "currency": "CAD",
+            "gst_hst_registration_number": LISTED_GST, "grand_total": 420.0, "line_items": []}  # fmt: skip
+    invoice_id = store.add_invoice(tmp_path / "ours.pdf", read, None)
+    store.approve_invoice(invoice_id, {**read, "vendor_name": LEGAL}, "Ann")
+    learn_from_approval(store, invoice_id, {**read, "vendor_name": LEGAL}, actor="Ann")
+    assert store.vendor_alias(ours) is None
+    # another GST/HST account of the supplier's business is its own
+    assert store.remember_vendor_alias(TRADE, LEGAL, LISTED_GST, read_number="123456782 RT0002")
 
 
 # --- What an approval teaches the template: a bulk approval, a withdrawn one -------------------------------------

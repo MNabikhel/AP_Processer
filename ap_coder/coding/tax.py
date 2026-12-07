@@ -45,6 +45,7 @@ from ..core.tax_setup import (  # noqa: F401  (the names this module had: import
     TaxRateTable,
     TaxSetup,
     TaxTreatment,
+    exempt_code,
     load_tax_mapping,
     rates_path,
 )
@@ -197,6 +198,7 @@ class _TaxCheck:
     two_provinces: bool = False  # GST lines and HST lines, each tax on lines of its own: said once
     holdback: float = 0.0  # a progress billing's holdback as read off it (D-274): a tax may be charged on the rest
     elected: frozenset[str] = frozenset()  # the taxes its supplier's election with us covers (T-16)
+    exempt_code: str = ""  # its supplier's exempt tax explanation code in JD Edwards, taken as charging no tax (D-410)
 
     def add(self, severity: str, code: str, message: str, line: int | None = None) -> None:
         self.findings.append(TaxFinding(severity, code, message, line))
@@ -204,16 +206,19 @@ class _TaxCheck:
 
 def check_taxes(coding: Any, setup: TaxSetup, known_gl_codes: set[str] | None = None,
                 erp_posts: frozenset[str] = frozenset(), canadian: bool = True,
-                holdback: float = 0.0, supplier: str = "") -> list[TaxFinding]:  # fmt: skip
+                holdback: float = 0.0, supplier: str = "", supplier_code: str = "") -> list[TaxFinding]:  # fmt: skip
     """The tax findings of an invoice as coded, in the order the review screen lists them: the tax lines' sums,
     each tax line's amount, rate and province, which lines carry each tax, the regime of the place of supply, a
     non-Canadian tax, exemptions to confirm, the registration numbers and the GL accounts the taxes post to.
     ``erp_posts``: the taxes JD Edwards posts itself from the voucher's pay item (``jde_review.taxes_e1_posts``).
     ``canadian``: False for a company not checked for Canadian tax (a US one, D-267): its tax lines' sums only.
     ``holdback``: a progress billing's holdback as read off it (D-274), 0 for any other invoice. ``supplier``: its
-    supplier's number in the vendor master, for the closely related election (``TaxSetup.elected``, T-16)."""
+    supplier's number in the vendor master, for the closely related election (``TaxSetup.elected``, T-16).
+    ``supplier_code``: its tax explanation code in JD Edwards' supplier master, read only with GL accounts & tax's
+    switch on (``TaxSetup.supplier_exempt``, D-410)."""
     check = _start_tax_check(coding, setup)
     check.elected = setup.elected_taxes(supplier)
+    check.exempt_code = supplier_code.strip().upper() if setup.supplier_exempt and exempt_code(supplier_code) else ""
     check.holdback = holdback
     _tax_lines_add_up(check)
     if not canadian:
@@ -751,9 +756,14 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
         check.foreign = 0.0
     elif not charged and not elected:  # under the election none is due (T-16)
         abroad = coding.supplier_province == OUTSIDE_CANADA
-        check.add(WARNING, "NO_TAX_CHARGED", f"no sales tax charged on a supply in {name}; "
-                  + ("every line is marked exempt, zero-rated or out of scope: confirm it" if all_stated
-                     else _nothing_charged(prov, expected_types, abroad)))  # fmt: skip
+        if check.exempt_code and not abroad and not expected_types & {"PST", "QST"}:  # (D-410: none to self-assess)
+            check.add(INFO, "NO_TAX_CHARGED", f"no sales tax charged on a supply in {name}: the supplier is on tax "
+                      f"explanation code {check.exempt_code} in JD Edwards' supplier master, which GL accounts & tax "
+                      "takes as charging no tax")  # fmt: skip
+        else:
+            check.add(WARNING, "NO_TAX_CHARGED", f"no sales tax charged on a supply in {name}; "
+                      + ("every line is marked exempt, zero-rated or out of scope: confirm it" if all_stated
+                         else _nothing_charged(prov, expected_types, abroad)))  # fmt: skip
     premium = _premium_types(check)
     for extra in sorted(charged - expected_types - premium):
         if check.two_provinces and extra in ("GST", "HST"):

@@ -32,12 +32,43 @@ chat model is **loaded** is the one used, so switching between Gemma and Qwen is
 | Chat reply tokens | 450 (filing), 500 (chat); 2,048 when the model thinks. | 4,096 (`AP_LLM_MAX_TOKENS`); the accounts reply is about 60 tokens a line. |
 | Prompt size | Filing packet ≤ 6,000 characters; chat sized to the loaded context. | Invoice text ≤ 24,000 characters, start and end kept (`AP_LLM_MAX_PROMPT_CHARS`): with the chart and the reply it fits 16,384 tokens. |
 | Temperature | 0 (filing), 0.2 (chat). | 0 (`AP_LLM_TEMPERATURE`). |
-| Thinking | Off: `reasoning_effort` "none" (or "low") as LM Studio 0.4.8+ reports the model takes; answers also read from `reasoning_content` and `<think>`. | Off: `reasoning_effort: "none"` and `chat_template_kwargs.enable_thinking: false`, dropped one by one if a server refuses them; answers also read from the reasoning and `<think>` (`local_llm.THINKING_OFF`). Qwen 3.5 has no `/no_think` switch. The AI reviewer is the one call that asks for thinking **on** (`reasoning_effort: "high"`, `enable_thinking: true`, with 12,000 tokens of room: `local_llm.THINKING_ON`), the same fields dropped if refused. Gemma 4 thinks only when its template is told to (off by default); a thought channel (`<|channel>thought … <channel|>`) is never read as the answer. |
+| Thinking | Off: `reasoning_effort` "none" (or "low") as LM Studio 0.4.8+ reports the model takes; answers also read from `reasoning_content` and `<think>`. | Off: `reasoning_effort: "none"` and `chat_template_kwargs.enable_thinking: false`, dropped one by one if a server refuses them; answers also read from the reasoning and `<think>` (`local_llm.THINKING_OFF`). Qwen 3.5 has no `/no_think` switch. The AI reviewer is the one call that asks for thinking **on** (`reasoning_effort: "high"`, `enable_thinking: true`, with 12,000 tokens of room: `local_llm.THINKING_ON`), the same fields dropped if refused; set to answer at once (*Settings → Reading → AI reviewer → For IT*, D-414), it is asked as every other call. In LM Studio Gemma 4's own reasoning setting is on/off, **on by default**: what each request sends decides (below); a thought channel (`<|channel>thought … <channel|>`) is never read as the answer. |
 | Timeouts | Filing 90 s; chat and thinking 300 s; a page 900 s; loading a model ≥ 120 s; model list 2 s. | Chat 600 s (`AP_LLM_TIMEOUT_SECONDS`); a page 1,200 s for each word (`AP_PAGE_READER_TIMEOUT_SECONDS`); loading 300 s; model list 1.5–3 s. |
-| Retries | Never sends a timed-out request again by itself; stops after two timeouts or three failures in a row. | **Never sends a request again by itself** (`max_retries=0` for chat and pages); a page that failed is read later. |
+| Retries | Never sends a timed-out request again by itself; stops after two timeouts or three failures in a row. | **Never sends a request again by itself** (`max_retries=0` for chat and pages); a page that failed is read later. The AI reviewer pauses itself after three reviews in a row get no answer, until Try again on *Settings → Reading* (D-413). |
 | Parallel requests | One reading job at a time; no parallel filing. | **One chat request at a time** per process, whatever `--workers` says (`local_llm.CHAT_LOCK`), and one page at a time. The chat model and OvisOCR2 may answer at once: they are different models. |
 | Unloading | Only its own chat model when you switch it in Setup; never OvisOCR2 or the embedding model. | **Never unloads the chat or embedding model.** Only an OvisOCR2 instance loaded shorter than a page needs, once the 20,480-token one is in (as CloseDesk does). |
 | Model missing | Setup says what to load; OCR alone meanwhile. | *Settings → Reading* says what to load; invoices are read by OCR and wait for a person; lines are left for AP. |
+
+### What the model servers do with what AP Coder sends
+
+Read on 7 December 2026. LM Studio's own words are its documentation and changelog; a measurement by another project
+is called that.
+
+- **`reasoning_effort` "high" on Gemma 4** (the AI reviewer's): LM Studio lists Gemma 4's reasoning options as "off"
+  and "on", default "on" (its `GET /api/v1/models` documentation, lmstudio.ai/docs/developer/rest/list), and takes
+  `reasoning_effort` on `/v1/chat/completions` since 0.4.8 (its changelog). Measured by others, a graded value it
+  doesn't list is answered, with a log warning, and thinking on: "Reasoning setting 'medium' is not supported by model
+  'google/gemma-4-12b'. Supported settings: 'on', 'off'. Falling back to reasoning setting 'on'." (openclaw issue
+  #181888, LM Studio 0.4.26); "low" and "xhigh" fell back to "on", "none" gave no reasoning at all, and the literal
+  "on" and "off" were refused with HTTP 400 (llmtui pull request #222, Gemma 4 E4B). "high" itself was measured by
+  neither. Thinking on is what the reviewer asks for, so the warning is harmless and the request is not changed; the
+  other calls' "none" works.
+- **`chat_template_kwargs.enable_thinking`** is ignored by LM Studio: its bug tracker #1990 (open; LM Studio 0.4.15,
+  Qwen 3.5 9B, a comment saying Gemma 4 too), and llmtui #222 measured Gemma 4 still thinking with it false. It is
+  sent for the servers that read it (llama.cpp's server, vLLM).
+- **A request AP Coder gives up on at its time-out:** LM Studio's server logs "Client disconnected. Stopping
+  generation... (If the model is busy processing the prompt, it will finish first.)", quoted from its log in its bug
+  tracker #1143 (open) and #2594 (LM Studio 0.4.28, a non-streamed `/v1/chat/completions`): users' reports, not its
+  documentation. And it runs several requests at once ("By default, Max Concurrent Predictions is set to 4", processed
+  "in parallel, instead of queued": lmstudio.ai/docs/app/advanced/parallel-requests). So a try sent at once after a
+  time-out shares the graphics card with the prompt it abandoned: why each review's tries wait a minute apart, and why
+  the reviewer pauses after three reviews in a row get no answer (D-413).
+- **What a page picture costs:** Gemma 4 turns each picture into a number of tokens set by its resolution, with
+  budgets of 70 to 1,120, and advises the higher budgets for "OCR, document parsing, or reading small text" (Google's
+  model card, huggingface.co/google/gemma-4-12B-it). AP Coder sends at most a million pixels a page, about 440
+  tokens (`imaging.MAX_PIXELS`, B-1414), three pages at most, against up to 12,000 tokens of thinking room
+  (`inference.THINKING_TOKENS`): smaller pictures would save little time and cost what the reviewer can read, so
+  they are not offered. On a computer too slow for the reviewer, set it to answer at once (D-414).
 
 ## Settings in LM Studio for both apps
 
@@ -83,8 +114,8 @@ page reader stays OvisOCR2.
    Attention on**, left unloaded (AP Coder loads it, with Flash Attention).
 5. **Developer → Start server**; Just-in-Time loading on, auto-evict off (above).
 6. **Load Gemma 4 12B, and unload Qwen** if it is loaded: keep one chat model loaded. With two, AP Coder uses
-   one of them, and the double-click's summary names it and says to unload the other. Leave Gemma's *Thinking* off
-   (its default).
+   one of them, and the double-click's summary names it and says to unload the other. Leave Gemma's *Thinking* as it
+   is (on, LM Studio's default for it): each request says whether it thinks, and only the AI reviewer asks it to.
 7. **Double-click APProcessor.** Its summary says *Chat model: …gemma-4-12B… loaded in LM Studio (can see pages)*
    and *Chat model test passed*; *Settings → Reading* shows the chat model as Gemma and OvisOCR2's self-test once
    it has run. Nothing else to check.

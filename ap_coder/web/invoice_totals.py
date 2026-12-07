@@ -55,8 +55,8 @@ METER_ABOUT = {
 }
 
 
-def due_text(coding: dict[str, Any], default_days: int, vendor_terms: str = "") -> str:
-    p = payment(coding, default_days, vendor_terms)
+def due_text(coding: dict[str, Any], default_days: int, vendor_terms: str = "", supplier_first: bool = False) -> str:
+    p = payment(coding, default_days, vendor_terms, supplier_first)
     text = terms_describe(p) + (" (vendor master terms)" if p.source == "vendor" else "")
     if len(dates := p.instalments()) > 1:  # JD Edwards' split payments (D-302)
         text += f" · the first of {len(dates)} payments: " + ", ".join(f"{d:%b} {d.day}" for d in dates)
@@ -66,7 +66,8 @@ def due_text(coding: dict[str, Any], default_days: int, vendor_terms: str = "") 
 
 
 def summary(coding: InvoiceCoding, report: Any, errors: list[Any], warnings: list[Any], default_days: int,
-            vendor_terms: str, setup: Any = None, canadian: bool = True) -> dict[str, Any]:  # fmt: skip
+            vendor_terms: str, setup: Any = None, canadian: bool = True,
+            supplier_first: bool = False) -> dict[str, Any]:  # fmt: skip
     """The invoice at a glance: supplier, number, dates, status, confidence and the amount. ``canadian``: False for a
     company not checked for Canadian tax (a US one, D-267): the ship-to printed only, never a province worked out
     (B-2871)."""
@@ -77,7 +78,7 @@ def summary(coding: InvoiceCoding, report: Any, errors: list[Any], warnings: lis
     meta = [
         (f"{'Credit note' if credit else 'Invoice'} {coding.invoice_number}", "Invoice number"),
         (f"Issued {coding.invoice_date}" if coding.invoice_date else "", "Invoice date"),
-        (due_text(coding.to_output(), default_days, vendor_terms) if coding.grand_total > 0 else
+        (due_text(coding.to_output(), default_days, vendor_terms, supplier_first) if coding.grand_total > 0 else
          "Nothing to pay: a credit" if credit else "", "Payment due"),
         (province_label(supply) if supply or canadian else "", "Place of supply"),
         (f"GST/HST {coding.gst_hst_registration_number}" if coding.gst_hst_registration_number else "",

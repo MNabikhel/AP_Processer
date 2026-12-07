@@ -93,10 +93,11 @@ def _credit_note(titled: bool, grand_total: Any) -> bool:
 # describes (``ops.help.CHECKS``) is kept too: never dropped unseen.
 AFTER_PROCESSING = frozenset({
     "FILE_CUT_OFF", "AZURE_DI_DISAGREES", "AZURE_DI_NOT_COMPARED", "VERIFIER_DISAGREES", "VERIFIER_UNSURE",
-    "VERIFIER_CORRECTED",
+    "VERIFIER_NO_THINKING", "VERIFIER_CORRECTED",
     "CAPTURE_TOTALS", "CAPTURE_CHECK_FIELDS", "TEXT_LAYER_MATCHES_PAGE", "LINE_ITEMS_AGREE", "INVOICE_DATE_NOT_FOUND",
     "PAGES_NOT_READ", "CURRENCY_NOT_FOUND", "NOT_AN_INVOICE", "LINE_AMOUNTS_TO_CHECK",
-    "ACCOUNT_ROWS_LEFT_OUT", "TEXT_ADDRESSED_TO_SOFTWARE", "SEVERAL_INVOICES",
+    "ACCOUNT_ROWS_LEFT_OUT", "TEXT_ADDRESSED_TO_SOFTWARE", "SEVERAL_INVOICES", "SIGN_TO_CONFIRM",
+    "VENDOR_PICKED_BY_ADDRESS", "VENDOR_BY_TRADE_NAME",
 })  # fmt: skip
 
 
@@ -476,6 +477,24 @@ _PAYS: dict[str, tuple[str, bool, str, str]] = {}
 PAYS_KEPT = 16_384
 
 
+def lines_for_a_person(lines: Any) -> str:
+    """Why the lines of a coding (as stored) leave it for a person, whatever its checks say ("" for none): lines coded
+    from other vendors' approvals (``supplier.others_reason``, D-241), and lines filled with the supplier's usual
+    account on a business unit only guessed (``offline_coder.unit_guessed``): "check 2 guessed accounts: ..."."""
+    from ..ai.offline_coder import unit_guessed
+    from ..core.ui import plural
+
+    numbers = [str(li.get("line_number") or n) for n, li in enumerate(lines or [], 1)
+               if unit_guessed(li.get("decided_by"), li.get("reasoning_justification"))]  # fmt: skip
+    guessed = ""
+    if numbers:
+        *first, last = numbers
+        which = (f"the business units of lines {', '.join(first)} and {last} are guesses" if first else
+                 f"the business unit of line {last} is a guess")  # fmt: skip
+        guessed = f"check {plural(len(numbers), 'guessed account')}: {which}"
+    return "; ".join(r for r in (others_reason(others_coded(lines)), guessed) if r)
+
+
 def queue_facts(row: Any) -> dict[str, Any]:
     """What the queue reads of an invoice (its columns, the JSON ones decoded), kept in the invoices' summary (D-110,
     D-155): picked for the audit sample; of one in review, also the stamps of its stored checks ("", None without
@@ -502,7 +521,7 @@ def queue_facts(row: Any) -> dict[str, Any]:
             "q_pick": codes_to_pick(lines, False, hint=False).removesuffix(" to approve"),
             "q_pick_cc": codes_to_pick(lines, True, hint=False).removesuffix(" to approve"),
             "q_pay": json.dumps(pay, separators=(",", ":")),
-            "q_others": others_reason(others_coded(lines)) or None}  # fmt: skip
+            "q_others": lines_for_a_person(lines) or None}  # fmt: skip
 
 
 def bulk_approve(
@@ -574,8 +593,8 @@ def _still_clean(store: Store, reference: ReferenceData, settings: Settings, inv
                                                    store.last_pay_from(key))  # fmt: skip
     if _credit_note(bool((store.get_capture(invoice_id) or {}).get("credit_note")), coding.grand_total):
         return None, "it is a credit note: a credit is always applied by a person"
-    others = others_reason(others_coded(coded.get("line_items")))
-    if others:  # a line coded from other vendors' approvals: a person looks at it (D-241)
+    others = lines_for_a_person(coded.get("line_items"))
+    if others:  # a line from other vendors' approvals, or on a guessed business unit: a person looks at it (D-241)
         return None, _plain(others, "")
     moved = moved_off_hold(store, inv["ai_output"], coding) if server else []
     if moved:  # a held vendor's, by the GST/HST number or bank account it shows (B-1551)

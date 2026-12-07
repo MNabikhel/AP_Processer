@@ -39,10 +39,12 @@ from .types import (
     FIELDS,
     LIKELY,
     MISSING,
+    NOT_TAKEN,
     PART_OF_TERMS,
     RIVAL_NAME,
     TAKEN_OFF,
     TWO_SUBTOTALS,
+    UNLABELLED,
     UNMEASURED,
     UNSETTLED,
     VERIFIED,
@@ -524,6 +526,17 @@ def _vouched_first(groups: list[_Group]) -> None:
         groups.insert(1, rival)
 
 
+def _unlabelled(g: _Group) -> bool:
+    """Read only by the chat model, printed beside no label of its field, or nowhere (``UNLABELLED``)."""
+    return all(UNLABELLED in r.method for _, r in g.readings)
+
+
+def _labelled_first(groups: list[_Group]) -> None:
+    """The chat model's values printed beside no label of their field (``UNLABELLED``) come after every other reader's:
+    never chosen, they stay rivals. In place."""
+    groups.sort(key=_unlabelled)
+
+
 def _whole_first_word(groups: list[_Group]) -> None:
     """One OCR engine missed the start of the name ("ipements Saint-Laurent" for "Équipements Saint-Laurent", an
     accented capital it could not see): the reading that has the whole first word goes first. The two still
@@ -616,8 +629,9 @@ def _choose_readings(by_source: dict[str, dict[str, list[Reading]]], fields: tup
             _whole_first_word(groups)
         if layout_source == "text":
             _exact_text_first(groups)
+        _labelled_first(groups)
         all_groups[f] = groups
-        chosen[f] = groups[0] if groups else None
+        chosen[f] = groups[0] if groups and not _unlabelled(groups[0]) else None
         if len(groups) > 1:
             contest[f] = groups[1].strength() / max(groups[0].strength(), 1e-9)
 
@@ -666,7 +680,7 @@ def _field_result(fz: _Fusion, f: str) -> FieldResult:
     """One field's value, confidence and status, with the reasons in the order they apply."""
     g = fz.chosen.get(f)
     if g is None:
-        return FieldResult(f, None, 0.0, MISSING, [], {}, ["not found on the invoice"])
+        return FieldResult(f, None, 0.0, MISSING, [], {}, ["not found on the invoice", *_not_taken(fz, f)])
     sources = sorted({s for s, _ in g.readings})
     # The template agreeing at a spot it does not vouch for is not a reader of its own: the evidence is the others'.
     vouched = sorted({s for s, r in g.readings if UNSETTLED not in r.method}) or sources
@@ -687,6 +701,13 @@ def _field_result(fz: _Fusion, f: str) -> FieldResult:
         | {f"other:{grp.value}": ", ".join(sorted({s for s, _ in grp.readings})) for grp in fz.all_groups[f][1:3]},
         reasons=reasons, evidence=evidence, label=next((r.label for _, r in g.readings if r.label), ""),
     )  # fmt: skip
+
+
+def _not_taken(fz: _Fusion, f: str) -> list[str]:
+    """What the chat model read for a field it fills only beside the field's own label, and why it is not taken."""
+    return [f"the chat model read {g.value}, " + ("printed nowhere on the page" if not g.best().boxes else
+            f"printed with no {LABELS.get(f, f)} label beside it") + NOT_TAKEN
+            for g in fz.all_groups.get(f, []) if _unlabelled(g)]  # fmt: skip
 
 
 def _raw_strength(fz: _Fusion, f: str, g: _Group, sources: list[str], reasons: list[str]) -> float:

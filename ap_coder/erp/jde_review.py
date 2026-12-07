@@ -27,6 +27,7 @@ from .jde_voucher import (
     TERMS_CREDIT,
     TERMS_DEFAULT,
     TERMS_GROUP,
+    TERMS_SUPPLIER,
     TERMS_TABLE,
     _accounts_once,
     _check_tax_area,
@@ -92,7 +93,8 @@ def voucher_findings(output: dict[str, Any], settings: JdeSettings, an8: str) ->
                         f"this one has {len(number)}", None))  # fmt: skip
         elif code == "JDE_PO_LONG":
             out.append((ERROR, "JDE_PO_LONG", f"JD Edwards keeps 8 characters of the PO number: “{po}” has "
-                        f"{len(po)}. Type the PO number as JD Edwards has it", None))  # fmt: skip
+                        f"{len(po)}. Type the PO number as JD Edwards has it, or clear the PO number if the invoice "
+                        "is on no purchase order", None))  # fmt: skip
         elif code == "JDE_DATE_RANGE":
             out.append((ERROR, "JDE_DATE_RANGE", f"JD Edwards: the {problem}", None))
         elif code == "JDE_CURRENCY":
@@ -261,6 +263,9 @@ def voucher_view(
     elif source == TERMS_CREDIT:
         terms_text = "Not sent (a credit): JD Edwards takes no terms code on a credit memo"
         terms_note = "Not sent to JD Edwards: a credit memo goes without a terms code"
+    elif source == TERMS_SUPPLIER:  # (D-406)
+        terms_text = "Not sent: JD Edwards uses the supplier's own terms (Settings → Review)"
+        terms_note = "Not sent to JD Edwards: it uses the supplier's own terms (Settings → Review)"
     elif settings.terms_codes and key:
         terms_text = f"Not sent: no code for {key}, JD Edwards uses the supplier's own terms"
         terms_note = f"No JD Edwards code for {key}: it uses the supplier's own terms"
@@ -268,7 +273,9 @@ def voucher_view(
         terms_text = "Not sent: JD Edwards uses the supplier's own terms"
         terms_note = "Not sent to JD Edwards: it uses the supplier's own terms"
 
-    if not settings.send_due_date:
+    if source == TERMS_SUPPLIER:  # (``due_sent``)
+        due_text = "Not sent: JD Edwards works it out from the supplier's own terms (Settings → Review)"
+    elif not settings.send_due_date:
         due_text = "Not sent: JD Edwards works it out"
     elif source == TERMS_GROUP:  # (``due_sent``)
         due_text = f"Not sent: JD Edwards works it out from the intercompany terms code {code}"

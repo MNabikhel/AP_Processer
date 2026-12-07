@@ -110,6 +110,15 @@ def test_store_keeps_the_due_date_and_the_default(tmp_path):
     assert store.default_terms_days() == 30
 
 
+def test_where_the_due_date_comes_from_reads_as_the_invoice_unless_the_supplier_is_saved(tmp_path):
+    store = Store(tmp_path / "a.db")
+    assert not store.due_from_supplier()  # an older database: no such setting (D-406)
+    store.set_setting("due_date_from", " Supplier ")
+    assert store.due_from_supplier()
+    store.set_setting("due_date_from", "the vendor, please")  # unreadable: the invoice's
+    assert not store.due_from_supplier()
+
+
 def test_upgrade_fills_in_due_dates(tmp_path):
     path = tmp_path / "old.db"
     store = Store(path)
@@ -495,3 +504,137 @@ def test_jd_edwards_terms_longer_than_terms_are_read_are_said_not_read_as_none()
     assert payment(issued, 30, jde_meaning("N18", table)).due == dt.date(2026, 7, 14)
     longest = payment(issued, 30, jde_meaning("D60", table))
     assert (longest.due, longest.discount_by) == (dt.date(2026, 4, 15), dt.date(2026, 3, 16))
+
+
+# An invoice printing Net 30 and its date, from a supplier whose own terms in the supplier list differ (D-406).
+PRINTED_NET_30 = {"vendor_name": "Ridgeline Valve Co", "invoice_date": "2026-05-04", "grand_total": 226.0,
+                  "subtotal": 200.0, "payment_terms": "Net 30", "due_date": "2026-06-03"}  # fmt: skip
+
+
+def test_the_suppliers_own_terms_give_the_due_date_when_settings_say_so():
+    own = payment(PRINTED_NET_30, 30, "Due on receipt", supplier_first=True)
+    assert (own.due, own.source) == (dt.date(2026, 5, 4), "vendor")
+    printed = payment(PRINTED_NET_30, 30, "Due on receipt")  # the default: as before
+    assert (printed.due, printed.source) == (dt.date(2026, 6, 3), "printed")
+    assert (PRINTED_NET_30["payment_terms"], PRINTED_NET_30["due_date"]) == ("Net 30", "2026-06-03")  # as read
+
+
+def test_in_supplier_mode_the_discount_is_the_suppliers_not_the_printed_one():
+    two_ten = {**PRINTED_NET_30, "payment_terms": "2/10 Net 30", "due_date": ""}
+    today = dt.date(2026, 5, 6)
+    assert payment(two_ten, 30, "Net 45").discount_by == dt.date(2026, 5, 14)
+    assert "DISCOUNT_AVAILABLE" in [f[1] for f in payment_findings(two_ten, 30, today, vendor_terms="Net 45")]
+    own = payment(two_ten, 30, "Net 45", supplier_first=True)
+    assert (own.due, own.discount_by, own.discount_amount) == (dt.date(2026, 6, 18), None, 0.0)
+    codes = [f[1] for f in payment_findings(two_ten, 30, today, vendor_terms="Net 45", supplier_first=True)]
+    assert "DISCOUNT_AVAILABLE" not in codes
+    theirs = payment(PRINTED_NET_30, 30, "2/15 Net 45", supplier_first=True)
+    assert (theirs.due, theirs.discount_by, theirs.discount_amount) == (dt.date(2026, 6, 18), dt.date(2026, 5, 19), 4.0)
+
+
+def test_a_suppliers_code_not_worked_out_leaves_the_printed_due_date():
+    unsupported = "JD Edwards terms code Z0: rule not supported (proximate month 3, day 15)"
+    for terms in ("Z0", unsupported, ""):  # no payment terms loaded, a rule not worked out, none
+        p = payment(PRINTED_NET_30, 30, terms, supplier_first=True)
+        assert (p.due, p.source) == (dt.date(2026, 6, 3), "printed"), terms
+
+
+def test_with_no_invoice_date_to_count_from_the_suppliers_terms_leave_the_printed_due_date():
+    """With the due date from the supplier's own terms, an invoice whose date is missing or can't be counted from
+    still shows, keeps and is warned on the due date it prints, as before: the supplier's terms give none (B-3678)."""
+    from ap_coder.core.store._base import _due
+
+    for no_date in ("", "9999-12-31"):
+        undated = {**PRINTED_NET_30, "invoice_date": no_date}
+        p = payment(undated, 30, "Due on receipt", supplier_first=True)
+        assert (p.due, p.source) == (dt.date(2026, 6, 3), "printed"), no_date
+        assert _due(undated, 30, "Due on receipt", supplier_first=True) == "2026-06-03"
+        said = {f[1]: f[2] for f in payment_findings(undated, 30, dt.date(2026, 6, 10), vendor_terms="Due on receipt",
+                                                     supplier_first=True)}  # fmt: skip
+        assert said["PAYMENT_OVERDUE"].startswith("due 2026-06-03")
+        assert "the due date shown is the invoice's" in said["TERMS_FROM_SUPPLIER"]
+
+
+def test_a_printed_due_date_before_the_invoice_date_is_still_warned_in_supplier_mode():
+    early = {**PRINTED_NET_30, "due_date": "2026-04-20"}
+    said = {f[1]: f[2] for f in payment_findings(early, 30, dt.date(2026, 5, 6), vendor_terms="Net 45",
+                                                 supplier_first=True)}  # fmt: skip
+    assert said["DUE_BEFORE_INVOICE"] == "due date 2026-04-20 is before the invoice date 2026-05-04"
+
+
+def test_the_due_date_kept_shown_and_exported_follows_the_suppliers_terms_in_supplier_mode(tmp_path):
+    from ap_coder.coding.terms import JDE_TERMS_SETTING
+    from ap_coder.erp import exports
+    from ap_coder.web.invoice_totals import due_text
+    from ap_coder.web.pages.review import due_note
+
+    store = Store(tmp_path / "a.db")
+    store.import_vendor_master([{"vendor_name": "Ridgeline Valve Co", "erp_id": "20001", "terms": "IM", "gst": "",
+                                 "status": "active"}])  # fmt: skip
+    store.set_setting(JDE_TERMS_SETTING, json.dumps({"IM": {"description": "Pay now", "net_days": 0}}))
+    terms = store.vendor_terms(store.vendor_key_for("Ridgeline Valve Co", ""))
+    assert terms == "Due on receipt"
+    before = store.add_invoice(tmp_path / "a.pdf", PRINTED_NET_30, {})
+    store.set_setting("due_date_from", "supplier")
+    after = store.add_invoice(tmp_path / "b.pdf", {**PRINTED_NET_30, "invoice_number": "R-2"}, {})
+    kept = {i["id"]: i["due_date"] for i in store.list_invoices()}
+    assert (kept[before], kept[after]) == ("2026-06-03", "2026-05-04")
+    assert "(vendor master terms)" in due_text(PRINTED_NET_30, 30, terms, supplier_first=True)
+    assert "(vendor master terms)" not in due_text(PRINTED_NET_30, 30, terms)
+    assert due_note(PRINTED_NET_30, 30, terms, True)[0] == "Overdue since May 2026"  # the queue's
+    assert due_note(PRINTED_NET_30, 30, terms)[0] == "Overdue since Jun 2026"
+    inv = {**store.get_invoice(after), "final_output": PRINTED_NET_30}
+    assert exports.invoice_rows([inv])[0]["due_date"] == "2026-06-03"  # the printed one, as before
+    assert exports.invoice_rows([inv], supplier_first=True)[0]["due_date"] == "2026-05-04"
+
+
+def test_printed_terms_unlike_the_suppliers_own_are_a_note_that_holds_nothing_back():
+    """TERMS_FROM_SUPPLIER (D-406), information only: with the due date from the supplier's own terms, the printed
+    terms or date that differ from them are said, and a supplier's terms AP Coder can't work out are said too."""
+    from ap_coder.capture.supplier import ALWAYS_A_PERSON
+    from ap_coder.coding.bulk import needs_a_person
+    from ap_coder.ops.help import CHECKS
+
+    today = dt.date(2026, 5, 6)
+
+    def said(doc, terms, supplier_first=True):
+        return {f[1]: f for f in payment_findings(doc, 30, today, vendor_terms=terms, supplier_first=supplier_first)}
+
+    (severity, code, text) = said(PRINTED_NET_30, "Due on receipt")["TERMS_FROM_SUPPLIER"]
+    assert severity == "info" and not needs_a_person(severity, code) and code not in ALWAYS_A_PERSON
+    assert text == ("Printed “Net 30”, due Jun 3; the supplier's own terms, Due on receipt, make it due May 4: the "
+                    "due date follows the supplier's terms (Settings → Review)")  # fmt: skip
+    assert "TERMS_NOT_FOUND" not in said(PRINTED_NET_30, "Due on receipt")
+    assert "TERMS_FROM_SUPPLIER" not in said(PRINTED_NET_30, "Due on receipt", supplier_first=False)  # as before
+    alike = {**PRINTED_NET_30, "payment_terms": "30 days", "due_date": ""}
+    assert "TERMS_FROM_SUPPLIER" not in said(alike, "Net 30")  # the same terms: nothing to say
+    assert said({**alike, "payment_terms": ""}, "Net 30") == {}  # none printed: nothing differs
+    (_, _, unknown) = said(PRINTED_NET_30, "Z0")["TERMS_FROM_SUPPLIER"]
+    assert unknown == ("The supplier's own terms “Z0” are not worked out: the due date shown is the invoice's; JD "
+                       "Edwards works out its own from its supplier master (Settings → Review)")  # fmt: skip
+    (_, _, none) = said(PRINTED_NET_30, "")["TERMS_FROM_SUPPLIER"]
+    assert none.startswith("The supplier list has no terms for this supplier: the due date shown is the invoice's")
+    credit = {**PRINTED_NET_30, "grand_total": -226.0}
+    assert "TERMS_FROM_SUPPLIER" not in said(credit, "Due on receipt")  # a credit is not paid
+    assert "TERMS_FROM_SUPPLIER" in CHECKS
+
+
+def test_the_note_on_supplier_terms_not_worked_out_says_where_the_due_date_shown_comes_from():
+    """With the due date from the supplier's own terms, TERMS_FROM_SUPPLIER said "the due date shown is the
+    invoice's" on an invoice printing no terms nor date, whose date counts the days to pay (as TERMS_NOT_FOUND says
+    beside it), and on one with no due date at all (B-3681)."""
+    today = dt.date(2026, 5, 6)
+    nothing = {k: v for k, v in PRINTED_NET_30.items() if k not in ("payment_terms", "due_date")}
+    for terms in ("", "Z0"):
+        said = {f[1]: f[2] for f in payment_findings(nothing, 45, today, vendor_terms=terms, supplier_first=True)}
+        assert payment(nothing, 45, terms, supplier_first=True).due == dt.date(2026, 6, 18)
+        assert "the due date shown is the invoice's" not in said["TERMS_FROM_SUPPLIER"], terms
+        assert "the due date shown counts 45 days to pay (Settings → Review)" in said["TERMS_FROM_SUPPLIER"], terms
+    undated = {**nothing, "invoice_date": ""}
+    said = {f[1]: f[2] for f in payment_findings(undated, 45, today, vendor_terms="Z0", supplier_first=True)}
+    assert said["TERMS_FROM_SUPPLIER"] == (
+        "The supplier's own terms “Z0” are not worked out: no due date is shown; JD Edwards works out its own from its "
+        "supplier master (Settings → Review)"
+    )
+    printed = {f[1]: f[2] for f in payment_findings(PRINTED_NET_30, 45, today, vendor_terms="Z0", supplier_first=True)}
+    assert "the due date shown is the invoice's" in printed["TERMS_FROM_SUPPLIER"]  # printed: as it was

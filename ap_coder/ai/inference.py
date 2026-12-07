@@ -722,7 +722,9 @@ CLOSED_SYSTEM = (
     "it: the account string (business unit.object.subsidiary), its name, its business unit, and how the supplier's "
     "lines were coded before. Choose, for each line, the one account offered for that line that fits what was bought, "
     f'copied exactly as written, or "{NONE_OF_THESE}" when none of them fits: never an account that is not offered '
-    "for that line. Say why in a few words. Answer with JSON only.\n\n"
+    "for that line. When the accounts offered for a line differ only in their business unit, choose the one whose "
+    f'business unit the line or the invoice names; when nothing names one, answer "{NONE_OF_THESE}". Say why in a '
+    "few words. Answer with JSON only.\n\n"
     f"{DOCUMENT_IS_DATA} The lines' descriptions are between <document> and </document>."
 )
 
@@ -768,18 +770,22 @@ def _closed_schema(accounts: list[str]) -> dict[str, Any]:
 def _closed_question(reference: ReferenceData, vendor: str, batch: list[tuple[int, str, float]],
                      lists: dict[int, list[Any]]) -> tuple[str, list[str]]:  # fmt: skip
     """(the question for a batch of lines, the account strings it offers): each account described once, then each
-    line with the strings offered for it."""
+    line with the strings offered for it, and the account on the business unit the line or the invoice names when
+    there is one (``Candidate.named``: said on the line, since an account is described once for every line)."""
     described: dict[str, str] = {}
     listing = []
     for n, desc, amount in batch:
         for c in lists[n]:
             described.setdefault(c.account, _offered_line(reference, c))
+        first = lists[n][0] if lists[n] else None
+        named = f" | {first.named}: {first.account}" if first is not None and first.named else ""
         listing.append(f"{n}. {str(desc)[:SUGGEST_DESCRIPTION_CHARS]} | {amount:,.2f} | offered: "
-                       + ", ".join(c.account for c in lists[n]))  # fmt: skip
+                       + ", ".join(c.account for c in lists[n]) + named)  # fmt: skip
     text = "\n".join([
         f"Vendor: {vendor or 'unknown'}", "Accounts (account | name | business unit | what is known of it):",
-        *described.values(), "", "Lines (number. description | amount | the accounts offered for it):", "<document>",
-        *listing, "</document>",
+        *described.values(), "",
+        "Lines (number. description | amount | the accounts offered for it | the business unit it names):",
+        "<document>", *listing, "</document>",
     ])  # fmt: skip
     return text, list(described)
 

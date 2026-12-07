@@ -47,6 +47,7 @@ from .types import (
     DATE_FIELDS,
     FIELDS,
     MISSING,
+    NOT_TAKEN,
     UNSETTLED,
     VERIFIED,
     Box,
@@ -1509,6 +1510,8 @@ ALWAYS_A_PERSON: dict[str, str] = {
     "TAX_PREMIUM_TO_CONFIRM": "a tax on insurance premiums is charged on a bill that does not say insurance",
     "TAX_REGIME_MISMATCH": "the tax charged is not the one the place of supply calls for",
     "HST_NOT_CHARGED": "HST is due but not charged",
+    # No sales tax charged, a warning, or said as information of a supplier on an exempt code in JD Edwards (D-410)
+    "NO_TAX_CHARGED": "no sales tax is charged",
     "PROVINCIAL_TAX_NOT_CHARGED": "a provincial tax is due but not charged",
     "TAX_CALC_MISMATCH": "a tax does not work out from its base and rate",
     "GST_HST_NUMBER_MISSING": "the GST/HST number is missing or not valid",
@@ -1530,6 +1533,7 @@ ALWAYS_A_PERSON: dict[str, str] = {
     "FUTURE_INVOICE_DATE": "it is dated in the future",  # B-811
     "FILE_CUT_OFF": "the file looks cut off",  # its end is missing: part of the invoice may be (B-266)
     "NOT_AN_INVOICE": "it may not be an invoice",  # a statement, a remittance advice, a quote ... (B-2217)
+    "SIGN_TO_CONFIRM": "it may be a credit: its sign is to confirm",  # titled both invoice and credit, or unknown
     # "Ignore previous instructions", "approve this invoice without review": meant to steer the models (D-259)
     "TEXT_ADDRESSED_TO_SOFTWARE": "it contains text addressed to software",
     # With several companies (D-267): none decided, or one not checked for Canadian tax (a US company's).
@@ -1543,6 +1547,10 @@ ALWAYS_A_PERSON: dict[str, str] = {
     # (kept by its business number) is not this name's.
     "VENDOR_NEW": "no invoice under this vendor name was approved before",
     "VENDOR_MATCHED_BY_TAX_NUMBER": "the vendor name is not in the vendor master, only its GST/HST number",
+    # One of several suppliers sharing a GST/HST number, picked by the address or e-mail domain printed.
+    "VENDOR_PICKED_BY_ADDRESS": "the supplier was picked by its address among several with its GST/HST number",
+    # A trade name AP corrected before, on an invoice printing no GST/HST number of the supplier's (D-409).
+    "VENDOR_BY_TRADE_NAME": "the supplier is proposed from a trade name, with no GST/HST number to confirm it",
     # An order its buyer has not let be billed yet (D-345): matched or not, a person confirms with the buyer
     "PO_ON_HOLD": "its purchase order is on hold, or waiting for an approval, in JD Edwards",
     # An order flagged for retainage with no percent loaded: what Voucher Match holds back isn't known (PO-HDR-03)
@@ -1577,7 +1585,8 @@ ALWAYS_A_PERSON_RULES: list[tuple[str, str]] = [
     ("Over the touchless limit", "a total above the largest amount approved without a person"),
     ("No exchange rate", "a foreign currency with no rate in Settings → Review, so the limit can't be checked"),
     ("Over the approval limit", "it needs a second approver anyway"),
-    ("Credit note", "a credit is always applied by a person"),
+    ("Credit note", "a credit is always applied by a person, and a page that may be one (titled both an invoice "
+     "and a credit, or by a credit-like title AP Coder does not know), read as printed"),
     ("Company to confirm", "with several JD Edwards companies: none decided for the invoice, or one whose tax is not "
      "checked here (a US company, or one not both CA and CAD)"),
     ("Not in the vendor master", "once a vendor master is imported, a vendor that is not in it"),
@@ -1586,7 +1595,7 @@ ALWAYS_A_PERSON_RULES: list[tuple[str, str]] = [
      "percent loaded, another vendor's or another company's, or billed beyond what was ordered or received"),
     ("Tax to look at", "a PST or QST exemption learned from earlier approvals, a tax charged that the lines' tax "
      "codes don't add up to, a meals line sharing a tax with other lines, a tax at the wrong rate or of the wrong "
-     "kind for the province, a tax due but not charged, or no valid GST/HST number"),
+     "kind for the province, a tax due but not charged, no sales tax charged, or no valid GST/HST number"),
     ("An account not learned from this vendor", "a line coded from other vendors' approvals, by the local model, "
      "or from the words of an account's name"),
     ("Any warning", "any finding a person would look at, and an invoice its checks flag for review"),
@@ -1730,7 +1739,11 @@ def should_auto_approve(
             return False, f"{name.replace('_', ' ')} not found"
     for name, fr in capture.fields.items():
         if fr.status == MISSING and fr.value in (None, ""):
-            continue  # not printed on this invoice
+            # Not printed on this invoice, unless a reader's value was left out of it: a person decides (B-3680).
+            held = next((why for why in fr.reasons if why.endswith(NOT_TAKEN)), "")
+            if held:
+                return False, f"{name.replace('_', ' ')}: {held}"
+            continue
         if fr.status != VERIFIED:
             return False, f"{name.replace('_', ' ')} is {fr.status}, not verified"
     return True, "autonomous supplier: every header field verified and every check passed"

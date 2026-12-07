@@ -14,6 +14,7 @@ from __future__ import annotations
 import re
 from typing import TYPE_CHECKING, Any
 
+from ap_coder.ai.offline_coder import UNIT_GUESSES, unit_guessed
 from ap_coder.ai.supplier_prior import prior_for
 from ap_coder.coding import posting_edits
 from ap_coder.coding.remark import CLEARED, PERSON, REMARK_MOST, one_line
@@ -22,6 +23,7 @@ from ap_coder.coding.taxmath import INSIDE, OWN_LINE, READ, InvoiceTaxes, LineTa
 from ap_coder.core import chart
 from ap_coder.core.memory import pair_lines
 from ap_coder.core.reference_data import UNASSIGNED, ReferenceData
+from ap_coder.core.tax_setup import exempt_code
 
 if TYPE_CHECKING:
     from ap_coder.core.store.chart_index import IndexedPairs
@@ -33,6 +35,7 @@ CHART_CODES = ("ACCOUNT_NOT_IN_CHART", "ACCOUNT_NOT_POSTABLE", "BU_INACTIVE", "A
                "BU_NOT_IN_UNITS_REPORT")  # fmt: skip
 NO_ACCOUNT = "No account yet: type its number or words, or pick one"
 GUESS = "The account is AP Coder's guess, not learned yet: check it"
+UNIT_GUESS = "Business unit guessed: check it"  # the supplier's usual account filled on a unit nothing backs
 OFFERED_MOST = 3  # business units offered for an account its line's business unit does not have
 _PARTS = re.compile(r"[\d.\s]+")  # an account's parts pasted with spaces or tabs between them
 NO_REMARK: dict[str, Any] = {"text": "", "typed": False, "posted": "", "why": "", "note": "", "count": 0,
@@ -155,6 +158,8 @@ def why_words(decided_by: dict[str, Any] | None) -> str:
     is recorded."""
     by = decided_by or {}
     source, lines, of = by.get("source"), by.get("lines"), by.get("of")
+    if by.get("unit") in UNIT_GUESSES:
+        return "this supplier's usual object.subsidiary, its business unit a guess"
     if source == "supplier":
         counted = f": {lines} of {of} past {'line' if of == 1 else 'lines'}" if lines and of else ""
         counted += ", recent lines counting more" if counted and by.get("recent") else ""  # (D-251)
@@ -216,6 +221,8 @@ def _view(reference: ReferenceData, row: dict[str, Any], before: dict[str, Any],
         view.update(state=CHECK, note=said or f"Account {view['text']} is not offered for invoices: check it")
     elif same and (before.get("decided_by") or {}).get("source") == "model":
         view.update(state=CHECK, note=GUESS)
+    elif same and unit_guessed(before.get("decided_by"), before.get("reasoning_justification")):
+        view.update(state=CHECK, note=UNIT_GUESS)
     return view
 
 
@@ -318,14 +325,27 @@ TWO_AREAS = ("This invoice charges two federal taxes or rates: its lines are in 
              "item takes one. Check which lines carry each tax")  # fmt: skip
 
 
-def tax_said(taxes: InvoiceTaxes, issues: Any = ()) -> dict[str, Any]:
+def tax_said(taxes: InvoiceTaxes, issues: Any = (), supplier_note: str = "") -> dict[str, Any]:
     """The tax check for under the lines, one sentence a tax (``TaxCheckLine.text``, with where the tax goes), and,
-    when the invoice's lines are in two tax areas, why the voucher is held (the JD Edwards check's own words)."""
+    when the invoice's lines are in two tax areas, why the voucher is held (the JD Edwards check's own words).
+    ``supplier_note``: what is said of its supplier's tax explanation code (``exempt_note``), a note."""
     hold = ""
     if taxes.two_tax_areas:
         hold = next((_sentence(i.message) for i in issues or () if i.code == "JDE_TAX_AREA"), TWO_AREAS)
     return {"lines": [{"ok": c.ok, "text": c.text, "goes": c.goes} for c in taxes.check], "hold": hold,
-            "notes": list(taxes.notes)}  # fmt: skip
+            "notes": [*taxes.notes, *([supplier_note] if supplier_note else [])]}  # fmt: skip
+
+
+def exempt_note(code: str, charged: Any) -> str:
+    """An invoice charging tax (``charged``: the taxes it charges) from a supplier JD Edwards' supplier master puts on
+    an exempt tax explanation code (``code``, J-06): the tax charged is coded, and voucher entry offers the supplier's
+    code (J-74). True whatever GL accounts & tax's switch says (D-411): a note, no hold. "" for any other."""
+    if not charged or not exempt_code(code):
+        return ""
+    code = code.strip().upper()
+    return (f"This supplier is on tax explanation code {code} in JD Edwards' supplier master (no tax), but this "
+            f"invoice charges tax: it is coded with the tax it charges, and JD Edwards will offer code {code} when "
+            "the voucher is entered.")  # fmt: skip
 
 
 def money(value: float) -> str:
