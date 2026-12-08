@@ -53,7 +53,7 @@ from ap_coder.core.store.accounts import CURRENCY_CHANGED
 from ap_coder.core.store.invoices import TAX_ID_DIFFERS
 from ap_coder.web import account_lines, identity
 from ap_coder.web.access import may_lift_hold
-from ap_coder.web.core import finding_words, fixed_words
+from ap_coder.web.core import finding_words, note_words
 from ap_coder.web.invoice_coding import ai_changes, differs_from_stored, learn_text, po_section, reasons, suggestions
 from ap_coder.web.invoice_fields import (
     DateCheck,
@@ -241,13 +241,6 @@ def _findings(store: Store, inv: dict[str, Any], draft: Draft, coding: InvoiceCo
     return from_list
 
 
-def _noted(store: Store, flags: dict[str, str]) -> dict[str, str]:
-    """``field_flags``' notes in the screen's words ("Supplier list: ...", D-429): fixed words and tax numbers, only
-    the fixed words' "vendor" changed (``fixed_words``), never a number's."""
-    say = fixed_words(store)
-    return {name: say(note) for name, note in flags.items()}
-
-
 def _rebuilt(header: dict[str, Any], problems: list[str], draft: Draft, ai: dict[str, Any], start: dict[str, Any],
              has_cc: bool, coding_rules: Any) -> tuple[InvoiceCoding | None, list[str]]:  # fmt: skip
     """The coding rebuilt from the screen's header (with ``problems``, what its fields already have wrong) and its
@@ -426,7 +419,7 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
         # each line's account as its company's voucher keys it (its own default business unit, D-301)
         "posting": {**distribution(output, reference, js and jde_settings.for_voucher(output, js)),
                     "note": posting_note(coding, reference)},
-        "flags": merge_flags(_noted(store, field_flags(report.issues, store, coding, inv["id"])),
+        "flags": merge_flags(field_flags(report.issues, store, coding, inv["id"], note_words(store)),
                              code_flags(report.issues), dates.notes),
         "flag_errors": flag_errors(errors, dates.notes),
         "help": field_help(store, coding, draft, capture, dates, report.issues, str(inv.get("extraction_md") or "")),

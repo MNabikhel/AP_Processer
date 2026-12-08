@@ -302,3 +302,175 @@ def test_the_queue_says_lines_coded_from_other_suppliers_approvals_in_the_pages_
     assert queue_reasons(chart_company_client)[invoice_id] == (
         "Line 1 was coded from other suppliers' approvals, not this supplier's"
     )
+
+
+# --- A quoted value that itself holds the checks' own phrase (B-3722) ------------------------------------------------
+
+# Each phrase the checks' own words are said "supplier" in, as a value an invoice, a list or a person could hold.
+PLANTED = ("the vendor", "This vendor", "same vendor", "No vendor", "other vendors", "Vendor list: ")
+TAX_PARTS = (("gst_hst_registration_number", "expected_gst", "gst_hst_number", LISTED_GST, OTHER_GST),
+             ("qst_registration_number", "qst_number", "qst_number", LISTED_QST, OTHER_QST),
+             ("pst_registration_number", "pst_number", "pst_number", LISTED_PST, OTHER_PST))  # fmt: skip
+
+
+def _tax_findings(printed: dict[str, str], master: dict[str, str] | None, approved: list[dict[str, str]]):
+    """{code: its message} of the tax numbers' check (``vendors.tax_number_findings``) on numbers as typed
+    (``printed``), against the list's (``master``) or the approved invoices' (``approved``)."""
+    from types import SimpleNamespace
+
+    from ap_coder.coding.vendors import tax_number_findings
+
+    history = [{"status": "approved", **numbers} for numbers in approved]
+    return [(code, said) for _, code, said in tax_number_findings(SimpleNamespace(**printed), master, history)]
+
+
+def _quoting(phrase: str) -> list[tuple[str, str, list[str], list[str]]]:
+    """(code, the check's own message, the values it quotes, its own words as the screen says them) for each listed
+    finding that quotes a value, with ``phrase`` planted in each value it quotes."""
+    from ap_coder.coding.vendors import entered_finding
+
+    out = []
+    planted = {field: f"{other} {phrase}" for field, _, _, _, other in TAX_PARTS}
+    listed = {column: listed for _, column, _, listed, _ in TAX_PARTS}
+    for code, said in _tax_findings(planted, listed, []):  # the number as typed, against the list's
+        out.append((code, said, [planted[f] for f, *_ in TAX_PARTS if planted[f] in said],
+                    ["differs from the supplier list's (", "confirm with the supplier before paying"]))  # fmt: skip
+    usual = {past: f"{listed} {phrase}" for _, _, past, listed, _ in TAX_PARTS}  # the approved invoices' numbers
+    for code, said in _tax_findings({field: other for field, _, _, _, other in TAX_PARTS}, None, [usual]):
+        out.append((code, said, [v for v in usual.values() if v in said],
+                    ["differs from this supplier's usual (", "confirm with the supplier before paying"]))  # fmt: skip
+    business = [{"gst_hst_number": LISTED_GST}, {"gst_hst_number": f"{LISTED_GST} {phrase}"}]
+    for code, said in _tax_findings({"gst_hst_registration_number": SAME_BUSINESS}, None, business):
+        out.append((code, said, [f"{LISTED_GST} {phrase}"], ["the same business number as this supplier's usual ("]))
+    number = f"PO for {phrase} 9"
+    register = entered_finding({"invoice_number": number, "invoice_date": "2026-11-20", "total": 84.0}, [], "",
+                               "the ERP")  # fmt: skip
+    voucher = f": voucher 88412 ZP dated 2026-11-20, total 84.00, {phrase} paid"
+    live = entered_finding({"invoice_number": number}, ["00001"], "00001", "JD Edwards", voucher)
+    for _, code, said in (register, live):
+        out.append((code, said, [number], ["from this supplier is already in"]))
+    return out
+
+
+@pytest.mark.parametrize("phrase", PLANTED)
+def test_a_listed_finding_keeps_whole_a_value_it_quotes_that_holds_the_checks_own_phrase(chart_company, phrase):
+    """An invoice number, a tax number as typed, the list's or the approved invoices' numbers that itself holds "the
+    vendor", "this vendor"... is shown whole; the sentence's own words around it say "supplier"."""
+    from ap_coder.web.core import finding_words
+
+    say = finding_words(chart_company.store)
+    cases = _quoting(phrase)
+    assert {code for code, *_ in cases} == {"VENDOR_TAX_NUMBER_CHANGED", "VENDOR_QST_CHANGED", "VENDOR_PST_CHANGED",
+                                            "VENDOR_TAX_ACCOUNT_DIFFERS", "DUPLICATE_IN_ERP"}  # fmt: skip
+    for code, message, values, own in cases:
+        shown = say(code, message)
+        assert values and all(value in shown for value in values), (code, shown)
+        assert all(words in shown for words in own), (code, shown)
+        assert "vendor" not in shown.replace(phrase, "").lower(), (code, shown)  # nothing else said "vendor"
+
+
+def test_a_value_met_twice_or_holding_the_sentences_own_words_is_shown_whole(chart_company):
+    """A value quoted twice, two values where one holds the other, and a value that holds the very words around it
+    ("differs from the vendor list's (") all come back whole: where the sentence's own words are met more than once,
+    those are left as the check wrote them."""
+    from ap_coder.web.core import finding_words
+
+    say = finding_words(chart_company.store)
+    twice = [{"gst_hst_number": f"{OTHER_GST} the vendor"}, {"gst_hst_number": f"{OTHER_GST} the vendor copy"}]
+    [(code, said)] = _tax_findings({"gst_hst_registration_number": LISTED_GST}, None, twice)
+    shown = say(code, said)
+    assert f"({OTHER_GST} the vendor, {OTHER_GST} the vendor copy); confirm with the supplier" in shown
+    assert "differs from this supplier's usual (" in shown
+    mimic = f"{OTHER_GST} differs from the vendor list's ({OTHER_GST}"
+    [(code, said)] = _tax_findings({"gst_hst_registration_number": mimic}, {"expected_gst": LISTED_GST}, [])
+    shown = say(code, said)
+    assert f"{mimic} differs from the vendor list's ({LISTED_GST}); confirm with the supplier before paying" in shown
+
+
+def test_the_note_under_a_tax_number_box_keeps_whole_the_numbers_it_quotes(chart_company):
+    """The note under a tax number box: its label in the pages' words ("Supplier list: ", "Usual for this
+    supplier: "), the numbers after it as they are, whatever they hold; a note of fixed words said whole."""
+    from ap_coder.web.core import note_words
+
+    say = note_words(chart_company.store)
+    for phrase in PLANTED:
+        number = f"{LISTED_GST} {phrase}"
+        assert say(f"Vendor list: {number}") == f"Supplier list: {number}"
+        assert say(f"Usual for this vendor: {number}, {OTHER_GST}") == f"Usual for this supplier: {number}, {OTHER_GST}"
+    assert say("Not the account on this vendor's approved invoices: confirm by phone before paying") == (
+        "Not the account on this supplier's approved invoices: confirm by phone before paying"
+    )
+
+
+def test_with_the_pages_own_words_a_quoted_value_and_its_sentence_are_untouched_to_the_byte(store):
+    from ap_coder.web.core import finding_words, jde_words, note_words
+
+    assert not jde_words(store)
+    say, noted = finding_words(store), note_words(store)
+    for phrase in PLANTED:
+        for code, message, _, _ in _quoting(phrase):
+            assert say(code, message) == message
+        assert noted(f"Vendor list: {LISTED_GST} {phrase}") == f"Vendor list: {LISTED_GST} {phrase}"
+
+
+def test_an_unlisted_finding_quoting_a_planted_value_is_untouched(chart_company):
+    from ap_coder.web.core import finding_words
+
+    say = finding_words(chart_company.store)
+    said = "invoice PO for the vendor 9 from this vendor is already in the ERP under company 00002, not 00001"
+    assert say("DUPLICATE_OTHER_COMPANY", said) == said
+
+
+def test_an_older_databases_finding_is_said_by_its_own_words_alone(chart_company):
+    """A finding an older build stored, its values never kept apart: in today's words its own phrases say
+    "supplier" and its value is whole; in other words (none of the sentence's own met), as the check wrote it."""
+    from ap_coder.web.core import finding_words
+    from ap_coder.web.pages.review import first_to_fix
+
+    say = finding_words(chart_company.store)
+    today = "invoice PO for the vendor 9 from this vendor is already in the ERP (dated 2026-11-20), total 84.00: " \
+            "possible duplicate payment"  # fmt: skip
+    other = "invoice PO for the vendor 9 from this vendor was entered in the ERP already"
+    issues = [{"severity": "error", "code": "DUPLICATE_IN_ERP", "message": today},
+              {"severity": "error", "code": "DUPLICATE_IN_ERP", "message": other}]  # fmt: skip
+    assert first_to_fix(("", "", 2, 0, False, ""), issues, {}, "", say) == (
+        "Invoice PO for the vendor 9 from this supplier is already in the ERP (dated 2026-11-20), total 84.00: "
+        "possible duplicate payment (and 1 more)"
+    )
+    assert say("DUPLICATE_IN_ERP", other) == other
+
+
+@pytest.mark.parametrize("phrase", ["the vendor", "Vendor list: "])
+def test_the_review_screen_and_the_queue_show_a_planted_number_whole(
+    chart_company, chart_company_client, tmp_path, phrase
+):
+    """On the review screen (its findings, the notes under the boxes, after a check) and in the queue: another
+    invoice's number, this invoice's number in the ERP's register and the list's tax number, each holding the
+    phrase, are shown whole; the sentences' own words say "supplier"."""
+    import sqlite3
+
+    store = chart_company.store
+    invoice_id = chart_company.invoices["one_line"][1]
+    read = store.get_invoice(invoice_id)["ai_output"]
+    listed = store.find_vendor(read["vendor_name"], None)
+    on_list = f"{LISTED_GST} {phrase.strip()} 4"
+    store.save_vendor(listed["vendor_key"], listed["display_name"], expected_gst=on_list)
+    other_number, number = f"PO for {phrase.strip()} 9", f"see {phrase.strip()} 77"
+    _copied(store, invoice_id, tmp_path, invoice_number=other_number)
+    with sqlite3.connect(store.path) as conn:  # (as read: no edit waiting on the review screen)
+        conn.execute("UPDATE invoices SET ai_output = json_set(ai_output, '$.invoice_number', ?) WHERE id = ?",
+                     (number, invoice_id))  # fmt: skip
+    store.import_erp_register([{"vendor_name": read["vendor_name"], "invoice_number": number,
+                                "invoice_date": read["invoice_date"], "total": read["grand_total"]}])  # fmt: skip
+    reason = queue_reasons(chart_company_client)[invoice_id]
+    assert f"nvoice {number} from this supplier is already in the ERP" in reason, reason
+    answer = check(chart_company_client, invoice_id)
+    findings = _findings(answer)
+    assert f"({other_number}, " in findings["POSSIBLE_DUPLICATE_AMOUNT"]
+    assert "from this supplier: check it is not billed twice" in findings["POSSIBLE_DUPLICATE_AMOUNT"]
+    assert f"nvoice {number} from this supplier is already in the ERP" in findings["DUPLICATE_IN_ERP"]
+    assert f"differs from the supplier list's ({on_list}); confirm" in findings["VENDOR_TAX_NUMBER_CHANGED"]
+    assert answer["header"]["flags"]["gst_hst_registration_number"] == f"Supplier list: {on_list}"
+    page = html.unescape(chart_company_client.get(f"/review/{invoice_id}").text)
+    assert f"Supplier list: {on_list}" in page
+    assert f"differs from the supplier list's ({on_list})" in page

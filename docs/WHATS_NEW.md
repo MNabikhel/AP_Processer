@@ -16,7 +16,7 @@ kept).
   (a supplier with no AN8, a tax number that differs from the supplier list's, a possible duplicate...) and in the
   notes under the tax number boxes, as the rest of those pages do. A finding that quotes something (a hold note, a
   line's description, what the AI reviewer read on the page, a name) is shown exactly as its check wrote it, its
-  quoted words never changed. What is written to a file keeps the checks' own words.
+  quoted words never changed; an invoice or tax number a finding quotes is shown whole too, whatever words it holds. What is written to a file keeps the checks' own words.
 
 ## The supplier's tax numbers in view (D-428)
 

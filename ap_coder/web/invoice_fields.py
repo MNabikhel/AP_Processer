@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import datetime as dt
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -35,11 +36,12 @@ FROM_VENDOR_NOTE = "From the vendor list or its approved invoices — not printe
 
 
 def field_flags(
-    issues: list[Any], store: Store, coding: InvoiceCoding, invoice_id: int | None = None
-) -> dict[str, str]:
+    issues: list[Any], store: Store, coding: InvoiceCoding, invoice_id: int | None = None,
+    say: Callable[[str], str] | None = None,
+) -> dict[str, str]:  # fmt: skip
     """{invoice detail: the note under it} for the checks about one detail (``FIELD_FLAGS``): the screen highlights the
     detail in amber, with the note, as well as listing the check. The tax numbers' note says what the vendor list (or
-    this vendor's approved invoices) has."""
+    this vendor's approved invoices) has. ``say``: each note in the screen's words (``core.note_words``)."""
     flags: dict[str, list[str]] = {}
     expected: dict[str, str] | None = None
     for issue in issues:
@@ -50,6 +52,7 @@ def field_flags(
             if expected is None:
                 expected = expected_tax_numbers(coding, store, invoice_id)
             note = expected.get(name) or "Differs from this vendor's"
+        note = say(note) if say else note
         if note not in flags.setdefault(name, []):
             flags[name].append(note)
     return {name: " · ".join(notes) for name, notes in flags.items()}

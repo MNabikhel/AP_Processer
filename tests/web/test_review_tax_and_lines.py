@@ -461,6 +461,7 @@ def test_in_a_browser_enter_in_the_printed_tax_rows_boxes_never_approves_or_post
         page.keyboard.press("Enter")
     page.wait_for_timeout(1000)
     assert sent == [] and store.get_invoice(invoice_id)["status"] == REVIEW
+    assert errors == []
 
 
 # --- the supplier's tax numbers under the Supplier box (D-428) --------------------------------------------------------
