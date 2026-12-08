@@ -135,13 +135,17 @@ def test_ci_runs_the_pilot_laptops_python_on_windows_with_ocr_and_the_launcher()
     assert "fetch_models.py --check" in text and "pilot_check.py" in text  # OCR models there, the samples read
 
 
-def test_in_a_browser_the_browser_is_looked_up_once_not_inside_a_running_playwright(monkeypatch, tmp_path):
+LOOKED_UP_ONCE = "test_in_a_browser_the_browser_is_looked_up_once_not_inside_a_running_playwright"
+
+
+def test_in_a_browser_the_browser_is_looked_up_once_not_inside_a_running_playwright(tmp_path):
     """B-127: CI has no browser under /opt/pw-browsers, so chromium_path() asks Playwright for its own Chromium. The
     browser tests call it again inside ``with sync_playwright()``, where a second Playwright can't start ("Sync API
-    inside the asyncio loop"): every browser test failed in CI and none locally, where the first lookup finds one."""
-    import importlib.util
+    inside the asyncio loop"): every browser test failed in CI and none locally, where the first lookup finds one.
 
-    import pytest
+    The test leaves the run's own lookup done, as it found it (B-3723): left forgotten, the next test to ask inside a
+    running Playwright failed in CI's browser job, which runs this test since it is named for it (B-3715)."""
+    import importlib.util
 
     if importlib.util.find_spec("playwright") is None:
         pytest.skip("Playwright isn't installed")
@@ -149,16 +153,115 @@ def test_in_a_browser_the_browser_is_looked_up_once_not_inside_a_running_playwri
 
     from tests import conftest
 
-    monkeypatch.setattr(conftest, "BROWSER_ROOTS", [str(tmp_path)])
-    monkeypatch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
-    monkeypatch.delenv("AP_REQUIRE_BROWSER", raising=False)
-    conftest.chromium_path.cache_clear()
     try:
-        first = conftest.chromium_path()  # as the fixtures do, before starting Playwright
-        with sync_playwright():
-            assert conftest.chromium_path() == first
+        with pytest.MonkeyPatch.context() as patch:
+            patch.setattr(conftest, "BROWSER_ROOTS", [str(tmp_path)])
+            patch.delenv("PLAYWRIGHT_BROWSERS_PATH", raising=False)
+            patch.delenv("AP_REQUIRE_BROWSER", raising=False)
+            conftest.chromium_path.cache_clear()
+            try:
+                first = conftest.chromium_path()  # as the fixtures do, before starting Playwright
+                with sync_playwright():
+                    assert conftest.chromium_path() == first
+            finally:
+                conftest.chromium_path.cache_clear()
     finally:
-        conftest.chromium_path.cache_clear()
+        conftest.chromium_path()  # the run's own, found again here, outside any Playwright
+    assert conftest.chromium_path.cache_info().currsize == 1
+
+
+def _called(node) -> str | None:
+    """The name a call calls: ``f()`` and ``module.f()`` are both 'f'."""
+    import ast
+
+    func = node.func if isinstance(node, ast.Call) else None
+    return func.id if isinstance(func, ast.Name) else func.attr if isinstance(func, ast.Attribute) else None
+
+
+def _lookups_inside_playwright(root: Path, but: tuple[str, ...] = ()) -> list[str]:
+    """Each call of ``chromium_path()`` (or a test file's own ``_chromium()``) written inside a ``with
+    sync_playwright()`` block of a Python file under ``root``, as 'file:line'; not those of the functions named in
+    ``but``. What the block calls elsewhere is not followed."""
+    import ast
+
+    found: set[tuple[str, int]] = set()
+    for path in sorted(root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        if "sync_playwright" not in text:  # no such block: parsing every file took 5 to 10 s
+            continue
+        tree = ast.parse(text)
+        spared = [
+            range(node.lineno, (node.end_lineno or node.lineno) + 1)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name in but
+        ]
+        for block in ast.walk(tree):
+            if not isinstance(block, ast.With | ast.AsyncWith):
+                continue
+            if not any(_called(item.context_expr) == "sync_playwright" for item in block.items):
+                continue
+            for call in (node for part in block.body for node in ast.walk(part)):
+                if _called(call) in ("chromium_path", "_chromium") and not any(call.lineno in r for r in spared):
+                    found.add((path.relative_to(root).as_posix(), call.lineno))
+    return [f"{name}:{line}" for name, line in sorted(found)]
+
+
+PLANTED_LOOKUPS = """\
+from playwright.sync_api import sync_playwright
+from playwright import sync_api
+from tests import conftest
+from tests.conftest import chromium_path
+
+
+def _chromium():
+    return chromium_path()
+
+
+def test_in_a_browser_before():
+    path = chromium_path()
+    with sync_playwright() as p:
+        p.chromium.launch(executable_path=path)
+
+
+def test_in_a_browser_inside():
+    with sync_playwright() as p:
+        p.chromium.launch(executable_path=chromium_path())
+
+
+def test_in_a_browser_inside_by_other_names(served):
+    with served() as base, sync_api.sync_playwright() as p:
+        if base:
+            p.chromium.launch(executable_path=_chromium())
+        browser = p.chromium.launch(executable_path=conftest.chromium_path())
+
+
+def test_in_a_browser_spared():
+    with sync_playwright():
+        assert chromium_path()
+"""
+
+
+def test_no_test_looks_the_browser_up_inside_a_running_playwright(tmp_path):
+    """B-3723: a test that asks chromium_path() inside ``with sync_playwright()`` passes only while an earlier ask is
+    remembered: in CI, where the lookup itself starts a Playwright, it failed ("Sync API inside the asyncio loop") the
+    first time another test had made the run forget. Every test looks the browser up before it starts Playwright;
+    only the test of B-127 asks inside one, on purpose."""
+    (tmp_path / "test_planted.py").write_text(PLANTED_LOOKUPS, encoding="utf-8")
+    assert _lookups_inside_playwright(tmp_path, but=("test_in_a_browser_spared",)) == [
+        "test_planted.py:19",
+        "test_planted.py:25",
+        "test_planted.py:26",
+    ]
+    assert _lookups_inside_playwright(tmp_path)[-1] == "test_planted.py:31"
+    tests = Path(__file__).resolve().parents[1]
+    assert _lookups_inside_playwright(tests, but=(LOOKED_UP_ONCE,)) == []
+    assert _lookups_inside_playwright(tests) == [f"meta/{Path(__file__).name}:{_line_of_the_ask_inside()}"]
+
+
+def _line_of_the_ask_inside() -> int:
+    """The line of this file where B-127's test asks inside a running Playwright."""
+    lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+    return next(n for n, line in enumerate(lines, 1) if line.strip() == "assert conftest.chromium_path() == first")
 
 
 @needs_ci
