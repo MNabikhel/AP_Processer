@@ -74,6 +74,8 @@ RULES = ("tests/meta", "tests/offline/test_offline_guard.py", "tests/core/test_s
 DOC_RULES = ("tests/meta/test_agent_friendly.py", "tests/meta/test_doc_links.py", "tests/meta/test_log_entries.py")
 # The tests of a file that its name and imports miss (named otherwise, reached through a page's address or a command,
 # a doc the Help page shows): these, in place of those its name finds (a doc's: besides the rules every doc is held to).
+REVIEW_SCREEN = ["tests/*/test_invoice*.py", "tests/web/test_web_invoice*.py", "tests/web/test_account_picker.py",
+                 "tests/web/test_review_tax_and_lines.py", "tests/web/test_screens_fluid.py"]  # fmt: skip
 OWN = {
     "ap_coder/__init__.py": ["tests/meta/test_moved_modules.py"],  # the package itself
     "ap_coder/__main__.py": ["tests/ops/test_config_and_cli.py"],  # python -m ap_coder: the command line
@@ -94,6 +96,9 @@ OWN = {
         "tests/web/test_web_ui_details.py",
     ],
     "ap_coder/web/pages/who.py": ["tests/web/test_laptop_sign_in.py"],
+    # The review screen: its own tests, and those that try it in a browser under other names.
+    "ap_coder/web/static/js/invoice.js": REVIEW_SCREEN,
+    "ap_coder/web/templates/invoice.html": REVIEW_SCREEN,
     "docs/QUICK_START.md": ["tests/web/test_web_help.py"],  # shown on the Help page
     "docs/WHATS_NEW.md": ["tests/web/test_web_help.py"],
     "scripts/ci/fake_lm_studio.py": ["tests/bench/test_fake_model.py"],

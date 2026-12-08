@@ -321,6 +321,23 @@ def test_a_colleague_is_offered_no_form_this_computer_alone_may_send(app, store)
     assert "/settings/reading" not in ana.get("/review").text  # (Settings is this computer's too)
 
 
+def test_a_colleague_reads_the_registers_words_and_still_may_not_load_or_clear_it(app, store):
+    """The register's read-only card says, as the one that loads it, what the list is and how many bills are loaded
+    for the duplicate check (B-3699); a colleague still gets no form to load or clear it (B-2430)."""
+    from ap_coder.web.core import SHOW_JDE
+
+    store.set_setting(SHOW_JDE, "1")
+    store.import_erp_register([{"vendor_name": "Made-Up Supply", "invoice_number": "MS-1", "total": 12.5}])
+    text = html.unescape(re.sub(r"\s+", " ", colleague(app, "10.0.0.5", "Ana").get("/exports").text))
+    card = text.split('id="register"', 1)[1].split("</section>", 1)[0]
+    assert "<b>Invoices already in JD Edwards</b>: 1 loaded for the duplicate check." in card, card
+    assert "Not a batch to key: the invoices JD Edwards already holds" in card and "known)" not in card
+    assert "/exports/register/" not in card and 'href="/exports?in_erp=1#register"' in card
+    shown = colleague(app, "10.0.0.5", "Ana").get("/exports?in_erp=1").text
+    card = shown.split('id="register"', 1)[1].split("</section>")[0]
+    assert 'id="in-erp"' in card and "/exports/register/" not in card
+
+
 def test_a_colleague_is_told_the_setup_is_changed_on_the_computer_running_ap_coder_not_by_an_admin(app, store):
     """B-2477: a colleague on the laptop shared on the office network (no sign-in, so no Admin) was told "An Admin
     loads these files" on JD Edwards files, "An Admin imports the purchase orders / the vendor master / the past

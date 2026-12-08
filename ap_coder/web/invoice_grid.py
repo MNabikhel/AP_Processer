@@ -114,17 +114,20 @@ def province_options() -> list[tuple[str, str]]:
 
 
 def supply_line(header: dict[str, Any], lines: list[dict[str, Any]], setup: Any) -> dict[str, Any]:
-    """The place of supply as the review screen says it: {province, label, why, open}: open when it is not known or
-    is only the vendor's province (a guess), so the reviewer sees the choice."""
+    """The place of supply as the review screen says it: {province, label, why, open, blank}: open when it is not
+    known or is only the vendor's province (a guess), so the reviewer sees the choice; ``blank``, the words of the
+    select's empty choice: the province the checks take once it is picked (none printed), else "Unknown"."""
     coding = SimpleNamespace(
         ship_to_province=str(header.get("ship_to_province") or ""),
         supplier_province=str(header.get("supplier_province") or ""),
         line_items=[SimpleNamespace(predicted_cost_center=str(r.get("predicted_cost_center") or "")) for r in lines],
     )
+    unset = supply_source(SimpleNamespace(**{**vars(coding), "ship_to_province": ""}), setup)[0]
+    blank = f"Not printed: {unset} · {PROVINCE_NAMES[unset]}" if unset in PROVINCE_NAMES else "Unknown"
     province, source = supply_source(coding, setup)
     if not province and coding.ship_to_province == OUTSIDE_CANADA:
         return {"province": OUTSIDE_CANADA, "label": "Outside Canada", "why": "delivered outside Canada: no Canadian "
-                "sales tax", "open": False}  # fmt: skip
+                "sales tax", "open": False, "blank": blank}  # fmt: skip
     why = {  # the ship-to field holds only what is printed or set by the reviewer (pipeline.finalise_coding)
         # A bill-to read under a customer label is ours, used when no ship-to is printed (D-61): said as either.
         SUPPLY_PRINTED: "the invoice's ship-to, else its bill-to (or as you set it)",
@@ -136,7 +139,7 @@ def supply_line(header: dict[str, Any], lines: list[dict[str, Any]], setup: Any)
         why = "the ship-to printed is outside Canada: checked against " + (
             "your province (Settings)" if source == SUPPLY_OURS else "only the vendor's province")  # fmt: skip
     label = f"{province} · {PROVINCE_NAMES[province]}" if province in PROVINCE_NAMES else "Not known"
-    return {"province": province, "label": label, "why": why, "open": source in ("", SUPPLY_VENDOR)}
+    return {"province": province, "label": label, "why": why, "open": source in ("", SUPPLY_VENDOR), "blank": blank}
 
 
 def tax_province_options() -> list[tuple[str, str]]:

@@ -151,7 +151,7 @@ def invoice_page(request: Request, invoice_id: int) -> Any:
     saved_at = str((_drafts(request).get(invoice_id) or {}).get("saved_at") or "")  # edits kept from before
     drawn = _draft_rev(_drafts(request).get(invoice_id))
     draft, kept = current_draft(request, inv)
-    analysis = view.analyse(store, settings, reference, inv, draft, reviewer(), capture=capture)
+    analysis = view.analyse(store, settings, reference, inv, draft, capture=capture)
     # The draft's revision once the page has kept it, or the one before when that is left to the next check (D-184)
     will = _draft_rev(draft.to_dict()) if _keeps(draft, analysis) else NO_DRAFT
     draft_rev = will if will == drawn else f"{will} {drawn}"

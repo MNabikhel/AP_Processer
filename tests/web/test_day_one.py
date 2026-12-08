@@ -330,7 +330,7 @@ def test_the_first_steps_ask_for_your_name_until_it_is_given(tmp_path, monkeypat
                                   start_reader=False), base_url="http://localhost")  # fmt: skip
     steps = {label: (state, detail) for state, label, detail in setup_steps(empty, Settings())}
     assert steps["Your name"][0] == "todo" and "Settings → Review" in steps["Your name"][1]
-    for page in (fresh.get("/review").text, fresh.get("/process").text):  # the welcome page and Import invoices
+    for page in (fresh.get("/review").text, fresh.get("/settings/start").text):  # the welcome page and the tab
         assert "Your name" in page and 'href="/settings/review"' in page
 
     paths.write_user_settings(reviewer="Pat Clerk")
@@ -341,7 +341,7 @@ def test_the_first_steps_ask_for_your_name_until_it_is_given(tmp_path, monkeypat
 # --- 10. Words: the guide's buttons, the first download --------------------------------------------------------------
 
 
-def test_the_welcome_page_and_import_invoices_count_the_same_setup_steps(tmp_path):
+def test_the_welcome_page_and_getting_started_count_the_same_setup_steps(tmp_path):
     import re
 
     empty = Store(tmp_path / "empty" / "ap_coder.db")
@@ -350,8 +350,8 @@ def test_the_welcome_page_and_import_invoices_count_the_same_setup_steps(tmp_pat
     for setup in (lambda: None, lambda: load_sample_setup(empty)):
         setup()
         welcome = re.search(r"aria-label='(\d+)/(\d+)'", fresh.get("/review").text).groups()
-        process = re.search(r"(\d+) of (\d+) done", fresh.get("/process").text).groups()
-        assert welcome == process
+        start = re.search(r"(\d+) of (\d+) done", fresh.get("/settings/start").text).groups()  # (D-427)
+        assert welcome == start
 
 
 def test_the_getting_started_guide_names_the_sample_button_as_the_app_does():

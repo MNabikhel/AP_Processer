@@ -27,8 +27,12 @@ GOOD = "correct horse battery"
 PANEL = {"/admin", "/admin/sign-in", "/admin/users/{user_id:int}", "/admin/users/{user_id:int}/sign-out",
          "/admin/roles", "/admin/roles/new", "/admin/roles/{key}", "/admin/roles/add", "/admin/roles/{key}/save",
          "/admin/roles/{key}/delete"}  # fmt: skip  # the Admin panel's own routes, made since (D-249, D-250)
+# Add invoices' View uploads (D-426): allowed to whoever opens Add invoices.
+UPLOADS = {"/process/uploads"}
 # Excel twins of a CSV of before, a workbook to read (B-2633): each allowed to whoever the CSV is.
 TWINS = {"/month-end/accruals.xlsx", "/statements/reconciliation.xlsx", "/jde-files/loaded/{what}.xlsx"}
+# A vendor's own page, once a card under the list: allowed to whoever the list is.
+SUPPLIER = {"/vendors/{key:path}"}
 # JD Edwards files' new cards and the workbook of all its reports (D-266), and how their dates that read two ways are
 # read (B-3273): each allowed to whoever loads the chart.
 LOADS = {"/jde-files/workbook/upload", "/jde-files/workbook/load", "/jde-files/{card}/upload-table",
@@ -73,13 +77,16 @@ def test_every_route_of_before_is_allowed_to_the_same_built_in_roles(server):
 def test_the_routes_made_since_are_the_admin_panels_and_an_admins_only(server):
     app, _, _ = server
     added = {f"{m} {p}" for m, p in app_routes(app)} - set(BEFORE["routes"])
-    assert {route.partition(" ")[2] for route in added} == PANEL | TWINS | LOADS | SETTINGS | ORDERS | OFFERS
+    assert {route.partition(" ")[2] for route in added} == (PANEL | TWINS | SUPPLIER | LOADS | SETTINGS | ORDERS |
+                                                            OFFERS | UPLOADS)  # fmt: skip
     for route in added:
         need = roles.RULES[tuple(route.split(" ", 1))]
         twin = route.removesuffix(".xlsx") + ".csv" if route.partition(" ")[2] in TWINS else ""
+        twin = "GET /vendors" if route.partition(" ")[2] in SUPPLIER else twin
         twin = "POST /jde-files/chart/load" if route.partition(" ")[2] in LOADS else twin
         twin = "POST /purchase-orders/status" if route.partition(" ")[2] in ORDERS else twin
         twin = "POST /jde-files/company" if route.partition(" ")[2] in OFFERS else twin
+        twin = "GET /process" if route.partition(" ")[2] in UPLOADS else twin
         allowed = BEFORE["routes"][twin]["roles"] if twin else ["admin"]
         assert [role for role in ROLES if roles.allowed(BUILT_IN[role], need)] == allowed, route
 

@@ -27,7 +27,7 @@ from tests.stores import sample_setup_store  # noqa: F401  (the tests' store)
 from tests.webclient import PAGE
 
 MODEL = "ath-maas_ovisocr2"
-TABS = ["reading", "automation", "review", "jde", "data", "about", "hub"]
+TABS = ["reading", "automation", "review", "start", "jde", "data", "about", "hub"]
 
 
 @pytest.fixture(autouse=True)

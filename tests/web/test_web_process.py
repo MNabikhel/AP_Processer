@@ -1,5 +1,5 @@
 """Process invoices in the web dashboard: upload, read and code in the background, the folder pick-up, duplicates,
-the setup card and the demo invoices."""
+the run's card, View uploads and the demo invoices."""
 
 from __future__ import annotations
 
@@ -52,11 +52,11 @@ def upload(client, *names):
     return client.post("/process/upload", files=files, headers=PAGE)
 
 
-def test_process_page_shows_setup_upload_and_folder(client):
+def test_process_page_shows_its_status_upload_and_folder(client):
     text = client.get("/process").text
-    assert "Upload invoices" in text and "Invoices folder" in text and "Setup" in text
-    assert "GL accounts" in text and "26 imported" in text
-    assert "Ready to read invoices" in text
+    assert "Upload invoices" in text and "Invoices folder" in text and "Ready to read invoices" in text
+    start = client.get("/settings/start").text  # the checklist (D-427)
+    assert "GL accounts" in start and "26 imported" in start
     assert "demo invoices" not in text.lower()  # offered in Settings → Data & backups only (D-221)
     assert 'accept=".bmp,' in text  # the file picker offers what AP Coder reads
 
@@ -76,9 +76,104 @@ def test_upload_reads_and_codes_in_the_background_then_the_queue_lists_it(app, c
     queue = client.get("/review").text
     assert "Harbourview Professional Services" in queue and f'href="/review/{invoices[0]["id"]}"' in queue
     assert "1 invoice waiting" in queue
-    page = client.get("/process").text  # the job card stays, with the summary, until the next run
+    # A clean run's summary is shown to whoever watched it end (the page goes to ?run=), then the card is gone.
+    page = client.get(f"/process?run={snap['run']}").text
     assert "Processed 1 of 1" in page and "Recently processed" in page
+    assert job_card_hidden(client.get("/process").text)
     assert client.get(f"/review/{invoices[0]['id']}").status_code == 200
+
+
+def job_card_hidden(page: str) -> bool:
+    tag = re.search(r'<section class="card job[^"]*" id="job"', page)
+    assert tag, "no job card on the page"
+    return "hidden" in tag.group(0)
+
+
+def test_a_clean_runs_card_is_shown_to_who_watched_it_then_gone(app, client, store):
+    """The card of a run where every file was read and coded stayed at the top of Add invoices until the next run,
+    for weeks if no run came. It is shown once to the person who watched it end (/process?run=), then not again
+    (D-425)."""
+    upload(client, f"{STEM}.pdf")
+    snap = finished(app, client)
+    assert snap["result"]["clean"] is True and snap["result"]["label"] == "Processed 1 of 1"
+    assert not job_card_hidden(client.get(f"/process?run={snap['run']}").text)
+    assert job_card_hidden(client.get("/process").text)
+    assert job_card_hidden(client.get(f"/process?run={snap['run'] + 1}").text)  # (another run's number: not this one)
+    assert job_card_hidden(client.get("/process?run=soon").text)
+    assert client.get("/process/status").json()["result"]["label"] == "Processed 1 of 1"  # (the status says it still)
+
+
+def test_a_run_with_a_failed_file_keeps_its_card_and_links_what_to_look_at(app, client, store):
+    files = [("files", (f"{STEM}.pdf", (SAMPLES / f"{STEM}.pdf").read_bytes(), "application/pdf")),
+             ("files", ("torn_page.pdf", b"%PDF-1.4 only half of it", "application/pdf"))]  # fmt: skip
+    assert client.post("/process/upload", files=files, headers=PAGE).status_code == 200
+    snap = finished(app, client)
+    assert snap["result"]["clean"] is False and snap["result"]["label"] == "Processed 1 of 2"
+    failed = [i for i in store.list_invoices() if i["file_name"] == "torn_page.pdf"]
+    assert len(failed) == 1 and failed[0]["status"] == "failed"
+    for _ in range(2):  # (every visit, until the next run)
+        page = client.get("/process").text
+        assert not job_card_hidden(page) and "Processed 1 of 2" in page
+        assert f'href="/review/{failed[0]["id"]}"' in page and 'href="/review?tab=other"' in page
+        assert "1 file could not be processed. See" in page
+
+
+def test_view_uploads_lists_each_batch_with_who_when_and_its_files(app, client, store):
+    """View uploads (D-426): each batch brought in, newest first, opening to its files with what became of each and a
+    link to its invoice; who brought it; never the invoices folder's place on the server."""
+    files = [("files", (f"{STEM}.pdf", (SAMPLES / f"{STEM}.pdf").read_bytes(), "application/pdf")),
+             ("files", ("torn_page.pdf", b"%PDF-1.4 only half of it", "application/pdf"))]  # fmt: skip
+    client.post("/process/upload", files=files, headers=PAGE)
+    finished(app, client)
+    upload(client, f"{STEM}.pdf")  # (again: already in AP Coder)
+    finished(app, client)
+    assert 'href="/process/uploads"' in client.get("/process").text
+    page = client.get("/process/uploads")
+    assert page.status_code == 200
+    text = page.text
+    by_file = {i["file_name"]: i["id"] for i in store.list_invoices()}
+    assert f'href="/review/{by_file[f"{STEM}.pdf"]}"' in text and f'href="/review/{by_file["torn_page.pdf"]}"' in text
+    assert "torn_page.pdf" in text and "could not be read" in text and "2 files: 1 read and coded, 1 could not" in text
+    assert "1 file: 1 already in AP Coder" in text
+    assert text.index('id="batch-2"') < text.index('id="batch-1"')  # (newest first)
+    with store._conn() as conn:
+        who = conn.execute("SELECT actor FROM import_batches WHERE id = 1").fetchone()[0]
+    assert who and f"· {who}" in text
+    assert str(invoice_dir(store)) not in text
+    assert "Uploads are kept here for 90 days" in text and 'href="/activity?group=Invoices"' in text
+    client.post("/process/upload", files=[("files", ("notes.txt", b"call the vendor back\n", "text/plain"))],
+                headers=PAGE)  # (a batch whose one file was left out: listed, with why)  # fmt: skip
+    finished(app, client)
+    text = client.get("/process/uploads").text
+    assert "1 file: 1 left out" in text and "notes.txt was not read" in text
+
+
+def test_view_uploads_pages_fifty_batches_at_a_time(app, client, store, tmp_path):
+    from tests.core.test_imports import _files
+
+    for k in range(55):
+        store.queue_imports(_files(tmp_path / f"in{k}", 1, f"scan-{k:03d}-"), source="folder", actor="Robin Tester")
+        row = store.claim_import("r", 60)
+        store.finish_import(row["id"], "r", "done")
+    first = client.get("/process/uploads").text
+    assert first.count('class="upload-batch"') == 50 and 'id="batch-55"' in first and 'id="batch-6"' in first
+    assert 'href="/process/uploads?before=6"' in first and "?after=" not in first
+    older = client.get("/process/uploads?before=6").text
+    assert older.count('class="upload-batch"') == 5 and 'href="/process/uploads?after=5"' in older
+    newer = client.get("/process/uploads?after=5").text
+    assert newer.count('class="upload-batch"') == 50 and newer.index('id="batch-55"') < newer.index('id="batch-6"')
+    assert 'href="/process/uploads?before=6"' in newer and "?after=" not in newer
+    assert client.get("/process/uploads?before=soon").status_code == 200
+
+
+def test_a_run_with_a_file_already_in_ap_coder_keeps_its_card(app, client, store):
+    upload(client, f"{STEM}.pdf")
+    finished(app, client)
+    upload(client, f"{STEM}.pdf")
+    snap = finished(app, client)
+    assert snap["result"]["clean"] is False
+    page = client.get("/process").text
+    assert not job_card_hidden(page) and "Skipped 1 file already in AP Coder." in page
 
 
 def test_a_file_already_in_ap_coder_is_skipped(app, client, store):
@@ -163,6 +258,29 @@ def test_files_left_in_line_by_a_restart_are_read_when_ap_coder_starts(store):
     with TestClient(app, base_url="http://localhost") as client:  # (its start: the lifespan)
         snap = finished(app, client)
     assert snap["result"]["ok"] == 2 and len(store.list_invoices(REVIEW)) == 2
+
+
+def test_a_run_whose_file_left_the_folder_before_it_was_read_keeps_its_card(store):
+    """B-3718: a file put in line from the invoices folder, then moved away before its turn came, is not read; the run
+    was called clean, so its card was hidden from anyone who did not watch it end, while View uploads called the same
+    batch "Done with problems". The run is not clean: its card stays, saying which file was not read."""
+    from ap_coder.core.store.folder import read_file
+
+    folder = invoice_dir(store)
+    folder.mkdir(parents=True, exist_ok=True)
+    moved = folder / "scan-0417.pdf"
+    shutil.copy(SAMPLES / f"{STEM}.pdf", moved)
+    store.queue_imports([read_file(moved)], source="folder")
+    moved.unlink()
+    s = Settings()
+    app = create_app(replace(s, llm=replace(s.llm, provider="off")), store)
+    with TestClient(app, base_url="http://localhost") as client:  # (its start reads what is in line)
+        snap = finished(app, client)
+        assert snap["result"]["clean"] is False and snap["result"]["processed"] == 0, snap
+        page = client.get("/process").text
+        assert not job_card_hidden(page) and "scan-0417.pdf: no longer in the invoices folder, so not read" in page
+        assert "Done with problems" in client.get("/process/uploads").text
+    assert store.list_invoices() == []
 
 
 def _card(client, until, seconds=10.0):
@@ -693,7 +811,7 @@ def test_an_invoices_folder_that_cannot_be_listed_never_breaks_the_import_page(c
 
     monkeypatch.setattr(files.os, "scandir", refused)
     answer = client.get("/process")
-    assert answer.status_code == 200 and "Setup" in answer.text
+    assert answer.status_code == 200 and "Ready to read invoices" in answer.text
     assert "The invoices folder could not be listed just now" in answer.text and "No new files" not in answer.text
 
 
@@ -728,7 +846,7 @@ def test_in_a_browser_a_running_imports_card_does_not_show_the_last_runs_time(ch
     before.write_bytes(b"%PDF-1.4 the run before")
     store.queue_imports([read_file(before)], source="upload", person=True)
     row = store.claim_import("a reader", 600)
-    store.finish_import(row["id"], "a reader", "done")
+    store.finish_import(row["id"], "a reader", "failed", error="made-up error")  # (a run that keeps its card)
     with browser_on(chromium, app) as (browser, base):
         page = browser.new_page()
         page.goto(base + "/process")
@@ -742,6 +860,26 @@ def test_in_a_browser_a_running_imports_card_does_not_show_the_last_runs_time(ch
             assert page.locator("#job-when").inner_text().strip() == ""
         finally:
             release.set()
+
+
+def test_in_a_browser_a_clean_run_ends_on_its_summary_then_clears(chromium, app, store):
+    """A run where every file was read and coded ends at /process?run=<its number>, its summary shown; Add invoices
+    opened again later shows no card."""
+    from tests.browser import browser_on
+    from tests.web.test_server_browser import _job_running
+
+    with browser_on(chromium, app) as (browser, base):
+        page = browser.new_page()
+        page.goto(base + "/process")
+        assert not page.locator("#job").is_visible()  # (no run yet)
+        release = _job_running(app)
+        page.evaluate("document.dispatchEvent(new CustomEvent('apc:job', {detail: {status: '/process/status'}}))")
+        page.wait_for_selector("#job[data-state=running]", timeout=5000)
+        release.set()
+        page.wait_for_url(re.compile(r"/process\?run=\d+$"), timeout=10000)
+        assert page.locator("#job").is_visible() and page.locator("#job-title").inner_text() == "Processed 1 of 1"
+        page.goto(base + "/process")
+        assert not page.locator("#job").is_visible()
 
 
 def test_an_imports_lines_name_each_invoice_not_only_its_vendor(app, client, store):
@@ -1028,13 +1166,13 @@ def test_add_invoices_and_the_welcome_page_draw_the_sales_tax_card_of_the_jd_edw
         return " ".join(html.unescape(re.sub(r"<[^>]+>", " ", client.get(url).text)).split())
 
     _keyed_jde(store, [("BC", "ZBCGP", "C")], "")
-    for url in ("/process", "/review"):
+    for url in ("/process", "/review", "/settings/start"):  # (the checklist's row: on the last two, D-427)
         page = said(url)
-        assert "4 of 5 set" in page, url
+        assert "4 of 5 set" in page or url == "/process", url
         assert "Set up the sales tax accounts The GST needs a GL account, so approved invoices" in page, url
         assert 'Settings → JD Edwards E1, the card "GST alone: a GST-only tax area"' in page, url
         assert "GST, HST and QST each need a GL account" not in page, url
     _keyed_jde(store, [("BC", "ZBCGP", "C")], "ZGST")
-    for url in ("/process", "/review"):
+    for url in ("/process", "/review", "/settings/start"):
         page = said(url)
-        assert "5 of 5 set" in page and "Set up the sales tax accounts" not in page, url
+        assert ("5 of 5 set" in page or url == "/process") and "Set up the sales tax accounts" not in page, url

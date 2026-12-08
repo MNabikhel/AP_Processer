@@ -22,6 +22,7 @@ from ap_coder.coding import po as po_mod
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store
 from ap_coder.erp import import_specs, jde_settings
+from ap_coder.ops import jde_loads
 from ap_coder.web import files
 from tests.webclient import PAGE, client_for, follow
 
@@ -538,6 +539,83 @@ def test_the_fiscal_patterns_card_offers_each_companys_open_period_and_sets_none
     assert "open period is now 2025-06-01 to 2025-06-30" in page and 'id="fiscal-offers"' not in page
     refused = client.post("/jde-files/fiscal/use", data={"company": "00211"}, headers=PAGE)
     assert refused.status_code >= 400
+
+
+def _periods_loaded(store, periods: dict[str, str]) -> None:
+    """Pattern R of the year beginning 2025-04-01 (a period a month) and the companies ``periods`` ({code: its A/P
+    current period}), each on pattern R."""
+    from ap_coder.core.headers import match_columns
+
+    ends = ["2025-04-30", "2025-05-31", "2025-06-30", "2025-07-31", "2025-08-31", "2025-09-30", "2025-10-31",
+            "2025-11-30", "2025-12-31", "2026-01-31", "2026-02-28", *["2026-03-31"] * 3]  # fmt: skip
+    head = ["CDDTPN", "CDDFYJ", *(f"CDD{n:02d}J" for n in range(1, 15))]
+    table, _left = companies.fiscal_table([dict(zip(head, ["R", "2025-04-01", *ends], strict=True))],
+                                          match_columns(head, companies.FISCAL_ALIASES))  # fmt: skip
+    store.set_setting(companies.FISCAL_SETTING, json.dumps(table))
+    head = ["Company", "Name", "Currency Code - From", "Fiscal Date Pattern", "Date - Fiscal Year Begins",
+            "Period Number - Accounts Payable", "Date - Fiscal Year Begins - A/P"]  # fmt: skip
+    rows = [dict(zip(head, [code, f"MADE-UP {code}", "CAD", "R", "2025-04-01", period, ""], strict=True))
+            for code, period in periods.items()]  # fmt: skip
+    table, _left = companies.company_table(rows, match_columns(head, companies.COMPANY_ALIASES))
+    store.set_setting(companies.COMPANIES_SETTING, json.dumps(table))
+
+
+def test_companies_on_the_same_dates_take_their_open_period_with_one_click_each_its_own(client, store):
+    """Companies 00401 to 00403 on pattern R, A/P period 3, and 00404 on period 5: card 12 draws one row for the
+    three (which companies, folded) and today's row for 00404. The three's click sets each one's own open period
+    (D-301, D-416), not Settings' single one, and leaves 00404 offered; a group whose offers changed since the page was
+    drawn is refused with nothing changed."""
+    _periods_loaded(store, {"401": "3", "402": "3", "403": "3", "404": "5"})
+    page = client.get("/jde-files").text
+    offers = page.split('id="fiscal-offers"', 1)[1].split("</section>", 1)[0]
+    assert offers.count('action="/jde-files/fiscal/use"') == 2, offers
+    assert "3 companies</b> · 2025-06-01 to 2025-06-30" in offers and "Use for these 3 companies" in offers
+    assert "Which companies" in offers and "<b>00401</b> MADE-UP 401" in offers
+    assert "<b>00404</b> MADE-UP 404 · 2025-08-01 to 2025-08-31" in offers and "Use as its open period" in offers
+    group = re.search(r'name="group" value="([^"]+)"', offers).group(1)
+    posted = {"group": group, "company": ["00401", "00402", "00403"]}
+    _periods_loaded(store, {"401": "3", "402": "4", "403": "3", "404": "5"})  # (00402 moved on meanwhile)
+    refused = client.post("/jde-files/fiscal/use", data=posted, headers=PAGE)
+    assert refused.status_code == 400 and "nothing was changed" in refused.json()["error"]
+    assert not jde_settings.load(store).company_values
+    _periods_loaded(store, {"401": "3", "402": "3", "403": "3", "404": "5"})
+    page = follow(client, client.post("/jde-files/fiscal/use", data=posted, headers=PAGE))
+    june = {"open_from": "2025-06-01", "open_to": "2025-06-30"}
+    settings = jde_settings.load(store)
+    assert settings.company_values == {"00401": june, "00402": june, "00403": june}
+    assert (settings.open_from, settings.open_to) == ("", "")
+    assert "The open period of 3 companies (00401, 00402, 00403) is now 2025-06-01 to 2025-06-30" in page
+    offers = page.split('id="fiscal-offers"', 1)[1].split("</section>", 1)[0]
+    assert offers.count('action="/jde-files/fiscal/use"') == 1 and "<b>00404</b>" in offers
+
+
+def test_with_no_companys_ap_period_one_pick_of_the_patterns_sets_the_open_period_of_every_company(client, store):
+    """Pattern R of the year beginning 2025-04-01 loaded and no companies: card 12 offers its periods, each with its
+    dates, in one form; period 3 sets Settings' single open period to 2025-06-01 to 2025-06-30, company 00101's own
+    (2025-04-01 to 2025-04-30) kept, and says every company without its own is checked against it. Once companies with
+    their A/P period are loaded, each is offered its own instead (D-182, D-301, D-419)."""
+    _periods_loaded(store, {})
+    assert "Or pick one open period for every company on card 12." in jde_loads._periods_said(store)
+    april = {"open_from": "2025-04-01", "open_to": "2025-04-30"}
+    jde_settings.save(store, jde_settings.JdeSettings(company_values={"00101": april}))
+    page = client.get("/jde-files").text
+    form = page.split('id="fiscal-pick"', 1)[1].split("</form>", 1)[0]
+    assert '<option value="R 2025-04-01 3">' in form and "period 3: 2025-06-01 to 2025-06-30" in form, form
+    assert "Use as the open period of every company" in form
+    refused = client.post("/jde-files/fiscal/use", data={"period": "R 2025-04-01 13"}, headers=PAGE)
+    assert refused.status_code == 400 and "nothing was changed" in refused.json()["error"]
+    page = follow(client, client.post("/jde-files/fiscal/use", data={"period": "R 2025-04-01 3"}, headers=PAGE))
+    settings = jde_settings.load(store)
+    assert (settings.open_from, settings.open_to) == ("2025-06-01", "2025-06-30")
+    assert settings.company_values == {"00101": april}
+    assert "The open period is now 2025-06-01 to 2025-06-30" in page
+    assert "the G/L date check of every company without its own open period now uses it" in page
+    assert "1 company keeps its own (00101)" in page
+    _periods_loaded(store, {"401": "3"})
+    page = client.get("/jde-files").text
+    assert 'id="fiscal-pick"' not in page and "<b>00401</b>" in page
+    refused = client.post("/jde-files/fiscal/use", data={"period": "R 2025-04-01 3"}, headers=PAGE)
+    assert refused.status_code == 400
 
 
 def _pull_csv(key: str, rows: list[list]) -> bytes:

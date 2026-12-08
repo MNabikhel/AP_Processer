@@ -1,0 +1,13 @@
+{# Settings → Getting started (pages/settings.py start_context, D-427): the getting-started checklist and its Next
+   step, as the review queue's welcome page shows them until the first invoice; here for good. #}
+<div class="narrow">
+{% include "_next_step.html" %}
+<section class="card">
+  <div class="card-head">
+    <div><h4>Getting started</h4><p class="muted">What AP Coder needs before it reads invoices, then your first ones.
+      Click a step to do it.</p></div>
+    {{ ui.pill(steps_done ~ " of " ~ steps_needed ~ " done", "ok" if steps_done == steps_needed else "gray") }}
+  </div>
+  {% include "_setup_steps.html" %}
+</section>
+</div>

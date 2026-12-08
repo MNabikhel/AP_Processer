@@ -182,6 +182,7 @@ def test_what_each_role_may_do(setup):
         "GET /exports/batches/1/download",
         "POST /exports/batches/1/download",
         "POST /vendors/save",
+        "GET /vendors/larchmont%20rentals%20%23C%2F7",  # a vendor's own page (its key quoted whole), as the list
         "GET /process",
         "GET /rules",  # the fixed coding rules: anyone who reviews invoices changes and undoes them (D-217)
         "POST /rules",

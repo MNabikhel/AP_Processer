@@ -561,7 +561,8 @@ def _periods_said(store: Store) -> str:
         return (f"{ui.plural(len(offered), 'company', 'companies')} offered an open period on card 12: nothing is set "
                 "until you click one.")  # fmt: skip
     if not companies.companies(store):
-        return "Load the companies (card 9) with their A/P current period: each one's open period is then offered."
+        return ("Load the companies (card 9) with their A/P current period: each one's open period is then offered. "
+                "Or pick one open period for every company on card 12.")  # fmt: skip
     return why or ("No open period to offer: no company's A/P current period is in these patterns, or each is set so "
                    "already.")  # fmt: skip
 

@@ -573,6 +573,69 @@ def test_an_unused_period_ending_with_the_one_before_offers_no_open_period_that_
     assert [(o["open_from"], o["open_to"]) for o in companies.open_periods(store)[0]] == [("2026-03-01", "2026-03-31")]
 
 
+def _pattern_f_2025() -> list[str]:
+    """Pattern F of the fiscal year beginning 2025-07-01: a period a month, July to June; 13 and 14 unused."""
+    import calendar
+
+    ends = []
+    for n in range(12):
+        month, year = (6 + n) % 12 + 1, 2025 + (6 + n) // 12
+        ends.append(f"{year}-{month:02d}-{calendar.monthrange(year, month)[1]:02d}")
+    return ["F", "2025-07-01", *ends, ends[-1], ends[-1]]
+
+
+def _load_many(store, rows: list[list[str]]) -> None:
+    """Patterns R (from 2025-04-01) and F (from 2025-07-01), and the companies ``rows`` (``HEAD``'s columns)."""
+    patterns = [dict(zip(PATTERN_HEAD, cells, strict=True)) for cells in (_pattern_r_2025(), _pattern_f_2025())]
+    table, _left = companies.fiscal_table(patterns, match_columns(PATTERN_HEAD, companies.FISCAL_ALIASES))
+    store.set_setting(companies.FISCAL_SETTING, json.dumps(table))
+    table, _left = companies.company_table([dict(zip(HEAD, row, strict=True)) for row in rows],
+                                           match_columns(HEAD, companies.COMPANY_ALIASES))  # fmt: skip
+    store.set_setting(companies.COMPANIES_SETTING, json.dumps(table))
+
+
+def test_companies_on_the_same_pattern_and_period_are_offered_their_open_period_as_one_group(tmp_path):
+    """Companies 00301 to 00304 on pattern R of the year beginning 2025-04-01, A/P period 3; 00305 on pattern F of
+    the year beginning 2025-07-01, A/P period 2; 00306 on pattern R, A/P period 4: three groups, the four companies of
+    the same dates in one, each a group of one otherwise. A company already set to its dates leaves its group."""
+    store = Store(tmp_path / "ap.db")
+    rows = [[str(code), f"MADE-UP {code}", "CAD", "R", "2025-04-01", "3", "2025-04-01"] for code in range(301, 305)]
+    rows += [["305", "MADE-UP 305", "CAD", "F", "2025-07-01", "2", "2025-07-01"],
+             ["306", "MADE-UP 306", "CAD", "", "2025-04-01", "4", ""]]  # fmt: skip
+    _load_many(store, rows)
+    groups = companies.period_groups(companies.open_periods(store)[0])
+    assert [([o["company"] for o in g["companies"]], g["open_from"], g["open_to"]) for g in groups] == [
+        (["00301", "00302", "00303", "00304"], "2025-06-01", "2025-06-30"),
+        (["00305"], "2025-08-01", "2025-08-31"),
+        (["00306"], "2025-07-01", "2025-07-31"),
+    ]
+    assert groups[0]["why"] == "A/P period 3 of pattern R, the fiscal year beginning 2025-04-01"
+    assert len({g["group"] for g in groups}) == 3
+    jde_settings.save(store, jde_settings.JdeSettings(
+        company_values={"00302": {"open_from": "2025-06-01", "open_to": "2025-06-30"}}))  # fmt: skip
+    groups = companies.period_groups(companies.open_periods(store)[0])
+    assert [o["company"] for o in groups[0]["companies"]] == ["00301", "00303", "00304"]
+    assert companies.period_groups([]) == []
+
+
+def test_with_no_companys_ap_period_loaded_every_period_of_the_patterns_is_offered_for_every_company(tmp_path):
+    """Patterns R (from 2025-04-01) and F (from 2025-07-01) loaded, no companies: each pattern's periods are offered
+    with their dates for Settings' single open period (pattern R first, each pattern's newest year first), the
+    unused 13 and 14 left out; the same with companies whose
+    file has no A/P period column. Companies with an A/P period are offered their own (no pattern pick)."""
+    store = Store(tmp_path / "ap.db")
+    assert companies.pattern_periods(store) == []
+    _load_many(store, [])
+    picks = companies.pattern_periods(store)
+    assert len(picks) == 24 and picks[0]["key"] == "R 2025-04-01 1"
+    assert {p["key"]: (p["open_from"], p["open_to"]) for p in picks}["F 2025-07-01 2"] == ("2025-08-01", "2025-08-31")
+    assert picks[2]["label"] == "Pattern R, the fiscal year beginning 2025-04-01, period 3: 2025-06-01 to 2025-06-30"
+    store.set_setting(companies.COMPANIES_SETTING, json.dumps({"00210": {"name": "MADE-UP HOLDINGS", "pattern": "R"}}))
+    assert len(companies.pattern_periods(store)) == 24
+    _load_many(store, [ROW])
+    assert companies.pattern_periods(store) == [] and companies.open_periods(store)[0]
+
+
 def _written(day: str, day_first: bool) -> str:
     """An ISO date as a CSV writes it day/month/year (``day_first``) or month/day/year."""
     year, month, d = day.split("-")

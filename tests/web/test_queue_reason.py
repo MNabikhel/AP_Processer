@@ -15,6 +15,7 @@ def test_the_queue_says_the_first_thing_to_fix_in_words(chart_company, chart_com
     # The first error's own sentence; what else there is to fix is counted after it, not instead of it.
     page = ReviewPage(chart_company_client, ids["usd_new_supplier"])
     assert page.lines[0].reason == NEW_SUPPLIER
+    # (in its check's own words, as the review screen says it: it can name the suppliers it means, D-429)
     assert said[ids["usd_new_supplier"]] == ("This vendor is not in the vendor list imported from the ERP: pick it "
                                              "from the list, or add it as a new vendor (and 4 more)")  # fmt: skip
     # Nothing to fix: the row says Ready and no more.

@@ -144,16 +144,6 @@
 .rvw-goto:hover {text-decoration-thickness: 2px;}
 .inv-checks .inv-more {border-bottom: 1px solid var(--rv-hairline);}
 
-/* Ask the vendor */
-.seg-radio {height: 28px; padding: 0 12px; display: inline-flex; align-items: center; border-radius: var(--lg-r-sm);
-  color: var(--lg-muted); font-size: 13px; font-weight: 500; cursor: pointer;}
-.seg-radio input {position: absolute; opacity: 0; width: 1px; height: 1px;}
-.seg-radio:has(input:checked) {background: var(--lg-surface); color: var(--lg-text); box-shadow: 0 0 0 1px var(--lg-border);}
-.seg-radio:has(input:focus-visible) {outline: 2px solid var(--lg-accent); outline-offset: 1px;}
-.inv-mail-draft > * + * {margin-top: 6px;}
-.inv-copy {display: flex; gap: 6px; align-items: flex-start;}
-.inv-copy pre {flex: 1; margin: 0; max-height: 220px; overflow: auto;}
-
 /* Invoice details: a compact form */
 .inv-details > * + * {margin-top: 10px;}
 .inv-grid {display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px;}
@@ -234,6 +224,11 @@
 .inv-lines-grid.compact input, .inv-lines-grid.compact select {height: 28px;}
 .inv-lines-grid tr.inv-row-hot {background: color-mix(in srgb, var(--lg-accent) 10%, transparent);}
 .inv-lines-grid tr.inv-row-hot td {background: none;}
+/* the line in hand, shown on the page beside it while the focus is in its row (B-3701) */
+.inv-lines-grid tr.inv-row-on {background: color-mix(in srgb, var(--lg-accent) 10%, transparent);
+  box-shadow: inset 3px 0 0 var(--lg-accent);}
+.inv-lines-grid tr.inv-row-on td {background: none;}
+.inv-lines-grid tr[tabindex]:focus {outline: none;}
 /* An account no approval backs (the chat model's own pick): marked until the reviewer picks it (B-463). */
 .inv-grid-table .is-guess select {border-color: var(--lg-warning); background: var(--lg-warning-weak);}
 .inv-guess {display: flex; align-items: center; gap: 3px; margin-top: 2px; font-size: 11px; line-height: 14px; color: var(--lg-warning);}
@@ -326,6 +321,8 @@ button.inv-pick .ms {font-size: 14px;}
 /* The vendor, picked from the vendor list (invoice.js says whether the name typed is in it). */
 .inv-vendor .inv-vendor-match {display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-height: 18px; color: var(--lg-muted);}
 .inv-vendor .inv-vendor-match .ms {font-size: 16px;}
+/* the supplier's tax numbers make the words long (D-428): they wrap beside the icon, not under it */
+.inv-vendor .inv-vendor-match[data-tax-numbers] > span:last-child:not(.ms) {flex: 1 1 0; min-width: 0;}
 .inv-vendor .inv-vendor-match.ok {color: #166534;}
 .inv-vendor .inv-vendor-match.warn {color: #92400e;}
 .inv-vendor .inv-vendor-match button {font: inherit; color: var(--lg-accent); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline;}
@@ -926,6 +923,31 @@ html:has(.inv-acct) .inv-actionbar {margin: 8px -12px -64px; padding: 8px 12px;}
 .inv-taxline li.hold {padding: 4px 8px; border-radius: 6px; background: var(--lg-danger-weak);}
 .inv-taxtable {margin-top: 4px;}
 .inv-taxtable > summary {cursor: pointer; display: inline-block;}
+/* The right panel's sections named (D-424): a one-line head in the invoice card and in the lines card, and more
+   room between the two cards than inside either. The lines' head holds the place of supply (D-421): its name, the
+   select and why, on the head's one line (why cut short, whole in its title); on a phone they wrap. */
+.inv-split.inv-acct > .col > .inv-lines {margin-top: 16px;}
+.inv-card-head {display: flex; align-items: center; gap: 4px 12px; min-width: 0; font-size: 13px; line-height: 18px;
+  color: var(--lg-text);}
+.inv-card-head > b {flex: none; font-weight: 600;}
+.inv-card-head > .muted {min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+.inv-acct .inv-head > .inv-card-head + * {margin-top: 4px;}
+.inv-lines-head {margin-bottom: 4px;}
+.inv-lines-head .inv-lines-supply {flex: 0 1 auto; min-width: 0; margin-left: auto;}
+.inv-lines-supply .inv-supply {display: flex; flex-direction: row; align-items: center; gap: 0 8px; min-width: 0;}
+.inv-lines-supply .inv-supply .lbl {flex: none; width: auto;}
+.inv-lines-supply .inv-supply select {flex: none; height: 26px; width: auto; max-width: 100%;}
+.inv-lines-supply .inv-supply-why {min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;}
+@media (max-height: 719px) {.inv-split.inv-acct > .col > .inv-lines {margin-top: 12px;}}
+@media (max-width: 600px) {
+  .inv-card-head, .inv-lines-supply .inv-supply {flex-wrap: wrap;}
+  .inv-lines-supply .inv-supply select {flex: 1 1 100%;}
+  .inv-lines-supply .inv-supply-why {white-space: normal;}
+}
+/* the printed tax, corrected in the tax table's fold: its button beside "Show the tax table", its rows under the check */
+.inv-taxfix {float: right; margin-top: 2px;}
+.inv-tax-printed {margin-top: 10px;}
+.inv-tax-printed > * + * {margin-top: 6px;}
 @container lines (min-width: 640px) {
   .inv-lines-grid.acct {--areas: "no acct amt desc tax del" ". cap cap . taxcap ." ". slot slot slot slot slot"
     ". more more more more more";}

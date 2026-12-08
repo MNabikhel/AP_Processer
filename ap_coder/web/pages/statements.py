@@ -2,10 +2,10 @@
 
 The statement is uploaded (``POST /statements/upload``, or picked from the emails triage set aside:
 ``POST /statements/emailed/<entry>/<n>``) and waits an hour (``files.keep_upload``: never kept with the invoices), then
-``GET /statements?vendor=&file=&col_<field>=`` shows its columns and the reconciliation, the email asking the vendor
-for what is missing (``&lang=``) and ``GET /statements/reconciliation.xlsx`` (same address) downloads it as a
-workbook to read, ``reconciliation.csv`` as ``statements.to_csv``. ``&open_items=1``: the statement lists only unpaid
-invoices, ticked on the upload and kept in each address after it (D-242).
+``GET /statements?vendor=&file=&col_<field>=`` shows its columns and the reconciliation, and
+``GET /statements/reconciliation.xlsx`` (same address) downloads it as a workbook to read, ``reconciliation.csv`` as
+``statements.to_csv``. ``&open_items=1``: the statement lists only unpaid invoices, ticked on the upload and kept in
+each address after it (D-242).
 """
 
 from __future__ import annotations
@@ -18,14 +18,13 @@ from urllib.parse import urlencode
 from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from ap_coder.coding import vendor_mail
 from ap_coder.core.store import Store
 from ap_coder.erp import jde_keying, jde_settings
 from ap_coder.erp import statements as stm
 from ap_coder.erp.exports import table_workbook
 from ap_coder.erp.import_specs import STATEMENTS
 from ap_coder.intake import inbox
-from ap_coder.web.core import done, get_store, invoice_dir, money, page_router, refuse, render, reviewer
+from ap_coder.web.core import done, get_store, invoice_dir, money, page_router, refuse, render
 from ap_coder.web.files import (
     _MAX_BYTES,
     STATEMENT_TAKES,
@@ -96,7 +95,6 @@ def statements_page(
     vendor: str = "",
     file: str = "",
     sheet: str = "",
-    lang: str = vendor_mail.ENGLISH,
     open_items: str = "",
 ) -> HTMLResponse:
     store = get_store(request)
@@ -121,9 +119,6 @@ def statements_page(
                 rec = reconciliation(store, vendor, df.to_dict("records"), chosen, bool(open_items))
                 by_id = {i["id"]: i for i in store.vendor_invoices(vendor)}
                 keying = jde_keying.keying_batches(store)
-                lang = lang if lang in vendor_mail.LANGUAGES else vendor_mail.ENGLISH
-                mail = vendor_mail.statement_request(rec.lines, lang, reviewer())
-                params = [(k, v) for k, v in request.query_params.multi_items() if k != "lang"]
                 counts = ", ".join(f"{rec.count(status):,} {stm.LABELS[status].lower()}" for status in TILED)
                 context["s"]["look"] |= {"go": "reconcile again", "compared": "compared with AP Coder."}
                 erp = ("the vouchers loaded from JD Edwards" if jde_settings.in_use(store)
@@ -158,11 +153,7 @@ def statements_page(
                         }
                         for li in rec.lines
                     ],
-                    mail=mail,
-                    mailto=mail.mailto() if mail else "",
-                    lang=lang,
-                    languages=vendor_mail.LANGUAGES,
-                    query=urlencode(params),
+                    query=urlencode(request.query_params.multi_items()),
                 )
     return render(request, "statements.html", "statements", **context)
 

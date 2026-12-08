@@ -21,7 +21,8 @@ from tests.webclient import follow, post, web_settings
 STEM = "harbourview_NS_HST_HPS-2026-0347"
 REAL_FETCH = local_llm._fetch_json  # conftest replaces it for every test: the backup servers' tests ask stand-ins
 MODEL = "ath-maas_ovisocr2"
-TAB_NAMES = ["Review", "Reading", "Automation", "Data & backups", "About"]  # JD Edwards E1 hidden (D-52)
+# (JD Edwards E1 hidden: D-52; Getting started: D-427)
+TAB_NAMES = ["Review", "Getting started", "Reading", "Automation", "Data & backups", "About"]
 
 
 @pytest.fixture
@@ -128,12 +129,12 @@ def _test_finished(store, seconds=30):
 # --- Settings: the tabs, nothing to choose -------------------------------------------------------------------------
 
 
-def test_settings_tabs_are_review_reading_automation_data_about(client, status):
+def test_settings_tabs_are_review_getting_started_reading_automation_data_about(client, status):
     page = client.get("/settings").text
     tabs = re.findall(r'href="/settings/(\w+)"[^>]*>(?:<span[^>]*>[^<]*</span>)?\s*([^<]+)<', page)
-    assert [key for key, _ in tabs][:5] == ["review", "reading", "automation", "data", "about"]
-    assert [html.unescape(name).strip() for _, name in tabs][:5] == TAB_NAMES
-    assert sorted(TAB_KEYS) == sorted([*(key for key, _ in tabs[:5]), "jde", "hub"])  # the finance hub (D-103)
+    assert [key for key, _ in tabs][:6] == ["review", "start", "reading", "automation", "data", "about"]
+    assert [html.unescape(name).strip() for _, name in tabs][:6] == TAB_NAMES
+    assert sorted(TAB_KEYS) == sorted([*(key for key, _ in tabs[:6]), "jde", "hub"])  # the finance hub (D-103)
     labels = " ".join(name for _, name in tabs)
     assert "AI model" not in labels and "Page reader" not in labels and "Azure" not in labels
 
@@ -194,6 +195,45 @@ def test_reading_tab_when_every_reader_works(client, status):
     assert " disabled" not in _self_test_button(page)
     assert "LM Studio is running" in text and "OvisOCR2 is in LM Studio" in text
     assert "Self-test passed (automatic)" in text and "Chat model for GL suggestions (optional)" in text
+
+
+def test_the_page_readers_model_name_is_in_the_pages_own_ink_beside_its_pill(client, status):
+    status.now = working(page_reader_model="made-up_ovisocr2-q4")
+    lm = client.get("/settings/reading").text.split('class="st-lm"', 1)[1].split("</div>", 1)[0]
+    assert re.search(r'class="muted">\s*made-up_ovisocr2-q4', lm) is None  # not greyed as if it were off (B-3696)
+    assert "Found in LM Studio made-up_ovisocr2-q4" in _text(lm)  # the order the release job's stand-in checks
+
+
+def _above_for_it(client) -> str:
+    return client.get("/settings/reading").text.split('id="for-it"', 1)[0]
+
+
+def test_an_ocr_reader_that_needs_a_look_is_said_above_the_for_it_fold(client, status):
+    lines = [ReaderLine(reading.OCR, "warn", "Scans and photos: one OCR model only (a made-up reason).")]
+    status.now = working(readers=lines)
+    head = _above_for_it(client)
+    note = head.split('id="ocr-note"', 1)[1].split("</div></div>", 1)[0]
+    assert 'role="status"' in head.split('id="ocr-note"', 1)[0][-80:]
+    said = _text(note)
+    assert "OCR (scans and photos): needs a look." in said and "one OCR model only (a made-up reason)" in said
+    assert "<th>Reader</th>" not in head  # the readers table stays folded (B-506)
+    assert head.index('id="ocr-note"') > head.index('id="reading"')  # right after the LM Studio card (B-3696)
+
+
+def test_ocr_that_works_adds_nothing_above_the_for_it_fold(client, status):
+    status.now = working()
+    assert 'id="ocr-note"' not in _above_for_it(client)
+
+
+def test_no_ocr_is_said_above_the_fold_as_the_server_has_it():
+    lines = [ReaderLine(reading.OCR, "off", "Not installed: scans and photos can't be read on this computer.")]
+    assert settings_reading.ocr_note(working(readers=lines)) == {
+        "label": "Not working",
+        "detail": "Not installed: scans and photos can't be read on this computer.",
+    }
+    on_server = settings_reading.ocr_note(working(readers=lines), server=True)
+    assert on_server["detail"] == "Not installed: scans and photos can't be read on the server."
+    assert settings_reading.ocr_note(working(readers=[])) is None  # no OCR row: nothing said
 
 
 def test_reading_tab_when_ovisocr2_is_missing(client, status, monkeypatch):

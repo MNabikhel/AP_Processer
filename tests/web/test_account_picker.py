@@ -41,7 +41,7 @@ def _groups(page) -> list[str]:
     return page.eval_on_selector_all(f"{LIST} .pk-group", "els => els.map((e) => e.textContent)")
 
 
-def test_an_empty_box_opens_on_the_lines_candidates_and_typing_digits_without_dots_finds_the_account(
+def test_in_a_browser_an_empty_box_opens_on_the_lines_candidates_and_typing_digits_without_dots_finds_the_account(
     browser, chart_company
 ):
     invoice, invoice_id = chart_company.invoices["four_lines"]
@@ -66,7 +66,9 @@ def test_an_empty_box_opens_on_the_lines_candidates_and_typing_digits_without_do
     assert not errors
 
 
-def test_a_business_units_name_typed_over_an_account_offers_the_same_account_there_first(browser, chart_company):
+def test_in_a_browser_a_business_units_name_typed_over_an_account_offers_the_same_account_there_first(
+    browser, chart_company
+):
     page, errors = _review(browser, chart_company, "one_line")
     pairs = chart_company.store.reference_data().pairs
     # an account that two business units of different names have: the line is on one, the other's name is typed
@@ -90,7 +92,9 @@ def test_a_business_units_name_typed_over_an_account_offers_the_same_account_the
     assert not errors
 
 
-def test_enter_on_an_untouched_filled_box_changes_nothing_and_at_most_fifty_rows_are_drawn(browser, chart_company):
+def test_in_a_browser_enter_on_an_untouched_filled_box_changes_nothing_and_at_most_fifty_rows_are_drawn(
+    browser, chart_company
+):
     page, errors = _review(browser, chart_company, "one_line")
     before = page.input_value(FIRST)
     page.focus(FIRST)
@@ -105,7 +109,7 @@ def test_enter_on_an_untouched_filled_box_changes_nothing_and_at_most_fifty_rows
     assert not errors
 
 
-def test_a_whole_string_the_chart_does_not_have_stays_in_the_box_and_is_refused(browser, chart_company):
+def test_in_a_browser_a_whole_string_the_chart_does_not_have_stays_in_the_box_and_is_refused(browser, chart_company):
     page, errors = _review(browser, chart_company, "one_line")
     typed = f"{chart_company.truth.company.main_business_unit}.9999.9999"
     page.click(FIRST)
@@ -119,7 +123,7 @@ def test_a_whole_string_the_chart_does_not_have_stays_in_the_box_and_is_refused(
     assert not errors
 
 
-def test_ctrl_enter_with_a_list_open_only_closes_it_then_approves(browser, chart_company):
+def test_in_a_browser_ctrl_enter_with_a_list_open_only_closes_it_then_approves(browser, chart_company):
     page, errors = _review(browser, chart_company, "one_line")
     store, invoice_id = chart_company.store, chart_company.invoices["one_line"][1]
     page.focus(FIRST)
@@ -146,7 +150,9 @@ def _focused(page) -> str:
     }""")
 
 
-def test_the_screen_opens_on_the_first_thing_to_fix_else_on_approve_and_f8_goes_to_the_next(browser, chart_company):
+def test_in_a_browser_the_screen_opens_on_the_first_thing_to_fix_else_on_approve_and_f8_goes_to_the_next(
+    browser, chart_company
+):
     page, errors = _review(browser, chart_company, "four_lines")
     assert _focused(page) == "account 1"  # four lines to fix: the first
     page.keyboard.press("F8")
@@ -163,7 +169,9 @@ def test_the_screen_opens_on_the_first_thing_to_fix_else_on_approve_and_f8_goes_
     assert not errors and not more
 
 
-def test_with_something_to_check_the_first_ctrl_enter_says_what_and_the_second_approves(browser, chart_company):
+def test_in_a_browser_with_something_to_check_the_first_ctrl_enter_says_what_and_the_second_approves(
+    browser, chart_company
+):
     page, errors = _review(browser, chart_company, "one_line")
     store, invoice_id = chart_company.store, chart_company.invoices["one_line"][1]
     reserved = next(a for a in chart_company.truth.accounts if a.reserved).string  # may be posted to, never offered
@@ -183,7 +191,9 @@ def test_with_something_to_check_the_first_ctrl_enter_says_what_and_the_second_a
     assert not errors
 
 
-def test_after_picking_each_account_one_ctrl_enter_approves_with_the_suggested_remarks(browser, chart_company):
+def test_in_a_browser_after_picking_each_account_one_ctrl_enter_approves_with_the_suggested_remarks(
+    browser, chart_company
+):
     """B-2362: on four_lines, accounts picked, the first Ctrl+Enter went to the first suggested remark and the change
     of the Account box it left started the two steps again: three presses to approve. D7: the second press only
     asked about the suggested remarks, shown on the screen: one press approves, the remarks as suggested."""
@@ -212,7 +222,7 @@ POSTED = '[data-grid="lines"] [data-row]:nth-child(1) input[name="line_remark"]'
 COUNT = '[data-grid="lines"] [data-row]:nth-child(1) [data-remark-count]'
 
 
-def test_the_remark_box_is_marked_suggested_until_visited_counts_and_is_never_cut(browser, chart_company):
+def test_in_a_browser_the_remark_box_is_marked_suggested_until_visited_counts_and_is_never_cut(browser, chart_company):
     page, errors = _review(browser, chart_company, "one_line")
     suggested = page.input_value(REMARK)
     assert suggested and "is-suggested" in page.get_attribute(REMARK, "class")
@@ -232,7 +242,9 @@ def test_the_remark_box_is_marked_suggested_until_visited_counts_and_is_never_cu
     assert not errors
 
 
-def test_use_each_lines_first_offer_fills_the_empty_lines_in_one_change_undo_puts_back(browser, chart_company):
+def test_in_a_browser_use_each_lines_first_offer_fills_the_empty_lines_in_one_change_undo_puts_back(
+    browser, chart_company
+):
     """D5: an invoice of many lines took one click a line to take its offered account. "Use each line's first offer"
     fills every line whose box is empty with the first account offered under it, each saying so (not "picked by a
     person"); a line with an account keeps it; Undo puts the boxes back as they were."""
@@ -257,7 +269,7 @@ def test_use_each_lines_first_offer_fills_the_empty_lines_in_one_change_undo_put
     assert not errors
 
 
-def test_the_suggested_remark_follows_the_account_picked(browser, chart_company):
+def test_in_a_browser_the_suggested_remark_follows_the_account_picked(browser, chart_company):
     from ap_coder.ai.supplier_prior import prior_for
     from ap_coder.coding.remark import suggested
 
@@ -277,7 +289,9 @@ def test_the_suggested_remark_follows_the_account_picked(browser, chart_company)
     assert page.input_value(FIRST) == account and not errors
 
 
-def test_a_remark_cleared_stays_empty_through_the_check_and_is_approved_as_the_persons(browser, chart_company):
+def test_in_a_browser_a_remark_cleared_stays_empty_through_the_check_and_is_approved_as_the_persons(
+    browser, chart_company
+):
     """B-2363: a Remark box emptied came back with the suggestion at the next check, so a voucher line could never be
     approved with no remark."""
     store, invoice_id = chart_company.store, chart_company.invoices["one_line"][1]
@@ -299,7 +313,9 @@ def test_a_remark_cleared_stays_empty_through_the_check_and_is_approved_as_the_p
 
 
 @pytest.mark.parametrize("how", ["tax code chosen", "account picked, then a click away"])
-def test_ctrl_z_on_the_next_invoice_once_edited_never_undoes_the_approval_before(browser, chart_company, how):
+def test_in_a_browser_ctrl_z_on_the_next_invoice_once_edited_never_undoes_the_approval_before(
+    browser, chart_company, how
+):
     """B-2360: after Approve the next invoice opens with the banner's Undo; Ctrl+Z there, once a tax code was chosen
     or an account picked, undid the approval of the invoice before and went back to it."""
     page, errors = _review(browser, chart_company, "one_line")
@@ -333,7 +349,7 @@ def test_ctrl_z_on_the_next_invoice_once_edited_never_undoes_the_approval_before
     assert not errors
 
 
-def test_an_account_half_typed_is_not_flagged_until_the_box_is_left(browser, chart_company):
+def test_in_a_browser_an_account_half_typed_is_not_flagged_until_the_box_is_left(browser, chart_company):
     """B-2599: typing "0021" in an Account box, its list still open, showed at once "Must be fixed (1) Line 1:
     “0021” is not an account": the check ran at each key on what was half typed. The box is checked once it is left
     (or a choice made), and a choice made is checked at once."""
@@ -352,7 +368,7 @@ def test_an_account_half_typed_is_not_flagged_until_the_box_is_left(browser, cha
     assert not errors
 
 
-def test_a_chart_too_big_to_send_is_searched_as_the_box_is_typed_in(browser, chart_company, monkeypatch):
+def test_in_a_browser_a_chart_too_big_to_send_is_searched_as_the_box_is_typed_in(browser, chart_company, monkeypatch):
     """D-267: a chart of more than LIST_MOST accounts (a group's, of millions) is never sent whole: the box asks the
     chart for the words typed, digits without dots too, and Enter picks the first."""
     from ap_coder.web.pages import invoice_lookups
@@ -376,7 +392,7 @@ def test_a_chart_too_big_to_send_is_searched_as_the_box_is_typed_in(browser, cha
     assert page.input_value(FIRST) == wanted and not errors
 
 
-def test_a_chart_searched_as_typed_asks_once_typing_stops_and_an_empty_box_lists_its_units_accounts(
+def test_in_a_browser_a_chart_searched_as_typed_asks_once_typing_stops_and_an_empty_box_lists_its_units_accounts(
     browser, chart_company, monkeypatch
 ):
     """D-267's search as typed asked the chart at every key, each answer drawn when it came (an older one could come in
@@ -411,7 +427,7 @@ def test_a_chart_searched_as_typed_asks_once_typing_stops_and_an_empty_box_lists
     assert len(typed) == 1 and typed[0].endswith(f"q={code.replace('.', '')}") and not errors
 
 
-def test_another_company_picked_draws_the_screen_again_for_that_companys_accounts(browser, chart_company):
+def test_in_a_browser_another_company_picked_draws_the_screen_again_for_that_companys_accounts(browser, chart_company):
     """B-2684: with several JD Edwards companies (D-267), another company picked in the Company box was checked, but
     the Account boxes still searched the company the screen was drawn for (none of the one picked, its units' accounts
     never offered), and the box still said the old company's tax note, until the page was opened again. The screen is
@@ -438,7 +454,7 @@ def test_another_company_picked_draws_the_screen_again_for_that_companys_account
     assert not errors
 
 
-def test_an_edit_whose_check_a_refused_approval_called_off_is_checked_and_kept(browser, chart_company):
+def test_in_a_browser_an_edit_whose_check_a_refused_approval_called_off_is_checked_and_kept(browser, chart_company):
     """B-2986: an account typed in a box, then Approve clicked at once: the approval called off the edit's check, was
     refused (the chart has no such account), and nothing checked the edit after: the screen still said Ready with
     Approve open, and leaving lost the edit (no draft kept). Refused, the edit is checked and kept."""
@@ -456,7 +472,7 @@ def test_an_edit_whose_check_a_refused_approval_called_off_is_checked_and_kept(b
     assert store.get_invoice(invoice_id)["status"] == REVIEW and not errors
 
 
-def test_alt_enter_in_a_lines_account_box_inserts_a_line_below(browser, chart_company):
+def test_in_a_browser_alt_enter_in_a_lines_account_box_inserts_a_line_below(browser, chart_company):
     """B-2989: Alt+Enter ("Insert a line below", the line menu's key) in a line's Account box, where the screen opens,
     opened the account list instead: the box's list took it for Enter, and the line's keys never saw it."""
     page, errors = _review(browser, chart_company, "four_lines")
@@ -470,7 +486,9 @@ def test_alt_enter_in_a_lines_account_box_inserts_a_line_below(browser, chart_co
     assert not errors
 
 
-def test_a_line_added_with_the_button_takes_the_number_after_the_last_and_can_be_split(browser, chart_company):
+def test_in_a_browser_a_line_added_with_the_button_takes_the_number_after_the_last_and_can_be_split(
+    browser, chart_company
+):
     """B-2990: on the chart screen (its line numbers hidden, never typed) a line added with "Add a line" had no number:
     none shown, none in the draft, never offered to split, while its findings called it "Line 2". It takes the number
     after the last, as a line inserted or duplicated does (B-2499)."""

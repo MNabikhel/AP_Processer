@@ -1,10 +1,12 @@
 """Vendors: every supplier seen on an invoice, its spend and AI accuracy, and AP's controls.
 
 * ``GET /vendors?view=all|hold|new&q=&sort=&shown=``: the list, ``VENDORS_SHOWN`` at a time ("Show more", D-162);
-  ``&open=<vendor key>`` opens one vendor under it (any vendor, the list keeping its length): GL accounts
-  used, GST/HST numbers and bank accounts its invoices carried (the history, masked), recent invoices, the terms and
-  ERP ID from the vendor master, the controls (hold, expected GST/HST number, notes) and the emails asking the vendor
-  for what its invoices in the queue are missing (``&lang=``).
+  the old ``&open=<vendor key>`` goes to the vendor's own page.
+* ``GET /vendors/<vendor key>?back=&page=``: a vendor's own page (D-423), from what is kept of it: what the vendor
+  master and JD Edwards' vendor information list say, the GL accounts used and the past invoice coding's accounts, the
+  GST/HST numbers and bank accounts its invoices carried (the history, masked), its invoices (``INVOICES_SHOWN`` a
+  page, each with the account it is paid from), the controls (hold, expected GST/HST number, notes). ``back``: the
+  list's address to go back to (only the list's, ``list_address``).
 * The ERP's vendor master: upload (``POST /vendors/master/upload``), see it and check the columns (``?file=``: its spec,
   ``import_specs.VENDOR_MASTER``), import.
 """
@@ -14,13 +16,13 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 from fastapi import File, Form, Query, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from ap_coder.coding import vendor_mail
+from ap_coder.ai.supplier_prior import account_name, prior_for
 from ap_coder.coding.tax import OUTSIDE_CANADA, PROVINCE_NAMES
 from ap_coder.coding.vendors import (
     ACTIVE,
@@ -34,7 +36,7 @@ from ap_coder.coding.vendors import (
     vendor_number_problems,
 )
 from ap_coder.core import import_lock, ui
-from ap_coder.core.store import PARKED, REVIEW, Store, fold_text, reports
+from ap_coder.core.store import Store, fold_text, reports
 from ap_coder.core.store.vendor_master import JDE_FILES, PAYMENTS_ONLY, stops_vouchers
 from ap_coder.core.store.vendors import HOLD_CODES_SETTING, SKIP_WORDS_SETTING, listed
 from ap_coder.erp import recurring
@@ -46,6 +48,7 @@ from ap_coder.web.core import (
     done,
     flash_message,
     get_store,
+    jde_words,
     one_connection,
     our_words,
     page_router,
@@ -84,6 +87,7 @@ SORTS = {
 }
 VIEWS = {"all": "All", "hold": "On hold", "new": "New"}
 VENDORS_SHOWN = 200  # the vendors listed at first, and how many more each time ("Show more")
+INVOICES_SHOWN = 50  # a vendor's invoices on its own page, newest first, this many a page
 TARGET = 0.9  # the AI accuracy shown in green from here
 
 
@@ -143,54 +147,94 @@ def same_bank(a: Any, b: Any) -> bool:
     return same_bank_account(a, b) or mask_account(a) == mask_account(b) == "(none)"
 
 
-def ask_vendor(store: Store, invoices: list[dict[str, Any]], language: str) -> list[dict[str, Any]]:
-    """Emails asking the vendor for what its invoices waiting in the queue (or parked) are missing: only what the
-    vendor can fix, never the internal checks (``vendor_mail``)."""
-    out = []
-    waiting = [row for row in invoices if row["status"] in (REVIEW, PARKED)]
-    full = {inv["id"]: inv for inv in store.get_invoices([row["id"] for row in waiting])}  # one query, not one a row
-    for row in waiting:
-        inv = full.get(row["id"]) or {}
-        doc = inv.get("final_output") or inv.get("ai_output") or {}
-        issues = [
-            i for i in ((inv.get("validation") or {}).get("issues") or []) if isinstance(i, dict) and i.get("code")
-        ]
-        if not vendor_mail.points(doc, issues):
-            continue
-        mail = vendor_mail.draft(doc, issues, language, reviewer())
-        out.append(
-            {
-                "id": row["id"],
-                "number": row["invoice_number"] or "?",
-                "subject": mail.subject,
-                "body": mail.body,
-                "mailto": mail.mailto(),
-            }
-        )
-    return out
+def list_address(back: str) -> str:
+    """The vendor list's address to go back to: ``back`` when it is the list's (``/vendors?...``), never another
+    site's (``//...``, ``https:...``) nor another page's; else the list."""
+    return back if back.startswith("/vendors?") else "/vendors"
 
 
-def vendor_detail(store: Store, v: dict[str, Any], language: str) -> dict[str, Any]:
+def vendor_url(key: str, back: str = "") -> str:
+    """A vendor's own page: its key quoted whole (a supplier number may hold a "/" or a "#", B-930), with the list's
+    address to go back to when it is the list's (``list_address``)."""
+    url = "/vendors/" + quote(key, safe="")
+    return url + ("?" + urlencode({"back": back}) if back.startswith("/vendors?") else "")
+
+
+# What the vendor master and JD Edwards' vendor information list keep of a vendor, as their imports name it (J-45, J-58,
+# J-60, J-74): only the rows that hold a value are shown, and never the tax ID (J-64)
+INFO_ROWS = (("currency", "Currency"), ("tax_area", "Tax rate/area"), ("tax_code", "Tax explanation code"),
+             ("gl_class", "G/L offset class"), ("pay_instrument", "Payment instrument"), ("search_type", "Search type"),
+             ("subledger_inactive", "Subledger inactive"), ("email", "E-mail"))  # fmt: skip
+ADDRESS = ("address1", "address2", "address3", "address4", "city", "state", "postal_code", "country")
+
+
+def master_said(store: Store, v: dict[str, Any]) -> list[tuple[str, str]]:
+    """(label, value) of what the vendor master and the vendor information list say of ``v``, the empty left out."""
+    info = store.vendor_info(v["erp_id"]) or {}
+    unit = " ".join(str(info.get(c) or "").strip() for c in ("business_unit", "business_unit_name")).strip()
+    rows = [
+        ("Supplier number", v["erp_id"]),
+        ("Payment terms", v["terms"] or info.get("terms") or ""),
+        ("Payment hold", v["erp_hold"]),
+        ("Default GL account", v["default_gl"]),
+        *((label, info.get(column) or "") for column, label in INFO_ROWS),
+        ("Business unit", unit),
+        ("Address", ", ".join(str(info.get(c) or "").strip() for c in ADDRESS if str(info.get(c) or "").strip())),
+    ]
+    return [(label, str(value).strip()) for label, value in rows if str(value or "").strip()]  # fmt: skip
+
+
+def past_coding(store: Store, v: dict[str, Any], reference: Any) -> dict[str, Any] | None:
+    """How the vendor's lines went with a past invoice coding loaded (``supplier_prior``, D-212), worded as the review
+    screen words it: the lines counted and each account's share; None with no past invoice coding loaded."""
+    prior = prior_for(store, v)
+    if not prior.journal:
+        return None
+    if not prior:
+        return {"said": "Not in the past invoice coding" + (f" ({prior.note})." if prior.note else "."), "rows": []}
+    n = len(prior.accounts)
+    went = f"{n} accounts" if n > 1 else "1 account"
+    rows = [{"account": u.account, "name": account_name(reference, u.business_unit, u.code) if reference else "",
+             "lines": u.lines, "share": f"{100 * u.share:.0f}%", "last": u.last_date}
+            for u in prior.accounts]  # fmt: skip
+    return {"said": f"This supplier's {prior.total_said()} went to {went}{prior.weighed}:", "rows": rows}
+
+
+def vendor_detail(store: Store, v: dict[str, Any], page: int = 1) -> dict[str, Any]:
+    """Everything shown on the vendor's own page, from what is kept of it; ``page``: its invoices' (past the last:
+    the last)."""
     key = v["vendor_key"]
     invoices = store.vendor_invoices(key)
     reference = reference_or_none(store)
     numbers = sorted({i["gst_hst_number"] for i in invoices if i["gst_hst_number"]})
-    suggested = vendor_mail.ENGLISH
-    for inv in invoices[:1]:
-        doc = (store.get_invoice(inv["id"]) or {}).get("final_output") or {}
-        suggested = vendor_mail.suggested_language(doc)
-    language = language if language in vendor_mail.LANGUAGES else suggested
+    pages = max(1, -(-len(invoices) // INVOICES_SHOWN))
+    page = min(max(page, 1), pages)
+    shown = invoices[(page - 1) * INVOICES_SHOWN : page * INVOICES_SHOWN]
+    # the company's own bank account each voucher is paid from (D-66), in one query, not one an invoice (B-10)
+    paid = {inv["id"]: (inv.get("final_output") or {}).get("pay_from_account") or ""
+            for inv in store.get_invoices([i["id"] for i in shown])}  # fmt: skip
     return {
         "v": v,
         "has_master": store.has_vendor_master(),
-        "usage": [{**u, "name": gl_name(reference, u["gl_code"])} for u in store.vendor_gl_usage(key)[:8]],
+        "master": master_said(store, v),
+        "usage": [{**u, "name": gl_name(reference, u["gl_code"])} for u in store.vendor_gl_usage(key)],
+        "past": past_coding(store, v, reference),
         "numbers": numbers,
-        "recent": [{**i, "pill": ui.STATUS_PILLS.get(i["status"], (i["status"], "gray", ""))} for i in invoices[:8]],
+        "invoices": [
+            {
+                **i,
+                "pill": ui.STATUS_PILLS.get(i["status"], (i["status"], "gray", "")),
+                "pay_from": paid.get(i["id"], ""),
+            }
+            for i in shown
+        ],  # fmt: skip
+        "count": len(invoices),
+        "page": page,
+        "pages": pages,
+        "first": (page - 1) * INVOICES_SHOWN + 1,
         "tax_history": history(invoices, "gst_hst_number", lambda a, b: norm_tax_number(a) == norm_tax_number(b), str),
         "bank_history": history(invoices, "bank_account", same_bank, mask_account, apart=bank_branch),
-        "asks": ask_vendor(store, invoices, language),
         "number_problems": vendor_number_problems(v),
-        "lang": language,
     }
 
 
@@ -216,17 +260,19 @@ def vendors_page(
     opened: str = Query("", alias="open"),
     file: str = "",
     sheet: str = "",
-    lang: str = "",
     setup: str = "",
     rows: str = Query("", alias="shown"),
 ) -> HTMLResponse:
+    if opened:  # the old address of a vendor's details (a bookmark, the activity log's): its own page now
+        rest = [(k, v) for k, v in request.query_params.multi_items() if k not in ("open", "lang")]
+        return RedirectResponse(vendor_url(opened, "/vendors?" + urlencode(rest) if rest else ""), 303)
     store = get_store(request)
     view = view if view in VIEWS else "all"
     count = shown_count(rows, VENDORS_SHOWN)
     sort = sort if sort in SORTS else "spend"
-    # A vendor's details and the vendor master's import are never replaced by "being worked out": their answers are
-    # waited for as anywhere (B-2060); the vendor list alone may say so (D-201)
-    anywhere = reports.as_anywhere if opened or setup or file else contextlib.nullcontext
+    # The vendor master's import is never replaced by "being worked out": its answers are waited for as anywhere
+    # (B-2060); the vendor list alone may say so (D-201)
+    anywhere = reports.as_anywhere if setup or file else contextlib.nullcontext
     with anywhere():
         vendors = store.vendor_summaries(settled=True)  # (only shown: D-197)
     month_ago = (dt.datetime.now() - dt.timedelta(days=30)).isoformat()
@@ -269,9 +315,6 @@ def vendors_page(
         except SheetError as exc:
             master_error = str(exc)
 
-    chosen_vendor = next((v for v in vendors if v["vendor_key"] == opened), None) if opened else None
-    if opened and chosen_vendor is None:  # (one whose first invoice came after the totals settled: read exactly)
-        chosen_vendor = next((v for v in store.vendor_summaries() if v["vendor_key"] == opened), None)
     with anywhere():
         found, late = recurring_rows(store) if vendors else ([], [])
         workload = workload_rows(store) if vendors else []
@@ -294,6 +337,8 @@ def vendors_page(
         sorts=SORTS,
         keep=keep,
         list_query=urlencode(keep),
+        back="/vendors?" + urlencode(keep),  # where a vendor's own page goes back to
+        vendor_url=vendor_url,
         has_master=store.has_vendor_master(),
         master_count=0 if vendors else len(store.master_vendors()),  # imported, no invoice yet (B-1008)
         from_jde=master_from_jde(store),
@@ -303,15 +348,8 @@ def vendors_page(
         setup=bool(setup),  # from Getting started: the vendor master's import open
         master_error=master_error,
         vendor_spec=VENDOR_MASTER,
-        detail=vendor_detail(store, chosen_vendor, lang) if chosen_vendor else None,
-        statuses={ACTIVE: "Active", ON_HOLD: "On hold"},
-        provinces={**PROVINCE_NAMES, OUTSIDE_CANADA: "Outside Canada"},
         on_hold=ON_HOLD,
         payments_only=PAYMENTS_ONLY,  # JD Edwards' hold payment codes that hold payments, not vouchers
-        may_lift_hold=may_lift_hold(request),
-        lift_hold=LIFT_HOLD,
-        held_numbers=HELD_NUMBERS,
-        languages=vendor_mail.LANGUAGES,
         recurring=found,
         late=late,
         late_total=sum(r.typical_total for r in late),
@@ -354,9 +392,7 @@ def save_vendor(
     name = vendor["vendor_name"] or ""
     store.save_vendor(key, name, status, expected_gst, notes, actor=reviewer(), qst_number=qst_number,
                       pst_number=pst_number, province=province)  # fmt: skip
-    url = "/vendors?" + urlencode({"open": key}) + "#vendor"
-    if back.startswith("/vendors?"):
-        url = back
+    url = vendor_url(key, back)  # back on its own page, the way back to the list kept
     return done(request, url, flash_message(f"Saved {name.rstrip('.')}.", "ok", icon="storefront"))
 
 
@@ -453,3 +489,43 @@ def import_notes(result: dict[str, Any]) -> list[Any]:
             f"{ui.plural(count, 'supplier')} with hold payment code {code}: not treated as a hold. Add it under "
             f"“{HOLD_CODES_LABEL}” and import again if it is one.", "warn"))  # fmt: skip
     return notes
+
+
+# After every other /vendors/... route: ``{key:path}`` takes any GET under /vendors/ (a supplier number may hold a
+# "/"), so a GET page added under /vendors/ must come before it.
+@router.get("/vendors/{key:path}", response_class=HTMLResponse)
+def vendor_page(request: Request, key: str, back: str = "", page: str = "") -> HTMLResponse:
+    """A vendor's own page (``vendor_detail``), its controls saving back to it; a vendor AP Coder does not have: the
+    page says so (404), with the way back. ``/vendors/`` is the list, as before this page."""
+    if not key:  # (the list's address typed with a slash at its end: no supplier has an empty key)
+        query = request.url.query
+        return RedirectResponse("/vendors" + (f"?{query}" if query else ""), 307)
+    store = get_store(request)
+    back = list_address(back)
+    # never replaced by "being worked out": its answers are waited for as anywhere (B-2060)
+    with reports.as_anywhere():
+        v = next((v for v in store.vendor_summaries(settled=True) if v["vendor_key"] == key), None)
+        if v is None:  # (one whose first invoice came after the totals settled: read exactly)
+            v = next((v for v in store.vendor_summaries() if v["vendor_key"] == key), None)
+        detail = vendor_detail(store, v, int(page) if page.isdigit() else 1) if v is not None else None
+    if detail is None:
+        return render(request, "vendors_one.html", "vendors", 404, detail=None, back=back)
+    here = vendor_url(key, back)
+    return render(
+        request,
+        "vendors_one.html",
+        "vendors",
+        detail=detail,
+        back=back,
+        here=here,
+        page_url=lambda n: here + ("&" if "?" in here else "?") + urlencode({"page": n}),
+        in_jde=jde_words(store),
+        statuses={ACTIVE: "Active", ON_HOLD: "On hold"},
+        provinces={**PROVINCE_NAMES, OUTSIDE_CANADA: "Outside Canada"},
+        on_hold=ON_HOLD,
+        payments_only=PAYMENTS_ONLY,
+        may_lift_hold=may_lift_hold(request),
+        lift_hold=LIFT_HOLD,
+        held_numbers=HELD_NUMBERS,
+        number_problems=vendor_number_problems,
+    )

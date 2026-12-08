@@ -10,6 +10,78 @@ Your existing data is safe. On first start the database upgrades itself (schema 
 backup of AP Coder (the database and the invoice files) is made automatically once a day (the newest 14 are
 kept).
 
+## "Supplier" in the findings too (D-429)
+
+- **With JD Edwards' words, the review screen and the queue say "supplier" in the checks' findings of fixed words**
+  (a supplier with no AN8, a tax number that differs from the supplier list's, a possible duplicate...) and in the
+  notes under the tax number boxes, as the rest of those pages do. A finding that quotes something (a hold note, a
+  line's description, what the AI reviewer read on the page, a name) is shown exactly as its check wrote it, its
+  quoted words never changed. What is written to a file keeps the checks' own words.
+
+## The supplier's tax numbers in view (D-428)
+
+- **On the review screen with a chart of accounts, the line under the Supplier box names the tax numbers the
+  supplier list holds for it** ("GST/HST ... · QST ... · PST ...", each only when it holds one): the boxes they fill
+  are folded under More details.
+
+## The line in hand shown on the page (B-3701)
+
+- **On the review screen with a chart of accounts, a click on a line (its number, or around its boxes) shows it on
+  the invoice's page**, as the cursor in one of its boxes does; it stays outlined while you work in that line, and a
+  line not found on the page says so.
+
+## The review screen's sections named (D-424)
+
+- **With a chart of accounts, the invoice card and the lines card each have a one-line head** ("Invoice", "Lines",
+  the place of supply on the lines' head), with more room between the two cards than inside them.
+
+## The place of supply above the lines (D-421)
+
+- **On the review screen with a chart of accounts, the province is picked above the lines**, always in view: it sets
+  the taxes each line's Tax box offers and the voucher's tax area. The findings about another province's tax lead
+  there.
+
+## The printed tax corrected in one place (D-418)
+
+- **The review screen with a chart of accounts has no "Tax as printed" card.** The tax the invoice prints is in the
+  tax sentence under the lines; **Correct the printed tax** opens its rows there. With one tax line, it and the Tax
+  total follow each other as you type.
+
+## Accounts filtered, OCR said where you look, pages as wide as the screen (D-415, B-3696, D-420)
+
+- **GL accounts & tax.** Above the GL accounts and the cost centers: a search box and one list of the categories,
+  most used first, in place of a pill for each; Save still saves the whole list.
+- **Settings → Reading.** The name of the model in use is no longer greyed out, and OCR that needs a look (one engine
+  only, or none) is said right under the LM Studio card (B-3696).
+- **Wide screens.** Every page now fills the window; text and fields stay no wider than on a 1920 screen (D-420).
+
+## Suppliers (D-417, D-423)
+
+- **No more drafted emails to suppliers.** "Ask the vendor" is gone from the review screen, the supplier's details
+  and Statements; each check still says what to ask the supplier for.
+- **Each supplier has its own page.** Click a supplier on Suppliers: its page shows what JD Edwards keeps of it, the
+  coding learned, its tax numbers and bank account history, all its invoices, and its controls. *Back to suppliers*
+  returns to the list as you left it.
+
+## JD Edwards files and To key into JDE (D-416, D-419, B-3699, D-422)
+
+- **JD Edwards files, card 12:** companies with the same fiscal date pattern, year and A/P period are one row with
+  one button, "Use for these N companies", which sets each one's own open period. With no company's A/P period
+  loaded, card 12 offers each period of the patterns: "Use as the open period of every company".
+- **To key into JDE:** the list of invoices already in JD Edwards says it is loaded for the duplicate check, not a
+  batch to key (B-3699). Its card shows, when asked, every invoice not yet exported that JD Edwards already holds,
+  with its documents and company (D-422).
+
+## Add invoices (D-425, D-426, D-427)
+
+- **A run's card clears itself.** When every file of a run went to the review queue, its summary is shown once, as
+  the run ends, and is gone the next time Add invoices opens. A run that left something to look at keeps its card
+  until the next run, and links each file that could not be read and the Failed / rejected tab.
+- **View uploads** lists the batches brought in, newest first: when, from where, who, and what became of each file,
+  with a link to its invoice. Uploads are now kept 90 days (a week before); every import is also in Activity.
+- **The setup checklist is in Settings → Getting started.** Add invoices keeps its status, its Next step and a link
+  to the checklist while something is left to do; the welcome page shows it as before until the first invoice.
+
 ## A line whose business unit alone is unknown says so (B-3655, B-3657, D-412)
 
 - **"Pick the business unit".** When nearly all of a supplier's past lines went to one object.subsidiary over several

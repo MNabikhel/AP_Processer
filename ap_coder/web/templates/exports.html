@@ -105,6 +105,33 @@
 
 {# The custom layout and the ERP's invoice list, then the duplicate audit: in the Simple screens folded under "Other
    formats and tools", after the past batches #}
+{% set register_what %}Not a batch to key: the invoices {{ register_erp }} already holds, loaded so that each invoice in AP Coder is checked against them and none is paid twice.{% endset %}
+{% set in_erp_list %}{% if register_count %}
+<div class="stack" id="in-erp">
+  {% if entered is none %}<div class="row"><a class="btn" href="/exports?in_erp=1#register"><span class="ms" aria-hidden="true">manage_search</span>Show the invoices in AP Coder already in {{ register_erp }}</a></div>
+  {% else %}
+  <h4>Invoices in AP Coder already in {{ register_erp }}</h4>
+  <p class="muted small">Not yet exported (in the queue, parked, waiting for a second approval, or approved), as the list loaded here has it.{% if register_erp == "JD Edwards" %} JD Edwards itself is not asked for this list.{% endif %}</p>
+  {% if not entered %}{{ ui.pill("None of the invoices not yet exported is on the list", "ok", "check") }}
+  {% else %}
+  <div class="table-wrap">
+    <table class="apc-table fit">
+      <thead><tr><th>Invoice here</th><th>In {{ register_erp }}</th></tr></thead>
+      <tbody>
+        {% for r in entered %}{% set pill = status_pills.get(r.status, (r.status, "gray", "")) %}
+        <tr>
+          <td class="w"><a href="/review/{{ r.id }}"><b>{{ r.vendor_name }}</b></a><div class="muted">#{{ r.invoice_number }}, {{ "{:,.2f}".format(r.grand_total or 0) }} {{ r.currency }}{% if r.company %} · company {{ r.company }}{% endif %}</div><div>{{ ui.pill(pill[0], pill[1], pill[2]) }}</div></td>
+          <td class="w">{% for b in r.bills %}{% set said = entered_codes[b.code] %}<div>{{ ui.pill(said[0], said[1]) }} #{{ b.invoice_number }}{% if b.invoice_date %} of {{ b.invoice_date }}{% endif %}, {{ "{:,.2f}".format(b.total) }}{% if b.companies %} · company {{ b.companies | join(", ") }}{% endif %}{% if b.documents %}<div class="muted">{{ b.documents | join(", ") }}</div>{% endif %}</div>{% endfor %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if entered_count > entered | length %}<p class="muted small">The newest {{ entered | length }} of {{ entered_count }}.</p>{% endif %}
+  {% endif %}
+  {% endif %}
+</div>
+{% endif %}{% endset %}
 {% set erp_tools %}
 {% if can("/exports/layout") %}{# server mode: the ERP layout and the ERP's invoice list are an Admin's (D-98) #}
 <details class="card expander" id="layout"{% if fmt == "custom" %} open{% endif %}>
@@ -149,9 +176,9 @@
 </details>
 
 {% if can("/exports/register/upload") %}{# the office network: this computer's alone (B-2430) #}
-<details class="card expander" id="register"{% if reg or reg_error %} open{% endif %}>
-  <summary><span class="ms" aria-hidden="true">receipt_long</span>{{ register_name }}{% if register_count %} ({{ register_count | num }} known){% endif %}</summary>
-  <p class="muted">Load the list of AP invoices in {{ register_erp }} (vendor, invoice number, date, total), e.g. the
+<details class="card expander" id="register"{% if reg or reg_error or entered is not none %} open{% endif %}>
+  <summary><span class="ms" aria-hidden="true">receipt_long</span>{{ register_name }}{% if register_count %}: {{ register_count | num }} loaded for the duplicate check{% endif %}</summary>
+  <p class="muted">{{ register_what }} Load the list of AP invoices in {{ register_erp }} (vendor, invoice number, date, total), e.g. the
     last 18 months. Invoices processed in AP Coder are then also checked against the invoices already entered or paid
     in {{ register_erp }}.
     JD Edwards' voucher list (Supplier Ledger Inquiry, exported to Excel) is read as it comes.</p>
@@ -183,13 +210,16 @@
   </form>
   {% endif %}
   </div>
+  {{ in_erp_list }}
 </details>
 {% else %}{# who loads it, where it can't be loaded from here (B-2477) #}
-<section class="card" id="register"><p class="muted"><b>{{ register_name }}</b>{% if register_count %} ({{ register_count | num }} known){% endif %}:
-  {{ imp.done_by("Someone who may change the setup loads the ERP's invoice list.", "The ERP's invoice list is loaded") }}</p></section>
+<section class="card" id="register"><p class="muted"><b>{{ register_name }}</b>{% if register_count %}: {{ register_count | num }} loaded for the duplicate check{% endif %}.
+  {{ register_what }} {{ imp.done_by("Someone who may change the setup loads the ERP's invoice list.", "The ERP's invoice list is loaded") }}</p>
+  {{ in_erp_list }}</section>
 {% endif %}
 {% else %}
-<section class="card" id="register"><p class="muted">{{ imp.done_by("Someone who may change settings sets the ERP layout, and someone who may change the setup loads the ERP's invoice list.", "The ERP layout and the ERP's invoice list are set") }}</p></section>
+<section class="card" id="register"><p class="muted">{{ imp.done_by("Someone who may change settings sets the ERP layout, and someone who may change the setup loads the ERP's invoice list.", "The ERP layout and the ERP's invoice list are set") }}</p>
+  {{ in_erp_list }}</section>
 {% endif %}
 {% endset %}
 {% if not simple_screens %}{{ erp_tools }}{% endif %}

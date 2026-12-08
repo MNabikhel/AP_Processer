@@ -303,20 +303,46 @@ def test_a_whole_folders_listing_is_found_new_at_once_as_file_by_file(tmp_path, 
     assert store.unseen_files(listed, folder) == expected
 
 
-def test_finished_files_go_after_a_week_but_the_latest_runs(tmp_path):
-    """The queue keeps what it read for IMPORT_KEEP_DAYS (a year of imports is 300,000 rows): the latest run stays,
-    whatever its age, for the Process page."""
+def test_finished_files_go_after_ninety_days_but_the_latest_runs(tmp_path):
+    """The queue keeps what it read for IMPORT_KEEP_DAYS, 90 days, for View uploads (D-426; a week before; a year of
+    imports is 300,000 rows): the latest run stays, whatever its age, for the Process page."""
+    assert IMPORT_KEEP_DAYS == 90
     store = Store(tmp_path / "ap.db")
-    store.queue_imports(_files(tmp_path / "a", 2, "a"), source="upload")
-    while (row := store.claim_import("r", 60)) is not None:
-        store.finish_import(row["id"], "r", "done")
+    for tag in ("a", "c"):
+        store.queue_imports(_files(tmp_path / tag, 2, tag), source="upload")
+        while (row := store.claim_import("r", 60)) is not None:
+            store.finish_import(row["id"], "r", "done")
     old = (dt.datetime.now() - dt.timedelta(days=IMPORT_KEEP_DAYS + 1)).isoformat(timespec="seconds")
+    kept = (dt.datetime.now() - dt.timedelta(days=IMPORT_KEEP_DAYS - 1)).isoformat(timespec="seconds")
     with store._conn() as conn:
-        conn.execute("UPDATE import_batches SET finished_at = ?", (old,))
-    store.queue_imports(_files(tmp_path / "b", 1, "b"), source="upload")  # a new run: the old one goes
+        conn.execute("UPDATE import_batches SET finished_at = ? WHERE id = 1", (old,))
+        conn.execute("UPDATE import_batches SET finished_at = ? WHERE id = 2", (kept,))
+    store.queue_imports(_files(tmp_path / "b", 1, "b"), source="upload")  # a new run: the one over 90 days goes
     with store._conn() as conn:
-        assert conn.execute("SELECT COUNT(*) FROM import_files").fetchone()[0] == 1
-        assert conn.execute("SELECT COUNT(*) FROM import_batches").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM import_files").fetchone()[0] == 3
+        assert [r[0] for r in conn.execute("SELECT id FROM import_batches ORDER BY id")] == [2, 3]
+
+
+def test_the_batches_page_lists_newest_first_with_their_files_and_pages_by_batch(tmp_path):
+    """View uploads (D-426): the batches newest first, a page at a time before a batch's number, each with its files
+    counted and listed; a batch with nothing in it (a pick-up that found no new file) is not listed."""
+    store = Store(tmp_path / "ap.db")
+    for k in range(60):
+        files = _files(tmp_path / f"in{k}", 1, f"scan-{k:03d}-")
+        store.queue_imports(files + files if k == 7 else files, source="upload", actor="Robin Tester")
+        row = store.claim_import("r", 60)
+        store.finish_import(row["id"], "r", "failed" if k == 3 else "done", error="made-up error" if k == 3 else "")
+    store.queue_imports([], source="folder", actor="Robin Tester")  # (nothing in it)
+    page = store.import_batches_page(None, 50)
+    assert [b["id"] for b in page] == list(range(60, 10, -1))
+    assert page[0]["counts"] == {"done": 1} and page[0]["actor"] == "Robin Tester"
+    assert [f["name"] for f in page[0]["files"]] == ["scan-059-f0.pdf"]
+    rest = store.import_batches_page(page[-1]["id"], 50)
+    assert [b["id"] for b in rest] == list(range(10, 0, -1))
+    failed = next(b for b in rest if b["id"] == 4)
+    assert failed["counts"] == {"failed": 1} and failed["files"][0]["error"] == "made-up error"
+    assert json.loads(next(b for b in rest if b["id"] == 8)["skipped"]) == ["scan-007-f0.pdf"]
+    assert "path" not in failed["files"][0]  # (never the place on the server)
 
 
 def test_an_idle_reader_takes_no_write_lock(tmp_path):

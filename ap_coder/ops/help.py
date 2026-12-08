@@ -357,7 +357,8 @@ CHECKS: dict[str, CheckHelp] = {
         "The ERP already has this vendor's invoice with the same number: it was entered, and maybe paid, before or "
         "outside AP Coder. AP Coder looks in the ERP invoice register (imported on the Exports page, or filled by the "
         "JD Edwards API's nightly sync) and, with the JD Edwards API on, asks JD Edwards itself as the invoice is "
-        "checked: then the message names the voucher and whether it is paid.",
+        "checked: then the message names the voucher and whether it is paid. The Exports page lists every invoice "
+        "not yet exported that the register holds, under the register's card.",
         "Check the ERP. If it is the same bill, reject this one so it is not paid twice.",
     ),
     "DUPLICATE_INVOICE_OTHER_COMPANY": CheckHelp(
@@ -1007,7 +1008,9 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "TAX_LINES_TOTAL_MISMATCH": CheckHelp(
         TAX, "Tax lines don't add up", "The tax lines do not add up to the tax total.",
-        "Check each tax line and the tax total against the document.",
+        "Check each tax line and the tax total against the document. With a chart of accounts the tax lines are "
+        "under the lines: Correct the printed tax (or this finding's right-click menu) opens them. With one tax line, "
+        "the tax total and the line follow each other as you type.",
     ),
     "TAX_RATE_NONSTANDARD": CheckHelp(
         TAX, "Unusual tax rate",
@@ -1056,7 +1059,7 @@ CHECKS: dict[str, CheckHelp] = {
     "PROVINCE_UNKNOWN": CheckHelp(
         TAX, "Place of supply unknown",
         "The province where goods are delivered or services performed is unknown, so the tax cannot be checked.",
-        "Set the place of supply in the invoice details.",
+        "Set the place of supply: above the lines with a chart of accounts, in the invoice details without one.",
     ),
     "TAX_REGIME_MISMATCH": CheckHelp(
         TAX, "Wrong taxes for the province",
@@ -1122,8 +1125,8 @@ CHECKS: dict[str, CheckHelp] = {
         "The supplier is listed on GL accounts & tax as in a closely related election with you (ETA s.156, form "
         "RC4616; for the QST, form FP-4616-V), yet it charged GST/HST (or QST). Under the election the supply is "
         "deemed made for no consideration, so the tax isn't payable and can't be claimed as an input tax credit.",
-        "Ask the supplier for a corrected invoice without the tax (the email to the supplier asks for it). If the "
-        "election has ended, take the supplier off the list on GL accounts & tax.",
+        "Ask the supplier for a corrected invoice without the tax. If the election has ended, take the supplier off "
+        "the list on GL accounts & tax.",
     ),
     "LINE_TAX_NOT_CHARGED": CheckHelp(
         TAX, "Line marked with a tax that isn't charged",
@@ -1600,8 +1603,8 @@ ROUTINE: list[tuple[str, list[tuple[str, str]]]] = [
     ]),
 ]  # fmt: skip
 
-# Getting started, in the order of docs/QUICK_START.md and the welcome page's checklist (B-514): (title, what to do,
-# where it is done).
+# Getting started, in the order of docs/QUICK_START.md and the welcome page's checklist (B-514; Settings → Getting
+# started, D-427): (title, what to do, where it is done).
 QUICK_START: list[tuple[str, str, str]] = [  # numbered 0 to 6, as docs/QUICK_START.md (B-531)
     ("Start LM Studio", "Open LM Studio, Developer tab → Start server, then Check again. Without it every invoice "
      "waits for you.", "/settings/reading"),

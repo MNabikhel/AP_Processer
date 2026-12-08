@@ -146,11 +146,11 @@ def test_without_a_po_nothing_about_left_to_expense_shows_and_it_approves(client
     assert store.get_invoice(invoice_id)["status"] == APPROVED
 
 
-def test_ask_the_vendor_on_the_review_screen(client, store):
+def test_the_review_screen_drafts_no_email_for_an_invoice_without_a_gst_hst_number(client, store):
+    """D-417: the email asking the vendor for its GST/HST number is no longer drafted."""
     invoice_id = store.add_invoice(SAMPLES / f"{SAMPLE_STEM}.pdf", {**gt(), "gst_hst_registration_number": ""}, {})
     page = client.get(f"/review/{invoice_id}").text
-    bodies = re.findall(r"<pre>(Hello.*?)</pre>", page, re.S)
-    assert bodies and "GST/HST registration number" in bodies[0]
+    assert not re.findall(r"<pre>(Hello.*?)</pre>", page, re.S) and "Ask the vendor" not in page
 
 
 def test_the_review_screen_shows_the_rules_applied(client, store):
@@ -559,10 +559,15 @@ def test_the_rules_page_shows_the_rules_of_a_restored_backup(client, store):
 
 
 def test_vendors_named_like_the_pages_own_words_open(client, store):
-    for name in ("List Corp", "Pick Ltd."):
+    """A vendor named like the page's own words or addresses (its list's views, ``/vendors/master/...``,
+    ``/vendors/save``) opens its own page; a key no vendor has says so."""
+    for name in ("List Corp", "Pick Ltd.", "Master Inc.", "Save Co"):
         store.add_invoice(SAMPLES / f"{SAMPLE_STEM}.pdf", {**gt(), "vendor_name": name, "invoice_number": name}, {})
-    for key in ("list", "pick", "all", "hold"):
-        assert client.get("/vendors", params={"open": key}).status_code == 200
+    for key in ("list", "pick", "master", "save"):
+        page = client.get("/vendors", params={"open": key})
+        assert page.status_code == 200 and f'name="key" value="{key}"' in page.text, key
+    for key in ("all", "hold"):
+        assert client.get("/vendors", params={"open": key}).status_code == 404
 
 
 def test_vendors_page_with_the_demo_shows_the_vendors_that_make_work(client, store, setup_demo_template):

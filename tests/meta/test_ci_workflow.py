@@ -135,7 +135,7 @@ def test_ci_runs_the_pilot_laptops_python_on_windows_with_ocr_and_the_launcher()
     assert "fetch_models.py --check" in text and "pilot_check.py" in text  # OCR models there, the samples read
 
 
-def test_the_browser_is_looked_up_once_not_inside_a_running_playwright(monkeypatch, tmp_path):
+def test_in_a_browser_the_browser_is_looked_up_once_not_inside_a_running_playwright(monkeypatch, tmp_path):
     """B-127: CI has no browser under /opt/pw-browsers, so chromium_path() asks Playwright for its own Chromium. The
     browser tests call it again inside ``with sync_playwright()``, where a second Playwright can't start ("Sync API
     inside the asyncio loop"): every browser test failed in CI and none locally, where the first lookup finds one."""
@@ -802,3 +802,73 @@ def test_every_script_of_scripts_ci_is_run_by_something_or_named_in_a_guide():
     alone = [s.name for s in sorted((root / "scripts" / "ci").glob("*.py"))
              if not any(s.stem in text for p, text in texts.items() if p not in (s, here))]  # fmt: skip
     assert not alone, f"run by nothing and named in no guide: {alone}"
+
+
+# Each wait for the dashboard in ci.yml (shell): /healthz asked, then what its answer means (B-3711).
+HEALTHZ_ASKED = re.compile(r"""^\s*code="\$\(curl -s --noproxy '\*' --max-time \d+ -o /dev/null -w '%\{http_code\}' """
+                           r'"http://127\.0\.0\.1:(\$port|\d+)/healthz" \|\| true\)"$')  # fmt: skip
+
+
+@needs_ci
+@pytest.mark.parametrize("server", ["up_after_a_while", "answers_500", "busy_then_up"])
+def test_a_wait_for_the_dashboard_stops_at_once_when_it_answers_an_error_no_start_gives(server, tmp_path):
+    """The nightly's update jobs asked /healthz 150 to 180 times, 12 to 15 minutes, of a dashboard that was up and
+    answered every request 500 (B-3709). A start answers nothing until it listens (the database brought up to date
+    first), then 200; 503 only says busy. Each wait now stops at the first other 5xx, its log printed; the lines are
+    ci.yml's own, run here against a stand-in server: not up for a while, then up; 500 from the start; 503, then up."""
+    import http.server
+    import threading
+    import time
+
+    lines = CI.read_text(encoding="utf-8").splitlines()
+    asked = [n for n, line in enumerate(lines) if "curl" in line and "/healthz" in line and "seq 1" in lines[n - 2]]
+    assert len(asked) == 3 and all(HEALTHZ_ASKED.match(lines[n]) for n in asked)
+    meaning = {lines[n + 2].strip() for n in asked}
+    assert len(meaning) == 1  # the same in every wait
+    bash, curl = shutil.which("bash"), shutil.which("curl")
+    if sys.platform == "win32" or not bash or not curl:
+        pytest.skip("bash and curl, as the Mac and Linux jobs have them")
+
+    from tests.offline_flow import free_port
+
+    port, started, answers = free_port(), time.monotonic(), []
+
+    class StandIn(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            answers.append(time.monotonic() - started)
+            status = 500 if server == "answers_500" else 503 if server == "busy_then_up" and len(answers) < 4 else 200
+            self.send_response(status)
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+
+    stand_in = http.server.ThreadingHTTPServer(("127.0.0.1", port), StandIn)
+    if server == "up_after_a_while":  # not listening for a second, as a start brings its database up to date
+        stand_in.server_close()
+        stand_in = None
+
+        def listen_later():
+            nonlocal stand_in
+            time.sleep(1)
+            stand_in = http.server.ThreadingHTTPServer(("127.0.0.1", port), StandIn)
+            stand_in.serve_forever()
+
+        threading.Thread(target=listen_later, daemon=True).start()
+    else:
+        threading.Thread(target=stand_in.serve_forever, daemon=True).start()
+    loop = "\n".join(['up=""', f"port={port}", "for _ in $(seq 1 40); do", "  sleep 0.2", lines[asked[0]].strip(),
+                      next(iter(meaning)), "done", 'echo "up=$up"'])  # fmt: skip
+    try:  # (as GitHub runs a step: -e, so a curl that finds no server must not end the script)
+        out = subprocess.run([bash, "--noprofile", "--norc", "-eo", "pipefail", "-c", loop], capture_output=True,
+                             text=True, timeout=60)  # fmt: skip
+    finally:
+        if stand_in is not None:
+            stand_in.shutdown()
+            stand_in.server_close()
+    assert out.returncode == 0, out.stderr
+    if server == "answers_500":
+        assert out.stdout.splitlines() == ["/healthz answered 500", "up="] and len(answers) == 1
+    else:
+        assert out.stdout.splitlines() == ["up=1"]
+        assert answers[-1] > 1 if server == "up_after_a_while" else len(answers) == 4

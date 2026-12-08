@@ -125,3 +125,35 @@ def test_no_browser_test_waits_for_networkidle_after_its_page_opened():
         if re.search(r"wait_for_load_state\(\s*[\"']networkidle", line)
     ]
     assert found == [], f"wait with tests/browser.py settle(page): {found}"
+
+
+def _browser_tests_misnamed(path: Path) -> list[str]:
+    """The tests of one file that open a browser (take the ``chromium`` fixture or one built on it, or look up a
+    Chromium or start Playwright themselves, or through a function of the file that does) without ``in_a_browser``
+    in their names."""
+    import ast
+
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    functions = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef)]
+
+    def uses(node: ast.FunctionDef) -> set[str]:
+        called = {c.func.id if isinstance(c.func, ast.Name) else getattr(c.func, "attr", "") for c in ast.walk(node)
+                  if isinstance(c, ast.Call)}  # fmt: skip
+        return {a.arg for a in node.args.args} | called
+
+    opens = {"chromium", "chromium_path", "sync_playwright"}
+    grown = True
+    while grown:  # a fixture or helper built on one that opens a browser opens one too
+        more = {f.name for f in functions if not f.name.startswith("test") and uses(f) & opens} - opens
+        opens |= more
+        grown = bool(more)
+    return [f"{path.relative_to(ROOT).as_posix()}::{f.name}" for f in functions
+            if f.name.startswith("test") and "in_a_browser" not in f.name and uses(f) & opens]  # fmt: skip
+
+
+def test_every_test_that_opens_a_browser_has_the_browser_jobs_word_in_its_name():
+    """B-3705, B-3715: CI's browser job, the only one with a Chromium, runs only ``-k in_a_browser``; elsewhere a
+    browser test skips. A browser test named otherwise ran in no CI job (the review screen's account picker's, the
+    fluid screens'), so a defect it catches got through every check."""
+    found = [test for path in sorted((ROOT / "tests").rglob("test_*.py")) for test in _browser_tests_misnamed(path)]
+    assert found == [], "name them test_in_a_browser_...:\n" + "\n".join(found)

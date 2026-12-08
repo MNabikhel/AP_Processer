@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{# View uploads (pages/process.py process_uploads, D-426): the import queue's batches, newest first, each opening to its
+   files. A file by its name only, never its place on the server; who brought it, never where they came from. #}
+{% block title %}View uploads · AP Coder{% endblock %}
+{% block heading %}View uploads{% endblock %}
+{% block subtitle %}The invoices brought in, a batch at a time: uploads, the invoices folder's pick-ups and the command line.{% endblock %}
+{% block aside %}<a class="btn" href="/process"><span class="ms" aria-hidden="true">arrow_back</span>Back to {{ page_title("process") }}</a>{% endblock %}
+{% block content %}
+<div class="narrow">
+  <section class="card" id="uploads">
+    {% if not batches %}
+    {{ ui.empty_note("No uploads here", "Invoices you upload or pick up from the invoices folder are listed here.", "upload_file") }}
+    {% endif %}
+    {% for b in batches %}
+    <details class="upload-batch" id="batch-{{ b.id }}">
+      <summary><b>{{ b.when[:16] | replace("T", " ") }}</b> · {{ b.source }}{% if b.who %} · {{ b.who }}{% endif %}
+        · {{ b.total | plural("file") }}{% if b.said %}: {{ b.said | join(", ") }}{% endif %}
+        {{ ui.pill(b.state, "warn" if b.state == "Done with problems" else "info" if b.state == "In line" else "ok") }}</summary>
+      <ul>
+        {% for f in b.files %}
+        <li>{% if f.invoice_id %}<a href="/review/{{ f.invoice_id }}">{{ f.name }}</a>{% else %}{{ f.name }}{% endif %}:
+          <span{% if f.tone %} class="{{ f.tone }}"{% endif %}>{{ f.became }}</span>{% if f.error %} <span class="muted">({{ f.error }})</span>{% endif %}</li>
+        {% endfor %}
+        {% for text in b.notes %}<li>{{ text }}</li>{% endfor %}
+        {% if b.more %}<li class="muted">and {{ b.more | plural("more file") }}</li>{% endif %}
+      </ul>
+    </details>
+    {% endfor %}
+    {% if older or newer %}
+    <div class="row">
+      {% if newer %}<a class="btn sm" href="/process/uploads?after={{ newer }}"><span class="ms" aria-hidden="true">chevron_left</span>Newer</a>{% endif %}
+      {% if older %}<a class="btn sm" href="/process/uploads?before={{ older }}"><span class="ms" aria-hidden="true">chevron_right</span>Older</a>{% endif %}
+    </div>
+    {% endif %}
+    <p class="muted" id="uploads-kept">Uploads are kept here for {{ keep_days }} days. Every import is also in
+      {% if can("/activity", "GET") %}<a href="/activity?group=Invoices">Activity</a>{% else %}Activity{% endif %}
+      (Invoices imported), with its counts and errors.</p>
+  </section>
+</div>
+{% endblock %}

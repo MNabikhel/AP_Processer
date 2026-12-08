@@ -859,6 +859,44 @@ def our_words(store: Store) -> Callable[[str], str]:
     return lambda text: _VENDOR.sub(lambda m: ("S" if m.group(1) == "V" else "s") + "upplier" + m.group(2), text)
 
 
+# The checks whose finding is the check's own fixed sentence, with at most numbers, amounts, dates, codes or a tax
+# number in it: nothing taken from an invoice, a list, a file, a model or a person (a name, a note, a description, a
+# file's name, words read off the page, a model's words). Only these say "supplier" with JD Edwards' words; every
+# other finding is shown whole as its check wrote it, so a code added here comes with its test
+# (tests/web/test_core_finding_words.py, D-429).
+OUR_WORDS_CODES = frozenset({
+    "JDE_NO_AN8", "MISSING_VENDOR", "NO_TAX_CHARGED", "HST_NOT_CHARGED", "EXEMPT_LINE_TAXED",
+    "VENDOR_TAX_NUMBER_CHANGED", "VENDOR_TAX_ACCOUNT_DIFFERS", "VENDOR_QST_CHANGED", "VENDOR_PST_CHANGED",
+    "DUPLICATE_INVOICE", "POSSIBLE_DUPLICATE_AMOUNT", "AMOUNT_UNUSUAL", "DUPLICATE_IN_ERP",
+})  # fmt: skip
+
+
+# The checks' own word in those sentences, and in the notes under the tax number and bank boxes: "this vendor", "the
+# vendor list's", "same vendor and", "No vendor name", "other vendors'", "Vendor list: ". Never the word alone, so an
+# invoice number or a number as typed that such a sentence quotes ("Vendor Rebate 9", "e-vendor") keeps it (B-3721).
+_OWN_VENDOR = re.compile(r"\b(?:([Tt]his|[Tt]he|same|No|other) vendor(s?)|Vendor(?= list: ))(?![\w-])")
+
+
+def fixed_words(store: Store) -> Callable[[str], str]:
+    """A sentence of the checks' own fixed words in the pages' words with JD Edwards' words (``jde_words``): their
+    "this vendor", "the vendor list"... said "supplier" (``_OWN_VENDOR``), every other word as it is; the text as it
+    is otherwise. For the findings of ``OUR_WORDS_CODES``, the notes under the boxes and the queue's own sentences."""
+    if not jde_words(store):
+        return lambda text: text
+    return lambda text: _OWN_VENDOR.sub(lambda m: f"{m[1]} supplier{m[2]}" if m[1] else "Supplier", text)
+
+
+def finding_words(store: Store) -> Callable[[str, str], str]:
+    """What says a check's finding (its code, its message) as the review screen and the queue show it (D-429): in the
+    pages' words (``fixed_words``: "supplier") with JD Edwards' words when its code is one of ``OUR_WORDS_CODES``, else
+    exactly as the check wrote it, whole: a finding that quotes a note, a name, a description or a model's words never
+    has a word changed inside them. What is written to a file keeps the check's own words."""
+    if not jde_words(store):
+        return lambda code, text: text
+    say = fixed_words(store)
+    return lambda code, text: say(text) if code in OUR_WORDS_CODES else text
+
+
 @jinja2.pass_context
 def _words(context: Any, text: Any) -> Any:
     """The ``words`` filter: ``text`` in the page's words (``our_words``, given to every page by ``render``)."""

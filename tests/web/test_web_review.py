@@ -3,7 +3,7 @@ lists' actions."""
 
 from __future__ import annotations
 
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 
 import pytest
 
@@ -299,7 +299,9 @@ def test_the_review_and_export_pages_do_not_ask_the_database_once_per_invoice(tm
 
 def test_the_vendor_detail_does_not_ask_the_database_once_per_invoice(tmp_path, monkeypatch):
     """W2-03 (B-10 again): the vendor detail drafted its "ask the vendor" emails with one get_invoice per
-    invoice in the queue, each with its own database connection."""
+    invoice in the queue, each with its own database connection. The emails are gone (D-417); the vendor's own page
+    still reads the database the same number of times however many invoices the vendor has (the account each is paid
+    from too)."""
     import sqlite3
 
     from ap_coder.core import store as store_mod
@@ -318,10 +320,11 @@ def test_the_vendor_detail_does_not_ask_the_database_once_per_invoice(tmp_path, 
 
     def connections() -> int:
         key = db.vendor_summaries()[0]["vendor_key"]
-        assert client.get(f"/vendors?open={key}").status_code == 200  # warm up
+        page = "/vendors/" + quote(key, safe="")  # the vendor's own page
+        assert client.get(page).status_code == 200  # warm up
         monkeypatch.setattr(store_mod.sqlite3, "connect", counting)
         opened.clear()
-        assert client.get(f"/vendors?open={key}").status_code == 200
+        assert client.get(page).status_code == 200
         monkeypatch.setattr(store_mod.sqlite3, "connect", real)
         return len(opened)
 

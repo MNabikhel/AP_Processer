@@ -651,11 +651,12 @@ export class InvoiceViewer {
     );
   }
 
-  /** Bring a line item into view on the page and mark it for a moment. */
-  revealLine(i) {
+  /** Bring a line item into view on the page and mark it for a moment; ``hold``: until ``clearLine``. False when it
+      has no place on the page (nothing is lit and no page turns). */
+  revealLine(i, hold = false) {
     const item = this.lineItems[i];
     const b = item && (item.boxes || [])[0];
-    if (!b) return;
+    if (!b) return false;
     if (b[0] !== this.page) {
       this.page = b[0];
       this.stage.scrollTop = 0;
@@ -663,12 +664,21 @@ export class InvoiceViewer {
       this.reportHeight();
     }
     const g = this.gLines.querySelector(`.iv-lg[data-idx="${i}"]`);
-    if (!g) return;
+    if (!g) return false;
     this.scrollToBox(b, g);
     for (const other of this.gLines.querySelectorAll(".iv-lg.on")) other.classList.remove("on");
     g.classList.add("on");
     clearTimeout(this.lineTimer);
-    this.lineTimer = setTimeout(() => g.classList.remove("on"), 2200);
+    this.lineHeld = hold ? i : -1;
+    if (!hold) this.lineTimer = setTimeout(() => g.classList.remove("on"), 2200);
+    return true;
+  }
+
+  /** The line item marked by ``revealLine`` no longer marked. */
+  clearLine() {
+    clearTimeout(this.lineTimer);
+    this.lineHeld = -1;
+    for (const g of this.gLines.querySelectorAll(".iv-lg.on")) g.classList.remove("on");
   }
 
   tipContent(f) {
@@ -784,7 +794,7 @@ export class InvoiceViewer {
     this.lineItems.forEach((item, i) => {
       const here = item.boxes.filter((b) => b[0] === this.page);
       if (!here.length) return;
-      const g = s("g", { class: "iv-lg", dataset: { idx: i } });
+      const g = s("g", { class: i === this.lineHeld ? "iv-lg on" : "iv-lg", dataset: { idx: i } });
       for (const b of here) g.append(rect(b, { class: "iv-line", dataset: { label: item.label } }));
       this.gLines.append(g);
     });

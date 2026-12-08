@@ -387,6 +387,44 @@ def test_version_without_a_pyproject_comes_from_the_installed_metadata(monkeypat
     assert ap_coder._version() == "0+unknown"
 
 
+def test_a_broken_opentelemetry_release_cannot_break_a_request(store, monkeypatch):
+    """FastAPI (from 0.142) carries its own OpenTelemetry, on by default. An opentelemetry-api release (1.46.0) moved
+    the default log provider's class, so FastAPI took it for a configured one and switched its logging on, and made
+    ``get_logger`` keyword-only, which FastAPI calls positionally: every request answered 500. Reproduced here without
+    that package; the dashboard switches FastAPI's telemetry off, so no request runs any of it (B-3709)."""
+    asgi = pytest.importorskip("fastapi.telemetry._asgi")
+    real = asgi._unconfigured
+    monkeypatch.setattr(asgi, "_unconfigured", lambda p: real(p) and p is not asgi._logs.get_logger_provider())
+
+    def get_logger(name, *, version=None, schema_url=None, attributes=None, logger_provider=None):
+        raise AssertionError("FastAPI's telemetry ran on a request")
+
+    monkeypatch.setattr(asgi._logs, "get_logger", get_logger)
+    client = TestClient(create_app(web_settings(), store, start_reader=False), base_url="http://localhost",
+                        raise_server_exceptions=False)  # fmt: skip
+    assert client.get("/healthz").status_code == 200
+    assert client.get("/review").status_code == 200
+    response = client.post("/demo/load", data={"back": "/review"}, headers={**PAGE, "Origin": "http://localhost"})
+    assert response.status_code == 200 and store.demo_count() > 0
+
+
+def test_a_fastapi_without_its_own_telemetry_still_makes_the_app(store, monkeypatch):
+    """pyproject.toml lets FastAPI from 0.115 in; its ``telemetry`` argument came in 0.142: an older one is not given
+    it (B-3709)."""
+    import fastapi
+
+    from ap_coder.web import app as app_module
+
+    class OlderFastAPI(fastapi.FastAPI):
+        def __init__(self, *, title, docs_url, redoc_url, openapi_url, lifespan):
+            super().__init__(title=title, docs_url=docs_url, redoc_url=redoc_url, openapi_url=openapi_url,
+                             lifespan=lifespan)  # fmt: skip
+
+    monkeypatch.setattr(app_module, "FastAPI", OlderFastAPI)
+    app = create_app(web_settings(), store, start_reader=False)
+    assert isinstance(app, OlderFastAPI) and "/healthz" in {getattr(r, "path", "") for r in app.routes}
+
+
 class FakeServer:
     should_exit = False
 

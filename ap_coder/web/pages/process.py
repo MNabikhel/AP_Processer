@@ -1,4 +1,6 @@
-"""Add invoices: the setup checklist, uploading invoices, picking up new files in the invoices folder.
+"""Add invoices: uploading invoices, picking up new files in the invoices folder, and the getting-started checklist's
+functions (shown on the review queue's welcome page and Settings → Getting started, D-427; Add invoices shows its next
+step).
 
 Each upload and each pick-up puts its files in the import queue (``core/store/imports.py``, D-168), which keeps them
 over a restart; they are read in turn, fairly between the people who brought them. On the company server its capture
@@ -42,6 +44,7 @@ from ap_coder.core.config import Settings
 from ap_coder.core.reference_data import ReferenceData
 from ap_coder.core.store import EVENT_ACTOR, EVENT_ORIGIN, REVIEW, Store
 from ap_coder.core.store.folder import read_file
+from ap_coder.core.store.imports import IMPORT_KEEP_DAYS
 from ap_coder.intake import inbox, joined
 from ap_coder.intake.imports import NO_ROOM, RESTORING, Reader, has_room, list_folder, noted, owner_id, pick_up
 from ap_coder.intake.mailbox import (
@@ -490,14 +493,14 @@ def name_step() -> tuple[str, str, str]:
 
 
 def first_steps(store: Store, settings: Settings, has_invoices: bool) -> tuple[list[tuple[str, str, str]], int, int]:
-    """(steps, done, needed) of getting started, the same on Add invoices' Setup card and the review queue's
+    """(steps, done, needed) of getting started, the same on Settings → Getting started and the review queue's
     welcome page: ``setup_steps``, then processing the first invoices. Every row shown is counted (B-503)."""
     steps = setup_steps(store, settings)
     steps.append(("ok" if has_invoices else "todo", "Process your first invoices", "done" if has_invoices else "to do"))
     return steps, sum(1 for s, _, _ in steps if s == "ok"), len(steps)
 
 
-# Where each getting-started step is done: its row on the welcome page and Add invoices links there until it is.
+# Where each getting-started step is done: its row on the welcome page and Getting started links there until it is.
 STEP_LINKS = {
     LM_STUDIO: "/settings/reading",
     "Reading invoices": "/settings/reading",
@@ -641,11 +644,13 @@ def needs_attention(store: Store, reference: ReferenceData | None, result: Pipel
 
 
 def run_summary(ok: int, read: int, skipped: list[str], emails: int, to_person: int, note: str,
-                notes: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], str]:  # fmt: skip
+                notes: list[dict[str, Any]] | None = None,
+                failed_files: list[dict[str, Any]] | None = None) -> tuple[list[dict[str, Any]], str]:  # fmt: skip
     """What a run of imports says when it ends: (its messages, its one-line label). ``ok``: the files of the ``read``
     ones read and coded; ``skipped``: the names of those already in AP Coder; ``emails``: the saved emails unpacked,
     ``to_person`` of them sorted to a person; ``note``: OvisOCR2's queue (``queued_note``); ``notes``: messages from
-    saving the uploads, said first."""
+    saving the uploads, said first; ``failed_files``: those that could not be processed (``Store.import_run``), each
+    linked from its message to its invoice in Failed / rejected."""
     failed = read - ok
     messages = list(notes or [])
     if ok:
@@ -653,8 +658,11 @@ def run_summary(ok: int, read: int, skipped: list[str], emails: int, to_person: 
         messages.append(flash_message(f"{ui.plural(ok, 'invoice')} read and coded. {ready} ready to review in the "
                                       f"review queue. {note}".strip(), "ok", icon="inbox"))  # fmt: skip
     if failed:
-        messages.append(flash_message(f"{ui.plural(failed, 'file')} could not be processed. See "
-                                      f"{BY_KEY['review'].title} → Failed / rejected.", "err"))  # fmt: skip
+        where = f"{BY_KEY['review'].title} → Failed / rejected"
+        messages.append({**flash_message(f"{ui.plural(failed, 'file')} could not be processed. See {where}.", "err"),
+                         "link": {"text": where, "href": "/review?tab=other"},
+                         "files": [{"name": f["name"], "href": f"/review/{f['invoice_id']}"}
+                                   for f in failed_files or [] if f.get("invoice_id")]})  # fmt: skip
     if skipped:
         messages.append(flash_message(f"Skipped {ui.plural(len(skipped), 'file')} already in AP Coder.", "info",
                                       list(skipped), "content_copy"))  # fmt: skip
@@ -689,6 +697,7 @@ def import_status(store: Store, settings: Settings | None = None) -> dict[str, A
     if run is None:
         return snap
     counts, batches = run["counts"], run["batches"]
+    snap["run"] = run["run"]  # (the page's address after the run ended names it: ``process_page``)
     ok, read = counts.get("done", 0), counts.get("done", 0) + counts.get("failed", 0)
     in_line = counts.get("waiting", 0) + counts.get("reading", 0)
     lines = [line for b in batches for line in json.loads(b["lines"] or "[]")] + run["lines"]
@@ -713,11 +722,17 @@ def import_status(store: Store, settings: Settings | None = None) -> dict[str, A
     notes = [m for b in batches for m in json.loads(b["notes"] or "[]")]
     queued = run["page_reads"]
     note = queued_note(settings, store, queued) if ok and settings is not None else ""
-    messages, label = run_summary(ok, read, skipped, sum(b["emails"] for b in batches),
-                                  sum(b["to_person"] for b in batches), note, notes)  # fmt: skip
+    to_person = sum(b["to_person"] for b in batches)
+    messages, label = run_summary(ok, read, skipped, sum(b["emails"] for b in batches), to_person, note, notes,
+                                  run["failed"])  # fmt: skip
+    # Clean: nothing to look at (none failed, none already in AP Coder, none gone from the invoices folder before it
+    # was read, none left out, no email sent to a person). Its card is shown to the person who watched it end, then
+    # not again (``process_page``).
+    clean = ok == read and not skipped and not counts.get("skipped-gone", 0) and not to_person
+    clean = clean and not any(m.get("left_out") for m in notes)
     snap.update(finished_at=run["finished_at"] or batches[-1]["finished_at"] or "",
                 result={"processed": read, "ok": ok, "failed": read - ok, "queued": queued, "messages": messages,
-                        "label": label})  # fmt: skip
+                        "label": label, "clean": clean})  # fmt: skip
     return snap
 
 
@@ -923,17 +938,18 @@ def process_page(request: Request) -> HTMLResponse:
     waiting = [i for i in recent if i["status"] == REVIEW]
     reasons = attention(store, reference_or_none(store), waiting) if waiting else {}
     recent = [{**i, "needs_attention": i["id"] in reasons} for i in recent]  # its pill says what the queue says
-    # LM Studio not ready is said by the banner and the checklist's first row, never a Next step card besides (the
-    # welcome page keeps it, B-529): the card is the next step after it.
-    steps, coming, links = shown_setup(request, steps, next_step([s for s in steps if s[1] != LM_STUDIO], store))
+    # LM Studio not ready is said by the banner (the checklist's first row is on Settings → Getting started, D-427),
+    # never a Next step card besides (the welcome page keeps it, B-529): the card is the next step after it.
+    steps, coming, _ = shown_setup(request, steps, next_step([s for s in steps if s[1] != LM_STUDIO], store))
     files, not_read, folder_note = (shared_files if server_mode(request) else folder_files)(store)
+    # The latest run's card: while it runs, and after it until the next run when it left something to look at; a clean
+    # run's only to the person who watched it end (process.js goes to ?run=<its number>).
+    job = import_status(store, settings)
     return render(
         request, "process.html", "process",
         # (Demo invoices loaded are said on the page from every page's ``demo_count``: a notice, never asked to be
         # removed, with your own invoices there or not; removed in Settings → Data & backups, D-221.)
-        steps=steps,
-        step_links=links,
-        steps_done=steps_done,
+        steps_done=steps_done,  # (the checklist itself is on Settings → Getting started, D-427)
         steps_needed=steps_needed,
         next=coming if coming and coming["href"] != "/process" else None,  # (this page's own step: choose files)
         first_invoices=bool(coming) and coming["href"] == "/process",
@@ -949,7 +965,10 @@ def process_page(request: Request) -> HTMLResponse:
         folder=short_path(invoice_dir(store)) if is_admin(request) else "",
         accept=",".join(ACCEPT),
         voucher_kinds=joined.KINDS,
-        job=import_status(store, settings),
+        job=job,
+        job_shown=job["state"] != "idle" and not (
+            job["state"] == "done" and (job["result"] or {}).get("clean") and
+            request.query_params.get("run") != str(job.get("run"))),
     )  # fmt: skip
 
 
@@ -1279,6 +1298,74 @@ def process_status(request: Request) -> JSONResponse:
     """How far reading and coding got (the page polls this): the import queue's latest run."""
     snap = import_status(get_store(request), get_settings(request))
     return JSONResponse(snap, headers={"Cache-Control": "no-store"})
+
+
+# --- View uploads (D-426) ------------------------------------------------------------------------------------------
+
+UPLOADS_SHOWN = 50  # batches a page of View uploads lists; the older and newer are on the next pages
+SOURCES = {"upload": "Upload", "folder": "Invoices folder", "watch": "Watched folder", "process": "Command line",
+           "retry": "Retry"}  # fmt: skip
+# What became of each file of a batch, as View uploads says it (the queue's status; "skipped-gone": it was no longer in
+# the invoices folder when its turn came).
+BECAME = {"done": "read and coded", "failed": "could not be read", "skipped": "already in AP Coder",
+          "skipped-gone": "no longer in the invoices folder", "waiting": "in line",
+          "reading": "being read"}  # fmt: skip
+
+
+def _batch_id(request: Request, key: str) -> int | None:
+    """A batch's number from the address (``?before=`` or ``?after=``); None when there is none, or not a number."""
+    try:
+        value = int(request.query_params.get(key) or 0)
+    except ValueError:
+        return None
+    return value if value > 0 else None
+
+
+def shown_batch(batch: dict[str, Any]) -> dict[str, Any]:
+    """One batch as View uploads draws it: when, where from, who, its files counted in words and listed (by name only,
+    never their place on the server) with what became of each."""
+    counts, skipped = batch["counts"], json.loads(batch["skipped"] or "[]")
+    notes = [m for m in json.loads(batch["notes"] or "[]") if isinstance(m, dict) and m.get("text")]
+    left = [m["text"] for m in notes if m.get("left_out")]
+    again = counts.get("skipped", 0) + len(skipped)
+    in_line = counts.get("waiting", 0) + counts.get("reading", 0)
+    said = [f"{counts[k]} {BECAME[k]}" for k in ("done", "failed", "skipped-gone") if counts.get(k)]
+    said += [f"{again} {BECAME['skipped']}"] if again else []
+    said += [f"{len(left)} left out"] if left else []
+    said += [f"{in_line} in line"] if in_line else []
+    files = [{"name": f["name"], "became": BECAME.get(f["status"] + ("-gone" if f["status"] == "skipped" and
+                                                                     f["invoice_id"] is None else ""), f["status"]),
+              "error": f["error"] if f["status"] == "failed" else "", "invoice_id": f["invoice_id"],
+              "tone": "err" if f["status"] == "failed" else ""} for f in batch["files"]]  # fmt: skip
+    files += [{"name": name, "became": BECAME["skipped"], "error": "", "invoice_id": None, "tone": ""}
+              for name in skipped]  # fmt: skip
+    total = sum(counts.values()) + len(skipped)
+    problems = counts.get("failed", 0) or again or left or counts.get("skipped-gone", 0)
+    return {"id": batch["id"], "when": batch["created_at"], "finished_at": batch["finished_at"],
+            "source": SOURCES.get(batch["source"], batch["source"].capitalize()), "who": batch["actor"],
+            "said": said, "files": files, "more": max(0, sum(counts.values()) - len(batch["files"])),
+            "notes": [m["text"] for m in notes], "total": total + len(left),
+            "state": "In line" if in_line else "Done with problems" if problems else "Done"}  # fmt: skip
+
+
+@router.get("/process/uploads", response_class=HTMLResponse)
+def process_uploads(request: Request) -> HTMLResponse:
+    """View uploads: the import queue's batches, newest first, a page at a time (``?before=`` / ``?after=`` a batch's
+    number), each with its files and what became of them; kept IMPORT_KEEP_DAYS, every import also in Activity."""
+    store = get_store(request)
+    before, after = _batch_id(request, "before"), _batch_id(request, "after")
+    if after is not None:  # the newer page: the batches just after ``after``, drawn newest first
+        rows = store.import_batches_page(after=after, limit=UPLOADS_SHOWN + 1)
+        newer = rows[UPLOADS_SHOWN - 1]["id"] if len(rows) > UPLOADS_SHOWN else None
+        rows = rows[:UPLOADS_SHOWN][::-1]
+        older = rows[-1]["id"] if rows else None
+    else:
+        rows = store.import_batches_page(before, UPLOADS_SHOWN + 1)
+        older = rows[UPLOADS_SHOWN - 1]["id"] if len(rows) > UPLOADS_SHOWN else None
+        rows = rows[:UPLOADS_SHOWN]
+        newer = rows[0]["id"] if before is not None and rows else None
+    return render(request, "process_uploads.html", "process", batches=[shown_batch(b) for b in rows], older=older,
+                  newer=newer, keep_days=IMPORT_KEEP_DAYS)  # fmt: skip
 
 
 @router.post("/process/open-folder")

@@ -106,6 +106,7 @@ function applySections(answer, posted = null) {
   if (Array.isArray(answer.vendor_accounts)) vendorAccounts = answer.vendor_accounts;
   if (answer.header) applyHeader(answer.header, posted);
   if (Array.isArray(answer.taxes)) applyTaxRows(answer.taxes, posted);
+  if (answer.supply) applySupply(answer.supply, posted);
   if (Array.isArray(answer.lines)) applyLineViews(answer.lines, posted);
   const linesNote = document.querySelector("[data-lines-note]"); // why the lines to fix were left, said once (D6)
   if (linesNote && typeof answer.lines_note === "string") {
@@ -115,7 +116,6 @@ function applySections(answer, posted = null) {
   if (Array.isArray(answer.supplier_accounts)) accounts.supplier = answer.supplier_accounts;
   followList(); // a list open on a box the sections drawn again have moved
   openFlaggedDetails();
-  showMailLanguage();
 }
 
 /* ---------- With a chart of accounts: a line is one Account box (D-214) ---------- */
@@ -517,6 +517,19 @@ function applyTaxRows(taxes, posted) {
   });
 }
 
+/** With a chart, the place of supply above the lines as the server checked it (D-421): its empty choice's words, its
+    why and the mention in More details say the province in force. Only while the select holds what was sent. */
+function applySupply(supply, posted) {
+  const select = document.querySelector(".inv-lines-supply select[name=ship_to_province]");
+  if (!select || (posted && select.value !== (posted.get("ship_to_province") ?? ""))) return;
+  const blank = [...select.options].find((o) => !o.value);
+  if (blank) blank.textContent = supply.blank;
+  const why = document.querySelector(".inv-lines-supply .inv-supply-why");
+  if (why) why.textContent = why.title = supply.why;
+  const said = document.querySelector("[data-supply-said]");
+  if (said) said.textContent = supply.label;
+}
+
 /** The lines whose Exempt mark of the reading the server took back (a provincial tax is due where the invoice is now
     supplied, B-3670): each one's tax code box and reason take what was checked (``codes``: a row each, null for a line
     left as it is). Only a box that still holds what was sent is changed, and only when the rows are those sent. */
@@ -656,11 +669,14 @@ if (form) {
   });
   document.addEventListener("change", (e) => {
     if (e.target.form !== form) return;
-    if (e.target.name !== "mail_lang") dropUndo();
+    dropUndo();
     headerEdited(e.target);
-    if (e.target.name === "mail_lang") return showMailLanguage();
     if (e.target.matches("select[data-tax-code]")) confirmTaxCode(rowOf(e.target)); // theirs now (B-713)
     if (e.target === vendorInput) vendorChanged(); // the vendor list's tax numbers, with Undo (D-65)
+    if (e.target.name === "ship_to_province") {  // picked above the lines: More details says it (D-421)
+      const said = document.querySelector("[data-supply-said]");
+      if (said) said.textContent = e.target.selectedOptions[0]?.textContent || "";
+    }
     if (e.target.name === "pay_from_account" && payFromFor) {  // picked: kept while the currency stays (D-66)
       payFromFor.value = (input("currency")?.value || "CAD").trim().toUpperCase() || "CAD";
     }
@@ -770,8 +786,6 @@ document.addEventListener("click", (e) => {
   }
   const action = e.target.closest("[data-grid-action]");
   if (action) gridAction(action.dataset.gridAction, { position: action.dataset.position, gl: action.dataset.gl, cc: action.dataset.cc }, action);
-  const copy = e.target.closest("[data-copy]");
-  if (copy) copyText(copy.parentElement.querySelector("pre")?.textContent || "");
   const copyNumber = e.target.closest("[data-copy-text]");
   if (copyNumber) copyText(copyNumber.dataset.copyText, "Invoice number copied.");
 });
@@ -1152,11 +1166,15 @@ function showVendorMatch() {
     const valid = /^\d{1,8}$/.test(an8 || "");
     const id = an8 !== undefined ? (valid ? ` · AN8 ${an8}` : an8 ? ` · ${an8}, not an AN8` : " · no AN8")
       : found.id ? ` · ${found.id}` : "";
-    if (found.added) vendorLine("person_add", "warn", `Added here, not in JD Edwards yet${id}`);
+    // with a chart of accounts the tax number boxes are folded under More details: the line names the ones the
+    // vendor's record holds (D-428)
+    const numbers = !vendorMatch.hasAttribute("data-tax-numbers") ? ""
+      : [["GST/HST", found.gst], ["QST", found.qst], ["PST", found.pst]].map(([tax, n]) => (n ? ` · ${tax} ${n}` : "")).join("");
+    if (found.added) vendorLine("person_add", "warn", `Added here, not in JD Edwards yet${id}${numbers}`);
     else if (!vendors.enforced) vendorLine("history", "ok", "Approved before"); // no vendor master: a past vendor
     // in the list, but its number is no AN8 (JD Edwards not set up for it): plain, the error under it says why (B-827)
-    else if (an8 !== undefined && !valid) vendorLine("info", "", ourWords(`In the vendor list${id}`));
-    else vendorLine("verified", "ok", ourWords(`In the vendor list${id}`));
+    else if (an8 !== undefined && !valid) vendorLine("info", "", ourWords(`In the vendor list${id}`) + numbers);
+    else vendorLine("verified", "ok", ourWords(`In the vendor list${id}`) + numbers);
     return;
   }
   if (!knows) {
@@ -1465,13 +1483,6 @@ vendorAdd?.querySelector("[data-new-go]")?.addEventListener("click", async (e) =
   setVendor(added.name);
 });
 
-/* ---------- The vendor email's language ---------- */
-
-function showMailLanguage() {
-  const chosen = document.querySelector('[name="mail_lang"]:checked')?.value;
-  document.querySelectorAll(".inv-mail-draft").forEach((d) => (d.hidden = d.dataset.lang !== chosen));
-}
-
 /* ---------- Fields and their boxes on the page ---------- */
 
 document.addEventListener("focusin", (e) => {
@@ -1615,9 +1626,43 @@ linesGrid?.addEventListener("mouseover", (e) => {
 linesGrid?.addEventListener("mouseleave", () => viewer?.markLine(-1, false));
 linesGrid?.addEventListener("focusin", (e) => {
   const tr = rowOf(e.target);
+  if (chartScreen) return showRowLine(tr);
   const i = tr ? rowToLine()[gridRows().indexOf(tr)] : -1;
   if (viewer && i >= 0) viewer.revealLine(i);
 });
+
+/* With a chart of accounts (B-3701): the line in hand shown on the page. A click anywhere in a row that is not a control
+   of its own puts the focus on the row, so it is shown as a box focused in it is; its outline stays lit and the row
+   marked while the focus is in the row, both cleared once it leaves. A line on another page turns the viewer to it
+   (on a click or the focus, never on hover); a row with no place on the page lights nothing and says so. */
+function showRowLine(tr) {
+  if (!viewer || !tr) return;
+  const i = rowToLine()[gridRows().indexOf(tr)];
+  const shown = i >= 0 && viewer.revealLine(i, true);
+  if (!shown) viewer.clearLine();
+  gridRows().forEach((r) => r.classList.toggle("inv-row-on", shown && r === tr));
+  if (shown) tr.removeAttribute("title");
+  else tr.title = "Not found on the page";
+}
+
+if (chartScreen) {
+  linesGrid?.addEventListener("click", (e) => {
+    const tr = rowOf(e.target);
+    const control = e.target.closest("input, select, textarea, button, a, summary, label, [tabindex]");
+    if (!tr || (control && control !== tr && tr.contains(control))) return;
+    // A box of the row has the focus: the line is shown already. Focusing a box can scroll the screen before the
+    // click's release, which then lands on the row: the focus stays in the box clicked (B-3713).
+    if (tr.contains(document.activeElement) && document.activeElement !== tr) return;
+    tr.tabIndex = -1;
+    tr.focus({ preventScroll: true });
+  });
+  linesGrid?.addEventListener("focusout", (e) => {
+    const tr = rowOf(e.target);
+    if (!tr || tr.contains(e.relatedTarget)) return;
+    tr.classList.remove("inv-row-on");
+    viewer?.clearLine();
+  });
+}
 
 /* ---------- A quantity-1 line: its unit price follows a changed amount when it was blank, 0 or the amount (B-671) ---------- */
 
@@ -2785,6 +2830,76 @@ function followTicks() {
   return changed;
 }
 
+/* The tax total and the printed tax lines kept in step, so the printed tax is corrected in one place: a tax line's
+   amount typed sets the Tax total to the tax lines' sum; the Tax total typed moves the one tax line that was it. With
+   several tax lines a total is never split between them: the check says they differ (TAX_LINES_TOTAL_MISMATCH), and
+   its menu opens the tax lines. Only what a person types or picks in a menu moves the other: Undo puts both back.
+   The one tax line follows a total typed only if it was the total when the box was entered (or the total was emptied
+   while it followed), and an emptied total puts it back to what it held then: it never keeps what a key left. */
+const taxRows = () => [...document.querySelectorAll('[data-grid="taxes"] > tr')];
+const oneTaxAmount = () => (taxRows().length === 1 ? taxRows()[0].querySelector('[name="tax_amount"]') : null);
+let taxLineHeld = null; // the one tax line's amount as the Tax total was entered, while it follows the total
+let taxLineEmptied = null; // what it was put back to when the total was emptied, so a total typed later moves it
+
+function totalFollowsTaxLines() {
+  const box = input("tax_total");
+  const amounts = taxRows().map((tr) => num(tr.querySelector('[name="tax_amount"]')));
+  if (!box || !amounts.length || amounts.some((a) => a === null)) return;
+  const sum = Math.round(amounts.reduce((a, b) => a + b, 0) * 100) / 100;
+  if (same(num(box), sum)) return;
+  box.value = sum.toFixed(2);
+  headerEdited(box);
+}
+
+function taxLineFollowsTotal() {
+  const total = num(input("tax_total"));
+  const amount = oneTaxAmount();
+  if (!amount || taxLineHeld === null) return;
+  amount.value = total === null ? taxLineHeld : total.toFixed(2);
+  taxLineEmptied = total === null ? taxLineHeld : null;
+}
+
+if (form) {
+  document.addEventListener("input", (e) => {
+    if (e.target.form !== form) return;
+    if (e.target.name === "tax_amount" && e.target.closest('[data-grid="taxes"]')) totalFollowsTaxLines();
+    else if (e.target.name === "tax_total") taxLineFollowsTotal();
+  }, { capture: true });
+  // the total as the person finds it (after an Undo or a check, say) decides whether the one tax line follows it
+  document.addEventListener("focusin", (e) => {
+    if (e.target.form !== form || e.target.name !== "tax_total") return;
+    const amount = oneTaxAmount();
+    const total = num(e.target);
+    const follows = amount && (same(num(amount), total) || (total === null && amount.value === taxLineEmptied));
+    taxLineHeld = follows ? amount.value : null;
+  });
+}
+
+/** The printed tax lines shown and the first box of ``row`` (else the first tax line's amount, else "Add a tax the
+    reader missed") focused: with a chart they are in the fold under the lines, opened first. */
+function goToTaxLines(row = null) {
+  const box = row?.querySelector('[name="tax_amount"]') ||
+    document.querySelector('[data-grid="taxes"] [name="tax_amount"]') ||
+    document.querySelector('[data-add-row="taxes"]');
+  if (!box) return false;
+  box.closest("details:not([open])")?.setAttribute("open", "");
+  box.scrollIntoView({ block: "center", behavior: "smooth" });
+  box.focus({ preventScroll: true });
+  return true;
+}
+
+document.addEventListener("click", (e) => {
+  if (e.target.closest?.("[data-correct-tax]")) goToTaxLines();
+});
+
+/* A box the browser refuses (a tax amount that is not a number) inside a closed fold: the fold opens, so the browser
+   can show its message there. */
+document.addEventListener("invalid", (e) => {
+  for (let fold = e.target.closest?.("details:not([open])"); fold; fold = fold.parentElement?.closest("details:not([open])")) {
+    fold.setAttribute("open", "");
+  }
+}, { capture: true });
+
 
 function taxMenu(tr) {
   const kind = tr.querySelector('[name="tax_type"]')?.value;
@@ -2798,6 +2913,7 @@ function taxMenu(tr) {
       disabled: amount === null ? "Put in the rate and the taxable amount first" : false,
       run: () => undoable(`Tax amount recalculated: ${amount.toFixed(2)}.`, () => {
         tr.querySelector('[name="tax_amount"]').value = amount.toFixed(2);
+        totalFollowsTaxLines();
         soon(0);
       }) },
     { icon: "sync", label: `Taxable from the lines marked ${label}: ${sum.toFixed(2)}`, id: "sync",
@@ -2907,10 +3023,7 @@ function postingMenu(tr) {
   const firstTax = document.querySelector('[data-grid="taxes"] [name="tax_amount"]');
   return [
     line ? { icon: "arrow_downward", label: `Go to line ${line}`, id: "goto", run: () => focusLineBox(lineRowByNumber(line), "line_gl") }
-      : firstTax ? { icon: "arrow_downward", label: "Go to the tax lines", id: "goto", run: () => {
-        firstTax.scrollIntoView({ block: "center", behavior: "smooth" });
-        firstTax.focus({ preventScroll: true });
-      } } : null,
+      : firstTax ? { icon: "arrow_downward", label: "Go to the tax lines", id: "goto", run: () => goToTaxLines() } : null,
     "-",
     amount ? { icon: "content_copy", label: `Copy the amount (${amount})`, id: "copy-amount", run: () => copyText(amount) } : null,
     gl && gl !== "UNASSIGNED" ? { icon: "content_copy", label: `Copy the GL account (${gl})`, id: "copy-gl", run: () => copyText(gl) } : null,
@@ -2934,11 +3047,7 @@ function taxCheckMenu(tr) {
   const field = row === "lines" ? "subtotal" : row === "total" ? "grand_total" : "";
   return [
     marked.length ? { icon: "arrow_downward", label: `Go to the first line marked ${type}`, id: "goto", run: () => focusLineBox(marked[0], "line_tax_code") } : null,
-    taxLine ? { icon: "arrow_downward", label: `Go to the ${type} tax line`, id: "goto-tax", run: () => {
-      const box = taxLine.querySelector('[name="tax_amount"]');
-      box.scrollIntoView({ block: "center", behavior: "smooth" });
-      box.focus({ preventScroll: true });
-    } } : null,
+    taxLine ? { icon: "arrow_downward", label: `Go to the ${type} tax line`, id: "goto-tax", run: () => goToTaxLines(taxLine) } : null,
     field ? { icon: "arrow_upward", label: `Go to ${fieldName(field)}`, id: "goto-field", run: () => goToField(field) } : null,
     "-",
     diff ? { icon: "content_copy", label: `Copy the difference (${diff})`, id: "copy-diff", run: () => copyText(diff) } : null,
@@ -2954,6 +3063,7 @@ function checkMenu(li) {
   return [
     line ? { icon: "arrow_downward", label: `Go to line ${line.dataset.line}`, id: "goto-line", run: () => goToLine(line.dataset.gotoLine, line.dataset.line) } : null,
     field && input(field) ? { icon: "arrow_downward", label: `Go to ${fieldName(field)}`, id: "goto", run: () => goToField(field) } : null,
+    code === "TAX_LINES_TOTAL_MISMATCH" && taxRows().length ? { icon: "arrow_downward", label: "Correct the printed tax", id: "goto-tax", run: () => goToTaxLines() } : null,
     "-",
     text ? { icon: "content_copy", label: "Copy the message", id: "copy-text", run: () => copyText(text) } : null,
     code ? { icon: "help", label: "What this check means", hint: "Help", id: "help",
@@ -3358,7 +3468,7 @@ async function putBack({ fields, snap }) {
 function lockFields() {
   const boxes = document.querySelectorAll('[form="inv"], #inv [name], [data-grid] input, [data-grid] select, [data-grid] textarea, .inv-details .pk-input');
   for (const el of boxes) {
-    if (el.type === "hidden" || el.name === "mail_lang") continue;
+    if (el.type === "hidden") continue;
     if (el.tagName === "SELECT" || ["checkbox", "radio"].includes(el.type)) el.disabled = true;
     else el.readOnly = true;
   }
@@ -3366,7 +3476,6 @@ function lockFields() {
   document.querySelectorAll("[data-grid] .pk-input").forEach((el) => (el.readOnly = true));
 }
 
-showMailLanguage();
 titleTaxCodes();
 fillSplitLines();
 if (form && !readOnly) loadVendors(); // the vendor list, fetched as an editable screen opens (D-160)

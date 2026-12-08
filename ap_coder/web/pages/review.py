@@ -12,6 +12,7 @@ import datetime as dt
 import json
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlencode
@@ -54,7 +55,9 @@ from ap_coder.web.core import (
     by_currency,
     can,
     done,
+    finding_words,
     first_name,
+    fixed_words,
     flash_message,
     get_settings,
     get_store,
@@ -208,27 +211,30 @@ def attention(store: Store, reference: ReferenceData | None, pending: list[dict[
 SAID_FIRST = frozenset({"NOT_AN_INVOICE", "TEXT_ADDRESSED_TO_SOFTWARE", "SEVERAL_INVOICES"})
 
 
-def _said(issue: dict[str, Any]) -> str:
-    """A finding's own sentence, as the queue says it: "Line 4: no GL account yet: pick one"."""
-    words = str(issue.get("message") or "").strip().rstrip(".")
+def _said(issue: dict[str, Any], say: Callable[[str, str], str] | None = None) -> str:
+    """A finding's own sentence, as the queue says it: "Line 4: no GL account yet: pick one". ``say``: the review
+    screen's ``finding_words``, by its code (D-429)."""
+    words = str(issue.get("message") or "")
+    words = (say(str(issue.get("code") or ""), words) if say else words).strip().rstrip(".")
     line = issue.get("line_number")
     return f"Line {line}: {words}" if line else words[:1].upper() + words[1:]
 
 
 def first_to_fix(parts: tuple[str, str, int, int, bool, str], issues: list[dict[str, Any]], output: dict[str, Any],
-                 counted: str) -> str:  # fmt: skip
+                 counted: str, say: Callable[[str, str], str] | None = None) -> str:  # fmt: skip
     """The queue's one sentence for an invoice that needs attention: the first thing to fix, in words (B-2219). That
     it may not be an invoice (``SAID_FIRST``); else the first error's own sentence; else the lines without an account
     ("Pick accounts for 4 lines": why each was left is said on its review screen, D6); else its Pay from account's
     trouble; else the first finding a person looks at; else its lines coded from
     other vendors' approvals; else ``counted`` (``attention``'s own words: confidence under the threshold). What else
-    there is to fix is counted after it: "(and 2 more)"."""
+    there is to fix is counted after it: "(and 2 more)". ``say``: a finding's words as its review screen says them
+    (``finding_words``)."""
     to_pick, bank, errors, warned, _, others = parts
-    first = next((_said(i) for i in issues if i.get("code") in SAID_FIRST), "")
+    first = next((_said(i, say) for i in issues if i.get("code") in SAID_FIRST), "")
     if first:
         pass
     elif errors:
-        first = next((_said(i) for i in issues if i.get("severity") == "error"), "")
+        first = next((_said(i, say) for i in issues if i.get("severity") == "error"), "")
     elif to_pick:
         from ap_coder.core.reference_data import UNASSIGNED
 
@@ -241,8 +247,9 @@ def first_to_fix(parts: tuple[str, str, int, int, bool, str], issues: list[dict[
     elif bank:
         first = bank
     elif warned:
-        first = next((_said(i) for i in issues if i.get("severity") != "error" and i.get("code") not in TO_PICK_CODES
-                      and needs_a_person(i.get("severity"), i.get("code"))), "")  # fmt: skip
+        first = next((_said(i, say) for i in issues if i.get("severity") != "error"
+                      and i.get("code") not in TO_PICK_CODES and needs_a_person(i.get("severity"), i.get("code"))),
+                     "")  # fmt: skip
     elif others:
         first = others[:1].upper() + others[1:]
     if not first:
@@ -304,8 +311,10 @@ def queue_rows(store: Store, shown: list[dict[str, Any]], threshold: float, reas
     said = [i for i in ids if i in parts]
     today = bulk.issues_today(store, said) if said else {}  # (checked again already by the queue: read, not redone)
     stored = {r["id"]: (r["validation"] or {}).get("issues") or [] for r in read if r["id"] in parts}
-    reasons = {**reasons, **{i: first_to_fix(parts[i], today.get(i, stored.get(i, [])), outputs.get(i, {}),
-                                             reasons.get(i, "")) for i in said}}  # fmt: skip
+    say = finding_words(store)  # a finding as its review screen says it: "supplier" in fixed words only (D-429)
+    fixed = fixed_words(store)  # and the queue's own sentence of lines coded from other suppliers' approvals (B-3721)
+    reasons = {**reasons, **{i: first_to_fix((*parts[i][:5], fixed(parts[i][5])), today.get(i, stored.get(i, [])),
+                                             outputs.get(i, {}), reasons.get(i, ""), say) for i in said}}  # fmt: skip
     sources = store.layout_sources(ids)
     vendor_checks = store.vendor_name_checks(ids)
     default_days, supplier_first = store.default_terms_days(), store.due_from_supplier()

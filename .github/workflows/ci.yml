@@ -1166,7 +1166,9 @@ jobs:
             pid=$!
             for _ in $(seq 1 150); do
               sleep 5
-              if curl -fs --noproxy '*' --max-time 5 -o /dev/null "http://127.0.0.1:$port/healthz"; then up=1; break; fi
+              code="$(curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/healthz" || true)"
+              # up; or it answers an error no start gives (503: busy, waited for): the log just below says why (B-3711)
+              case "$code" in 2??|3??) up=1; break ;; 503) ;; 5??) echo "/healthz answered $code"; break ;; esac
             done
             cat "$home/launch.out"
             [ -n "$up" ] || fail "$folder did not start"
@@ -1199,7 +1201,9 @@ jobs:
             pid=$!
             for _ in $(seq 1 60); do
               sleep 1
-              if curl -fs --noproxy '*' --max-time 2 -o /dev/null "http://127.0.0.1:$port/healthz"; then up=1; break; fi
+              code="$(curl -s --noproxy '*' --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/healthz" || true)"
+              # up; or it answers an error no start gives (503: busy, waited for): the log just below says why (B-3711)
+              case "$code" in 2??|3??) up=1; break ;; 503) ;; 5??) echo "/healthz answered $code"; break ;; esac
             done
             cat "$home/again.out"
             echo "started again in $(( $(date +%s) - start )) s"
@@ -1438,7 +1442,9 @@ jobs:
           up=""
           for _ in $(seq 1 180); do
             sleep 5
-            if curl -fsS --noproxy '*' --max-time 5 -o /dev/null http://127.0.0.1:8597/healthz; then up=1; break; fi
+            code="$(curl -s --noproxy '*' --max-time 5 -o /dev/null -w '%{http_code}' "http://127.0.0.1:8597/healthz" || true)"
+            # up; or it answers an error no start gives (503: busy, waited for): the log just below says why (B-3711)
+            case "$code" in 2??|3??) up=1; break ;; 503) ;; 5??) echo "/healthz answered $code"; break ;; esac
           done
           cat "$T/launch.out"
           [ -n "$up" ] || fail 'the new version did not start'

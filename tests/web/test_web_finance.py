@@ -363,6 +363,88 @@ def test_the_erp_register_is_uploaded_checked_imported_and_cleared(client, busy)
     assert gone.status_code == 400 and "Upload the file again" in gone.json()["error"]
 
 
+def test_the_registers_heading_says_it_is_what_jd_edwards_holds_for_the_duplicate_check_not_a_batch(client, store):
+    """The register's heading said "Invoices already in JD Edwards (3 known)", read as a batch waiting to be keyed:
+    it says the 3 bills are loaded for the duplicate check, and first that they are not a batch to key but what JD
+    Edwards already holds, so none is paid twice (B-3699)."""
+    store.set_setting(core.SHOW_JDE, "1")
+    store.import_erp_register([{"vendor_name": f"Made-Up Supply {n}", "invoice_number": f"MS-{n}", "total": 40.0 + n}
+                               for n in range(3)])  # fmt: skip
+    page = " ".join(client.get("/exports").text.split())
+    card = page.split('id="register"', 1)[1].split("</details>", 1)[0]
+    assert "Invoices already in JD Edwards: 3 loaded for the duplicate check</summary>" in card, card
+    assert "known)" not in page
+    assert (
+        "Not a batch to key: the invoices JD Edwards already holds, loaded so that each invoice in AP Coder is "
+        "checked against them and none is paid twice."
+    ) in card
+
+
+def test_the_invoices_here_already_in_jd_edwards_are_listed_only_when_asked(client, store, monkeypatch):
+    """The register's card offers the list of the invoices here JD Edwards already holds; it is worked out only when
+    asked (/exports?in_erp=1), each row linking to its review screen with JD Edwards' document and company, as the
+    list loaded here has it, and saying how many it shows of how many (D-422)."""
+    from ap_coder.coding import vendors
+    from tests.webclient import gt
+
+    store.set_setting(core.SHOW_JDE, "1")
+    ids = [store.add_invoice(f"made-up-{n}.pdf", gt(vendor_name="Kestrel Fuels Inc", invoice_number=f"KF-{n}",
+                                                    grand_total=310.0, company="00001"), {"requires_review": True})
+           for n in range(3)]  # fmt: skip
+    store.import_erp_vouchers([{"key": f"0000{1 + (n == 2)}-PV-60010{n}", "vendor_name": "Kestrel Fuels Inc",
+                                "invoice_number": f"KF-{n}", "total": 310.0, "invoice_date": "2026-04-01",
+                                "an8": "10023", "document": f"60010{n}"} for n in range(3)])  # fmt: skip
+    asked = []
+    real = vendors.entered_in_erp
+    monkeypatch.setattr(vendors, "entered_in_erp", lambda s, most=2: asked.append(1) or real(s, most))
+    page = " ".join(client.get("/exports").text.split())
+    assert not asked and 'href="/exports?in_erp=1#register"' in page
+    page = " ".join(client.get("/exports?in_erp=1").text.split())
+    assert asked and 'id="in-erp"' in page
+    listed = page.split('id="in-erp"', 1)[1].split("</table>", 1)[0]
+    assert f'href="/review/{ids[2]}"' in listed and f'href="/review/{ids[1]}"' in listed
+    assert f'href="/review/{ids[0]}"' not in listed
+    assert "00002-PV-600102" in listed and "Under another company" in listed and "00001-PV-600101" in listed
+    assert "The newest 2 of 3" in page and "as the list loaded here has it" in page
+
+
+def test_on_the_server_each_role_that_may_open_exports_sees_the_invoices_already_in_jd_edwards(tmp_path):
+    """B-3717: on the company server only an Admin got the list of the invoices here JD Edwards already holds: the
+    card a role that may not change the export layout sees had neither the offer nor the list, though Help
+    (DUPLICATE_IN_ERP) says the Exports page lists them. Every role that may open Exports gets it, read-only (no form
+    to load or clear the ERP's list); one that may not open Exports gets nothing."""
+    from fastapi.testclient import TestClient
+
+    from ap_coder.core.permissions import ROLES
+    from ap_coder.web.app import create_app
+    from ap_coder.web.identity import SESSION_COOKIE
+    from tests.webclient import enrol, gt, web_settings
+
+    store = Store(tmp_path / "ap_coder.db")
+    store.set_setting(core.SHOW_JDE, "1")
+    bought = gt(vendor_name="Heron Paper Ltd", invoice_number="HP-77", grand_total=148.25, company="00001")
+    invoice = store.add_invoice("made-up-7.pdf", bought, {"requires_review": True})
+    store.import_erp_vouchers([{"key": "00001-PV-700707", "vendor_name": "Heron Paper Ltd", "invoice_number": "HP-77",
+                                "total": 148.25, "invoice_date": "2026-05-04", "an8": "20001",
+                                "document": "700707"}])  # fmt: skip
+    app = create_app(web_settings(), store, start_reader=False, server=True)
+    client = TestClient(app, base_url="http://localhost", client=("10.0.0.5", 50000), follow_redirects=False)
+    seen = {}
+    for role in ROLES:
+        uid = store.add_user(f"the.{role}", "correct horse battery", role=role, must_change=False)
+        enrol(store, uid)
+        cookie = {"Cookie": f"{SESSION_COOKIE}={store.start_session(uid)}"}
+        offered, listed = client.get("/exports", headers=cookie), client.get("/exports?in_erp=1", headers=cookie)
+        seen[role] = (offered.status_code, 'href="/exports?in_erp=1#register"' in offered.text, listed.status_code,
+                      listed.text.count('id="in-erp"'), f'href="/review/{invoice}"' in listed.text)  # fmt: skip
+        if listed.status_code == 200 and role != "admin":
+            card = listed.text.split('id="register"', 1)[1].split("</section>", 1)[0]
+            assert "<form" not in card and "/exports/register/" not in card, role
+    shown = (200, True, 200, 1, True)
+    assert seen == {"readonly": shown, "clerk": shown, "approver": shown, "admin": shown,
+                    "manager": (403, False, 403, 0, False)}  # fmt: skip
+
+
 def test_a_bill_entered_twice_in_the_erp_is_named_when_the_register_is_imported(client, busy):
     sheet = "Supplier,Invoice,Date,Amount\nAcme Ltd,A-1,2026-01-05,100.00\nAcme Ltd,A-1,2026-02-05,100.00\n"
     page = follow(
@@ -613,14 +695,14 @@ def test_a_statement_is_reconciled_and_downloaded(client, busy):
     text = page.text
     assert "statement.csv" in text and "Matched" in text and "Not received" in text
     assert "MISSING-&lt;b&gt;1&lt;/b&gt;" in text and "MISSING-<b>1</b>" not in text  # the vendor's text is escaped
-    assert "Ask the vendor for the missing invoices" in text and 'href="mailto:' in text
+    assert "Ask the vendor" not in text and "mailto:" not in text and "Open in email" not in text  # (no drafted email)
     query = page.url.query.decode()
     data = attachment(client.get(f"/statements/reconciliation.csv?{query}"), "statement_reconciliation.csv", "text/csv")
     records = list(csv.DictReader(io.StringIO(content.decode())))
     columns = stm.map_columns(["Invoice No", "Date", "Amount"])
     assert data == stm.to_csv(stm.reconcile(records, columns, busy.vendor_invoices(key)))
-    french = client.get(f"/statements?{query}&lang=fr").text
-    assert "Votre relevé de compte" in french
+    older = client.get(f"/statements?{query}&lang=fr")  # (an address saved when it chose the email's language)
+    assert older.status_code == 200 and "Matched" in older.text and "Votre relevé de compte" not in older.text
 
 
 def test_a_statement_whose_period_cannot_be_told_says_so(client, busy):

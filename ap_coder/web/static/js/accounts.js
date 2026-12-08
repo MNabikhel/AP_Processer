@@ -11,6 +11,40 @@ if (list) {
   });
 }
 
+// The list's filter (a search and a category): it only hides rows, so every row is still posted on Save (B-655).
+// The blank new rows always show; every row shows again as Save is clicked, before the browser checks the boxes (a
+// hidden row's emptied code would otherwise stop the save with nothing on screen).
+const filter = document.getElementById("accounts-filter");
+if (list && filter) {
+  const search = document.getElementById("accounts-search");
+  const category = document.getElementById("accounts-category");
+  const shown = document.getElementById("accounts-shown");
+  const rows = [...list.querySelectorAll("tbody tr:not(.new)")];
+  const value = (row, name) => (row.querySelector(`input[name="${name}"]`)?.value || "").trim();
+  const apply = () => {
+    const words = search.value.trim().toLowerCase();
+    const cat = category.value;
+    let n = 0;
+    for (const row of rows) {
+      const rowCat = value(row, "category") || "Uncategorised";
+      const text = `${value(row, "code")} ${value(row, "description")} ${rowCat}`.toLowerCase();
+      const hit = (!cat || rowCat === cat) && (!words || text.includes(words));
+      row.hidden = !hit;
+      n += hit;
+    }
+    shown.textContent = `Showing ${n} of ${rows.length}`;
+  };
+  search.addEventListener("input", apply);
+  category.addEventListener("change", apply);
+  list.addEventListener("click", (event) => {
+    if (!event.target.closest('button[type="submit"]')) return;
+    search.value = "";
+    category.value = "";
+    apply();
+  });
+  filter.hidden = false;
+}
+
 // An import with "Replace my current list" ticked asks first: the codes not in the file are removed.
 for (const form of document.querySelectorAll("form[data-replace-confirm]")) {
   form.addEventListener("change", () => {

@@ -85,7 +85,18 @@
   {% if not a.rows %}
   {{ ui.empty_note("No " ~ a.noun ~ "s yet", " Import them from a CSV or Excel file above.", "upload_file") }}
   {% else %}
-  <div class="row">{% for cat, n in a.categories %}{{ ui.pill(cat ~ " · " ~ n, "gray") }}{% endfor %}</div>
+  {# one filter, not a pill a category (a chart has a category a title account); it only hides rows in the
+     browser (accounts.js): every row stays in the form, so Save still posts the whole list (B-655) #}
+  <div class="row acc-filter" id="accounts-filter" role="search" hidden>
+    <span class="acc-search"><span class="ms" aria-hidden="true">search</span>
+      <input type="search" id="accounts-search" placeholder="Find a code, description or category"
+             aria-label="Find a code, description or category" autocomplete="off"></span>
+    <select id="accounts-category" aria-label="Category">
+      <option value="">All categories ({{ a.category_count }})</option>
+      {% for cat, n in a.categories %}<option value="{{ cat }}">{{ cat }} · {{ n }}</option>{% endfor %}
+    </select>
+    <span class="muted" id="accounts-shown" aria-live="polite">Showing {{ a.rows | length }} of {{ a.rows | length }}</span>
+  </div>
   {% endif %}
   <form{% if edit %} method="post" action="/accounts/{{ a.table }}/save"{% endif %} class="stack" data-busy="Saving…" id="accounts-form"
         data-noun="{{ a.noun }}"><fieldset class="ro-fieldset"{% if not edit %} disabled{% endif %}>

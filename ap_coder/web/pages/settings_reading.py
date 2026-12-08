@@ -22,7 +22,7 @@ from typing import Any
 from fastapi import Form, Request
 from fastapi.responses import JSONResponse
 
-from ap_coder.ai import page_reader, page_worker
+from ap_coder.ai import page_reader, page_worker, reading
 from ap_coder.core import ui
 from ap_coder.core.config import Settings, forget_resolved
 from ap_coder.core.envfile import HIDDEN, clean_url, hidden_character, read_env
@@ -112,6 +112,15 @@ def reader_rows(status: Any, server: bool = False) -> list[dict[str, str]]:
         detail = line.detail.replace("on this computer", "on the server") if server else line.detail
         rows.append({"name": line.name, "label": label, "tone": tone, "icon": icon, "detail": detail})
     return rows
+
+
+def ocr_note(status: Any, server: bool = False) -> dict[str, str] | None:
+    """The OCR reader's state and detail when it needs a look or is off, said above the For IT fold where a person
+    sees it (the readers table stays folded, B-506); None when OCR works."""
+    row = next((r for r in reader_rows(status, server) if r["name"] == reading.OCR), None)
+    if row is None or row["tone"] not in ("warn", "err"):
+        return None
+    return {"label": row["label"], "detail": row["detail"]}
 
 
 def self_test_pill(status: Any, lm_studio_running: bool = True) -> tuple[str, str, str]:
@@ -434,6 +443,7 @@ def reading_context(request: Request) -> dict[str, Any]:
         "how_it_reads": how_it_reads(server_mode(request)),
         "status": status,
         "readers": reader_rows(status, server_mode(request)) if status is not None else [],
+        "ocr_note": ocr_note(status, server_mode(request)) if status is not None else None,
         "models": model_rows(settings),
         "poll_seconds": TEST_POLL_SECONDS,
         "developer": internet_allowed(),

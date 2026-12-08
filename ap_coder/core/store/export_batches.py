@@ -6,7 +6,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from ._base import APPROVED, _now
+from ._base import APPROVED, PARKED, PENDING, REVIEW, _now
 from .dialect import begin_write
 from .summary import fetch_rows
 
@@ -24,6 +24,19 @@ class ExportBatchesMixin:
                           reviewed_at, second_reviewer FROM invoice_summary WHERE status = ? AND export_batch IS NULL
                    ORDER BY reviewed_at, id""",
                 (APPROVED,),
+            )
+
+    def not_exported(self) -> list[dict[str, Any]]:
+        """Every invoice not yet in an export batch (in the queue, parked, waiting for its second approval, or
+        approved), the newest first: its vendor, number, total and currency as its coding has them now."""
+        with self._conn() as conn:
+            self._summary_fresh(conn)
+            return fetch_rows(
+                conn,
+                "SELECT id, status, vendor_name, invoice_number, grand_total, currency, created_at "
+                "FROM invoice_summary WHERE status IN (?, ?, ?, ?) AND export_batch IS NULL "
+                "ORDER BY COALESCE(created_at, '') DESC, id DESC",
+                (REVIEW, PARKED, PENDING, APPROVED),
             )
 
     def ready_to_export_count(self) -> int:

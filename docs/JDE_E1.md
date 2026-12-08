@@ -1287,8 +1287,10 @@ the past coding is loaded again (forgotten and loaded again, or `jde import --mo
 begins (DFYJ), and A/P's current period and the day its year begins (blank: the G/L's, J-62), read only under the titles
 `coding/companies.py` `COMPANY_ALIASES` lists: their field names and data dictionary titles are not on Oracle's public
 pages, so a file without them offers nothing, never a guess. With both loaded, card 12 offers each company's open
-period, the first to the last day of its A/P current period, for Settings → JD Edwards E1's company values (D-301), one
-click each.
+period, the first to the last day of its A/P current period, for Settings → JD Edwards E1's company values (D-301):
+companies of the same pattern, year and A/P period (J-61: many share one) are one row, whose one click sets each one's
+own (D-416). With no company's A/P current period loaded (no companies, or no such column), card 12 offers one pick
+of the patterns' periods, each with its dates, for Settings' single open period (D-182, D-419), each company's own kept.
 
 ## Through the API (AIS Server, D-104)
 

@@ -95,29 +95,6 @@
 <button type="button" class="btn sm" data-grid-action="/review/{{ invoice_id }}/apply-rules" title="{{ live.rule_changes.help }}">
   <span class="ms" aria-hidden="true">rule_settings</span>Apply the coding rules to line {{ live.rule_changes.numbers }}</button>
 {% endif %}
-{% if live.mail %}
-<details class="inv-more" data-mail>
-  <summary><span class="ms" aria-hidden="true">forward_to_inbox</span>Ask the vendor</summary>
-  <div class="inv-more-body inv-mail">
-    <div class="segmented" role="radiogroup" aria-label="Language">
-      {% for d in live.mail.drafts %}
-      <label class="seg-radio"><input type="radio" name="mail_lang" form="inv" value="{{ d.lang }}"{% if d.lang == live.mail.chosen %} checked{% endif %}>{{ d.name }}</label>
-      {% endfor %}
-    </div>
-    {% for d in live.mail.drafts %}
-    <div class="inv-mail-draft" data-lang="{{ d.lang }}"{% if d.lang != live.mail.chosen %} hidden{% endif %}>
-      <div class="muted">Subject</div>
-      <div class="inv-copy"><pre>{{ d.subject }}</pre><button type="button" class="btn sm" data-copy aria-label="Copy the subject"><span class="ms" aria-hidden="true">content_copy</span></button></div>
-      <div class="muted">Message</div>
-      <div class="inv-copy"><pre>{{ d.body }}</pre><button type="button" class="btn sm" data-copy aria-label="Copy the message"><span class="ms" aria-hidden="true">content_copy</span></button></div>
-      <a class="btn sm" href="{{ d.mailto }}"><span class="ms" aria-hidden="true">mail</span>Open in email</a>
-    </div>
-    {% endfor %}
-    <p class="muted">Only what the vendor can fix is asked. Internal checks (bank account or GST/HST number changed,
-      vendor on hold, unusual amount) are never mentioned: confirm those by phone, on a number from your vendor file.</p>
-  </div>
-</details>
-{% endif %}
 {% endif %}
 {%- endmacro %}
 

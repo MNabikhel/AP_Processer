@@ -5,10 +5,11 @@ the files the earlier dashboard gave; destructive actions ask first; text from f
 
 from __future__ import annotations
 
+import datetime as dt
 import io
 import re
 from pathlib import Path
-from urllib.parse import urlencode
+from urllib.parse import quote, unquote, urlencode
 
 import openpyxl
 import pandas as pd
@@ -100,16 +101,17 @@ def test_the_vendor_list_filters_and_opens_a_vendor(client, busy):
     assert "No vendors match" in client.get("/vendors?q=zzzz-nobody").text
     detail = client.get("/vendors", params={"open": one["vendor_key"]}).text
     for heading in (
+        "Coding learned",
         "GL accounts reviewers used",
-        "Recent invoices",
-        "Bank account and GST/HST number history",
+        "Tax numbers",
+        "Bank account on its invoices",
+        "Invoices",
         "Controls",
-        "Ask the vendor",
     ):
         assert heading in detail
     assert f'name="key" value="{one["vendor_key"]}"' in detail
     if one["terms"]:
-        assert f"terms {one['terms']}" in detail
+        assert f"<dt>Payment terms</dt><dd>{one['terms']}</dd>" in detail
 
 
 def test_the_vendor_search_and_name_sort_ignore_accents(store):
@@ -209,7 +211,7 @@ def test_a_clerk_cannot_take_a_vendor_off_hold(held):
     assert answer.status_code == 403 and "Only someone who may lift holds takes a vendor off hold." in answer.text
     saved = store.get_vendor(key)
     assert saved["status"] == ON_HOLD and saved["notes"] == "bank details changed"
-    detail = clients["clerk"].get("/vendors?" + urlencode({"open": key})).text
+    detail = clients["clerk"].get("/vendors/" + quote(key, safe="")).text
     assert re.search(r'<input type="radio" name="status" value="active"[^>]* disabled', detail)
     assert "Only someone who may lift holds takes a vendor off hold." in detail
 
@@ -238,7 +240,7 @@ def test_a_clerk_cannot_change_a_held_vendors_tax_numbers(held, field):
     refused = clients["clerk"].post("/vendors/save", data={**form, field: ""}, headers=PAGE)
     assert refused.status_code == 403 and "Only someone who may lift holds changes" in refused.text
     assert store.get_vendor(key)[field] == numbers[field]
-    detail = clients["clerk"].get("/vendors?" + urlencode({"open": key})).text
+    detail = clients["clerk"].get("/vendors/" + quote(key, safe="")).text
     assert re.search(rf'name="{field}" value="[^"]*"[^>]* readonly', detail)
     follow(clients["approver"], clients["approver"].post("/vendors/save", data={**form, field: ""}, headers=PAGE))
     assert store.get_vendor(key)[field] == ""
@@ -246,7 +248,7 @@ def test_a_clerk_cannot_change_a_held_vendors_tax_numbers(held, field):
 
 def test_an_approver_takes_a_vendor_off_hold_and_it_is_in_the_audit_trail(held):
     store, key, clients = held
-    detail = clients["approver"].get("/vendors?" + urlencode({"open": key})).text
+    detail = clients["approver"].get("/vendors/" + quote(key, safe="")).text
     assert not re.search(r'<input type="radio" name="status" value="active"[^>]* disabled', detail)
     follow(clients["approver"], clients["approver"].post("/vendors/save", data={"key": key, "status": "active"},
                                                          headers=PAGE))  # fmt: skip
@@ -318,20 +320,190 @@ def test_a_new_bank_account_ending_in_the_same_four_digits_shows_as_changed(clie
     assert "5011234567" not in text and "9907754567" not in text
 
 
-def test_ask_the_vendor_drafts_an_email_for_its_invoices_in_the_queue(client, store, tmp_path):
+def test_a_suppliers_details_draft_no_email_for_its_invoices_in_the_queue(client, store, tmp_path):
+    """The drafted email to a supplier is gone (D-417): a supplier whose invoice in the queue has no number gets no
+    "Ask the vendor" section, no language choice and no "Open in email"; its name is still escaped."""
     pdf = tmp_path / "a.pdf"
     pdf.write_bytes(b"%PDF-1.4")
     store.add_invoice(
         pdf,
-        {"vendor_name": "Acme <b>Ltd</b>", "invoice_number": "", "grand_total": 50, "invoice_date": "2026-09-01"},
+        {"vendor_name": "Tamarack <b>Hardware</b>", "invoice_number": "", "grand_total": 73.5,
+         "invoice_date": "2026-10-14"},
         {"issues": [{"code": "MISSING_INVOICE_NUMBER", "severity": "error", "message": "x"}]},
-    )
+    )  # fmt: skip
     v = store.vendor_summaries()[0]
-    text = client.get("/vendors", params={"open": v["vendor_key"]}).text
-    assert 'href="mailto:' in text and "Open in email" in text and "Acme <b>Ltd</b>" not in text
-    assert "Acme &lt;b&gt;Ltd&lt;/b&gt;" in text
-    french = client.get("/vendors", params={"open": v["vendor_key"], "lang": "fr"}).text
-    assert "Bonjour" in french
+    for lang in ("", "fr"):
+        text = client.get("/vendors", params={"open": v["vendor_key"], "lang": lang}).text
+        assert "Tamarack &lt;b&gt;Hardware&lt;/b&gt;" in text and "Tamarack <b>Hardware</b>" not in text
+        assert "Ask the vendor" not in text and "Open in email" not in text and "mailto:" not in text
+        assert "Bonjour" not in text and "Français" not in text
+
+
+def test_the_review_screen_drafts_no_email_to_the_supplier_and_ignores_an_old_tabs_language(client, store):
+    """The review screen's "Ask the vendor" fold is gone (D-417), the page and its live checks alike; an older open tab
+    still posting the email's language (``mail_lang``) is checked as if it had not."""
+    load_sample_setup(store)
+    iid = add_clean(store, invoice_number="", gst_hst_registration_number="")
+    page = client.get(f"/review/{iid}").text
+    plain = client.post(f"/review/{iid}/check", data={}, headers=PAGE)
+    old_tab = client.post(f"/review/{iid}/check", data={"mail_lang": "fr"}, headers=PAGE)
+    assert plain.status_code == old_tab.status_code == 200
+    assert old_tab.json() == plain.json()
+    for text in (page, plain.text):
+        assert "Ask the vendor" not in text and 'name=\\"mail_lang\\"' not in text and 'name="mail_lang"' not in text
+        assert "mailto:" not in text and "Open in email" not in text
+
+
+# --- A supplier's own page (/vendors/<its key>) ---------------------------------------------------------------------
+
+
+def _rental(store, tmp_path, n, name="Larchmont Rentals Ltd", **doc):
+    """A made-up invoice of a made-up supplier, in the review queue."""
+    pdf = tmp_path / f"r{n}.pdf"
+    pdf.write_bytes(b"%PDF-1.4 " + str(n).encode())
+    return store.add_invoice(pdf, {"vendor_name": name, "invoice_number": f"LR-{n:03}", "invoice_date": "2026-08-14",
+                                   "grand_total": 40 + n, "currency": "CAD", **doc}, {"issues": []})  # fmt: skip
+
+
+def test_a_supplier_opens_on_its_own_page_and_back_keeps_the_lists_view(client, store, tmp_path):
+    """Clicking a supplier opened a card under the list (``/vendors?open=<key>#vendor``); it is a page of its own now,
+    ``/vendors/<its key>`` (D-423), its invoices each linked, and "Back to suppliers" goes back to the list as it was
+    shown."""
+    ids = [_rental(store, tmp_path, n) for n in (1, 2)]
+    shown = {"view": "all", "q": "larch", "sort": "name"}
+    listing = client.get("/vendors", params=shown).text
+    back = "/vendors?view=all&q=larch&sort=name"
+    link = "/vendors/larchmont%20rentals?" + urlencode({"back": back})
+    assert f'href="{link}"' in listing and 'id="vendor"' not in listing  # (the card under the list is gone)
+    page = client.get(link)
+    assert page.status_code == 200
+    text = page.text
+    assert "Larchmont Rentals Ltd" in text and 'name="key" value="larchmont rentals"' in text
+    assert all(f'href="/review/{iid}"' in text for iid in ids)
+    assert 'href="/vendors?view=all&amp;q=larch&amp;sort=name"' in text and "Back to" in text
+    saved = client.post("/vendors/save", data={"key": "larchmont rentals", "status": "active", "notes": "call first",
+                                               "back": back}, headers=PAGE).json()  # fmt: skip
+    assert saved["redirect"].split("&flash")[0].split("?flash")[0] == link  # saved: back on its own page
+    assert "call first" in client.get(link).text
+
+
+def test_the_suppliers_list_typed_with_a_slash_still_opens_the_list(client, store, tmp_path):
+    """``/vendors/`` (the list's address typed with a slash at its end) went to the list, its search kept; the
+    supplier's own page under ``/vendors/`` must not take it for a supplier with no name and say it is not in AP
+    Coder (B-3706)."""
+    _rental(store, tmp_path, 1)
+    moved = client.get("/vendors/", params={"q": "larch"}, follow_redirects=False)
+    assert moved.status_code in (303, 307) and moved.headers["location"].endswith("/vendors?q=larch")
+    page = client.get("/vendors/")
+    assert page.status_code == 200 and "That supplier is not in AP Coder" not in page.text
+    assert "Larchmont Rentals Ltd" in page.text
+
+
+def test_the_old_open_address_goes_to_the_suppliers_own_page_and_an_unknown_one_says_so(client, store, tmp_path):
+    """The old address (a bookmark, the activity log's links) answers with the supplier's own page; a supplier AP Coder
+    does not have gets the page's own words, with the way back."""
+    _rental(store, tmp_path, 1)
+    moved = client.get("/vendors", params={"open": "larchmont rentals"}, follow_redirects=False)
+    assert moved.status_code == 303 and moved.headers["location"] == "/vendors/larchmont%20rentals"
+    kept = client.get("/vendors", params={"view": "hold", "open": "larchmont rentals"}, follow_redirects=False)
+    assert kept.headers["location"] == "/vendors/larchmont%20rentals?" + urlencode({"back": "/vendors?view=hold"})
+    unknown = client.get("/vendors/hollowpine%20supply")
+    assert unknown.status_code == 404
+    assert "That supplier is not in AP Coder" in unknown.text and 'href="/vendors"' in unknown.text
+
+
+@pytest.mark.parametrize("back", ["//evil.example/x", "https://evil.example/", "/review?view=all", "javascript:x()"])
+def test_a_back_address_off_the_suppliers_list_is_never_used(client, store, tmp_path, back):
+    """The way back to the suppliers list, and saving, take a back address only when it is the suppliers list's:
+    never another site's nor another page's."""
+    _rental(store, tmp_path, 1)
+    text = client.get("/vendors/larchmont%20rentals", params={"back": back}).text
+    assert back not in text and back.replace("&", "&amp;") not in text and 'href="/vendors"' in text
+    saved = client.post("/vendors/save", data={"key": "larchmont rentals", "status": "active", "back": back},
+                        headers=PAGE).json()  # fmt: skip
+    assert saved["redirect"].startswith("/vendors/larchmont%20rentals") and "evil" not in saved["redirect"]
+    assert "back=" not in saved["redirect"]
+
+
+def test_a_twin_suppliers_key_with_a_hash_and_a_slash_opens_its_own_page(client, store, tmp_path):
+    """Two supplier numbers of one name: the second is kept under "<name> #<its number>", and a number may hold a "/":
+    the key is quoted whole in its link, and its page opens."""
+    store.import_vendor_master([{"vendor_name": "Larchmont Rentals Ltd", "erp_id": "10023", "gst": "811111113RT0001",
+                                 "status": "active"},
+                                {"vendor_name": "Larchmont Rentals Ltd", "erp_id": "C/7", "gst": "822222226RT0001",
+                                 "status": "active"}], by_erp_id=True)  # fmt: skip
+    for n, gst in enumerate(("811111113RT0001", "822222226RT0001")):
+        _rental(store, tmp_path, n, gst_hst_registration_number=gst)
+    keys = sorted(v["vendor_key"] for v in store.vendor_summaries())
+    assert keys == ["larchmont rentals", "larchmont rentals #C/7"]
+    listing = client.get("/vendors").text
+    for key, quoted in zip(keys, ("larchmont%20rentals", "larchmont%20rentals%20%23C%2F7"), strict=True):
+        assert f'href="/vendors/{quoted}?' in listing
+        page = client.get(f"/vendors/{quoted}")
+        assert page.status_code == 200 and f'name="key" value="{key}"' in page.text
+
+
+def test_the_supplier_page_needs_what_the_supplier_list_needs():
+    from ap_coder.web import roles
+
+    assert roles.RULES[("GET", "/vendors/{key:path}")] == roles.RULES[("GET", "/vendors")]
+
+
+def test_the_supplier_page_shows_what_jd_edwards_and_the_past_coding_say_of_it(client, store, tmp_path):
+    """From what is already kept: the vendor information list's rows that hold a value (never its tax ID), and with
+    a past invoice coding loaded, how the supplier's lines went, worded as the review screen words them."""
+    from ap_coder.coding import vendor_info
+    from tests.books import FACILITIES, MAIN, load_chart, load_journal
+
+    load_chart(store)
+    rows = [{"vendor_name": "Larchmont Rentals Ltd", "erp_id": "10023", "gst": ""}]
+    store.import_vendor_info(vendor_info.master_rows(rows), [{
+        "erp_id": "10023", "tax_id": "811111113", "currency": "CAD", "terms": "IM", "tax_area": "ZONH", "tax_code": "V",
+        "gl_class": "ZTRD", "pay_instrument": "Z", "city": "Thunder Bay", "state": "ON", "email": "",
+    }])  # fmt: skip
+    janitor, carpet = f"{MAIN}.7340.3307", f"{FACILITIES}.7340.3313"
+    load_journal(store, [(10023, "LARCHMONT RENTALS LTD", dt.date(2025, m, 10), [(janitor, 210, "floor care")])
+                         for m in (3, 4, 5)] + [(10023, "LARCHMONT RENTALS LTD", dt.date(2025, 6, 10),
+                                                 [(carpet, 95, "rug cleaning")])])  # fmt: skip
+    _rental(store, tmp_path, 1)
+    text = client.get("/vendors/larchmont%20rentals").text
+    for label, value in (("Supplier number", "10023"), ("Payment terms", "IM"), ("Tax rate/area", "ZONH"),
+                         ("Tax explanation code", "V"), ("G/L offset class", "ZTRD"), ("Payment instrument", "Z"),
+                         ("Currency", "CAD")):  # fmt: skip
+        assert f"<dt>{label}</dt><dd>{value}</dd>" in text, label
+    assert "Thunder Bay" in text and "E-mail" not in text  # (a row with no value is left out)
+    assert "811111113" not in text  # (the tax ID of the list is not shown)
+    assert "This supplier&#39;s 4 lines posted in JD Edwards went to 2 accounts" in text
+    assert janitor in text and carpet in text and "75%" in text and "25%" in text and "Janitorial Contract" in text
+
+
+def test_the_supplier_page_shows_the_bank_account_masked_and_the_pay_from_account_of_each_voucher(
+    client, store, tmp_path
+):
+    """The remit-to history read off its invoices (the last 4 digits) and, on each approved voucher, the company's
+    own bank account it is paid from: nothing else of a bank."""
+    old = "Transit 00012, Institution 003, Account 5011236189"
+    new = "Transit 47210, Institution 815, Account 9907756189"
+    first = _rental(store, tmp_path, 1, remit_bank_account=old)
+    _rental(store, tmp_path, 2, remit_bank_account=new)
+    final = {**store.get_invoice(first)["ai_output"], "pay_from_account": "ZOPS1"}
+    store.approve_invoice(first, final, "Robin Tester")
+    text = client.get("/vendors/larchmont%20rentals").text
+    assert "…6189" in text and "Changed" in text and "5011236189" not in text and "9907756189" not in text
+    row = re.search(rf'href="/review/{first}".*?</tr>', text, re.S).group(0)
+    assert "ZOPS1" in row
+
+
+def test_a_suppliers_invoices_are_shown_fifty_a_page_newest_first(client, store, tmp_path):
+    ids = [_rental(store, tmp_path, n) for n in range(1, 61)]
+
+    def listed(page):
+        text = client.get("/vendors/larchmont%20rentals", params={"page": page} if page else {}).text
+        return [int(i) for i in re.findall(r'href="/review/(\d+)"', text)]
+
+    assert listed("") == ids[::-1][:50]
+    assert listed("2") == ids[::-1][50:]
+    assert listed("x") == ids[::-1][:50] and listed("9") == ids[::-1][50:]  # (a page past the last: the last)
 
 
 def test_the_vendor_master_is_uploaded_checked_and_imported(client, busy):
@@ -605,7 +777,7 @@ def test_the_vendor_list_shows_a_part_at_a_time_and_keeps_its_length_when_one_is
     monkeypatch.setattr(page, "VENDORS_SHOWN", 2)
 
     def listed(text: str) -> list[str]:
-        return re.findall(r'class="vendor-link" href="/vendors\?([^"]*)"', text)
+        return [unquote(back) for back in re.findall(r'class="vendor-link" href="/vendors/[^"?]*\?back=([^"]*)"', text)]
 
     first = client.get("/vendors").text
     assert len(listed(first)) == 2 and f"2 of {len(vendors)} vendors shown" in first
@@ -613,14 +785,14 @@ def test_the_vendor_list_shows_a_part_at_a_time_and_keeps_its_length_when_one_is
     assert f"{sum(v['invoices'] for v in vendors)} invoices" in first  # (the tiles: every vendor)
     more = client.get("/vendors?shown=3").text  # (whole steps)
     assert len(listed(more)) == 4 and more.count('id="more-vendors"') == 1 and "shown=6#more-vendors" in more
-    assert all(link.startswith("view=all&amp;q=&amp;sort=spend&amp;shown=4&open=") for link in listed(more))
+    assert all(back == "/vendors?view=all&q=&sort=spend&shown=4" for back in listed(more))
     everyone = client.get("/vendors?shown=1000000").text
     assert len(listed(everyone)) == len(vendors) and "Show more" not in everyone
     last = vendors[-1]
     assert str(escape(last["vendor_name"])) in client.get("/vendors", params={"q": last["vendor_name"]}).text
-    opened = client.get("/vendors", params={"open": last["vendor_key"], "shown": "4"}).text
-    assert f'name="key" value="{escape(last["vendor_key"])}"' in opened and len(listed(opened)) == 4
-    assert 'href="/vendors?view=all&amp;q=&amp;sort=spend&amp;shown=4#list"' in opened  # (Close keeps it too)
+    opened = client.get("/vendors", params={"open": last["vendor_key"], "shown": "4"}).text  # (its own page now)
+    assert f'name="key" value="{escape(last["vendor_key"])}"' in opened
+    assert 'href="/vendors?shown=4"' in opened  # (Back keeps it too)
 
 
 def test_the_po_list_shows_a_part_at_a_time(client, busy, monkeypatch):

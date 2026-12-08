@@ -16,7 +16,7 @@ from ap_coder.web.app import create_app
 from tests.browser import browser_on
 from tests.webclient import web_settings
 
-SETTINGS_TABS = ["review", "reading", "automation", "jde", "data", "about", "hub"]
+SETTINGS_TABS = ["review", "start", "reading", "automation", "jde", "data", "about", "hub"]
 
 # What a page looks like in the window: whether it scrolls sideways (and what sticks out), and the share of the first
 # screen the menu covers (the rail, or the bar above the page).

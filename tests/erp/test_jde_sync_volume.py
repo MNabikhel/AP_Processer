@@ -1,7 +1,7 @@
 """The JD Edwards sync at the company's size against the stand-in AIS server (D-181): 30,000 suppliers and 600,000
 vouchers (730 days at 25,000 invoices a month, one supplier with 20,000 of them). The first sync, the next night's
 (only what changed, and the last weeks' vouchers), a whole read interrupted and resumed, and the week's whole read:
-each timed, how long a tiny write elsewhere waited for the sync's write lock and the sync's longest transaction
+each timed, how long a tiny write elsewhere waited for the sync's write lock and each of the sync's transactions
 measured, and the register compared with the stand-in's vouchers after each (the voided ones gone).
 
 ``python -m tests.erp.test_jde_sync_volume --suppliers 30000 --vouchers 600000`` prints the numbers; the test runs it
@@ -13,8 +13,10 @@ from __future__ import annotations
 import argparse
 import contextlib
 import datetime as dt
+import itertools
 import shutil
 import sqlite3
+import sys
 import tempfile
 import threading
 import time
@@ -31,6 +33,7 @@ from tests.fake_ais import PASSWORD, FakeAis, Generated
 
 LONG_AGO = "2020-01-01"
 BIG = 20_000  # the vouchers of the biggest supplier (the first supplier's)
+_clock = time.perf_counter  # what Holds times with
 
 
 def _suppliers(count: int) -> Generated:
@@ -105,14 +108,16 @@ class Prober:
 
 
 class Holds:
-    """The longest the sync held the write lock in one transaction: from its BEGIN to its COMMIT (or ROLLBACK), on the
-    connections this thread opens to the database (not the Prober's); one never ended, to the end. The commit's
-    write-ahead log checkpoint is not in it: SQLite runs it once the write lock is let go (``sqlite3_wal_hook``)."""
+    """Every transaction the sync held the write lock in, how long and where it began: from its BEGIN to when the
+    call that commits or rolls it back returns (a slow commit in it; and the write-ahead log checkpoint SQLite may run
+    at the end of a commit, the lock let go by then: a little more, never less), on the connections this thread opens
+    to the database (not the Prober's); one never ended, to the end."""
 
     def __init__(self, path: Path) -> None:
-        self.path, self.thread, self.longest = str(path), threading.current_thread(), 0.0
+        self.path, self.thread = str(path), threading.current_thread()
         self.connect = sqlite3.connect
-        self.open: list[list[float]] = []  # each connection's transaction under way: when it began
+        self.holds: list[tuple[float, str]] = []  # (seconds, where it began)
+        self.open: list[_Timed] = []
 
     def __enter__(self) -> Holds:
         sqlite3.connect = self._connect  # type: ignore[assignment]
@@ -120,24 +125,89 @@ class Holds:
 
     def __exit__(self, *exc: Any) -> None:
         sqlite3.connect = self.connect  # type: ignore[assignment]
-        for began in self.open:  # (a connection closed in a transaction: no COMMIT or ROLLBACK said)
-            self.longest = max([self.longest, *(time.perf_counter() - b for b in began)])
+        for conn in self.open:  # (a connection left open in a transaction)
+            conn.ended()
+
+    @property
+    def longest(self) -> float:
+        return max((s for s, _ in self.holds), default=0.0)
+
+    @property
+    def p99(self) -> float:
+        return sorted(s for s, _ in self.holds)[int(len(self.holds) * 0.99)] if self.holds else 0.0
+
+    @property
+    def longest_at(self) -> str:
+        return max(self.holds, default=(0.0, ""))[1]
 
     def _connect(self, database: Any, *args: Any, **kwargs: Any) -> sqlite3.Connection:
-        conn = self.connect(database, *args, **kwargs)
-        if threading.current_thread() is self.thread and str(database) == self.path:
-            began: list[float] = []
-            self.open.append(began)
+        if threading.current_thread() is not self.thread or str(database) != self.path:
+            return self.connect(database, *args, **kwargs)
+        conn = self.connect(database, *args, factory=_Timed, **kwargs)
+        conn.holds = self
+        self.open.append(conn)
 
-            def traced(sql: str) -> None:
-                said = sql.lstrip()[:11].upper()
-                if said.startswith("BEGIN") and not began:
-                    began.append(time.perf_counter())
-                elif said.startswith(("COMMIT", "ROLLBACK")) and said != "ROLLBACK TO" and began:
-                    self.longest = max(self.longest, time.perf_counter() - began.pop())
+        def traced(sql: str) -> None:
+            if conn.began is None and sql.lstrip()[:5].upper() == "BEGIN":
+                conn.began, conn.where = _clock(), _where()
 
-            conn.set_trace_callback(traced)
+        conn.set_trace_callback(traced)
         return conn
+
+
+def _where() -> str:
+    """The app's code that began a transaction (its file, line and function), past the store's."""
+    frame = sys._getframe(2)
+    while frame is not None:
+        parts = Path(frame.f_code.co_filename).parts
+        if "ap_coder" in parts and "store" not in parts:
+            return f"{parts[-1]}:{frame.f_lineno} {frame.f_code.co_name}"
+        frame = frame.f_back
+    return "?"
+
+
+class _Timed(sqlite3.Connection):
+    """A connection of the sync's whose transactions ``Holds`` times: each ends when the call that ended it returns."""
+
+    holds: Holds
+    began: float | None = None
+    where = ""
+
+    def ended(self) -> None:
+        if self.began is not None:
+            self.holds.holds.append((_clock() - self.began, self.where))
+            self.began = None
+
+    def _then(self, call: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return call(*args, **kwargs)
+        finally:
+            if self.began is not None and not self.in_transaction:
+                self.ended()
+
+    def execute(self, *args: Any, **kwargs: Any) -> Any:
+        return self._then(super().execute, *args, **kwargs)
+
+    def executemany(self, *args: Any, **kwargs: Any) -> Any:
+        return self._then(super().executemany, *args, **kwargs)
+
+    def executescript(self, *args: Any, **kwargs: Any) -> Any:
+        return self._then(super().executescript, *args, **kwargs)
+
+    def commit(self) -> None:
+        self._then(super().commit)
+
+    def rollback(self) -> None:
+        self._then(super().rollback)
+
+    def __exit__(self, *exc: Any) -> Any:
+        return self._then(super().__exit__, *exc)
+
+    def close(self) -> None:
+        try:
+            super().close()
+        finally:
+            self.ended()  # (closed in a transaction: rolled back)
 
 
 def _timed(store: Store, label: str, out: dict[str, Any], **kwargs: Any) -> dict[str, Any]:
@@ -147,9 +217,29 @@ def _timed(store: Store, label: str, out: dict[str, Any], **kwargs: Any) -> dict
         took = time.perf_counter() - began
     reads = {p: r.get("read", 0) for p, r in report["parts"].items()}
     out[label] = {"seconds": round(took, 1), "longest_write_wait": round(probe.longest, 3),
-                  "p99_write_wait": round(probe.p99, 3), "longest_hold": round(holds.longest, 3), "read": reads,
+                  "p99_write_wait": round(probe.p99, 3), "p99_hold": round(holds.p99, 3),
+                  "longest_hold": round(holds.longest, 3), "longest_hold_at": holds.longest_at,
+                  "transactions": len(holds.holds), "read": reads,
                   "ok": report["ok"], "errors": report["errors"]}  # fmt: skip
     return report
+
+
+# The sync's own transactions kept short (B-3170, B-3712): most hold the write lock well under a second whatever the
+# machine (the p99 0.02-0.07 s here, loaded); one may stall (3.7 s once, a hosted Windows machine). Slow writes on
+# every page (a 3.5 s sleep in each) break the p99; a read written in one transaction (50 s at this size, D-181;
+# its pages' size: B-1918's test) the longest. Another writer's wait (the Prober's) is printed, not held to a limit:
+# SQLite's busy handler, trying again after 1, 2, 5, 10 ms... then every 100 ms, misses the moments between the
+# sync's short transactions, so the wait follows its schedule and the machine's speed, not how long the sync holds
+# the lock.
+P99_HOLD, LONGEST_HOLD = 1.0, 10.0
+
+
+def _too_long(numbers: dict[str, Any]) -> list[str]:
+    """What of a sync's holds (``_timed``'s numbers) is past its limit: nothing when its writes are kept short."""
+    limits = {"p99_hold": P99_HOLD, "longest_hold": LONGEST_HOLD}
+    where = numbers["longest_hold_at"]
+    return [f"{name} {numbers[name]} s, over {limit} s (the longest at {where})"
+            for name, limit in limits.items() if numbers[name] >= limit]  # fmt: skip
 
 
 def volume(folder: Path, suppliers: int = 30_000, vouchers: int = 600_000) -> dict[str, Any]:
@@ -211,6 +301,110 @@ def folder():
     shutil.rmtree(made, ignore_errors=True)
 
 
+def test_a_hold_lasts_to_the_end_of_its_commit(folder):
+    """A commit that waits (here for a reader of a database without the write-ahead log to finish) holds the lock all
+    that time: the hold is from the BEGIN to when the commit returns, not to when its COMMIT starts (B-3708)."""
+    path = folder / "held.db"
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("CREATE TABLE t (v)")
+        conn.commit()
+    reader = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+    reader.execute("BEGIN")
+    reader.execute("SELECT * FROM t").fetchall()  # its shared lock: the commit below waits for it to go
+    with Holds(path) as holds:
+        conn = sqlite3.connect(path, timeout=10)
+        conn.execute("INSERT INTO t VALUES (1)")
+        ends = threading.Timer(0.4, reader.execute, ["COMMIT"])
+        ends.start()
+        conn.commit()
+        ends.join()
+        conn.close()
+    reader.close()
+    assert len(holds.holds) == 1 and holds.holds[0][0] >= 0.35, holds.holds
+
+
+def _small_sync(folder: Path, monkeypatch: Any, slow: Any) -> dict[str, Any]:
+    """``_timed``'s numbers of one first sync of 200 suppliers and 3,000 vouchers, 10 vouchers a transaction (over 300
+    of them: their p99 is not their longest), each write of a page taking ``slow(part)`` seconds more by the clock
+    Holds reads (no real wait: the test stays quick)."""
+    monkeypatch.setenv(jde_ais.PASSWORD_ENV, PASSWORD)
+    monkeypatch.setattr(jde_ais, "RETRY_PAUSE", 0)
+    monkeypatch.setattr(jde_sync, "VOUCHERS_A_WRITE", 10)
+    late = [0.0]
+    monkeypatch.setattr(sys.modules[__name__], "_clock", lambda: time.perf_counter() + late[0])
+    for part, write in list(jde_sync.WRITE.items()):
+
+        def slower(*args: Any, write: Any = write, part: str = part) -> Any:
+            done = write(*args)
+            late[0] += slow(part)  # in the page's transaction, its rows written
+            return done
+
+        monkeypatch.setitem(jde_sync.WRITE, part, slower)
+    store, out = Store(folder / "ap_coder.db"), {}
+    with FakeAis() as ais:
+        ais.data["suppliers"] = _suppliers(200)
+        ais.data["vouchers"] = _vouchers(3_000, 200, dt.date.today())
+        store.set_setting(jde_ais.SETTING_KEY, ais.settings(timeout=60).to_json())
+        report = _timed(store, "first", out)
+    assert report["ok"], report["errors"]
+    return out["first"]
+
+
+def test_slow_writes_on_every_page_break_the_p99_hold_limit(folder, monkeypatch):
+    """B-3170's slow write (B-3712): 3.5 s more in every page's write is past the p99's limit (the longest's not)."""
+    found = _small_sync(folder, monkeypatch, lambda part: 3.5)
+    assert [b.split()[0] for b in _too_long(found)] == ["p99_hold"], found
+
+
+def test_one_stall_breaks_no_hold_limit(folder, monkeypatch):
+    """One transaction 3.7 s long (a hosted machine stalled once), every other short: within both limits."""
+    stalls = [3.7]
+    found = _small_sync(folder, monkeypatch, lambda part: stalls.pop() if part == "vouchers" and stalls else 0.0)
+    assert found["longest_hold"] >= 3.7 and not _too_long(found), found
+
+
+def test_a_read_written_in_one_transaction_breaks_the_longest_hold_limit(folder, monkeypatch):
+    """The vouchers' pages written as one transaction (tens of seconds at the company's size: here 300 writes of 0.05
+    s) are past the longest's limit, and its place is said."""
+    sync_part = jde_sync._sync_part
+
+    def whole(store: Store, client: Any, part: str, *args: Any, **kwargs: Any) -> Any:
+        if part != "vouchers":
+            return sync_part(store, client, part, *args, **kwargs)
+        with store.transaction():
+            return sync_part(store, client, part, *args, **kwargs)
+
+    monkeypatch.setattr(jde_sync, "_sync_part", whole)
+    found = _small_sync(folder, monkeypatch, lambda part: 0.05 if part == "vouchers" else 0.0)
+    assert any(b.startswith("longest_hold") and "_vouchers" in b for b in _too_long(found)), found
+
+
+def test_another_writers_wait_beside_short_transactions_is_sqlites_retry_schedule(folder):
+    """Why the Prober's waits are printed, not held to a limit (B-3712): beside transactions of a few milliseconds
+    that follow each other closely, another writer waits up to all the time they go on, each wait one of the busy
+    handler's running totals (1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50, then 100 ms each; Windows sleeps coarser)."""
+    path = folder / "busy.db"
+    conn = sqlite3.connect(path, isolation_level=None)
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT)")
+    holds = []
+    with Prober(path) as probe:
+        until = time.perf_counter() + 1.0
+        while time.perf_counter() < until:
+            began = time.perf_counter()
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("INSERT INTO settings VALUES ('sync', '1') ON CONFLICT(key) DO UPDATE SET value = value + 1")
+            time.sleep(0.005)  # (a write of a few milliseconds, the moment between two far shorter)
+            conn.execute("COMMIT")
+            holds.append(time.perf_counter() - began)
+    conn.close()
+    assert probe.longest >= 0.5 and probe.longest > 5 * max(holds), (probe.waits, max(holds))
+    if sys.platform != "win32":
+        totals = [s / 1000 for s in itertools.accumulate([1, 2, 5, 10, 15, 20, 25, 25, 25, 50, 50] + [100] * 20)]
+        for wait in (w for w in probe.waits if w > 0.02):
+            assert any(0 <= wait - t < 0.05 for t in totals), (wait, probe.waits)
+
+
 def test_the_sync_at_the_companys_size(folder, monkeypatch):
     monkeypatch.setattr(jde_sync, "_now", jde_sync._now)  # (put back after the harness moves to the next night)
     monkeypatch.setattr(jde_ais, "RETRY_PAUSE", jde_ais.RETRY_PAUSE)
@@ -218,13 +412,8 @@ def test_the_sync_at_the_companys_size(folder, monkeypatch):
     print(found)
     for run in ("first", "next_night", "full_resumed"):
         assert found[run]["register_right"], (run, found)
-    # Another writer beside the sync (an approval) waits as long as the sync's write under way, and more when SQLite's
-    # busy timeout, retrying after 1, 2, 5, 10 ms... then every 100 ms, misses the moments between its short writes:
-    # its single longest wait swings run to run (0.1-1.4 s, CI and here; 3.7 s once, B-3170) while the p99 stays small.
-    # The p99 holds the writes short; the sync's own longest transaction keeps a long one out (a 52 s write, D-181; a
-    # part in one transaction; the pages' size: B-1918's test), the waiter's misses not in it: 0.01-0.34 s here, loaded.
     for run in ("first", "next_night", "full_interrupted", "full_resumed"):
-        assert found[run]["p99_write_wait"] < 0.5 and found[run]["longest_hold"] < 3.0, (run, found)
+        assert not _too_long(found[run]), (run, _too_long(found[run]), found)
     night = found["next_night"]
     assert night["read"]["suppliers"] == 50 and night["removed"] == 30
     assert night["read"]["vouchers"] < 40_000  # 1,000 new and the last 31 days' (~26,500), not 600,000
