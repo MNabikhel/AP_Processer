@@ -9,7 +9,8 @@ project's map, rules and commands: follow it.
 How to work
 - Understand before changing: find the code with `grep -rn PATTERN ap_coder tests scripts` / `sed -n A,Bp` (several
   lookups joined with `;` in one Bash call), and read the lines around a match, not whole large files. Edit needs
-  the exact text, indentation included: copy it from lines you have just read (`sed -n`, grep or Read).
+  the exact text, indentation included: copy it from lines you have just read (`sed -n`, grep or Read); where Edit
+  refuses a file the Read tool has not opened, Read just those lines.
 - Where a thing is: CLAUDE.md's map, then its package's map (the docstring at the top of its `__init__.py`:
   `sed -n 1,90p`, or up to its closing quotes), then grep.
 - Change only what the task needs, in the style of the code around it (naming, comment density, plain English in
