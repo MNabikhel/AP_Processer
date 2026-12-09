@@ -161,6 +161,40 @@ def test_the_company_box_says_how_its_company_was_decided_and_only_a_persons_pic
     assert Draft.from_form({"company": "00230", "company_how": ""}, Draft.stored(final)).company_how == ""
 
 
+def test_a_company_picked_on_the_screen_counts_as_billed_through_undo_an_edit_a_second_approval_and_export(
+        client, store):  # fmt: skip
+    """Only a company a person picked counts as the supplier having billed it (B-3756): the pick made on the screen
+    is approved as "picked", stops counting while the approval is undone, and counts again once the invoice, another
+    of its boxes edited, is approved again and then exported. Approving the company the rule gave does not count."""
+    load_sample_setup(store)
+    invoice_id = add_clean(store)
+    _card(client, jde_group.companies_xlsx())
+    inv = store.get_invoice(invoice_id)
+    key = store.vendor_key_for(inv["ai_output"]["vendor_name"], "")
+    store.import_erp_vouchers([{"key": "00230-PV-700411-001", "vendor_name": inv["ai_output"]["vendor_name"],
+                                "invoice_number": "Q-7", "total": 18.4, "invoice_date": "2026-02-03", "an8": "",
+                                "document": "700411"}])  # fmt: skip
+    data = {**Draft.stored(inv["ai_output"]).header, "company": "00230", "company_how": ""}
+    assert follow(client, client.post(f"/review/{invoice_id}/approve", data=data, headers=PAGE))
+    assert store.get_invoice(invoice_id)["final_output"]["company_how"] == "history"
+    assert store.approved_companies(key) == set()  # the history's company, approved as shown: not a pick
+    assert client.post(f"/review/{invoice_id}/undo-approve", headers=PAGE).status_code < 400
+    picked = {**data, "company": "00310", "company_how": "picked"}
+    assert follow(client, client.post(f"/review/{invoice_id}/approve", data=picked, headers=PAGE))
+    assert store.approved_companies(key) == {"00310"}
+    assert client.post(f"/review/{invoice_id}/undo-approve", headers=PAGE).status_code < 400
+    assert store.approved_companies(key) == set()
+    shown = _box(client, invoice_id)
+    assert '<option value="00310" selected>' in shown and 'value="picked" data-company-how' in shown
+    edited = {**picked, "invoice_number": f"{picked['invoice_number']}-B"}
+    assert follow(client, client.post(f"/review/{invoice_id}/approve", data=edited, headers=PAGE))
+    final = store.get_invoice(invoice_id)["final_output"]
+    assert (final["company"], final["company_how"]) == ("00310", "picked")
+    assert final["invoice_number"] == edited["invoice_number"]
+    store.create_export_batch([invoice_id], "csv", "Rowan Ellis")
+    assert store.get_invoice(invoice_id)["export_batch"] and store.approved_companies(key) == {"00310"}
+
+
 def test_a_persons_company_pick_is_kept_by_a_screen_drawn_while_a_box_cant_be_read(client, store):
     """B-2927: a company picked, then the screen drawn while a box could not be read (no coding, no check: a reload,
     or the reload after a pick made then): its hidden field was drawn empty, so the next check took the pick for
@@ -345,6 +379,30 @@ def test_settings_review_lists_the_companies_names_of_report_9_as_never_read_as_
     assert "00210 Maple Ridge Holdings Ltd." in listed and "00410 Maple Ridge Caribbean Ltd." in listed
     assert 'name="our_names"' in page and "Maple Ridge Holdings" not in page.split('name="our_names"', 1)[1].split(
         "</textarea>", 1)[0]  # fmt: skip
+
+
+def test_settings_review_says_a_name_for_a_company_decides_unless_its_supplier_only_billed_others(client, store):
+    """Settings → Review said a name written "name = company" tells which company an invoice addressed to it is for,
+    which D-431 made untrue for a supplier that has only billed other companies (B-3750): it says so now."""
+    _card(client, jde_group.companies_xlsx())
+    page = " ".join(html.unescape(client.get("/settings/review").text).split())
+    said = page.split("With several JD Edwards companies", 1)[1].split("</p>", 1)[0]
+    assert "unless its supplier has only ever billed other companies" in said
+    assert "you pick the company once on the review screen" in said
+
+
+def test_settings_review_and_the_help_say_only_a_company_a_person_picked_and_approved_counts_as_billed(client, store):
+    """Since only a company a person picked counts as billed (B-3756), Settings → Review and COMPANY_UNKNOWN's Help
+    say that approving the company the name gave, without picking it, does not count (B-3757)."""
+    from ap_coder.ops.help import CHECKS
+
+    _card(client, jde_group.companies_xlsx())
+    page = " ".join(html.unescape(client.get("/settings/review").text).split())
+    said = page.split("With several JD Edwards companies", 1)[1].split("</p>", 1)[0]
+    assert "approving the company the name gave, without picking it, does not count" in said
+    unknown = CHECKS["COMPANY_UNKNOWN"]
+    assert "a company a person picked for an invoice of the supplier that was then approved" in unknown.meaning
+    assert "approving the company the name gave, without picking it, does not count" in unknown.meaning
 
 
 def test_a_name_written_for_a_company_the_companies_report_does_not_list_is_not_saved(client, store):

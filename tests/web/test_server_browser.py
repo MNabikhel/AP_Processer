@@ -339,9 +339,21 @@ def test_in_a_browser_no_answer_is_said_in_the_servers_words_on_the_server(brows
     assert errors == []
 
 
-def _job_running(app) -> threading.Event:
-    """An import under way in ``app`` until the event returned is set (the Import invoices page follows it): a file of
-    the import queue being read (D-168)."""
+class _Running:
+    """An import kept under way by ``_job_running``: ``set()`` ends its read and waits for its thread to end."""
+
+    def __init__(self, release: threading.Event, thread: threading.Thread) -> None:
+        self.release, self.thread = release, thread
+
+    def set(self) -> None:
+        self.release.set()
+        self.thread.join(60)
+
+
+def _job_running(app) -> _Running:
+    """An import under way in ``app`` until the object returned is set (the Import invoices page follows it): a file of
+    the import queue being read (D-168). Setting it waits for the read to end, so nothing writes to the test's database
+    after the test's clean-up."""
     from ap_coder.core.store.folder import read_file
 
     store, release = app.state.store, threading.Event()
@@ -354,8 +366,24 @@ def _job_running(app) -> threading.Event:
         release.wait(60)
         store.finish_import(row["id"], "a reader", "done")
 
-    threading.Thread(target=read, daemon=True).start()
-    return release
+    thread = threading.Thread(target=read, daemon=True)
+    thread.start()
+    return _Running(release, thread)
+
+
+def test_the_import_a_browser_test_keeps_under_way_ends_with_the_test(store, monkeypatch):
+    """The file a browser test keeps in reading (``_job_running``) is done, and its thread ended, once the test's own
+    clean-up has set it: left to end on its own, it wrote to the test's database after the test, while it was taken
+    away, and pytest warned of its "disk I/O error" in whichever test ran next (B-3728)."""
+    app = create_app(web_settings(), store, start_reader=False, server=True)
+    finish = store.finish_import
+    monkeypatch.setattr(store, "finish_import", lambda *a, **k: time.sleep(0.3) or finish(*a, **k))  # (a slow end)
+    before = set(threading.enumerate())
+    release = _job_running(app)
+    assert store.imports_open()["reading"] == 1
+    release.set()
+    assert store.imports_open()["reading"] == 0
+    assert set(threading.enumerate()) - before == set()
 
 
 def test_in_a_browser_a_job_page_stops_asking_once_the_session_ended(chromium, store):

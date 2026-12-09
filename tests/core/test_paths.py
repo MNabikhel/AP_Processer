@@ -67,7 +67,7 @@ def test_each_answer_kept_prunes_its_folder(tmp_path, monkeypatch, reference):
     assert not any(path.exists() for path in stale)
     kept = [p for p in cache.rglob("*.json")]
     assert len(kept) == 3 and json.loads(
-        (cache / "model_reading" / f"{'cc' * 32}-qwen3.5-9b-v1.json").read_text(encoding="utf-8")
+        (cache / "model_reading" / f"{'cc' * 32}-qwen3.5-9b-v2.json").read_text(encoding="utf-8")
     )
 
 

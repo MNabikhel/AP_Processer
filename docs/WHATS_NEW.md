@@ -10,6 +10,59 @@ Your existing data is safe. On first start the database upgrades itself (schema 
 backup of AP Coder (the database and the invoice files) is made automatically once a day (the newest 14 are
 kept).
 
+## A company's name the supplier never billed is asked, not taken (D-431)
+
+- **With several JD Edwards companies, an invoice that names one company of the group while its supplier has only
+  ever billed others is held to pick the company** ("Pick the company"), the finding naming both: the company named
+  on the invoice and the ones this supplier has billed. Before, the name on the page decided alone, so an invoice
+  addressed to the head office went to its books though the supplier had only billed a sister company. A name the
+  supplier has billed before (in JD Edwards, or here: a company you picked on an invoice of it, then approved), or
+  any name for a supplier with no history yet, still decides; its PO still decides first; a company you pick is kept.
+
+## "P/O" read as a PO label (B-3735)
+
+- **A PO number printed after "P/O #", "P/O No." or "P/O:" now fills the PO number box**, as one after "PO #" or
+  "P.O." does; "P/O Box" in an address is still never a PO number.
+
+## The chat model told what an invoice number and date are not (B-3734)
+
+- **The chat model is now told that the invoice number is never the account, customer or order number, and the
+  invoice date never a billing or service period's date or the due date.** The header it read from an invoice's
+  pages before is read again with these words when the invoice is read again.
+
+## More invoice numbers and dates read on a bill's header (B-3733)
+
+- **A header line such as "Account: … Invoice: … Date: …", and a header row such as "ACCOUNT NUMBER  BILL DATE"
+  with the values under it, now give the invoice number and the date** printed under their own labels, where the
+  boxes were left to the chat model's reading before.
+
+## A service or billing period's date is no invoice date (B-3732)
+
+- **The invoice date printed under an invoice-date label, even a plain "Date:", now wins over the date the chat model
+  read beside "Service Date", "Billing Period" or "Due Date"**, and the date's reasons say where the chat model read
+  its date. When it is the only date read, it still fills the box, marked to check.
+
+## An account or order number is no invoice number (B-3731)
+
+- **On a bill that prints no invoice number, the Invoice number box stays empty** instead of holding the account,
+  customer or order number the chat model read there, and the finding asks you to type it; the box's reasons name
+  the label the number was printed beside. A number the chat model gives that the page prints nowhere is not put
+  in the box either. One printed after a label that names the invoice too ("Invoice/Account No") still fills it,
+  to check (B-3739).
+
+## The second OCR engine put back with no internet (D-430, D-432)
+
+- **When scans are read by one OCR engine, Settings → Reading, the doctor and the launcher's window say so plainly,
+  and what puts the second one back on this copy**: unzip the offline bundle again; allow the model sites; or, on a
+  network that blocks them, copy its two files into the `models` folder of AP Coder's data folder and start AP Coder
+  again: each is put in place if it is the right file, with nothing downloaded. The launcher's line is a warning now,
+  and a damaged file no longer shows as two engines.
+
+## The Supplier box on a phone (B-3736)
+
+- **On a phone, the review screen's Supplier box has its line to itself again**, the invoice number under it: half as
+  wide, its Add new supplier button lay over the box's label.
+
 ## "Supplier" in the findings too (D-429)
 
 - **With JD Edwards' words, the review screen and the queue say "supplier" in the checks' findings of fixed words**

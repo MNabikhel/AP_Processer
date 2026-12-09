@@ -235,6 +235,31 @@ def test_in_a_browser_the_review_screen_with_a_chart_fits_a_zoomed_in_laptop_and
         page.close()
 
 
+def test_in_a_browser_the_supplier_box_has_its_own_line_and_its_label_stays_clear_on_a_phone(chromium, chart_company):
+    """At 390 px the supplier's box shared its line with the invoice number, half as wide: its Add new button, at the
+    box's right, lay over the label's words. On a phone the box has the line to itself (D-235), the button clear, and
+    its form opens in the window (B-3736)."""
+    app = create_app(web_settings(), chart_company.store, start_reader=False)
+    with browser_on(chromium, app) as (browser, base):
+        page = browser.new_page(viewport={"width": 390, "height": 700})
+        page.goto(f"{base}/review/{chart_company.invoices['four_lines'][1]}")
+        vendor = page.locator(".inv-head-row.one > .inv-vendor").bounding_box()
+        row = page.locator(".inv-head-row.one").bounding_box()
+        assert vendor["width"] >= row["width"] - 1, (vendor, row)
+        words = page.evaluate(  # the label's words and its (i), not its menu's button (unseen until pointed at)
+            """() => { const r = document.createRange(), label = document.querySelector('.inv-vendor label .lbl');
+              r.setStart(label, 0); r.setEndBefore(label.querySelector('.inv-menu-hint'));
+              return r.getBoundingClientRect().toJSON(); }"""
+        )
+        add = page.locator(".inv-vendor-add > summary").bounding_box()
+        assert words["right"] <= add["x"] + 1 or words["bottom"] <= add["y"] + 1, (words, add)
+        page.locator(".inv-vendor-add > summary").click()  # its form opens in the window
+        form = page.locator(".inv-vendor-add .pop-body").bounding_box()
+        assert form["x"] >= 0 and form["x"] + form["width"] <= 390, form
+        assert not page.evaluate(_LOOK)["sideways"]
+        page.close()
+
+
 def test_in_a_browser_the_documents_head_does_not_overlap_on_a_phone(browser, demo_store):
     """At 390 px "Document · the file · Vendor PDF" ran under Reading tools and Teach a field, the words over each
     other."""

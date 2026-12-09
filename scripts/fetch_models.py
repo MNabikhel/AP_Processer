@@ -23,6 +23,7 @@ kept, and copied from the bundle only if damaged.
 from __future__ import annotations
 
 import argparse
+import errno
 import functools
 import os
 import shutil
@@ -62,18 +63,21 @@ MIRRORS = {urlsplit(offline.MIRROR_BASE).hostname or "": "the OCR models' mirror
 class Result:
     kept: list[str] = field(default_factory=list)
     copied: list[str] = field(default_factory=list)
+    copied_in: list[str] = field(default_factory=list)  # copied from the data folder's models folder (copied_in)
     downloaded: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
     reasons: list[str] = field(default_factory=list)  # why each download failed, in plain words (plain_reason)
     unreachable: list[str] = field(default_factory=list)  # the hosts that could not be reached at all (unreached)
     failed_hosts: list[str] = field(default_factory=list)  # the hosts a download failed from, once each
+    unreadable: list[str] = field(default_factory=list)  # copied in, but could not be read yet (taken next start)
 
     @property
     def ok(self) -> bool:
         return not self.failed
 
     def add(self, other: Result) -> Result:
-        for name in ("kept", "copied", "downloaded", "failed", "reasons", "unreachable", "failed_hosts"):
+        for name in ("kept", "copied", "copied_in", "downloaded", "failed", "reasons", "unreachable", "failed_hosts",
+                     "unreadable"):  # fmt: skip
             getattr(self, name).extend(getattr(other, name))
         return self
 
@@ -107,6 +111,29 @@ def plain_reason(exc: BaseException) -> str:
     return "the download didn't finish"
 
 
+def copy_reason(exc: BaseException, source: Path, target: Path) -> str:
+    """Why a copy of a model file from ``source`` into the folder ``target`` failed, in plain words, the cause where the
+    error tells it: "the copy didn't finish because the disk is full". A file of ``target`` that is there but refused
+    (held by another program, or read-only, on Windows) is said as that, not as a folder that cannot be written to.
+    Never raises: a file of ``target`` that cannot even be looked at is said as a folder that cannot be written to."""
+    named = [Path(f) for f in (getattr(exc, "filename", None), getattr(exc, "filename2", None))
+             if isinstance(f, (str, os.PathLike))]  # fmt: skip
+    if isinstance(exc, OSError) and exc.errno == errno.ENOSPC:
+        return "the copy didn't finish because the disk is full"
+    if source in named:
+        return "the copy didn't finish because the file could not be read"
+    mine = [p for p in named if p.parent == target]
+    try:
+        there = any(p.exists() for p in mine)
+    except OSError:  # (no right to look in the folder: raised on Python 3.11 to 3.13, False on 3.14, said alike)
+        there = False
+    if there:
+        return f"the copy didn't finish because a file in the folder {target} is in use by another program or read-only"
+    if mine:
+        return f"the copy didn't finish because the folder {target} cannot be written to"
+    return "the copy didn't finish"
+
+
 def sites(hosts: list[str]) -> str:
     """The download sites in plain words, the mirrors last: "www.modelscope.cn or its mirror, huggingface.co"; a mirror
     on its own says whose it is ("the table finder's mirror, github.com")."""
@@ -133,10 +160,48 @@ def _retry(exc: BaseException) -> bool:
     return isinstance(exc, (OSError, ValueError, TimeoutError)) and not isinstance(exc, PermissionError)
 
 
+def copy_in_dir() -> Path:
+    """The data folder's models/ folder (where the table finder's model is looked for too): IT copies the OCR model
+    files there by hand on a network that blocks the model sites; the launcher's setup puts each in place, only if its
+    SHA-256 is the pinned one."""
+    return offline.table_finder_dirs()[-1]
+
+
+def copied_in() -> list[str]:
+    """The OCR model files in :func:`copy_in_dir`, "name:size:time" each (a file copied there again is another),
+    sorted: what a copy from there depends on."""
+    names = {m.name for m in offline.ocr_files()}
+    try:
+        return sorted(f"{p.name}:{p.stat().st_size}:{p.stat().st_mtime_ns}" for p in copy_in_dir().iterdir()
+                      if p.name in names)  # fmt: skip
+    except OSError:
+        return []
+
+
 def intact(path: Path, model: offline.ModelFile) -> bool:
-    if not path.is_file() or path.stat().st_size == 0:
-        return False
-    return not model.sha256 or offline.sha256(path) == model.sha256
+    return found(path, model) == "intact"
+
+
+def found(path: Path, model: offline.ModelFile) -> str:
+    """What is at ``path`` for ``model``: "intact", "" (nothing), "wrong" (empty, or its SHA-256 differs) or
+    "unreadable" (held by another program, or still being copied in, on Windows: not there yet)."""
+    try:
+        if not path.is_file():
+            return ""
+        if path.stat().st_size == 0:
+            return "wrong"
+        return "intact" if not model.sha256 or offline.sha256(path) == model.sha256 else "wrong"
+    except OSError:
+        return "unreadable"
+
+
+_told: set[str] = set()  # what was said of a file copied in, in this run (the launcher's setup may look twice)
+
+
+def _tell(say: Callable[[str], None], line: str) -> None:
+    if line not in _told:
+        _told.add(line)
+        say(line)
 
 
 def download(url: str, dest: Path, waits: tuple[float, ...] | None = None, timeout: float | None = None,
@@ -178,28 +243,50 @@ def fetch(target: Path, source: Path | None = None, *, online: bool | None = Non
           get: Callable[[str, Path], None] | None = None, say: Callable[[str], None] = print,
           models: tuple[offline.ModelFile, ...] | None = None, log: Callable[[str], None] | None = None,
           waits: tuple[float, ...] | None = None, timeout: float | None = None,
-          skip_hosts: set[str] | None = None) -> Result:  # fmt: skip
+          skip_hosts: set[str] | None = None, also: Path | None = None,
+          next_start: bool = False) -> Result:  # fmt: skip
     """Make ``target`` hold every model file of ``models`` (default: both OCR engines'), intact: keep what is there,
-    copy from ``source`` (a folder of model files) what it has, and download the rest only when ``online`` (default:
+    copy from ``source`` (a folder of model files), else from ``also`` (the data folder's models folder), what it
+    has, and download the rest only when ``online`` (default:
     only with the ``AP_ALLOW_INTERNET=1`` opt-in): from the model's site, or when that fails (no answer, cut off, far
     too slow, the wrong file) from its mirror (``ModelFile.mirror``, D-205), the same way but waited out however slow;
     a file is kept only if its SHA-256 is the one pinned for it. ``log``: where the error itself goes (the launcher's
     log), the window getting only the plain reason. ``waits`` and ``timeout``: the download's (:func:`download`).
     ``skip_hosts``: the sites already found unreachable in this run (shared between calls, added to): nothing more is
-    asked of them."""
+    asked of them. ``next_start``: a copy from ``also`` cut off, or a file there that could not be read yet, is
+    taken at the caller's next start (the launcher's, offline), and each such file's line says so; else when is left
+    to the caller."""
     skip_hosts = set() if skip_hosts is None else skip_hosts
     online = offline.internet_allowed() if online is None else online
     tries = len(RETRY_WAITS if waits is None else waits) + 1 if get is None else 1
     own_get = get  # (a caller's own, used as it is; else download, far too slow only where another source is left)
     result = Result()
-    target.mkdir(parents=True, exist_ok=True)
+    try:
+        target.mkdir(parents=True, exist_ok=True)
+    except OSError:  # (nothing can be put there: each file failed, said; never a reason to stop)
+        result.failed.extend(m.name for m in (offline.ocr_files() if models is None else models))
+        result.reasons.append(f"the folder {target} cannot be written to")
+        return result
     for model in offline.ocr_files() if models is None else models:
         dest = target / model.name
         if intact(dest, model):
             result.kept.append(model.name)
             continue
-        if source is not None and intact(source / model.name, model):
-            urls: list[str | None] = [None]  # (copied from the bundle's folder)
+        origin = None
+        for folder in (source, also):
+            if folder is not None and intact(folder / model.name, model):
+                origin = folder
+                break
+            there = found(folder / model.name, model) if folder is not None and folder == also else ""
+            if there == "unreadable":  # (copied in: said; taken at the next start only where next_start says so)
+                result.unreadable.append(model.name)
+                then = ": it is taken at the next start" if next_start else ""
+                _tell(say, f"  {model.name} in {folder} could not be read yet{then}.")
+            elif there == "wrong":  # (copied in, the wrong file: never put in place)
+                _tell(say, f"  {model.name} in {folder} is not the right file (its SHA-256 differs from the one it "
+                           "should have): copy it there again.")  # fmt: skip
+        if origin is not None:
+            urls: list[str | None] = [None]  # (copied from the bundle's folder, or the data folder's)
         elif online:  # a site found unreachable is skipped (said once, for the site: see unreachable)
             urls = [u for u in (model.url, model.mirror) if u and (urlsplit(u).hostname or "") not in skip_hosts]
         else:
@@ -212,7 +299,7 @@ def fetch(target: Path, source: Path | None = None, *, online: bool | None = Non
             came = False  # (the download finished: a wrong file is not tried again there)
             try:
                 if url is None:
-                    shutil.copyfile(source / model.name, part)
+                    shutil.copyfile(origin / model.name, part)
                 else:
                     say(f"Downloading {model.name}{where if mirror else ''} ...")
                     elsewhere = url != urls[-1]  # (the last source left is waited out)
@@ -222,39 +309,49 @@ def fetch(target: Path, source: Path | None = None, *, online: bool | None = Non
                 if not intact(part, model):
                     raise ValueError("the file does not match its checksum")
                 os.replace(part, dest)
-                (result.copied if url is None else result.downloaded).append(model.name)
+                done = result.downloaded if url else result.copied if origin == source else result.copied_in
+                done.append(model.name)
                 if mirror:
                     say(f"  Got {model.name}{where}, checked against its SHA-256.")
                 break
             except Exception as exc:  # noqa: BLE001 - report each file and carry on
-                reason = plain_reason(exc)
+                reason = plain_reason(exc) if url else copy_reason(exc, origin / model.name, target)
+                cut = url is None and origin == also and isinstance(exc, OSError)  # (cut off: taken next start)
                 tried = f", tried {tries} times" if url and not came and tries > 1 and _retry(exc) else ""
+                tried = "; it is tried again at the next start" if cut and next_start else tried
                 if log is None:  # (run on its own: a developer, who reads the error too)
                     say(f"  Couldn't get {model.name}{where}: {reason}{tried} ({type(exc).__name__}: {exc}).")
                 else:
                     say(f"  Couldn't get {model.name}{where}: {reason}{tried}.")
                     log(f"  ({model.name}{where}: {type(exc).__name__}: {exc})")
                 result.reasons.append(reason)
+                if cut:
+                    result.unreadable.append(model.name)
                 if host and host not in result.failed_hosts:
                     result.failed_hosts.append(host)
                 if host and unreached(exc) and host not in skip_hosts:
                     skip_hosts.add(host)
                     result.unreachable.append(host)
             finally:
-                part.unlink(missing_ok=True)
+                try:
+                    part.unlink(missing_ok=True)
+                except OSError:  # held (an antivirus or a sync tool, on Windows): left; the next try overwrites it
+                    pass
         else:  # (offline, every site skipped, or each one failed)
             result.failed.append(model.name)
     return result
 
 
 def setup(*, online: bool, table_finder: bool, first: bool, say: Callable[[str], None],
-          log: Callable[[str], None] | None = None, older: Path | None = None) -> Result:  # fmt: skip
+          log: Callable[[str], None] | None = None, older: Path | None = None,
+          next_start: bool = False) -> Result:  # fmt: skip
     """The launcher's step (scripts/launch.py, ensure_models): the OCR models into RapidOCR's folder, copied from
-    the offline bundle's models/ folder (else from ``older``, an older install's RapidOCR models folder), or
-    downloaded when ``online``; with ``table_finder``, the table finder's
-    model too (online only, into the data folder's models/ folder). A first setup tries each download 3 times, waiting
-    up to 30 s for an answer; a later start (trying again after a failed one) once, 10 s. A site not reached at all is
-    asked for nothing more in this run (on a network that drops it silently, the first setup took 10 minutes)."""
+    the offline bundle's models/ folder (else from ``older``, an older install's RapidOCR models folder), else from
+    the data folder's models/ folder (:func:`copy_in_dir`: put there by hand), or downloaded when ``online``; with
+    ``table_finder``, the table finder's model too (online only, into the data folder's models/ folder). A first
+    setup tries each download 3 times, waiting up to 30 s for an answer; a later start (trying again after a failed
+    one) once, 10 s. A site not reached at all is asked for nothing more in this run (on a network that drops it
+    silently, the first setup took 10 minutes). ``next_start``: :func:`fetch`'s."""
     waits, timeout = (RETRY_WAITS, FIRST_TIMEOUT) if first else ((), LATER_TIMEOUT)
     skip: set[str] = set()
     result = Result()
@@ -262,7 +359,7 @@ def setup(*, online: bool, table_finder: bool, first: bool, say: Callable[[str],
     if target is not None:
         source = BUNDLE_MODELS if BUNDLE_MODELS.is_dir() else older
         result.add(fetch(target, source, online=online, say=say, log=log, waits=waits, timeout=timeout,
-                         skip_hosts=skip))  # fmt: skip
+                         skip_hosts=skip, also=copy_in_dir(), next_start=next_start))  # fmt: skip
     if table_finder and online and offline.table_finder_path() is None:
         folder = offline.table_finder_dirs()[-1]  # the data folder's (a models/ folder in the code is a bundle's)
         result.add(fetch(folder, None, online=True, say=say, log=log, waits=waits, timeout=timeout,

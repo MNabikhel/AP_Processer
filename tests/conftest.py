@@ -713,10 +713,12 @@ BROWSER_ROOTS = ["/opt/pw-browsers"]  # a Chromium installed outside Playwright'
 
 @functools.cache
 def chromium_path() -> str | None:
-    """A Chromium for the browser tests, found once per run (they call this inside ``with sync_playwright()``, where
-    a second Playwright can't start: B-127): one under PLAYWRIGHT_BROWSERS_PATH or /opt/pw-browsers, else the one
-    Playwright installed (``python -m playwright install chromium``). None when there is none: the browser tests
-    skip, unless ``AP_REQUIRE_BROWSER=1`` (CI's browser job), where they fail so they can't pass by not running."""
+    """A Chromium for the browser tests, found once per run. A test asks before it starts Playwright, never inside a
+    ``with sync_playwright()`` block: the lookup may start a Playwright of its own, and a second one can't start there
+    (B-127, B-3723; ``tests/meta/test_ci_workflow.py`` holds tests to it). One under PLAYWRIGHT_BROWSERS_PATH or
+    /opt/pw-browsers, else the one Playwright installed (``python -m playwright install chromium``). None when there
+    is none: the browser tests skip, unless ``AP_REQUIRE_BROWSER=1`` (CI's browser job), where they fail so they can't
+    pass by not running."""
     import importlib.util
     import os
 
