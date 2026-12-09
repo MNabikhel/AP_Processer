@@ -51,6 +51,8 @@ private/*
 bench_out/
 bench_coding/
 bench_learn/
+# Every benchmark's own output folder, whatever it is called (bench_lines, bench_triage, bench_day ...).
+/bench_*/
 
 # Offline bundle (python scripts/build_offline_bundle.py): downloaded packages and OCR models
 /wheelhouse/

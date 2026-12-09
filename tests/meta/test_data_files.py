@@ -6,6 +6,8 @@ the folders it can't close (``data/``, ``samples/``, ``tests/fixtures/``, ``docs
 
 from __future__ import annotations
 
+import fnmatch
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -58,3 +60,16 @@ def test_every_data_file_git_tracks_is_on_the_list():
 def test_the_list_names_only_files_git_still_tracks():
     gone = sorted(set(_listed()) - set(_tracked()))
     assert not gone, f"no longer tracked: take {gone} out of tests/meta/data_files.txt"
+
+
+def test_git_ignores_every_folder_a_benchmark_writes_into_by_default():
+    """B-3788: ``bench lines``, ``speed``, ``triage``, ``day``, ``adversarial`` and three more wrote their made-up
+    invoices and reports into a folder of the checkout that .gitignore did not name: after a run they showed as
+    untracked files, one ``git add -A`` from a commit."""
+    lines = (ROOT / ".gitignore").read_text(encoding="utf-8").splitlines()
+    patterns = [line.strip().strip("/") for line in lines if line.strip() and not line.startswith("#")]
+    code = [path.read_text(encoding="utf-8") for path in sorted((ROOT / "ap_coder" / "bench").glob("*.py"))]
+    folders = {name for text in code for name in re.findall(r'=\s*"(bench_[a-z_]+)"', text)}
+    assert {"bench_out", "bench_lines", "bench_pilotday"} <= folders, folders
+    missed = sorted(name for name in folders if not any(fnmatch.fnmatch(name, pattern) for pattern in patterns))
+    assert not missed, f"{missed}: a benchmark's default output folder that .gitignore does not name"
