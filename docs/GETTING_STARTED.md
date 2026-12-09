@@ -41,7 +41,8 @@ page-reading model (about 1 GB) that reads every page of every invoice as a seco
    **Settings → Reading** shows whether LM Studio runs and the self-test's progress; **Check again** asks again
    after you start it. There is no model to pick and nothing to link.
 
-LM Studio running is step 0 of the [Quick start](QUICK_START.md) and the first row of the welcome page's checklist.
+LM Studio running is step 0 of the [Quick start](QUICK_START.md) and the first row of the welcome page's checklist
+(later in **Settings** → **Getting started**).
 AP Coder starts without LM Studio, but the pilot runs with it. Without it every invoice waits for a person: nothing
 is checked by OvisOCR2 or the AI reviewer (the chat model reviews each invoice), and GL accounts are suggested only
 from what AP approved before (a line unlike anything approved has
@@ -166,8 +167,6 @@ Things to try:
   deadline update (a discount shows while its deadline is still ahead).
 - The split button on a line (beside Delete), or *Split a line…* under the line grid, shares one line's cost
   across several GL accounts (or cost centers), by percentage or by dollar amount.
-- On an invoice with something to ask (e.g. *Red River*), open **Ask the vendor** under the checks:
-  the email is written for you (English, or French for a Quebec vendor).
 - **Find an invoice**: type `northwind 0912` or an amount such as `18,017.85` in the quick search, or `>10000` in
   the filter over Total.
 - The **Today** line above the queue lists what is past due, parked for follow-up and ready to export.
@@ -178,7 +177,7 @@ Things to try:
   6800*; open an invoice and *Apply the coding rules*. The page lists every change with **Undo**, and how many
   lines each rule coded.
 - In the Everything screens, **Vendor statements** → pick Northwind and upload
-  `data\sample_statement_northwind.csv`, then open *Ask the vendor for the missing invoices*.
+  `data\sample_statement_northwind.csv`: each line is matched, differs, or was not received.
 - In the Everything screens, **Insights** and **Spend**; **Month-end** shows what to accrue; **Sales tax** totals
   the GST/HST and QST to claim back (set the dates to include the demo invoices, dated mid-2026). **Help** explains
   every check.
@@ -223,7 +222,8 @@ Open **GL accounts & tax**:
 
 1. **GL accounts (cost codes):** *Load GL accounts from CSV or Excel*. Pick which column holds the code,
    which holds the description, and (optionally) a category column. You can also type categories
-   in afterwards, delete codes you don't want AP to use, and download the list. Include your
+   in afterwards, delete codes you don't want AP to use, and download the list. The search box and the category
+   list above it show only the codes you look for; Save still saves the whole list. Include your
    sales-tax receivable accounts (e.g. *GST/HST Recoverable*, *QST Recoverable*).
    Good descriptions matter: the AI matches invoice lines against them.
    To look around first, **Use the sample GL accounts**: they come without cost centers, so each line needs only
@@ -306,7 +306,7 @@ For each invoice:
    Each check says what to do; **Help** lists them all.
 3. Fix anything wrong in the grids. GL and cost-center cells are dropdowns of your own codes. Lines
    without a GL account get **suggestions**; an invoice quoting a PO shows the **PO match**. When
-   the vendor has to fix something, **Ask the vendor** under the checks writes the email. While a line still
+   the vendor has to fix something, the check says what to ask the vendor for. While a line still
    needs a GL account or cost center, the note beside Approve says which: click it (or press G) to go to it.
 4. Click **Approve & teach** (Ctrl+Enter). Each field you corrected is recorded for that vendor and
    updates its template; the confirmation says what was learned and how far the vendor is from touchless

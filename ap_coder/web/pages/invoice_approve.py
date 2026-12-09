@@ -76,7 +76,7 @@ def _approve(request: Request, invoice_id: int, form: Any) -> JSONResponse:
     reference = _reference(store)
     draft = _from_form(request, inv, form)
     query = _nav_query(form)
-    analysis = view.analyse(store, settings, reference, inv, draft, reviewer())
+    analysis = view.analyse(store, settings, reference, inv, draft)
     _fix_first(analysis)
     moved = next((i for i in analysis.errors if i.code == MOVED_OFF_HOLD), None)
     if moved and not may_lift_hold(request):  # a Clerk: a held vendor's invoice coded to another vendor (D-142)
@@ -330,7 +330,7 @@ def _send_to_manager(request: Request, invoice_id: int, form: Any) -> JSONRespon
     if behind := _acted_on_meanwhile(request, store, invoice_id, inv, form):
         return behind
     draft = _from_form(request, inv, form)
-    analysis = view.analyse(store, settings, _reference(store), inv, draft, reviewer())
+    analysis = view.analyse(store, settings, _reference(store), inv, draft)
     lines = [dict(li) for li in (analysis.output.get("line_items") or [])]
     from ap_coder.core.reference_data import UNASSIGNED
 

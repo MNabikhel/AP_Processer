@@ -119,6 +119,7 @@ def account_context(store: Store, table: str, file: str, sheet: str) -> dict[str
         "version": page_version(rows),  # posted with the grid (B-655)
         "blank": BLANK_ROWS,
         "categories": counts.most_common(),
+        "category_count": len({r["category"] for r in rows if r["category"]}),  # as the GL tile counts them
         "meals": table == "gl_accounts",  # the meals and entertainment column (D-90)
         "meals_label": MEALS_LABEL,
         "imp": imp,

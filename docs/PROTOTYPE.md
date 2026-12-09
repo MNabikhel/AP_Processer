@@ -282,9 +282,12 @@ What the files do not say, or say for you to choose, is offered on the page, eac
   offered: the G/L bank account is in Settings;
 - once the fiscal date patterns (card 12) and the companies with their pattern and A/P current period (card 9) are
   loaded, each company's open period (the first to the last day of its A/P period) is offered: **Use as its open
-  period** sets it in Settings → JD Edwards E1. The A/P current period and the year it is of are read only under the
+  period** sets it in Settings → JD Edwards E1. Companies with the same dates are one row (**Which companies** lists
+  them): **Use for these N companies** sets each one's own. The A/P current period and the year it is of are read only under the
   titles JD Edwards' data dictionary gives them (Period Number - Accounts Payable, Date - Fiscal Year Begins - A/P);
-  a file without them offers nothing, and card 12 says which column is missing.
+  a file without them offers no company its own, and card 12 says which column is missing. With no company's A/P
+  period loaded, card 12 offers each period of the patterns instead: **Use as the open period of every company** sets
+  Settings' single open period, a company's own kept.
 
 **Setup → GL accounts & tax → Sales tax accounts** needs nothing for keying by hand: a new installation is already
 set the usual way, GST and HST *Recoverable*, PST and QST *Not recoverable: add to each expense line's GL*. The

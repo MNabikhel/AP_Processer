@@ -859,6 +859,94 @@ def our_words(store: Store) -> Callable[[str], str]:
     return lambda text: _VENDOR.sub(lambda m: ("S" if m.group(1) == "V" else "s") + "upplier" + m.group(2), text)
 
 
+# The checks whose finding is the check's own fixed sentence, with at most numbers, amounts, dates, codes or a tax
+# number in it: nothing taken from an invoice, a list, a file, a model or a person (a name, a note, a description, a
+# file's name, words read off the page, a model's words). Only these say "supplier" with JD Edwards' words; every
+# other finding is shown whole as its check wrote it, so a code added here comes with its test
+# (tests/web/test_core_finding_words.py, D-429).
+OUR_WORDS_CODES = frozenset({
+    "JDE_NO_AN8", "MISSING_VENDOR", "NO_TAX_CHARGED", "HST_NOT_CHARGED", "EXEMPT_LINE_TAXED",
+    "VENDOR_TAX_NUMBER_CHANGED", "VENDOR_TAX_ACCOUNT_DIFFERS", "VENDOR_QST_CHANGED", "VENDOR_PST_CHANGED",
+    "DUPLICATE_INVOICE", "POSSIBLE_DUPLICATE_AMOUNT", "AMOUNT_UNUSUAL", "DUPLICATE_IN_ERP",
+})  # fmt: skip
+
+
+# The checks' own word in those sentences, and in the notes under the tax number and bank boxes: "this vendor", "the
+# vendor list's", "same vendor and", "No vendor name", "other vendors'", "Vendor list: ". Never the word alone, so an
+# invoice number or a number as typed that such a sentence quotes ("Vendor Rebate 9", "e-vendor") keeps it (B-3721);
+# in a sentence that quotes one, only in its own words around it (``_OWN_PARTS``).
+_OWN_VENDOR = re.compile(r"\b(?:([Tt]his|[Tt]he|same|No|other) vendor(s?)|Vendor(?= list: ))(?![\w-])")
+
+
+def _supplier(text: str) -> str:
+    return _OWN_VENDOR.sub(lambda m: f"{m[1]} supplier{m[2]}" if m[1] else "Supplier", text)
+
+
+# The sentence's own words around the values a listed finding quotes (an invoice number, a tax number as typed, the
+# list's or the approved invoices' numbers), and the label of a tax number box's note: only inside them is "vendor"
+# said "supplier", so a value keeps every word whatever it holds (B-3722). Each is taken where it is met once in the
+# text (at its end with \Z, at its start with \A): met twice, a value holds it too, and it is left as the check wrote
+# it; not met (an older build's words), the same.
+_TAX_WHERE = r"(?:the vendor list's|this vendor's usual) \("
+_OWN_PARTS = {
+    "POSSIBLE_DUPLICATE_AMOUNT": (r"\) from this vendor: check it is not billed twice under a new number\Z",),
+    "DUPLICATE_IN_ERP": (r" from this vendor is already in (?:the ERP|JD Edwards)",),
+    "VENDOR_TAX_ACCOUNT_DIFFERS": (r" has the same business number as " + _TAX_WHERE,),
+    **dict.fromkeys(("VENDOR_TAX_NUMBER_CHANGED", "VENDOR_QST_CHANGED", "VENDOR_PST_CHANGED"),
+                    (r" differs from " + _TAX_WHERE, r"\); confirm with the vendor before paying\Z")),
+}  # fmt: skip
+_NOTE_LABEL = (r"\A(?:Vendor list|Usual for this vendor): ",)
+
+
+def _own_parts(parts: tuple[str, ...], text: str) -> str:
+    """``text`` with "vendor" said "supplier" only inside ``parts`` (``_OWN_PARTS``) each met once in it."""
+    spans = []
+    for part in parts:
+        found = [m.span(1) for m in re.finditer(f"(?=({part}))", text)]  # every start, overlapping ones too
+        spans += found if len(found) == 1 else []
+    out, at = [], 0
+    for start, end in sorted(spans):
+        if start >= at:
+            out += [text[at:start], _supplier(text[start:end])]
+            at = end
+    return "".join(out) + text[at:]
+
+
+def fixed_words(store: Store) -> Callable[[str], str]:
+    """A sentence of the checks' own fixed words in the pages' words with JD Edwards' words (``jde_words``): their
+    "this vendor", "the vendor list"... said "supplier" (``_OWN_VENDOR``), every other word as it is; the text as it
+    is otherwise. For the findings of ``OUR_WORDS_CODES`` that quote no value, the notes of fixed words under the
+    boxes and the queue's own sentences."""
+    if not jde_words(store):
+        return lambda text: text
+    return _supplier
+
+
+def note_words(store: Store) -> Callable[[str], str]:
+    """A note under a box in the pages' words with JD Edwards' words: a tax number's ("Vendor list: 123456789
+    RT0001") its label only, never a number after it; any other, fixed words, whole (``fixed_words``)."""
+    if not jde_words(store):
+        return lambda text: text
+    return lambda text: _own_parts(_NOTE_LABEL, text) if re.match(_NOTE_LABEL[0], text) else _supplier(text)
+
+
+def finding_words(store: Store) -> Callable[[str, str], str]:
+    """What says a check's finding (its code, its message) as the review screen and the queue show it (D-429): in the
+    pages' words (``fixed_words``: "supplier") with JD Edwards' words when its code is one of ``OUR_WORDS_CODES``, else
+    exactly as the check wrote it, whole: a finding that quotes a note, a name, a description or a model's words never
+    has a word changed inside them, nor one of these an invoice or a tax number it quotes (``_OWN_PARTS``). What is
+    written to a file keeps the check's own words."""
+    if not jde_words(store):
+        return lambda code, text: text
+
+    def say(code: str, text: str) -> str:
+        if code not in OUR_WORDS_CODES:
+            return text
+        return _own_parts(_OWN_PARTS[code], text) if code in _OWN_PARTS else _supplier(text)
+
+    return say
+
+
 @jinja2.pass_context
 def _words(context: Any, text: Any) -> Any:
     """The ``words`` filter: ``text`` in the page's words (``our_words``, given to every page by ``render``)."""

@@ -26,7 +26,7 @@ from fastapi import File, Form, HTTPException, Request, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, Response
 
-from ap_coder.coding import companies
+from ap_coder.coding import companies, vendors
 from ap_coder.core import import_lock, ui
 from ap_coder.core.reference_data import short_name
 from ap_coder.core.store import Store
@@ -297,6 +297,19 @@ def batch_file(store: Store, batch: int, fmt: str) -> tuple[bytes, str, str]:
                          supplier_first=store.due_from_supplier())  # fmt: skip
 
 
+# What the list of the invoices here the register already holds says of each bill's finding
+ENTERED_SAID = {"DUPLICATE_IN_ERP": ("Possible duplicate payment", "err"),
+                "DUPLICATE_OTHER_COMPANY": ("Under another company", "warn")}  # fmt: skip
+
+
+def entered_view(store: Store, asked: bool) -> dict[str, Any]:
+    """The invoices here the register already holds (``vendors.entered_in_erp``), worked out only when ``asked``
+    (/exports?in_erp=1), as the register's card shows them; ``entered`` None when not asked."""
+    entered, count = vendors.entered_in_erp(store) if asked else (None, 0)
+    return {"entered": entered, "entered_count": count, "entered_codes": ENTERED_SAID,
+            "status_pills": ui.STATUS_PILLS}  # fmt: skip
+
+
 def register_name(store: Store) -> str:
     """The list's one name, as JD Edwards files' card 5 names it (another system's: "your ERP")."""
     return "Invoices already in " + register_erp(store)
@@ -421,6 +434,7 @@ def exports_page(
     batch: int = 0,
     bfmt: str = "",
     audit: int = 0,
+    in_erp: int = 0,
     register: str = "",
     sheet: str = "",
     get: int = 0,
@@ -502,7 +516,7 @@ def exports_page(
         # the batch just made, downloaded as the page opens (``downloads_at_once``)
         auto_download=bool(get and just and downloads_at_once(store, just["format"])),
         # Simple screens: the other formats and the tools folded, open while one of them is in use
-        tools_open=bool(fmt != opening or audit or register),
+        tools_open=bool(fmt != opening or audit or register or in_erp),
         chosen=chosen,
         again_fmt=again_fmt,
         again_formats={f: AGAIN_FORMATS.get(f, f.upper()) for f in offered if f in exports.FORMATS},
@@ -519,6 +533,7 @@ def exports_page(
         reg=reg,
         reg_error=reg_error,
         register_spec=ERP_REGISTER,
+        **entered_view(store, bool(in_erp)),
         pairs=pairs[:AUDIT_SHOWN] if pairs else pairs,
         pair_count=len(pairs or []),
         reasons=dupaudit.REASONS,

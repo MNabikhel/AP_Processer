@@ -87,7 +87,7 @@
       <tbody>
         {% for v in shown %}
         <tr{% if loop.index > 1 and loop.index == rows - step + 1 %} id="more-vendors"{% endif %}>
-          <td class="w"><a class="vendor-link" href="/vendors?{{ list_query }}&open={{ v.vendor_key | urlencode }}#vendor">{{ ui.avatar(v.vendor_name or "", "sm") }}<b>{{ v.vendor_name }}</b></a>
+          <td class="w"><a class="vendor-link" href="{{ vendor_url(v.vendor_key, back) }}">{{ ui.avatar(v.vendor_name or "", "sm") }}<b>{{ v.vendor_name }}</b></a>
             {%- if not v.approved and not v.has_record %} {{ ui.pill("Not approved yet", "gray") }}{% endif %}</td>
           <td class="r">{{ v.approved }} / {{ v.invoices }}</td>
           <td class="r">{{ spend(v) }}</td>
@@ -105,137 +105,6 @@
   {%- endif %}
   {% endif %}
 </section>
-
-{% if detail %}{% set v = detail.v %}
-<section class="card" id="vendor">
-  <div class="vendor-head">
-    {{ ui.avatar(v.vendor_name or "") }}
-    <div>
-      <div class="vendor-name">{{ v.vendor_name }} {{ ui.pill("On hold", "warn", "front_hand") if v.status == on_hold else ui.pill("On hold in JD Edwards", "warn", "front_hand") if v.erp_hold and v.erp_hold not in payments_only else ui.pill("Payments held in JD Edwards", "warn", "payments") if v.erp_hold else ui.pill("Active", "ok") }}</div>
-      <div class="muted">First invoice {{ v.first_invoice or "—" }} · last {{ v.last_invoice or "—" }} · {{ v.lessons | plural("line") }} in the coding memory</div>
-      {% if v.in_master %}
-      <div class="muted">{{ ui.pill("In the vendor master" | words, "ok", "verified") }} ERP ID <b>{{ v.erp_id or "—" }}</b>{% if v.terms %} · terms {{ v.terms }}{% endif %}{% if v.default_gl %} · default GL {{ v.default_gl }}{% endif %}</div>
-      {% elif v.added_here %}
-      <div>{{ ui.pill("Added from the review screen", "warn", "person_add") }} <span class="muted">{{ "Not in JD Edwards yet: set it up there and import the vendor list again." | words }}</span></div>
-      {% elif detail.has_master %}
-      <div>{{ ui.pill("Not in the vendor master" | words, "warn", "gpp_maybe") }}</div>
-      {% endif %}
-    </div>
-    <a class="link close" href="/vendors?{{ list_query }}#list"><span class="ms" aria-hidden="true">close</span>Close</a>
-  </div>
-
-  <div class="cols-2">
-    <div class="stack-12">
-      <h5>GL accounts reviewers used</h5>
-      {% if detail.usage %}
-      <div class="table-wrap"><table class="apc-table">
-        <thead><tr><th>GL</th><th>Account</th><th class="r">Lines</th><th class="r">Corrected</th></tr></thead>
-        <tbody>{% for u in detail.usage %}<tr><td><b>{{ u.gl_code }}</b></td><td>{{ u.name }}</td><td class="r">{{ u.lines }}</td><td class="r">{{ u.corrected }}</td></tr>{% endfor %}</tbody>
-      </table></div>
-      {% else %}<p class="muted">{{ "Nothing approved yet for this vendor." | words }}</p>{% endif %}
-
-      <h5>GST/HST numbers seen</h5>
-      {% if detail.numbers %}
-      <div class="row">{% for n in detail.numbers %}{{ ui.pill(n, "warn" if detail.numbers | length > 1 else "gray", "verified") }}{% endfor %}</div>
-      {% if detail.numbers | length > 1 %}<p class="muted small">More than one number: confirm which is right and record it below.</p>{% endif %}
-      {% else %}<p class="muted">None on file.</p>{% endif %}
-    </div>
-    <div class="stack-12">
-      <h5>Recent invoices</h5>
-      <div class="table-wrap"><table class="apc-table">
-        <thead><tr><th>#</th><th>Invoice</th><th>Date</th><th class="r">Total</th><th>Status</th></tr></thead>
-        <tbody>{% for i in detail.recent %}<tr><td>{{ i.id }}</td><td>{{ i.invoice_number }}</td><td>{{ i.invoice_date }}</td>
-          <td class="r">{{ i.grand_total | money }} <span class="muted">{{ i.currency }}</span></td><td>{{ ui.pill(*i.pill) }}</td></tr>{% endfor %}</tbody>
-      </table></div>
-    </div>
-  </div>
-
-  <h5>Bank account and GST/HST number history</h5>
-  <p class="muted small">{% filter words %}What this vendor's invoices carried, oldest first. A new bank account or tax
-    number is a common sign of a fake invoice: confirm it by phone, on a number from your vendor file. Only the last 4
-    digits of a bank account are shown.{% endfilter %}</p>
-  <div class="cols-2">
-    <div class="table-wrap"><table class="apc-table">
-      <thead><tr><th>Bank account</th><th>First seen</th><th>Last seen</th><th class="r">Invoices</th></tr></thead>
-      <tbody>{% for h in detail.bank_history %}<tr><td><b>{{ h.shown }}</b>{% if loop.length > 1 and loop.last %} {{ ui.pill("Changed", "warn", "sync_problem") }}{% endif %}</td>
-        <td>{{ h.first }}</td><td>{{ h.last }}</td><td class="r">{{ h.invoices }}</td></tr>
-        {% else %}<tr><td colspan="4" class="muted">No bank details printed on its invoices.</td></tr>{% endfor %}</tbody>
-    </table></div>
-    <div class="table-wrap"><table class="apc-table">
-      <thead><tr><th>GST/HST number</th><th>First seen</th><th>Last seen</th><th class="r">Invoices</th></tr></thead>
-      <tbody>{% for h in detail.tax_history %}<tr><td><b>{{ h.shown }}</b>{% if loop.length > 1 and loop.last %} {{ ui.pill("Changed", "warn", "sync_problem") }}{% endif %}</td>
-        <td>{{ h.first }}</td><td>{{ h.last }}</td><td class="r">{{ h.invoices }}</td></tr>
-        {% else %}<tr><td colspan="4" class="muted">No GST/HST number on its invoices.</td></tr>{% endfor %}</tbody>
-    </table></div>
-  </div>
-
-  <h5>Controls</h5>
-  {% for problem in detail.number_problems %}
-  <div class="flash warn"><span class="ms" aria-hidden="true">warning</span><div>{{ problem }}. {% filter words %}The review screen fills
-    this number in on invoices that print none: correct it here, or in the vendor master and import it again.{% endfilter %}</div></div>
-  {% endfor %}
-  <form method="post" action="/vendors/save" class="stack controls" data-busy="Saving…">
-    <input type="hidden" name="key" value="{{ v.vendor_key }}">
-    {% set locked = (v.status == on_hold or (v.erp_hold and v.erp_hold not in payments_only)) and not may_lift_hold %}
-    <div class="row">
-      <fieldset class="radios"><legend class="muted small">Status</legend>
-        {% for key, label in statuses.items() %}
-        <label class="check"><input type="radio" name="status" value="{{ key }}"{% if v.status == key %} checked{% endif %}{% if v.status == on_hold and key != on_hold and not may_lift_hold %} disabled{% endif %}> {{ label }}</label>
-        {% endfor %}
-        {% if v.status == on_hold and not may_lift_hold %}<p class="muted small">{{ lift_hold }}</p>{% endif %}
-      </fieldset>
-      <label class="field grow">Expected GST/HST number
-        <input type="text" name="expected_gst" value="{{ v.expected_gst }}" placeholder="e.g. 123456789RT0001"
-               title="Invoices showing a different number are flagged (a common sign of a fake invoice)."{% if locked %} readonly{% endif %}></label>
-    </div>
-    <div class="row">
-      <label class="field grow">QST number
-        <input type="text" name="qst_number" value="{{ v.qst_number }}" placeholder="e.g. 1234567890TQ0001"
-               title="Québec suppliers: invoices showing a different QST number are flagged."{% if locked %} readonly{% endif %}></label>
-      <label class="field grow">PST number
-        <input type="text" name="pst_number" value="{{ v.pst_number }}" placeholder="e.g. PST-1234-5678"
-               title="BC PST, Manitoba RST or Saskatchewan PST: invoices showing a different number are flagged."{% if locked %} readonly{% endif %}></label>
-      <label class="field">Province
-        <select name="province" title="{{ 'Where the vendor is (its address). The tax charged depends on where goods are delivered to you, not on this.' | words }}">
-          <option value=""{% if not v.province %} selected{% endif %}>—</option>
-          {% for code, label in provinces.items() %}<option value="{{ code }}"{% if v.province == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
-        </select></label>
-    </div>
-    <p class="muted small">{{ "On hold: every new invoice from this vendor gets an error and needs an override to approve." | words }}</p>
-    {% if locked %}<p class="muted small">{{ held_numbers }}</p>{% endif %}
-    <label class="field full">Notes
-      <textarea name="notes" rows="3" placeholder="e.g. bank details changed 2026-09, verified by phone">{{ v.notes }}</textarea></label>
-    <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>{{ "Save vendor" | words }}</button>
-  </form>
-
-  <h5 id="ask">{{ "Ask the vendor" | words }}</h5>
-  {% if not detail.asks %}
-  <p class="muted">{{ "None of this vendor's invoices in the review queue is missing anything the vendor can fix." | words }}</p>
-  {% else %}
-  <div class="segmented" role="group" aria-label="Language">
-    {% for key, label in languages.items() %}
-    <a href="/vendors?{{ list_query }}&open={{ v.vendor_key | urlencode }}&lang={{ key }}#ask" class="{{ 'on' if key == detail.lang else '' }}"{% if key == detail.lang %} aria-current="true"{% endif %}>{{ label }}</a>
-    {% endfor %}
-  </div>
-  {% for a in detail.asks %}
-  <details class="expander"{% if loop.first %} open{% endif %}>
-    <summary><span class="ms" aria-hidden="true">forward_to_inbox</span>Invoice {{ a.number }}</summary>
-    <span class="muted small">Subject</span>
-    <pre class="code">{{ a.subject }}</pre>
-    <span class="muted small">Message</span>
-    <pre class="code wrap">{{ a.body }}</pre>
-    <div class="row">
-      <a class="btn" href="{{ a.mailto }}"><span class="ms" aria-hidden="true">mail</span>Open in email</a>
-      <a class="link" href="/review/{{ a.id }}">Open the invoice <span class="ms" aria-hidden="true">arrow_forward</span></a>
-    </div>
-  </details>
-  {% endfor %}
-  <p class="muted small">{% filter words %}Only what the vendor can fix is asked. Internal checks (bank account or GST/HST
-    number changed, vendor on hold, unusual amount) are never mentioned: confirm those by phone, on a number from your
-    vendor file.{% endfilter %}</p>
-  {% endif %}
-</section>
-{% endif %}
 
 <section class="card" id="recurring">
   <h4>Recurring invoices</h4>
@@ -266,15 +135,14 @@
   <h4>{{ "Vendors that make work" | words }}</h4>
   <p class="muted">{% filter words %}How often a vendor's invoice arrived with something only the vendor can fix, and how
     often AP corrected the coding (rejected invoices, and what AP corrected that AP Coder had misread, are left out). Ask
-    the worst ones for better invoices: open a vendor in the list above, and its <i>Ask the vendor</i> section drafts
-    the email. A fixed coding rule can settle what AP keeps correcting.{% endfilter %}</p>
+    the worst ones for better invoices; a fixed coding rule can settle what AP keeps correcting.{% endfilter %}</p>
   <div class="table-wrap">
     <table class="apc-table">
       <thead><tr><th>{{ "Vendor" | words }}</th><th class="r">Invoices</th><th class="r">With a problem</th><th>Usual problems</th><th class="r">Coding corrected</th></tr></thead>
       <tbody>
         {% for w in workload %}
         <tr>
-          <td class="w"><a href="/vendors?open={{ w.vendor_key | urlencode }}#vendor"><b>{{ w.vendor_name }}</b></a></td>
+          <td class="w"><a href="{{ vendor_url(w.vendor_key, back) }}"><b>{{ w.vendor_name }}</b></a></td>
           <td class="r">{{ w.invoices }}</td>
           <td class="r">{{ w.with_problems }} <span class="muted">({{ w.problem_rate | pct }})</span></td>
           <td class="w">{{ w.problems }}</td>

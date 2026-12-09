@@ -26,7 +26,7 @@ The store calls and the rules for what may be approved and what is learned are t
 from __future__ import annotations
 
 import datetime as dt
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ap_coder.ai import verifier
@@ -34,14 +34,13 @@ from ap_coder.ai.extraction import kept_extraction
 from ap_coder.ai.pipeline import finalise_coding
 from ap_coder.capture.bridge import review_issues
 from ap_coder.capture.types import DATE_FIELDS, CaptureResult
-from ap_coder.coding import banks, rules, vendor_mail
+from ap_coder.coding import banks, rules
 from ap_coder.coding import po as po_mod
 from ap_coder.coding.claim import totals_follow
 from ap_coder.coding.companies import PICKED
 from ap_coder.coding.line_tax import EXEMPT_AS_READ, charged_types, tax_code_of
 from ap_coder.coding.po import match_invoice
 from ap_coder.coding.review import codes_to_pick, coding_from_inputs, to_number, uses_cost_centers
-from ap_coder.coding.tax import PLACE_OF_SUPPLY
 from ap_coder.coding.taxmath import invoice_taxes, math_check
 from ap_coder.coding.validation import INFO, Issue
 from ap_coder.coding.vendors import MOVED_OFF_HOLD, moved_off_hold
@@ -54,6 +53,7 @@ from ap_coder.core.store.accounts import CURRENCY_CHANGED
 from ap_coder.core.store.invoices import TAX_ID_DIFFERS
 from ap_coder.web import account_lines, identity
 from ap_coder.web.access import may_lift_hold
+from ap_coder.web.core import finding_words, note_words
 from ap_coder.web.invoice_coding import ai_changes, differs_from_stored, learn_text, po_section, reasons, suggestions
 from ap_coder.web.invoice_fields import (
     DateCheck,
@@ -193,7 +193,8 @@ def _findings(store: Store, inv: dict[str, Any], draft: Draft, coding: InvoiceCo
               report: Any, dates: DateCheck, capture: CaptureResult | None) -> list[str]:  # fmt: skip
     """What ``analyse`` adds to the checks of ``finalise_coding`` (``report.issues``), in the order the screen lists
     them: the AI reviewer's, capture's, the fields said absent, the vendor list's, the dates and currency as typed
-    (first), no Pay from account. Returns the fields the vendor list filled (``FROM_VENDOR_LIST``)."""
+    (first), no Pay from account; then those of the checks' fixed words in the screen's words (``finding_words``,
+    D-429). Returns the fields the vendor list filled (``FROM_VENDOR_LIST``)."""
     ai = inv["ai_output"] or {}
     # The AI reviewer's findings, on what is on screen now: a field it disputed that the reviewer changed is settled.
     review = store.verification(inv["id"])
@@ -235,20 +236,9 @@ def _findings(store: Store, inv: dict[str, Any], draft: Draft, coding: InvoiceCo
     # No bank account in use: nothing asks for a Pay from account, and the screen says where to add them (D-66).
     if not store.bank_accounts(active_only=True):
         report.issues.append(Issue(INFO, "PAY_FROM_NO_ACCOUNTS", banks.NONE_YET))
+    say = finding_words(store)  # the checks' and these, those of fixed words in the screen's words (D-429)
+    report.issues = [replace(i, message=say(i.code, i.message)) for i in report.issues]
     return from_list
-
-
-def _vendor_mail(doc: dict[str, Any], issues: list[Any], lang: str, signature: str) -> dict[str, Any] | None:
-    """The email to the vendor about what its invoice is missing, in each language (the one picked, or suggested,
-    first shown), or None when nothing is the vendor's to fix."""
-    if not vendor_mail.points(doc, issues):
-        return None
-    chosen = lang if lang in vendor_mail.LANGUAGES else vendor_mail.suggested_language(doc)
-    drafts = []
-    for code, name in vendor_mail.LANGUAGES.items():
-        m = vendor_mail.draft(doc, issues, code, signature)
-        drafts.append({"lang": code, "name": name, "subject": m.subject, "body": m.body, "mailto": m.mailto()})
-    return {"chosen": chosen, "drafts": drafts}
 
 
 def _rebuilt(header: dict[str, Any], problems: list[str], draft: Draft, ai: dict[str, Any], start: dict[str, Any],
@@ -335,9 +325,9 @@ def _tax_said(
 
 
 def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dict[str, Any], draft: Draft,
-            signature: str = "", capture: CaptureResult | None = _UNREAD) -> Analysis:  # fmt: skip
-    """The screen's coding, checked as approval checks it. ``signature``: the reviewer's name, for the email to the
-    vendor; ``capture``: the invoice's capture (``capture_of``) when the caller has it already."""
+            capture: CaptureResult | None = _UNREAD) -> Analysis:  # fmt: skip
+    """The screen's coding, checked as approval checks it. ``capture``: the invoice's capture (``capture_of``) when the
+    caller has it already."""
     ai = inv["ai_output"] or {}
     start = inv.get("final_output") or ai
     has_cc = reference.cost_centers is not None
@@ -393,10 +383,6 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
     changed = ai_changes(coding, ai, cc)
     lines_n = len(coding.line_items)
     _, rule_changes = rules.apply(coding, coding_rules)
-    doc = coding.model_dump()
-    if PLACE_OF_SUPPLY in output:  # worked out, no ship-to printed: the vendor is told where it is delivered
-        doc[PLACE_OF_SUPPLY] = output[PLACE_OF_SUPPLY]
-    mail = _vendor_mail(doc, report.issues, draft.mail_lang, signature)
 
     from ap_coder.erp import jde_accounts, jde_review, jde_settings
 
@@ -423,7 +409,6 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
             "numbers": ", ".join(str(c["line_number"]) for c in rule_changes),
             "help": "; ".join(rules.describe(c) for c in rule_changes).replace("the AI chose", "now"),
         } if rule_changes else None,
-        "mail": mail,
         "reasons": reasons(coding, ai, report, reference),
         "suggestions": suggestions(store, reference, coding),
         "po": po_section(store, coding, inv["id"], po_match),
@@ -434,8 +419,8 @@ def analyse(store: Store, settings: Settings, reference: ReferenceData, inv: dic
         # each line's account as its company's voucher keys it (its own default business unit, D-301)
         "posting": {**distribution(output, reference, js and jde_settings.for_voucher(output, js)),
                     "note": posting_note(coding, reference)},
-        "flags": merge_flags(field_flags(report.issues, store, coding, inv["id"]), code_flags(report.issues),
-                             dates.notes),
+        "flags": merge_flags(field_flags(report.issues, store, coding, inv["id"], note_words(store)),
+                             code_flags(report.issues), dates.notes),
         "flag_errors": flag_errors(errors, dates.notes),
         "help": field_help(store, coding, draft, capture, dates, report.issues, str(inv.get("extraction_md") or "")),
         "jde": jde_review.voucher_view(output, js, an8, match=voucher_match) if js is not None else None,

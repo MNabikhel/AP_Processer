@@ -27,7 +27,6 @@ from ap_coder.web.core import (
     one_connection,
     posted_form,
     refuse,
-    reviewer,
     server_mode,
     templates,
 )
@@ -103,7 +102,7 @@ def _check(request: Request, invoice_id: int, form: Any) -> JSONResponse:
     inv = _in_review(store, invoice_id)
     reference = _reference(store)
     draft = _from_form(request, inv, form)
-    analysis = view.analyse(store, settings, reference, inv, draft, reviewer())
+    analysis = view.analyse(store, settings, reference, inv, draft)
     # the account lists' "Used for this vendor", for the vendor now in the vendor field (B-596)
     listed = {code for code, _ in invoice_grid.gl_options(reference, draft.lines)}
     used = [c for c in invoice_grid.vendor_accounts(store, draft.header.get("vendor_name") or "") if c in listed]
@@ -135,6 +134,8 @@ def _check(request: Request, invoice_id: int, form: Any) -> JSONResponse:
                          # the tax rows as checked: a row moved to a new place of supply moves on screen (B-1020)
                          "taxes": [{"tax_type": t.get("tax_type") or "", "province": t.get("province") or ""}
                                    for t in draft.taxes],
+                         # the place of supply as checked: the select's words and why beside the lines (D-421)
+                         "supply": invoice_grid.supply_line(draft.header, draft.lines, reference.tax),
                          "sections": _render_live(_shown_live(request, analysis.live, draft_rev=_draft_rev(
                              _drafts(request).get(invoice_id))), invoice_id)})  # fmt: skip
 

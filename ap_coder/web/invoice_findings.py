@@ -146,6 +146,12 @@ CODE_FIELDS = {
 }  # fmt: skip
 
 
+# With a chart of accounts the place of supply is picked beside the lines (D-421): the findings about a tax of
+# another province, or no province known (B-3720), point at it too. (Not under the field: the screen without a chart
+# says them as before.)
+SUPPLY_CODES = ("TAX_REGIME_MISMATCH", "TAX_TYPE_NOT_LEVIED", "TAX_PROVINCE_DIFFERS", "PROVINCE_UNKNOWN")
+
+
 # A finding about a line's account or cost center: its item in the checks is a button to that box (B-443).
 GOTO_BOX = {
     "GL_UNASSIGNED": "line_gl",
@@ -192,6 +198,8 @@ def checks_summary(report: Any, errors: list[Any], warnings: list[Any], account:
         links = ([{"href": f"/review/{n}", "text": f"Open #{n}"} for n in re.findall(r"#(\d+)", text)]
                  if code in ("DUPLICATE_INVOICE", "DUPLICATE_INVOICE_OTHER_COMPANY") else [])  # fmt: skip
         field = "" if lines else CODE_FIELDS.get(code) or FIELD_FLAGS.get(code, ("", None))[0]
+        if account and not field and code in SUPPLY_CODES:
+            field = "ship_to_province"
         hard = kind == BLOCK or code in HARD_CODES or code.startswith("JDE_")
         mark = "" if kind == LOOK else MUST if hard else ANYWAY
         items.append({"bad": kind != LOOK, "kind": kind, "text": text, "goto": goto, "links": links, "code": code,

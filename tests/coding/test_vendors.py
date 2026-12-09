@@ -782,3 +782,59 @@ def test_the_search_types_never_taken_are_left_out_of_the_supplier_master_and_co
     assert [row["erp_id"] for row in master_rows(records, columns, never=["ZH"])] == ["41000", "41002"]
     assert left_out_types(records, columns, never=["ZH"]) == {"E": 2, "ZH": 1}
     assert [row["erp_id"] for row in master_rows(records, columns, never=[])] == ["41000", "41002", "41003"]
+
+
+# --- The invoices here that JD Edwards already holds, as the register loaded says (``entered_in_erp``) ---------------
+
+
+def _bill(key: str, number: str, total: float, name: str = "Brookvale Paper Ltd", an8: str = "20001") -> dict:
+    return {"key": key, "vendor_name": name, "invoice_number": number, "total": total, "invoice_date": "2026-03-02",
+            "an8": an8, "document": key.rsplit("-", 1)[1]}  # fmt: skip
+
+
+def _open(store: Store, number: str, total: float, company: str = "00001", name: str = "Brookvale Paper Ltd") -> int:
+    doc = gt(vendor_name=name, invoice_number=number, grand_total=total, company=company)
+    return store.add_invoice(f"made-up-{number}-{total}.pdf", doc, {"requires_review": True})
+
+
+def test_the_invoices_here_jd_edwards_already_holds_are_listed_by_the_checks_own_rule(tmp_path, monkeypatch):
+    """Invoices read before their bills were loaded: BP-110 (250.00, company 00001) is listed with JD Edwards' document
+    500101 under the same company; its credit (-250.00) is not; BP-120, keyed in JD Edwards under company 00002, is
+    listed as under another company; BP-130 approved and exported (its own voucher back in the list) is not (B-2149);
+    BP-140 parked is. Every invoice listed has the duplicate finding on its review screen and every open one that has
+    it is listed; the supplier numbers are read once; the newest first, as many as asked of how many (D-422)."""
+    from ap_coder.coding import vendors
+
+    store = Store(tmp_path / "ap.db")
+    ids = {n: _open(store, n, 250.0) for n in ("BP-110", "BP-120", "BP-130", "BP-140")}
+    ids["credit"] = _open(store, "BP-110", -250.0)
+    ids["other"] = _open(store, "BP-150", 75.0)
+    store.park_invoice(ids["BP-140"], "Ana", "waiting for the buyer")
+    store.approve_invoice(ids["BP-130"], gt(vendor_name="Brookvale Paper Ltd", invoice_number="BP-130",
+                                            grand_total=250.0, company="00001"), "Ana")  # fmt: skip
+    store.create_export_batch([ids["BP-130"]], "csv")
+    store.import_erp_vouchers([_bill("00001-PV-500101", "BP-110", 250.0), _bill("00002-PV-500102", "BP-120", 250.0),
+                               _bill("00001-PV-500103", "BP-130", 250.0), _bill("00001-PV-500104", "BP-140", 250.0),
+                               _bill("00001-PV-500105", "BP-999", 75.0)])  # fmt: skip
+    reads = []
+    real = Store.vendor_ids
+    monkeypatch.setattr(Store, "vendor_ids", lambda self: reads.append(1) or real(self))
+    rows, count = vendors.entered_in_erp(store)
+    assert len(reads) == 1 and count == 3
+    assert [r["id"] for r in rows] == [ids["BP-140"], ids["BP-120"], ids["BP-110"]]
+    by = {r["invoice_number"]: r for r in rows}
+    assert by["BP-140"]["status"] == "parked" and by["BP-110"]["status"] == "review"
+    (bill,) = by["BP-110"]["bills"]
+    assert (bill["code"], bill["companies"], bill["documents"], bill["total"]) == (
+        "DUPLICATE_IN_ERP", ["00001"], ["00001-PV-500101"], 250.0)  # fmt: skip
+    (bill,) = by["BP-120"]["bills"]
+    assert (bill["code"], bill["companies"]) == ("DUPLICATE_OTHER_COMPANY", ["00002"])
+    listed = {r["id"] for r in rows}
+    for invoice in store.get_invoices(list(ids.values())):
+        if invoice["export_batch"]:
+            continue
+        coding = InvoiceCoding.model_validate(invoice["final_output"] or invoice["ai_output"])
+        found = {code for _, code, _ in vendor_findings(coding, store, invoice["id"])}
+        assert bool(found & {"DUPLICATE_IN_ERP", "DUPLICATE_OTHER_COMPANY"}) == (invoice["id"] in listed), invoice
+    rows, count = vendors.entered_in_erp(store, most=2)
+    assert [r["invoice_number"] for r in rows] == ["BP-140", "BP-120"] and count == 3

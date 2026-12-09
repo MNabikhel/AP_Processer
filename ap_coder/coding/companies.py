@@ -291,12 +291,44 @@ def open_periods(store: Any) -> tuple[list[dict[str, str]], str]:
             continue
         why = f"A/P period {int(period)} of pattern {pattern}, the fiscal year beginning {begins}"
         out.append({"company": code, "name": str(row.get("name") or ""), "open_from": first, "open_to": last,
-                    "why": why})  # fmt: skip
+                    "why": why, "group": f"{pattern} {begins} {int(period)} {first} {last}"})  # fmt: skip
     if unread and not out:
         from ..erp.statements import two_ways_said
 
         return [], f"No open period is offered. {two_ways_said(unread, 'the companies (card 9)')}"
     return out, ""
+
+
+def pattern_periods(store: Any) -> list[dict[str, str]]:
+    """With the fiscal date patterns loaded and no company's A/P current period (the companies not loaded, or none
+    with one: J-62), each period of each pattern's year, [{"key", "label", "open_from", "open_to"}], for a person to
+    pick Settings' single open period (D-182) from; [] otherwise (``open_periods`` offers each company its own)."""
+    patterns = fiscal_patterns(store)
+    if not patterns or any(str(row.get("ap_period") or "").isdigit() for row in _setting(store, COMPANIES_SETTING)
+                           .values() if isinstance(row, dict)):  # fmt: skip
+        return []
+    out = []
+    found_ones = sorted(((key, found) for key, found in patterns.items() if isinstance(found, dict)),
+                        key=lambda kv: str(kv[1].get("begins") or ""), reverse=True)  # fmt: skip
+    for key, found in sorted(found_ones, key=lambda kv: (kv[1].get("pattern") != "R", str(kv[1].get("pattern")))):
+        for number in range(1, PERIODS + 1):
+            first, last = _period(found, number)
+            if first and last:
+                year = f"Pattern {found.get('pattern')}, the fiscal year beginning {found.get('begins')}"
+                out.append({"key": f"{key} {number}", "open_from": first, "open_to": last,
+                            "label": f"{year}, period {number}: {first} to {last}"})  # fmt: skip
+    return out
+
+
+def period_groups(offers: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """``open_periods``' offers grouped by the same pattern, year and A/P period, so the same dates (J-61: companies
+    share a pattern): [{"group", "open_from", "open_to", "why", "companies": its offers}], in the order of their first
+    company. One click sets each listed company's own open period (D-301)."""
+    groups: dict[str, dict[str, Any]] = {}
+    for offer in offers:
+        group = groups.setdefault(offer["group"], {key: offer[key] for key in ("group", "open_from", "open_to", "why")})
+        group.setdefault("companies", []).append(offer)
+    return list(groups.values())
 
 
 def loaded(text: str) -> tuple[Company, ...]:

@@ -126,7 +126,7 @@
 
     {# The invoice details before the lines (D-63): the header is checked against the page first, then lines coded. #}
     <section class="card inv-details{% if grid.account %} inv-head{% endif %}">
-      {% if not grid.account %}{{ live_ui.head("Invoice details") }}{% endif %}
+      {% if not grid.account %}{{ live_ui.head("Invoice details") }}{% else %}<div class="inv-card-head"><b>Invoice</b> <span class="muted">supplier, number, dates and amounts as printed</span></div>{% endif %}
       {% set flags = live.flags or {} %}{% set filled = (draft.from_vendor.fields or {}) %}
       {% macro menu_hint(label) -%}<button type="button" class="inv-menu-hint" data-menu-hint tabindex="-1" title="More options (right-click, or Shift+F10 in the box)" aria-label="More options for {{ label }}"><span class="ms" aria-hidden="true">more_vert</span></button>{%- endmacro %}
       {% macro help_slot(name) -%}{% set h = (live.help or {}).get(name) %}<span class="inv-help small" data-help{% if not h %} hidden{% endif %}><span class="ms" aria-hidden="true">lightbulb</span><span data-help-text>{{ h.text if h else "" }}</span>{% for a in (h.actions if h else []) %}<button type="button" class="btn sm ghost" data-help-use="{{ a.value }}">{{ a.label }}</button>{% endfor %}</span>{%- endmacro %}
@@ -137,7 +137,7 @@
           {% if hint %}<span class="rvw-hint" title="{{ hint }}"><span class="ms" aria-hidden="true">info</span></span>{% endif %}{{ menu_hint(labels[name]) }}</span>
         <input type="{{ type }}" name="{{ name }}" value="{{ draft.header[name] }}" form="inv"{% if placeholder %} placeholder="{{ placeholder }}"{% endif %}{% if step %} step="{{ step }}"{% endif %}{% if hint %} title="{{ hint }}"{% endif %}{% if choices %} data-picker="free" data-picker-noun="{{ name }}" data-choices="{{ choices }}" autocomplete="off"{% endif %}>
         <span class="inv-absent small muted"{% if name not in draft.absent %} hidden{% endif %}><span class="ms" aria-hidden="true">do_not_disturb_on</span>Not on this invoice</span>
-        {% if name in tax_fields %}<span class="inv-from-vendor small muted" data-from-vendor-note{% if name not in filled %} hidden{% endif %}><span class="ms" aria-hidden="true">menu_book</span>{{ from_vendor_note }}</span>{% endif %}
+        {% if name in tax_fields %}<span class="inv-from-vendor small muted" data-from-vendor-note{% if name not in filled %} hidden{% endif %}><span class="ms" aria-hidden="true">menu_book</span>{{ from_vendor_note | words }}</span>{% endif %}
         <span class="inv-flag small" data-flag{% if name not in flags %} hidden{% endif %}><span class="ms" aria-hidden="true">error</span><span data-flag-text>{{ flags.get(name, "") }}</span></span>
         {{ help_slot(name) }}
         {% if name == "payment_terms" and live.jde %}<span class="inv-field-note small muted" data-terms-note><span class="ms" aria-hidden="true">info</span>{{ live.jde.terms_note }}</span>{% endif %}
@@ -156,7 +156,7 @@
              address in #vendor-seed (D-56, D-160). #}
           <input id="vendor-name" type="text" name="vendor_name" value="{{ draft.header["vendor_name"] }}" form="inv" data-picker="free" data-picker-noun="{{ 'vendor' | words }}" autocomplete="off"
                  placeholder="{{ 'Start typing to pick from the vendor list' | words }}" aria-describedby="vendor-match" title="{{ draft.header["vendor_name"] }}">
-          <div class="inv-vendor-match small" id="vendor-match" data-vendor-match aria-live="polite"{% if live.an8 is not none %} data-an8="{{ live.an8 }}"{% endif %}></div>
+          <div class="inv-vendor-match small" id="vendor-match" data-vendor-match aria-live="polite"{% if grid and grid.account %} data-tax-numbers{% endif %}{% if live.an8 is not none %} data-an8="{{ live.an8 }}"{% endif %}></div>
           <span class="inv-flag small" data-flag{% if "vendor_name" not in flags %} hidden{% endif %}><span class="ms" aria-hidden="true">error</span><span data-flag-text>{{ flags.get("vendor_name", "") }}</span></span>
           {{ help_slot("vendor_name") }}
           {% if edit %}
@@ -242,14 +242,25 @@
           </details>
         </div>
       {%- endmacro %}
+      {# With a chart of accounts the place of supply is picked above the lines, always in view (D-421): the same one
+         select, so one value is posted. "Not printed" says the province picking it gives (none printed). #}
+      {% macro supply_beside() -%}
+        <div class="inv-details inv-lines-supply">
+          <label class="field inv-supply" data-field="ship_to_province">
+            <span class="lbl">{{ labels["ship_to_province"] }} <span class="rvw-hint" title="The province whose sales tax applies: where the goods are delivered to you (services: generally where you are), not where the vendor is or ships from. It sets the taxes each line's Tax box offers, and the voucher's tax area."><span class="ms" aria-hidden="true">info</span></span></span>
+            <select name="ship_to_province" form="inv" aria-label="{{ labels['ship_to_province'] }}">{% for code, label in provinces %}<option value="{{ code }}"{% if code == draft.header["ship_to_province"] %} selected{% endif %}>{% if not code %}{{ supply.blank }}{% else %}{{ label }}{% endif %}</option>{% endfor %}</select>
+            <span class="muted small inv-supply-why" title="{{ supply.why }}">{{ supply.why }}</span>
+          </label>
+        </div>
+      {%- endmacro %}
       {% macro pay_note() -%}
       {% if not pay_from.any and can("/accounts/bank/save") %}<p class="small muted inv-pay-note"><span class="ms" aria-hidden="true">account_balance</span><span>To choose which of your bank accounts pays (Pay from), <a class="link" href="/accounts?tab=bank">add your bank accounts</a> on GL accounts &amp; tax.</span></p>{% endif %}
       {%- endmacro %}
       {% if grid.account %}
       {# With a chart of accounts (D-214): what is checked on every invoice first, the rest under More details (it
          opens itself when one of its fields has a finding); then what is keyed on the pay item, in one line. #}
-      {% set folded = ["gst_hst_registration_number", "qst_registration_number", "pst_registration_number", "supplier_province", "remit_bank_account", "po_number", "payment_terms", "ship_to_province", "original_invoice_number", "subtotal"] + ([] if pay_from.any else ["pay_from_account"]) %}
-      {% set found = namespace(any=supply.open) %}
+      {% set folded = ["gst_hst_registration_number", "qst_registration_number", "pst_registration_number", "supplier_province", "remit_bank_account", "po_number", "payment_terms", "original_invoice_number", "subtotal"] + ([] if pay_from.any else ["pay_from_account"]) %}
+      {% set found = namespace(any=false) %}
       {% for name in folded %}{% if name in (live.flags or {}) %}{% set found.any = true %}{% endif %}{% endfor %}
       <div class="inv-head-row one">
         {{ vendor_field() }}
@@ -267,7 +278,7 @@
       {% if pay_from.any %}<div class="inv-head-row bank">{{ pay_from_field("Bank account") }}</div>{% endif %}
       <div class="inv-keyed" data-live="keyed">{{ live_ui.keyed(live, inv.id) }}</div>
       <details class="inv-more-details" data-more-details{% if found.any %} open{% endif %}>
-        <summary><span class="ms" aria-hidden="true">chevron_right</span><b>More details</b> <span class="muted">PO, terms, tax numbers, province{% if not pay_from.any %}, pay from{% endif %}</span></summary>
+        <summary><span class="ms" aria-hidden="true">chevron_right</span><b>More details</b> <span class="muted">PO, terms, tax numbers{% if not pay_from.any %}, pay from{% endif %}</span></summary>
         <div class="inv-grid">
           {{ field("po_number", hint="Purchase order the invoice quotes, if any") }}
           {{ field("payment_terms", placeholder="e.g. Net 30, 2/10 Net 30") }}
@@ -275,7 +286,7 @@
           {{ bank_field() }}
           {{ field("subtotal", type="number", step="0.01") }}
           {{ field("original_invoice_number", hint="On a credit note: the invoice it credits") }}
-          {{ supply_field() }}
+          <div class="field inv-supply-said"><span class="lbl">{{ labels["ship_to_province"] }}</span><span><b data-supply-said>{{ supply.label }}</b> <span class="muted small">picked above the lines</span></span></div>
           {% if not pay_from.any %}{{ pay_from_field() }}{% endif %}
         </div>
         {{ pay_note() }}
@@ -315,8 +326,20 @@
     </section>
 
 
+    {# The invoice's printed tax lines (tax_lines): their own card without a chart; with one, in the lines card's tax
+       table fold. The same posted names wherever they are (invoice_form.TAX_INPUTS). #}
+    {% macro tax_table() -%}
+  <div class="table-wrap">
+    <table class="apc-table inv-grid-table" id="taxes">
+      <thead><tr><th>Tax</th><th>Province</th><th class="r">Rate %</th><th class="r">Taxable</th><th class="r">Amount</th><th><span class="rvw-sr">Delete</span></th></tr></thead>
+      <tbody data-grid="taxes">{{ grids.tax_rows(grid) }}</tbody>
+    </table>
+  </div>
+  {{ grids.tax_template(grid) }}
+    {%- endmacro %}
     <section class="card inv-lines">
       {% if grid.account %}{# a chart of accounts is imported: one Account box a line (D-214) #}
+      <div class="inv-card-head inv-lines-head"><b>Lines</b>{{ supply_beside() }}</div>
       {# why the lines to fix were left for a person, when they share it: said once (D6), drawn again by each check #}
       <p class="acct-said" data-lines-note{% if not grid.lines_note %} hidden{% endif %}><span class="ms" aria-hidden="true">error</span><span data-lines-note-text>{{ grid.lines_note }}</span></p>
       <div class="table-wrap">
@@ -420,8 +443,16 @@
          rate, against what the invoice charges; then the subtotal and the total. Drawn again after each edit. #}
       {% if grid.account %}{# one sentence a tax under the lines; the whole table a click away (D-214) #}
       <div class="inv-taxline-wrap" data-live="taxline" aria-live="polite">{{ live_ui.taxline(live, inv.id) }}</div>
+      {# The tax the invoice prints, read only in the sentence above; corrected in the table's fold, the one place
+         its rows are (D-418) #}
+      {% if edit %}<button type="button" class="btn sm ghost inv-taxfix" data-correct-tax title="Opens the tax lines the invoice prints: correct an amount only where it was read wrong"><span class="ms" aria-hidden="true">edit</span>Correct the printed tax</button>{% endif %}
       <details class="inv-taxtable"><summary class="link small">Show the tax table</summary>
       <div class="inv-taxcheck-wrap" data-live="taxcheck" aria-live="polite">{{ live_ui.taxcheck(live, inv.id) }}</div>
+      <div class="inv-tax inv-tax-printed">
+        <div class="rvw-subhead">Printed on the invoice <span class="muted small">correct an amount only where it was read wrong</span></div>
+        {{ tax_table() }}
+        {% if edit %}<button type="button" class="btn sm" data-add-row="taxes"><span class="ms" aria-hidden="true">add</span>Add a tax the reader missed</button>{% endif %}
+      </div>
       </details>
       {% else %}
       <div class="inv-taxcheck-wrap" data-live="taxcheck" aria-live="polite">{{ live_ui.taxcheck(live, inv.id) }}</div>
@@ -431,19 +462,13 @@
       {% if not grid.account %}<div data-live="reasons">{{ live_ui.reasons(live, inv.id) }}</div>{% endif %}{# (with a chart each line says why under its Account box) #}
     </section>
 
-{% if grid.account %}<details class="card inv-fold" data-fold="tax"><summary><span class="ms" aria-hidden="true">chevron_right</span><b>Tax as printed</b> <span class="muted">the invoice's own tax lines</span></summary>{% endif %}
+{% if not grid.account %}
 <section class="card inv-tax">
   {{ live_ui.head("Tax lines, as printed on the invoice", "The taxes the invoice charges. A tax line's taxable amount follows the lines whose tax code carries it, unless you typed it; its amount is what the invoice charges.") }}
-  <div class="table-wrap">
-    <table class="apc-table inv-grid-table" id="taxes">
-      <thead><tr><th>Tax</th><th>Province</th><th class="r">Rate %</th><th class="r">Taxable</th><th class="r">Amount</th><th><span class="rvw-sr">Delete</span></th></tr></thead>
-      <tbody data-grid="taxes">{{ grids.tax_rows(grid) }}</tbody>
-    </table>
-  </div>
-  {{ grids.tax_template(grid) }}
+  {{ tax_table() }}
   {% if edit %}<button type="button" class="btn sm" data-add-row="taxes"><span class="ms" aria-hidden="true">add</span>Add a tax line</button>{% endif %}
 </section>
-{% if grid.account %}</details>
+{% else %}
 <details class="card inv-fold" data-fold="posting"><summary><span class="ms" aria-hidden="true">chevron_right</span><b>What {{ "JD Edwards" if live.jde else "the ERP" }} gets</b> <span class="muted">the journal lines of this voucher</span></summary>{% endif %}
 <section class="card inv-posting">
   {{ live_ui.head("GL posting preview", "The journal lines approval sends to the ERP" ~ (", with each line's JD Edwards account (BU.Object.Subsidiary)." if live.jde else ".")) }}

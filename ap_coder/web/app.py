@@ -23,6 +23,7 @@ import email.utils
 import getpass
 import hmac
 import importlib
+import inspect
 import logging
 import os
 import secrets
@@ -62,6 +63,10 @@ CODE_FOLDER = core.WEB_DIR.parent.parent  # the folder holding ap_coder/ (the la
 # the load no slower. Not on Windows (B-2481): there, with threads taking turns that often, the server under three
 # people's load left requests unanswered and a chat call's failover took twice its limit; Python's 5 ms is kept.
 SWITCH_INTERVAL = 0.0005
+# FastAPI's own OpenTelemetry (from FastAPI 0.142, on by default), switched off: the dashboard is offline and uses none
+# of it, so no request runs its code (an opentelemetry-api release that broke it answered every request 500) and no
+# exporter is added from an OTEL_ environment variable (B-3709). An older FastAPI has no such argument.
+NO_TELEMETRY = {"tracing": False, "metrics": False, "logs": False, "auto_configure": False}
 
 
 def os_user() -> str:
@@ -413,7 +418,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
         store.session_idle = LAPTOP_IDLE_SECONDS
     settings_factory: Callable[[], Settings] = (lambda: settings) if settings is not None else EnvSettings()
     lifespan = _lifespan(store, settings_factory, server=server, background=background, start_reader=start_reader)
-    app = FastAPI(title="AP Coder", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    off = {"telemetry": dict(NO_TELEMETRY)} if "telemetry" in inspect.signature(FastAPI).parameters else {}
+    app = FastAPI(title="AP Coder", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan, **off)
     _set_state(app, store, settings_factory, server=server, processes=processes, insecure_http=insecure_http,
                secret=secret)  # fmt: skip
     app.state.sign_in = server or laptop  # people sign in (pages/login.py): the server, or a laptop's Admin

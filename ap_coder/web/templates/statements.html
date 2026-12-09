@@ -102,21 +102,6 @@
   <p class="muted small">{% filter words %}Not received: ask the vendor for a copy (or check it was not sent to someone
     else). Amount differs: compare the two documents; a credit note may be missing. Not on statement: the vendor may have
     missed it, or it was already paid.{% endfilter %}</p>
-  {% if mail %}
-  <details class="expander" id="mail"{% if request.query_params.get("lang") %} open{% endif %}>
-    <summary><span class="ms" aria-hidden="true">forward_to_inbox</span>{{ "Ask the vendor for the missing invoices" | words }}</summary>
-    <div class="segmented" role="group" aria-label="Language">
-      {% for key, label in languages.items() %}
-      <a href="/statements?{{ query }}&lang={{ key }}#mail" class="{{ 'on' if key == lang else '' }}"{% if key == lang %} aria-current="true"{% endif %}>{{ label }}</a>
-      {% endfor %}
-    </div>
-    <span class="muted small">Subject</span>
-    <pre class="code">{{ mail.subject }}</pre>
-    <span class="muted small">Message</span>
-    <pre class="code wrap">{{ mail.body }}</pre>
-    <a class="btn" href="{{ mailto }}"><span class="ms" aria-hidden="true">mail</span>Open in email</a>
-  </details>
-  {% endif %}
 </section>
 </div>
 {% endif %}

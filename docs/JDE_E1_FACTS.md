@@ -1150,7 +1150,9 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
 ## Fiscal patterns and companies (F0008, F0010)
 
 - **J-61** · confirmed · Fiscal date patterns are in F0008: R is the regular pattern, of 14 periods, and A to N a
-  company's own. A company whose pattern is left blank has R; a transaction's G/L date picks its period in it.
+  company's own. A company whose pattern is left blank has R; a transaction's G/L date picks its period in it. One
+  pattern serves many companies: "If your companies all use the same fiscal date pattern, set up the fiscal date
+  pattern once and then assign it to all companies" (Oracle, *Understanding Fiscal Date Pattern Setup*).
   - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/understanding-fiscal-date-pattern-setup.html>;
     <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaff/setting-up-a-company.html>
   - F0008 is keyed by the pattern (`DTPN`) and the day its fiscal year begins (`DFYJ`); `D01J` to `D12J` (to
@@ -1160,7 +1162,8 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     D-301), so any pattern works. F0008 is read on the JD Edwards files page's card 12, as a sheet of the one workbook
     and by `jde import` (`coding/companies.py` `fiscal_table`, D-375); with the companies' pattern and A/P current
     period loaded (J-62), each company's open period is offered there, the first to the last day of that period,
-    and set only when a person clicks it; a pattern left blank is read as R.
+    and set only when a person clicks it; a pattern left blank is read as R. Companies of the same pattern, year and
+    A/P period are offered as one row, its click setting each one's own open period (`period_groups`, D-416).
 - **J-62** · confirmed · F0010 is keyed by company (`CO`). Company 00000 holds default values (dates, AAIs) and never
   takes a transaction. A company's current period (1 to 14) sets when E1 warns of a date before or after it (PBCO,
   PACO); AP and AR have current periods of their own beside the G/L's.
@@ -1171,4 +1174,5 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     00000 as an invoice's (`DEFAULT_COMPANY`); an order with no base currency takes its company's (D-341). It reads
     the fiscal date pattern (`DTPN`) and the day the G/L's year begins (`DFYJ`), and A/P's current period and the day
     its year begins by title only (unverifiable: their field names and data dictionary titles are not on Oracle's
-    public pages; a file without those columns gives no open period, never a guess): `open_periods`, D-375.
+    public pages; a file without those columns gives no open period, never a guess): `open_periods`, D-375. With
+    none loaded, a person picks one period of the patterns for every company (`pattern_periods`, D-419).

@@ -76,6 +76,7 @@ import releases  # noqa: E402 - the launcher's own GitHub releases (standard lib
 from ap_coder.bench.day import Client, _json  # noqa: E402
 from ap_coder.bench.load import Screen, free_port  # noqa: E402
 from ap_coder.core import paths  # noqa: E402
+from ap_coder.core.store.chart_index import OFFERED  # noqa: E402
 from ap_coder.core.store.journal import COUNTING, COUNTING_KEY  # noqa: E402
 from ap_coder.ops import offline  # noqa: E402
 
@@ -535,6 +536,8 @@ def _why_column(table: str, column: str, was: dict, now: dict, moved: tuple[str,
                 f"the reports' summary of the invoice worked out again by the new build ({column})")  # fmt: skip
     if table == "settings" and column == "value":
         return _why_setting(now.get("key"), after, rebuilt)
+    if table == "learned_whole" and column == "stamp":
+        return _why_offered(was, now)
     reasons = {("users", "last_login"): "the proof's sign-in after the update",
                ("users", "totp_step"): "the proof's sign-in after the update",
                ("sessions", "last_seen"): "the proof's browser, still signed in",
@@ -542,6 +545,30 @@ def _why_column(table: str, column: str, was: dict, now: dict, moved: tuple[str,
     if table == "verifications" and column in ("status", "error", "updated_at", "renewed", "tries"):
         return "the AI reviewer's background check tried again (no model running)"
     return reasons.get((table, column), "")
+
+
+def offered_stamp(text: object) -> tuple[str, str] | None:
+    """The stamp the chart's offered accounts are kept under, read in the shape the code writes it
+    (``IndexedPairs._offered_once``: a JSON list of the chart's mark and its settings' text); None for any other."""
+    try:
+        found = json.loads(str(text))
+    except ValueError:
+        return None
+    return (found[0], found[1]) if isinstance(found, list) and len(found) == 2 and all(
+        isinstance(part, str) for part in found) else None  # fmt: skip
+
+
+def _why_offered(was: dict, now: dict) -> str:
+    """Why a ``learned_whole`` row's stamp changed: only the chart's offered accounts (``OFFERED``), the same
+    accounts kept again under the same chart's mark and the new build's settings' text (a build that adds a setting
+    writes it longer, so it works them out once more)."""
+    if not (was.get("what") == now.get("what") == OFFERED and was.get("value") == now.get("value")):
+        return ""
+    stamps = offered_stamp(was.get("stamp")), offered_stamp(now.get("stamp"))
+    if stamps[0] is None or stamps[1] is None or stamps[0][0] != stamps[1][0] or stamps[0][1] == stamps[1][1]:
+        return ""
+    return ("the chart's offered accounts kept for the next start, kept again under the new build's settings "
+            "(the same accounts)")  # fmt: skip
 
 
 def _without_recheck(text: object, moved: tuple[str, str]) -> object:

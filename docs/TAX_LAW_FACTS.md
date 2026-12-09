@@ -306,6 +306,15 @@ advice: a company's tax team has the last word.
   - AP Coder: the GST/HST number printed names the supplier whose name is not printed (`capture/workflow.py`
     `apply_supplier_by_number`, B-2643); a trade name AP corrects to the supplier whose number the invoice prints is
     remembered, "likely" only (`Store.remember_vendor_alias`, D-409).
+- **T-37** · confirmed · The input tax credit is the tax on the supply that became payable or was paid (Excise Tax Act
+  s.169(1), A of the formula), and from $100 the invoice backing it shows the amount of tax paid or payable (Input Tax
+  Credit Information Regulations s.3(b)(iii)(A)): the tax the supplier prints is the record, not the lines' rate times
+  their base, which can differ by the supplier's rounding.
+  - Sources: <https://laws-lois.justice.gc.ca/eng/acts/E-15/section-169.html>;
+    <https://laws-lois.justice.gc.ca/eng/regulations/SOR-91-45/section-3.html>
+  - AP Coder: the printed tax lines (`tax_lines`) are kept and keyed as printed; the lines' tax codes say which lines
+    a tax is on and the Tax check compares them (D-64, B-700). With a chart of accounts the printed tax is corrected
+    in one place, under the lines, the tax total following one tax line as it is typed (D-418).
 
 ## Self-assessment
 
@@ -443,9 +452,9 @@ advice: a company's tax team has the last word.
     <https://cpaquebec.ca/en/media-centre/news-and-publications/gst-qst-election-for-closely-related-persons>
   - AP Coder: the suppliers in an election with the company are lists on GL accounts & tax (ETA s.156's and the
     QST's, `Store.intercompany_elected`, D-354): one listed charging nothing gets no `NO_TAX_CHARGED`, one charging
-    the GST/HST (or QST) gets `INTERCOMPANY_TAX_NOT_PAYABLE` (`coding/tax.py`), and the email to the supplier asks for
-    an invoice without the tax the election covers (`coding/vendor_mail.py`, D-384). Any other invoice from a company of
-    the group is checked as any supplier's. The suppliers JD Edwards' supplier master marks as companies of the group
+    the GST/HST (or QST) gets `INTERCOMPANY_TAX_NOT_PAYABLE` (`coding/tax.py`), whose help says to ask the supplier
+    for an invoice without the tax the election covers (D-384; the drafted email that asked for it is gone, D-417).
+    Any other invoice from a company of the group is checked as any supplier's. The suppliers JD Edwards' supplier master marks as companies of the group
     (`Store.intercompany`, D-353) are offered on that card to tick into a list, never put in one alone, since a
     company of the group may not have filed the election (`web/pages/accounts.py` `group_offered`, D-380).
 - **T-17** · confirmed · Under a written construction contract (or an Act), the GST/HST on a holdback is payable on

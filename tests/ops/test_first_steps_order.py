@@ -69,9 +69,9 @@ def test_the_next_step_walks_through_them_one_by_one(fresh):
     fresh.import_history([{"vendor_name": "Northwind Supply", "description": "Copy paper", "gl_code": "6000",
                            "cost_center": "", "amount": 50.0, "date": "2026-01-05"}])  # fmt: skip
     assert "Add your first invoices" in card()
-    # The checklist counts every row it shows, on both pages (B-503).
+    # The checklist counts every row it shows, on both pages (B-503; Settings → Getting started, D-427).
     welcome = re.search(r"aria-label='(\d+)/(\d+)'", client.get("/review").text).groups()
-    assert welcome == re.search(r"(\d+) of (\d+) done", client.get("/process").text).groups()
+    assert welcome == re.search(r"(\d+) of (\d+) done", client.get("/settings/start").text).groups()
 
 
 def test_a_vendor_master_without_address_numbers_is_not_done_for_jd_edwards(fresh):
@@ -147,7 +147,8 @@ def test_with_jd_edwards_the_steps_lead_to_its_files_and_the_journal_loaded_is_p
     year's journal was loaded there, "Past coding from your ERP" still said to do it (it counted the past lines
     taught only)."""
     fresh.set_setting(SHOW_JDE, "1")
-    page = _client(fresh).get("/process").text.split("<h4>Setup</h4>", 1)[1].split("</section>", 1)[0]
+    page = _client(fresh).get("/settings/start").text.split("<h4>Getting started</h4>", 1)[1].split("</section>",
+                                                                                                    1)[0]  # fmt: skip
     for card in ("chart", "suppliers", "journal"):
         assert f'href="/jde-files#{card}"' in page
     assert 'href="/accounts"' not in page and 'href="/learning?teach=1#history"' not in page

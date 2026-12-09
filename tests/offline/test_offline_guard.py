@@ -432,6 +432,48 @@ def test_onnx_runtime_usage_events_are_switched_off(monkeypatch):
     offline.quiet_onnxruntime()
 
 
+def test_fastapis_own_telemetry_exports_nothing_whatever_the_environment_says(offline_guard, store, monkeypatch):
+    """FastAPI (from 0.142) can add OpenTelemetry exporters as the app starts, sending to the address an environment
+    variable names (``OTEL_EXPORTER_OTLP_ENDPOINT``) once ``FASTAPI_OTEL_AUTO_CONFIGURE`` is set and the exporter is
+    installed. The dashboard switches FastAPI's telemetry off: none is made, whatever those variables say (B-3709)."""
+    import types
+
+    from fastapi.testclient import TestClient
+
+    from ap_coder.web.app import create_app
+    from tests.webclient import web_settings
+
+    pytest.importorskip("fastapi.telemetry._runtime")
+    monkeypatch.setenv("FASTAPI_OTEL_AUTO_CONFIGURE", "true")
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", f"http://{guard_module.BAIT_HOST}:4318")
+    made = []
+
+    class Exporter:  # an installed exporter, faked: it says where it would send, and sends nothing
+        def __init__(self, endpoint=None, **kwargs):
+            made.append(endpoint)
+            raise RuntimeError("an exporter was made")
+
+    otlp, sdk = "opentelemetry.exporter.otlp.proto.http", "opentelemetry.sdk"
+    names = {f"{otlp}._log_exporter": "OTLPLogExporter", f"{otlp}.metric_exporter": "OTLPMetricExporter",
+             f"{otlp}.trace_exporter": "OTLPSpanExporter", f"{sdk}._logs": "LoggerProvider",
+             f"{sdk}._logs.export": "BatchLogRecordProcessor", f"{sdk}.metrics": "MeterProvider",
+             f"{sdk}.metrics.export": "PeriodicExportingMetricReader", f"{sdk}.trace": "TracerProvider",
+             f"{sdk}.trace.export": "BatchSpanProcessor",
+             # the log modules' names FastAPI 0.165 imports with opentelemetry-api 1.46 or later (B-3725)
+             f"{otlp}.log_exporter": "OTLPLogExporter", f"{sdk}.logs": "LoggerProvider",
+             f"{sdk}.logs.export": "BatchLogRecordProcessor"}  # fmt: skip
+    for module in sorted(names):  # each package before its modules, every one of them a stand-in
+        parts = module.split(".")
+        for i in range(2, len(parts) + 1):
+            if ".".join(parts[:i]) not in sys.modules or i == len(parts):
+                monkeypatch.setitem(sys.modules, ".".join(parts[:i]), types.ModuleType(".".join(parts[:i])))
+    for module, name in names.items():
+        setattr(sys.modules[module], name, Exporter if "Exporter" in name else (lambda *a, **k: None))
+    with TestClient(create_app(web_settings(), store, start_reader=False), base_url="http://localhost") as client:
+        assert client.get("/healthz").status_code == 200
+    assert made == [] and offline_guard.attempts == []
+
+
 # --- The launcher's install from a wheelhouse ----------------------------------------------------------------------
 
 
@@ -722,8 +764,9 @@ def test_every_page_in_a_browser_requests_only_this_computer(tmp_path):
         report = offline_flow.walk(server.base, tmp_path, invoices_folder=tmp_path / "data" / "invoices")
         pages = report.pages
         assert len(pages) > 20, pages
+        chrome = _chromium()  # before Playwright starts: asked inside it, a lookup not remembered can't run (B-3723)
         with sync_playwright() as p:
-            browser = p.chromium.launch(executable_path=_chromium(), args=["--no-proxy-server"])
+            browser = p.chromium.launch(executable_path=chrome, args=["--no-proxy-server"])
             page = browser.new_page()
             page.on("request", lambda r: requests.append((page.url, r.url)))
             # recorded above; anything not for this computer is stopped here, before it leaves

@@ -1,10 +1,12 @@
 {% extends "base.html" %}
-{% block aside %}{{ ui.status("Ready to read invoices", "ok") if ready else ui.status("Setup not finished", "warn") }}{% endblock %}
+{% block aside %}{{ ui.status("Ready to read invoices", "ok") if ready else ui.status("Setup not finished", "warn") }}
+{%- if steps_done < steps_needed and can("/settings/start", "GET") %} <a class="link" href="/settings/start">Getting started <span class="ms" aria-hidden="true">arrow_forward</span></a>{% endif %}{% endblock %}
 {% block content %}
 <div class="grid-3-2">
   <div class="col">
-    {# Progress of the import queue's latest run (D-168): drawn here when it runs or ran, kept up to date by static/js/process.js #}
-    <section class="card job{% if job.state == 'idle' %} hidden{% endif %}" id="job" data-state="{{ job.state }}"
+    {# Progress of the import queue's latest run (D-168): drawn here while it runs, kept up to date by static/js/process.js;
+       after it, until the next run when it left something to look at, a clean run's to whoever watched it end only #}
+    <section class="card job{% if not job_shown %} hidden{% endif %}" id="job" data-state="{{ job.state }}"
              data-status-url="/process/status" aria-live="polite">
       <div class="card-head">
         <h4 id="job-title">{% if job.state == 'running' %}Processing…{% elif job.state == 'error' %}Processing stopped{% else %}{{ (job.result or {}).label or "Processed" }}{% endif %}</h4>
@@ -21,8 +23,12 @@
       </ul>
       <div class="job-messages" id="job-messages">
         {% for f in (job.result or {}).messages or [] %}
-        <div class="flash {{ f.tone }}"><span class="ms" aria-hidden="true">{{ f.icon }}</span><div><div>{{ f.text }}</div>
-          {% if f.details %}<ul>{% for d in f.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}</div></div>
+        <div class="flash {{ f.tone }}"><span class="ms" aria-hidden="true">{{ f.icon }}</span><div>
+          {%- if f.link and f.link.text in f.text %}{% set said = f.text.split(f.link.text, 1) %}
+          <div>{{ said[0] }}<a href="{{ f.link.href }}">{{ f.link.text }}</a>{{ said[1] }}</div>
+          {%- else %}<div>{{ f.text }}</div>{% endif %}
+          {% if f.details %}<ul>{% for d in f.details %}<li>{{ d }}</li>{% endfor %}</ul>{% endif %}
+          {% if f.files %}<ul>{% for d in f.files %}<li><a href="{{ d.href }}">{{ d.name }}</a></li>{% endfor %}</ul>{% endif %}</div></div>
         {% endfor %}
       </div>
       <div class="row" id="job-actions"{% if job.state == 'running' %} hidden{% endif %}>
@@ -66,7 +72,10 @@
 
     {% include "_next_step.html" %}
     <section class="card">
-      <h4>Upload invoices</h4>
+      <div class="card-head">
+        <h4>Upload invoices</h4>
+        <a class="link" href="/process/uploads" id="view-uploads">View uploads <span class="ms" aria-hidden="true">arrow_forward</span></a>
+      </div>
       {% if first_invoices %}
       <div class="flash info" role="status"><span class="ms" aria-hidden="true">flag</span>
         <div><b>Start here:</b> choose one invoice or a few, then click <b>Process</b>. They wait for you in the review
@@ -101,7 +110,8 @@
           <button class="btn primary" type="submit" id="upload-go" disabled data-ready="{{ 'yes' if ready else 'no' }}">
             <span class="ms" aria-hidden="true">play_arrow</span><span id="upload-label">Process uploaded invoices</span>
           </button>
-          {% if not ready %}<span class="muted">Finish the setup first (GL accounts){% if not can("/review/sample-gl") %}: someone who may change the setup imports them{% endif %}.</span>{% endif %}
+          {% if not ready %}<span class="muted">Finish the setup first (GL accounts){% if not can("/review/sample-gl") %}: someone who may change the setup imports them{% endif %}.
+            {%- if can("/settings/start", "GET") %} See <a href="/settings/start">Settings → Getting started</a>.{% endif %}</span>{% endif %}
         </div>
       </form>
       {% if not ready and can("/review/sample-gl") %}
@@ -175,14 +185,6 @@
   </div>
 
   <div class="col">
-    <section class="card">
-      <div class="card-head">
-        <div><h4>Setup</h4><p class="muted">What AP Coder needs before it reads invoices, then your first ones.</p></div>
-        {{ ui.pill(steps_done ~ " of " ~ steps_needed ~ " done", "ok" if steps_done == steps_needed else "gray") }}
-      </div>
-      {% include "_setup_steps.html" %}
-    </section>
-
     {% if recent %}
     <section class="card">
       <h4>Recently processed</h4>

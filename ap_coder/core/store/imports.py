@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 
 from ._base import _now
-from .dialect import begin_write
+from .dialect import begin_write, in_list
 from .joined import PART_KNOWN, PART_STORED
 
 IMPORT_WAITING, IMPORT_READING, IMPORT_DONE, IMPORT_FAILED, IMPORT_SKIPPED = (
@@ -36,7 +36,9 @@ IMPORT_WAITING, IMPORT_READING, IMPORT_DONE, IMPORT_FAILED, IMPORT_SKIPPED = (
 IMPORT_OPEN = (IMPORT_WAITING, IMPORT_READING)
 IMPORT_TRIES = 2  # reads started of one file: the second stopped part-way fails it
 IMPORT_LEASE_SECONDS = 120.0  # a file read with no heartbeat this long: its reader stopped
-IMPORT_KEEP_DAYS = 7  # the files done, failed or skipped are kept this long (the latest run whatever its age)
+IMPORT_KEEP_DAYS = 90  # the files done, failed or skipped are kept this long, for View uploads (the latest run whatever
+# its age; a week before D-426)
+BATCH_FILES_SHOWN = 200  # View uploads lists this many files of a batch at most, the rest counted
 GONE = "gone"  # a skipped file's error when it was no longer there to read
 STOPPED_TWICE = ("AP Coder stopped twice while reading {name} (the computer restarted or the reading ran out of "
                  "memory), so it is not read again on its own. Retry reads it again; if it stops again, save it again "
@@ -235,7 +237,8 @@ class ImportsMixin:
     def import_run(self, lines: int = 500) -> dict[str, Any] | None:
         """The latest run as the Process page shows it (None before the first): its batches; its files counted by
         status; the names read now; the last ``lines`` lines said of its files, in the order they were done; the
-        names skipped as already in AP Coder; the errors of those failed; why a file waiting could not be read just
+        names skipped as already in AP Coder; the errors of those failed, and each failed file (``failed``: its name,
+        error and the invoice made of it, kept in Failed / rejected); why a file waiting could not be read just
         now (``held``, "" when none was); and how many of its invoices went in line for the page reader."""
         with self._conn() as conn:  # type: ignore[attr-defined]
             run = conn.execute("SELECT MAX(run) FROM import_batches").fetchone()[0]
@@ -256,9 +259,9 @@ class ImportsMixin:
             skipped = [r[0] for r in conn.execute(
                 f"SELECT f.name FROM import_files f WHERE {within} AND f.status = 'skipped' AND f.invoice_id IS NOT "
                 f"NULL ORDER BY f.id", (ids,))]  # fmt: skip
-            errors = [f"{r[0]}: {r[1]}" for r in conn.execute(
-                f"SELECT f.name, f.error FROM import_files f WHERE {within} AND f.status = 'failed' ORDER BY f.id",
-                (ids,))]  # fmt: skip
+            failed = [{"name": r[0], "error": r[1], "invoice_id": r[2]} for r in conn.execute(
+                f"SELECT f.name, f.error, f.invoice_id FROM import_files f WHERE {within} AND f.status = 'failed' "
+                f"ORDER BY f.id", (ids,))]  # fmt: skip
             held = conn.execute(f"SELECT f.error FROM import_files f WHERE {within} AND f.status = 'waiting' AND "
                                 f"f.error != '' ORDER BY f.id LIMIT 1", (ids,)).fetchone()  # fmt: skip
             queued = conn.execute(
@@ -267,8 +270,45 @@ class ImportsMixin:
             ).fetchone()[0]  # fmt: skip
             ended = conn.execute(f"SELECT MAX(f.finished_at) FROM import_files f WHERE {within}", (ids,)).fetchone()[0]
         return {"run": run, "batches": batches, "counts": {k: int(v) for k, v in counts.items()}, "reading": reading,
-                "lines": said, "skipped": skipped, "errors": errors, "held": held[0] if held else "",
+                "lines": said, "skipped": skipped, "errors": [f"{f['name']}: {f['error']}" for f in failed],
+                "failed": failed, "held": held[0] if held else "",
                 "page_reads": int(queued or 0), "finished_at": ended}  # fmt: skip
+
+    def import_batches_page(self, before: int | None = None, limit: int = 50, *,
+                            after: int | None = None) -> list[dict[str, Any]]:  # fmt: skip
+        """The batches as View uploads lists them: newest first, ``limit`` of those before the batch ``before`` (None:
+        from the newest), or with ``after`` the ``limit`` just after that batch, oldest first; a batch with nothing in
+        it (no file in line, none skipped, nothing said of it such as a file left out) is not listed. Each with its
+        files counted by status (``counts``, a skipped one with no invoice as "skipped-gone", as ``import_run`` counts
+        them) and its first ``BATCH_FILES_SHOWN`` files (``files``: name, status, error, the invoice made of it while
+        it is there). Only the page's batches are asked for, through the batch index."""
+        with self._conn() as conn:  # type: ignore[attr-defined]
+            batches = [dict(r) for r in conn.execute(
+                "SELECT b.id, b.source, b.actor, b.created_at, b.finished_at, b.skipped, b.notes FROM import_batches b "
+                f"WHERE (? IS NULL OR b.id < ?) AND (? IS NULL OR b.id > ?) AND (b.skipped != '[]' OR b.notes != '[]' "
+                f"OR EXISTS (SELECT 1 FROM import_files f WHERE f.batch = b.id)) ORDER BY b.id "
+                f"{'DESC' if after is None else 'ASC'} LIMIT ?",
+                (before, before, after, after, int(limit)),
+            )]  # fmt: skip
+            ids = json.dumps([b["id"] for b in batches])
+            within = in_list("f.batch")
+            counts: dict[int, dict[str, int]] = {}
+            for batch, status, n in conn.execute(
+                f"SELECT f.batch, f.status || CASE WHEN f.status = 'skipped' AND f.invoice_id IS NULL THEN '-gone' "
+                f"ELSE '' END, COUNT(*) FROM import_files f WHERE {within} GROUP BY 1, 2", (ids,),
+            ):  # fmt: skip
+                counts.setdefault(batch, {})[status] = int(n)
+            files: dict[int, list[dict[str, Any]]] = {}
+            for r in conn.execute(
+                f"SELECT batch, name, status, error, CASE WHEN EXISTS (SELECT 1 FROM invoices i WHERE i.id = "
+                f"invoice_id) THEN invoice_id END AS invoice_id FROM (SELECT f.*, ROW_NUMBER() OVER (PARTITION BY "
+                f"f.batch ORDER BY f.id) AS n FROM import_files f WHERE {within}) WHERE n <= ? ORDER BY batch, id",
+                (ids, BATCH_FILES_SHOWN),
+            ):  # fmt: skip
+                files.setdefault(r["batch"], []).append(dict(r))
+        for b in batches:
+            b["counts"], b["files"] = counts.get(b["id"], {}), files.get(b["id"], [])
+        return batches
 
     def import_queue_depth(self) -> dict[str, Any]:
         """The queue at a glance, for a monitor (D-187): the files waiting and being read, and when the oldest waiting

@@ -33,7 +33,7 @@ For AP Coder on a laptop, and AP staff on the company server (where the pilot ru
 ## The first steps
 
 The welcome page's checklist ticks off its ten rows (eleven with JD Edwards), LM Studio first; *Next step* says
-what's next.
+what's next. Once the first invoices are in, the same checklist is in **Settings** → **Getting started**.
 
 0. Start LM Studio: open LM Studio, click *Developer* → *Start server*, then in AP Coder press **Check again** (on
    the welcome page, or **Settings** → **Reading**). Without it every invoice waits for you.
@@ -76,6 +76,7 @@ demo invoices**, in the same place, takes them away.
 - The dashboard: http://127.0.0.1:8501, on this computer only.
 - Your data (invoices, database, daily backups): the data folder, `C:\Users\<you>\APCoder`. Updates keep it.
 - The folder AP Coder reads invoices from: **Add invoices** → **Open folder**.
+- What became of an earlier upload, file by file (kept 90 days): **Add invoices** → **View uploads**.
 
 ## When you are stuck
 

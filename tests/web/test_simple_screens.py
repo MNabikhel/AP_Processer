@@ -49,7 +49,7 @@ def test_a_database_that_never_chose_shows_everything(client, store):
     assert store.get_setting(core.SCREENS) == "" and not core.simple_screens(store)
     rail = _rail(client.get("/review").text)
     assert 'id="nav-more"' in rail and 'id="nav-setup"' not in rail and "To review" in _labels(rail)
-    assert _tabs(store) == ["review", "reading", "automation", "data", "about", "hub"]
+    assert _tabs(store) == ["review", "start", "reading", "automation", "data", "about", "hub"]
     assert SAYS not in client.get("/spend").text
 
 
@@ -68,9 +68,9 @@ def test_simple_screens_show_the_short_menu_in_its_order_with_no_more(client, st
 
 def test_simple_screens_leave_automation_and_the_finance_hub_out_of_settings(client, store):
     _simple(store)
-    assert _tabs(store) == ["review", "reading", "data", "about"]
+    assert _tabs(store) == ["review", "start", "reading", "data", "about"]  # (Getting started shown: D-427)
     bar = client.get("/settings").text.split('<nav class="tabs" aria-label="Settings">', 1)[1].split("</nav>", 1)[0]
-    assert re.findall(r'href="/settings/(\w+)"', bar) == ["review", "reading", "data", "about"]
+    assert re.findall(r'href="/settings/(\w+)"', bar) == ["review", "start", "reading", "data", "about"]
 
 
 def test_a_page_left_out_still_opens_by_its_address_and_says_so(client, store):

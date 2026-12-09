@@ -130,7 +130,7 @@ LONG_NOTE = """() => {
 }"""
 
 
-def test_a_long_sentence_under_a_line_wraps_in_every_window(chromium, chart_company):
+def test_in_a_browser_a_long_sentence_under_a_line_wraps_in_every_window(chromium, chart_company):
     """B-2209: a line left to a person says why in a sentence as long as it needs: it wraps inside the line (the
     template's own markup, with a long sentence), and the page never scrolls sideways."""
     faults = _faults(_sweep(chromium, chart_company.store, chart_company.invoices["four_lines"][1], LONG_NOTE))
@@ -138,7 +138,7 @@ def test_a_long_sentence_under_a_line_wraps_in_every_window(chromium, chart_comp
 
 
 @pytest.mark.parametrize("name", ["one_line", "four_lines", "fifteen_lines"])
-def test_the_review_screen_with_a_chart_fits_every_window(chromium, chart_company, name):
+def test_in_a_browser_the_review_screen_with_a_chart_fits_every_window(chromium, chart_company, name):
     measures = _sweep(chromium, chart_company.store, chart_company.invoices[name][1])
     faults = _faults(measures)
     for m in measures:
@@ -159,7 +159,7 @@ def test_the_review_screen_with_a_chart_fits_every_window(chromium, chart_compan
     assert not faults, "\n".join(faults[:25])
 
 
-def test_the_review_screen_without_a_chart_fits_every_window(chromium, demo_template, tmp_path):
+def test_in_a_browser_the_review_screen_without_a_chart_fits_every_window(chromium, demo_template, tmp_path):
     store = copy_database(demo_template, tmp_path / "private" / "ap_coder.db")
     invoice_id = next(inv["id"] for inv in store.list_invoices() if inv["status"] == REVIEW)
     faults = _faults(_sweep(chromium, store, invoice_id))

@@ -688,7 +688,9 @@ def page_context(store: Store, q: Any) -> dict[str, Any]:
         "workbook": _workbook_look(store, q["workbook"]) if q.get("workbook") else None,
         "aai_offers": jde_aai.offers(store, aais) if aais else [],
         "aai_others": jde_aai.others(store, aais) if aais else {},
-        "periods": companies.open_periods(store),
+        "periods": (periods := companies.open_periods(store)),
+        "period_groups": companies.period_groups(periods[0]),
+        "pattern_periods": companies.pattern_periods(store),
         "dates": {"choice": store.get_setting(jde_dates.CHOICE) or "", "kept": jde_dates.kept_said(store)},
         **journals,
     }
@@ -1339,24 +1341,71 @@ def aai_intercompany(request: Request, offset: list[str] = Form([])) -> JSONResp
 
 
 @router.post(HERE + "/fiscal/use")
-def fiscal_use(request: Request, company: str = Form("")) -> JSONResponse:
+def fiscal_use(
+    request: Request,
+    company: list[str] = Form([]),  # noqa: B008
+    group: str = Form(""),
+    period: str = Form(""),
+) -> JSONResponse:
     """Make the open period the fiscal date patterns offer a company (``companies.open_periods``) its own in Settings
-    (JD Edwards E1, the companies' own values: D-301), its other values kept."""
+    (JD Edwards E1, the companies' own values: D-301), its other values kept; with ``group``, each of the companies of
+    that group (``companies.period_groups``), as the page listed them; with ``period``, one picked of the patterns
+    with no company's A/P period loaded (``companies.pattern_periods``), Settings' single open period (D-182)."""
     store = get_store(request)
-    offer = next((o for o in companies.open_periods(store)[0] if o["company"] == company), None)
-    if offer is None:
-        return refuse("The companies and fiscal date patterns loaded do not offer that company an open period now: "
-                      "nothing was changed.")  # fmt: skip
+    if period:
+        return _fiscal_for_all(request, store, period)
+    offered = companies.open_periods(store)[0]
+    if group:
+        offers = [o for o in offered if o["group"] == group]
+        if not offers or sorted(o["company"] for o in offers) != sorted(set(company)):
+            return refuse("The companies and fiscal date patterns loaded now offer these companies another open "
+                          "period, or other companies this one: nothing was changed. Look at the card "
+                          "again.")  # fmt: skip
+    else:
+        offers = [o for o in offered if company and o["company"] == company[0]][:1]
+        if len(company) != 1 or not offers:
+            return refuse("The companies and fiscal date patterns loaded do not offer that company an open period "
+                          "now: nothing was changed.")  # fmt: skip
     settings = jde_settings.load(store)
     values = {code: dict(own) for code, own in settings.company_values.items()}
-    values.setdefault(company, {}).update(open_from=offer["open_from"], open_to=offer["open_to"])
+    for offer in offers:
+        values.setdefault(offer["company"], {}).update(open_from=offer["open_from"], open_to=offer["open_to"])
     wanted = dataclasses.replace(settings, company_values=jde_settings.clean_company_values(values))
     if problems := jde_settings.settings_problems(wanted):
         return refuse(f"Not saved: {problems[0]}")
     jde_settings.save(store, wanted, actor=reviewer())
-    return _said(request, "fiscal", [f"Company {company}'s open period is now {offer['open_from']} to "
-                                     f"{offer['open_to']} ({offer['why']}): its vouchers' G/L dates are checked "
-                                     "against it. It is changed in Settings, under JD Edwards E1."])  # fmt: skip
+    offer = offers[0]
+    if len(offers) == 1:
+        return _said(request, "fiscal", [f"Company {offer['company']}'s open period is now {offer['open_from']} to "
+                                         f"{offer['open_to']} ({offer['why']}): its vouchers' G/L dates are checked "
+                                         "against it. It is changed in Settings, under JD Edwards E1."])  # fmt: skip
+    codes = ", ".join(o["company"] for o in offers)
+    return _said(request, "fiscal", [f"The open period of {len(offers)} companies ({codes}) is now "
+                                     f"{offer['open_from']} to {offer['open_to']} ({offer['why']}): their vouchers' "
+                                     "G/L dates are checked against it. Each one's own is changed in Settings, under "
+                                     "JD Edwards E1."])  # fmt: skip
+
+
+def _fiscal_for_all(request: Request, store: Store, period: str) -> JSONResponse:
+    """Settings' single open period, the G/L date check's for every company without its own: the ``period`` picked
+    of ``companies.pattern_periods``; each company's own values kept."""
+    pick = next((p for p in companies.pattern_periods(store) if p["key"] == period), None)
+    if pick is None:
+        return refuse("The fiscal date patterns loaded do not offer that period for every company now: nothing was "
+                      "changed. Look at the card again.")  # fmt: skip
+    settings = jde_settings.load(store)
+    wanted = dataclasses.replace(settings, open_from=pick["open_from"], open_to=pick["open_to"])
+    if problems := jde_settings.settings_problems(wanted):
+        return refuse(f"Not saved: {problems[0]}")
+    jde_settings.save(store, wanted, actor=reviewer())
+    own = sorted(code for code, values in settings.company_values.items()
+                 if values.get("open_from") or values.get("open_to"))  # fmt: skip
+    kept = (f" {ui.plural(len(own), 'company keeps its', 'companies keep their')} own ({', '.join(own)})." if own
+            else "")  # fmt: skip
+    return _said(request, "fiscal", [f"The open period is now {pick['open_from']} to {pick['open_to']} "
+                                     f"({pick['label'].split(':')[0]}): the G/L date check of every company without "
+                                     f"its own open period now uses it.{kept} It is changed in Settings, under JD "
+                                     "Edwards E1."])  # fmt: skip
 
 
 # --- All the reports in one workbook (D-266: pages/jde_workbook.py) -------------------------------------------------

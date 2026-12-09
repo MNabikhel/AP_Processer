@@ -20,7 +20,7 @@
     {% if reader.running %}{{ ui.pill("LM Studio: running", "ok", "check_circle") }}
     {% elif reader.refused %}{{ ui.pill("LM Studio: address not contacted", "warn", "block") }}
     {% else %}{{ ui.pill("LM Studio: not running", "warn", "hourglass_empty") }}{% endif %}
-    {% if reader.model %}{{ ui.pill("OvisOCR2: Found in LM Studio", "ok", "check_circle") }} <span class="muted">{{ reader.model }}</span>
+    {% if reader.model %}{{ ui.pill("OvisOCR2: Found in LM Studio", "ok", "check_circle") }} <span>{{ reader.model }}</span>
     {% elif reader.running %}{{ ui.pill("Not in LM Studio", "warn", "warning") }}{% endif %}
     {% if reader.running %}{{ ui.pill(("Chat model: " ~ reader.chat) if reader.chat else "No chat model loaded", "ok" if reader.chat else "gray") }}{% endif %}
   </div>
@@ -57,6 +57,10 @@
   {% endif %}
   {% endif %}
 </section>
+{% if ocr_note %}{# OCR's own row, said here when it needs a look: its table stays under For IT (B-506) #}
+<div class="flash warn" role="status" id="ocr-note"><span class="ms" aria-hidden="true">document_scanner</span>
+  <div><b>OCR (scans and photos): {{ ocr_note.label | lower }}.</b> {{ ocr_note.detail }}</div></div>
+{% endif %}
 
 {% if servers and servers.rows %}{# a backup model server is set (D-180): which one answers, and how #}
 <section class="card" id="servers">

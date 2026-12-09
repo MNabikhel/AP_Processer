@@ -1,0 +1,148 @@
+{% extends "base.html" %}
+{# A vendor's own page (/vendors/<its key>): what is kept of it, and its controls #}
+{% block head %}<link rel="stylesheet" href="{{ static_url('/static/data.css') }}">{% endblock %}
+{% block title %}{{ detail.v.vendor_name if detail else "Not found" }} · AP Coder{% endblock %}
+{% block heading %}{{ detail.v.vendor_name if detail else "That supplier is not in AP Coder" }}{% endblock %}
+{% block subtitle %}{% if detail %}{% set v = detail.v %}First invoice {{ v.first_invoice or "—" }} · last {{ v.last_invoice or "—" }} · {{ v.lessons | plural("line") }} in the coding memory{% else %}{{ "No invoice of it is in AP Coder, or its name has changed since this address was saved: find it in the list." }}{% endif %}{% endblock %}
+{% block content %}
+<p><a class="link" href="{{ back }}"><span class="ms" aria-hidden="true">arrow_back</span>{{ "Back to vendors" | words }}</a></p>
+{% if detail %}{% set v = detail.v %}
+<section class="card" id="vendor">
+  <div class="vendor-head">
+    {{ ui.avatar(v.vendor_name or "") }}
+    <div>
+      <div class="vendor-name">{{ v.vendor_name }} {{ ui.pill("On hold", "warn", "front_hand") if v.status == on_hold else ui.pill("On hold in JD Edwards", "warn", "front_hand") if v.erp_hold and v.erp_hold not in payments_only else ui.pill("Payments held in JD Edwards", "warn", "payments") if v.erp_hold else ui.pill("Active", "ok") }}{% if number_problems(v) %} {{ ui.pill("Tax number to check", "warn", "warning") }}{% endif %}</div>
+      {% if v.in_master %}
+      <div>{{ ui.pill("In the vendor master" | words, "ok", "verified") }}</div>
+      {% elif v.added_here %}
+      <div>{{ ui.pill("Added from the review screen", "warn", "person_add") }} <span class="muted">{{ "Not in JD Edwards yet: set it up there and import the vendor list again." | words }}</span></div>
+      {% elif detail.has_master %}
+      <div>{{ ui.pill("Not in the vendor master" | words, "warn", "gpp_maybe") }}</div>
+      {% endif %}
+    </div>
+  </div>
+</section>
+
+<div class="cols-2">
+  <section class="card stack-12" id="master">
+    <h4>{{ "In JD Edwards" if in_jde else ("In the vendor master" | words) }}</h4>
+    {% if detail.master %}
+    <dl class="apc-kv">{% for label, value in detail.master %}<dt>{{ label }}</dt><dd>{{ value }}</dd>{% endfor %}</dl>
+    {% else %}<p class="muted">{{ ("Nothing is kept of this vendor from the vendor master." if v.in_master else "Not in the vendor master.") | words }}</p>{% endif %}
+  </section>
+
+  <section class="card stack-12" id="tax-numbers">
+    <h4>Tax numbers</h4>
+    <h5>GST/HST numbers seen</h5>
+    {% if detail.numbers %}
+    <div class="row">{% for n in detail.numbers %}{{ ui.pill(n, "warn" if detail.numbers | length > 1 else "gray", "verified") }}{% endfor %}</div>
+    {% if detail.numbers | length > 1 %}<p class="muted small">More than one number: confirm which is right and record it under Controls.</p>{% endif %}
+    {% else %}<p class="muted">None on file.</p>{% endif %}
+    <div class="table-wrap"><table class="apc-table">
+      <thead><tr><th>GST/HST number</th><th>First seen</th><th>Last seen</th><th class="r">Invoices</th></tr></thead>
+      <tbody>{% for h in detail.tax_history %}<tr><td><b>{{ h.shown }}</b>{% if loop.length > 1 and loop.last %} {{ ui.pill("Changed", "warn", "sync_problem") }}{% endif %}</td>
+        <td>{{ h.first }}</td><td>{{ h.last }}</td><td class="r">{{ h.invoices }}</td></tr>
+        {% else %}<tr><td colspan="4" class="muted">No GST/HST number on its invoices.</td></tr>{% endfor %}</tbody>
+    </table></div>
+  </section>
+</div>
+
+<section class="card stack-12" id="coding">
+  <h4>Coding learned</h4>
+  <div class="cols-2">
+    <div class="stack-12">
+      <h5>GL accounts reviewers used</h5>
+      {% if detail.usage %}
+      <div class="table-wrap"><table class="apc-table">
+        <thead><tr><th>GL</th><th>Account</th><th class="r">Lines</th><th class="r">Corrected</th></tr></thead>
+        <tbody>{% for u in detail.usage %}<tr><td><b>{{ u.gl_code }}</b></td><td>{{ u.name }}</td><td class="r">{{ u.lines }}</td><td class="r">{{ u.corrected }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% else %}<p class="muted">{{ "Nothing approved yet for this vendor." | words }}</p>{% endif %}
+    </div>
+    {% if detail.past %}
+    <div class="stack-12">
+      <h5>Past invoice coding</h5>
+      <p class="muted small">{{ detail.past.said }}</p>
+      {% if detail.past.rows %}
+      <div class="table-wrap"><table class="apc-table">
+        <thead><tr><th>Account</th><th>Name</th><th class="r">Lines</th><th class="r">Share</th><th>Last</th></tr></thead>
+        <tbody>{% for r in detail.past.rows %}<tr><td><b>{{ r.account }}</b></td><td>{{ r.name }}</td><td class="r">{{ r.lines }}</td><td class="r">{{ r.share }}</td><td>{{ r.last }}</td></tr>{% endfor %}</tbody>
+      </table></div>
+      {% endif %}
+    </div>
+    {% endif %}
+  </div>
+</section>
+
+<section class="card stack-12" id="bank">
+  <h4>Bank account on its invoices</h4>
+  <p class="muted small">{% filter words %}What this vendor's invoices carried, oldest first. A new bank account is a
+    common sign of a fake invoice: confirm it by phone, on a number from your vendor file. Only the last 4 digits are
+    shown.{% endfilter %}</p>
+  <div class="table-wrap"><table class="apc-table">
+    <thead><tr><th>Bank account</th><th>First seen</th><th>Last seen</th><th class="r">Invoices</th></tr></thead>
+    <tbody>{% for h in detail.bank_history %}<tr><td><b>{{ h.shown }}</b>{% if loop.length > 1 and loop.last %} {{ ui.pill("Changed", "warn", "sync_problem") }}{% endif %}</td>
+      <td>{{ h.first }}</td><td>{{ h.last }}</td><td class="r">{{ h.invoices }}</td></tr>
+      {% else %}<tr><td colspan="4" class="muted">No bank details printed on its invoices.</td></tr>{% endfor %}</tbody>
+  </table></div>
+</section>
+
+<section class="card stack-12" id="invoices">
+  <h4>Invoices <span class="muted">· {{ detail.count | num }}</span></h4>
+  <div class="table-wrap"><table class="apc-table">
+    <thead><tr><th>Invoice</th><th>Date</th><th class="r">Total</th><th title="The company's own bank account the voucher is paid from">Pay from</th><th>Status</th></tr></thead>
+    <tbody>{% for i in detail.invoices %}<tr><td class="w"><a href="/review/{{ i.id }}">{{ i.invoice_number or ("#" ~ i.id) }}</a></td><td>{{ i.invoice_date or "—" }}</td>
+      <td class="r">{{ i.grand_total | money }} <span class="muted">{{ i.currency }}</span></td><td>{{ i.pay_from or "—" }}</td><td>{{ ui.pill(*i.pill) }}</td></tr>{% endfor %}</tbody>
+  </table></div>
+  {% if detail.pages > 1 %}
+  <div class="row">
+    <span class="muted">{{ detail.first | num }} to {{ (detail.first + detail.invoices | length - 1) | num }} of {{ detail.count | num }}, newest first</span>
+    {% if detail.page > 1 %}<a class="btn sm" href="{{ page_url(detail.page - 1) }}#invoices"><span class="ms" aria-hidden="true">chevron_left</span>Newer</a>{% endif %}
+    {% if detail.page < detail.pages %}<a class="btn sm" href="{{ page_url(detail.page + 1) }}#invoices">Older<span class="ms" aria-hidden="true">chevron_right</span></a>{% endif %}
+  </div>
+  {% endif %}
+</section>
+
+<section class="card" id="controls">
+  <h4>Controls</h4>
+  {% for problem in detail.number_problems %}
+  <div class="flash warn"><span class="ms" aria-hidden="true">warning</span><div>{{ problem }}. {% filter words %}The review screen fills
+    this number in on invoices that print none: correct it here, or in the vendor master and import it again.{% endfilter %}</div></div>
+  {% endfor %}
+  <form method="post" action="/vendors/save" class="stack controls" data-busy="Saving…">
+    <input type="hidden" name="key" value="{{ v.vendor_key }}">
+    {% if back != "/vendors" %}<input type="hidden" name="back" value="{{ back }}">{% endif %}
+    {% set locked = (v.status == on_hold or (v.erp_hold and v.erp_hold not in payments_only)) and not may_lift_hold %}
+    <div class="row">
+      <fieldset class="radios"><legend class="muted small">Status</legend>
+        {% for key, label in statuses.items() %}
+        <label class="check"><input type="radio" name="status" value="{{ key }}"{% if v.status == key %} checked{% endif %}{% if v.status == on_hold and key != on_hold and not may_lift_hold %} disabled{% endif %}> {{ label }}</label>
+        {% endfor %}
+        {% if v.status == on_hold and not may_lift_hold %}<p class="muted small">{{ lift_hold }}</p>{% endif %}
+      </fieldset>
+      <label class="field grow">Expected GST/HST number
+        <input type="text" name="expected_gst" value="{{ v.expected_gst }}" placeholder="e.g. 123456789RT0001"
+               title="Invoices showing a different number are flagged (a common sign of a fake invoice)."{% if locked %} readonly{% endif %}></label>
+    </div>
+    <div class="row">
+      <label class="field grow">QST number
+        <input type="text" name="qst_number" value="{{ v.qst_number }}" placeholder="e.g. 1234567890TQ0001"
+               title="Québec suppliers: invoices showing a different QST number are flagged."{% if locked %} readonly{% endif %}></label>
+      <label class="field grow">PST number
+        <input type="text" name="pst_number" value="{{ v.pst_number }}" placeholder="e.g. PST-1234-5678"
+               title="BC PST, Manitoba RST or Saskatchewan PST: invoices showing a different number are flagged."{% if locked %} readonly{% endif %}></label>
+      <label class="field">Province
+        <select name="province" title="{{ 'Where the vendor is (its address). The tax charged depends on where goods are delivered to you, not on this.' | words }}">
+          <option value=""{% if not v.province %} selected{% endif %}>—</option>
+          {% for code, label in provinces.items() %}<option value="{{ code }}"{% if v.province == code %} selected{% endif %}>{{ label }}</option>{% endfor %}
+        </select></label>
+    </div>
+    <p class="muted small">{{ "On hold: every new invoice from this vendor gets an error and needs an override to approve." | words }}</p>
+    {% if locked %}<p class="muted small">{{ held_numbers }}</p>{% endif %}
+    <label class="field full">Notes
+      <textarea name="notes" rows="3" placeholder="e.g. bank details changed 2026-09, verified by phone">{{ v.notes }}</textarea></label>
+    <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>{{ "Save vendor" | words }}</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

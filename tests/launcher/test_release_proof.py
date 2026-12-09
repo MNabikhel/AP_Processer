@@ -205,6 +205,105 @@ def test_a_summary_built_again_is_named_and_a_new_summary_id_alone_is_not(tmp_pa
     assert unexpected == [f"settings key='summary_id': value {SUMMARY_ID!r} -> {OTHER_ID!r}"]
 
 
+# The chart's offered accounts kept for the next start (``chart_index.OFFERED``): kept under the chart's mark and its
+# settings' text, which a build that adds a setting writes longer (made-up values; B-3710).
+MARK, OTHER_MARK = "4c1d9e07b2a3f5806e19", "77e0c31a9b5d2f468c03"
+SETTINGS_TEXT = "ChartSettings(postable_codes=('', 'X'), never_offered=('*.9810',), companies=())"
+SETTINGS_LONGER = SETTINGS_TEXT[:-1] + ", fill_usual_account=False)"
+OFFER, OTHER_OFFER = b"x\x9c made-up codes 6110 6120", b"x\x9c made-up codes 6110 6130"
+
+
+def _kept(what: str, mark: object, settings: object, value: bytes = OFFER) -> dict:
+    return {"what": what, "stamp": json.dumps([mark, settings]), "value": value}
+
+
+@pytest.mark.parametrize(
+    ("kind", "was", "now", "named"),
+    [
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT), _kept("chart offered", MARK, SETTINGS_LONGER), True),
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT),
+         _kept("chart offered", MARK, SETTINGS_LONGER, OTHER_OFFER), False),  # (the accounts changed too)
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT), _kept("chart offered", OTHER_MARK, SETTINGS_LONGER),
+         False),  # (another chart)
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT),
+         _kept("chart offered", MARK, SETTINGS_TEXT, OTHER_OFFER), False),  # (the accounts alone changed)
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT),
+         {"what": "chart offered", "stamp": json.dumps([MARK, SETTINGS_LONGER, "3"]), "value": OFFER}, False),
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT), _kept("chart offered", MARK, 7), False),
+        ("changed", _kept("chart offered", MARK, SETTINGS_TEXT),
+         {"what": "chart offered", "stamp": SETTINGS_LONGER, "value": OFFER}, False),  # (not JSON)
+        ("changed", {"what": "chart offered", "stamp": f"{MARK} {SETTINGS_TEXT}", "value": OFFER},
+         _kept("chart offered", MARK, SETTINGS_LONGER), False),
+        ("gone", _kept("chart offered", MARK, SETTINGS_TEXT), None, False),
+        ("added", None, _kept("chart offered", MARK, SETTINGS_LONGER), False),
+        ("changed", _kept("journal names", MARK, SETTINGS_TEXT), _kept("journal names", MARK, SETTINGS_LONGER), False),
+        ("changed", _kept("journal book", MARK, SETTINGS_TEXT),
+         _kept("journal book", MARK, SETTINGS_TEXT, OTHER_OFFER), False),
+    ],
+)  # fmt: skip
+def test_the_charts_offered_accounts_kept_again_under_a_new_builds_settings_are_named_and_nothing_else(
+        kind, was, now, named):  # fmt: skip
+    why = proof.why_changed("learned_whole", kind, was, now, (OLD_FOLDER, NEW_FOLDER))
+    assert ("offered accounts" in why and "the same accounts" in why) if named else why == ""
+
+
+def test_the_charts_offered_accounts_kept_again_are_expected_in_the_tables_compared(tmp_path):
+    def database(path: Path, rows: list[dict]) -> None:
+        conn = sqlite3.connect(path)
+        conn.execute("CREATE TABLE learned_whole (what TEXT PRIMARY KEY, stamp TEXT NOT NULL, value BLOB NOT NULL)")
+        conn.executemany("INSERT INTO learned_whole VALUES (:what, :stamp, :value)", rows)
+        conn.commit()
+        conn.close()
+
+    journal = _kept("journal latest", "2", "made-up journal stamp", b"x\x9c 2026-03-31")
+    database(before := tmp_path / "before.db", [_kept("chart offered", MARK, SETTINGS_TEXT), journal])
+    database(after := tmp_path / "after.db", [_kept("chart offered", MARK, SETTINGS_LONGER), journal])
+    database(other := tmp_path / "other.db", [_kept("chart offered", MARK, SETTINGS_LONGER, OTHER_OFFER), journal])
+    found = proof.compare_tables(before, after, (OLD_FOLDER, NEW_FOLDER))
+    assert found["unexpected"] == [] and len(found["expected"]["learned_whole"]) == 1
+    assert found["expected"]["learned_whole"][0].startswith("1 row: the chart's offered accounts")
+    unexpected = proof.compare_tables(before, other, (OLD_FOLDER, NEW_FOLDER))["unexpected"]
+    assert len(unexpected) == 1 and unexpected[0].startswith("learned_whole what='chart offered': stamp ")
+    assert "; value " in unexpected[0]
+
+
+def test_the_charts_offered_accounts_stamp_the_proof_reads_is_the_one_the_code_writes(tmp_path):
+    """A real store with a small chart keeps its offered accounts (``IndexedPairs._offered_once``); the proof reads
+    that stamp as the chart's mark and the settings' text, and names the row kept again by settings of one more field
+    (a later build's), so a change of how the stamp is written fails here and not in a release's proof (B-3710)."""
+    from dataclasses import dataclass
+
+    from ap_coder.core.chart import ChartSettings
+    from ap_coder.core.store import Store, chart_index
+    from tests.core.test_chart import _chart, _units
+
+    @dataclass(frozen=True)
+    class LaterSettings(ChartSettings):
+        one_more_setting: bool = False
+
+    def kept(store: Store) -> dict:
+        with sqlite3.connect(store.path) as conn:
+            what, stamp, value = conn.execute("SELECT what, stamp, value FROM learned_whole WHERE what = ?",
+                                              (chart_index.OFFERED,)).fetchone()  # fmt: skip
+        return {"what": what, "stamp": stamp, "value": value}
+
+    assert proof.OFFERED == chart_index.OFFERED
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units(_units().rows)
+    store.import_chart(_chart().rows)
+    pairs = store.account_pairs()
+    assert pairs.offered_codes()
+    was = kept(store)
+    with sqlite3.connect(store.path) as conn:
+        mark = conn.execute("SELECT value FROM settings WHERE key = ?", (chart_index.HASH_KEY,)).fetchone()[0]
+    assert mark and proof.offered_stamp(was["stamp"]) == (mark, repr(pairs.settings))
+    later = chart_index.IndexedPairs(store, LaterSettings(**vars(pairs.settings)))
+    assert later.offered_codes() == pairs.offered_codes()
+    now = kept(store)
+    assert now["stamp"] != was["stamp"] and now["value"] == was["value"]
+    assert "the same accounts" in proof.why_changed("learned_whole", "changed", was, now, (OLD_FOLDER, NEW_FOLDER))
+
+
 # --- What the window and the pages said -------------------------------------------------------------------------------
 
 UPDATE = [

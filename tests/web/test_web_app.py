@@ -3,6 +3,7 @@ own pages are let in, untrusted text is escaped, the launcher's /healthz and /sh
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -385,6 +386,92 @@ def test_version_without_a_pyproject_comes_from_the_installed_metadata(monkeypat
 
     monkeypatch.setattr(importlib.metadata, "version", missing)
     assert ap_coder._version() == "0+unknown"
+
+
+def _asked_providers(asked: list[str]) -> dict[str, object]:
+    """An OpenTelemetry tracer, meter and logger provider that note in ``asked`` each time FastAPI's telemetry asks one
+    for anything, under the names FastAPI's ``telemetry`` argument takes them by."""
+    import importlib
+    import importlib.util
+
+    from opentelemetry import metrics, trace
+
+    # opentelemetry.logs from 1.46, where the older _logs is deprecated and to be removed (B-3725); _logs before
+    _logs = importlib.import_module("opentelemetry.logs" if importlib.util.find_spec("opentelemetry.logs") else
+                                    "opentelemetry._logs")  # fmt: skip
+
+    class Tracers(trace.TracerProvider):
+        def get_tracer(self, *args, **kwargs):
+            asked.append("tracer")
+            return trace.NoOpTracer()
+
+    class Meters(metrics.MeterProvider):
+        def get_meter(self, name, *args, **kwargs):
+            asked.append("meter")
+            return metrics.NoOpMeter(name)
+
+    class Loggers(_logs.LoggerProvider):
+        def get_logger(self, name, *args, **kwargs):
+            asked.append("logger")
+            return _logs.NoOpLogger(name)
+
+    return {"tracer_provider": Tracers(), "meter_provider": Meters(), "logger_provider": Loggers()}
+
+
+def test_a_broken_opentelemetry_release_cannot_break_a_request(store, monkeypatch):
+    """FastAPI (from 0.142) carries its own OpenTelemetry, on by default. An opentelemetry-api release (1.46.0) moved
+    the default log provider's class, so FastAPI took it for a configured one and switched its logging on, and made
+    ``get_logger`` keyword-only, which FastAPI calls positionally: every request answered 500. The dashboard switches
+    FastAPI's telemetry off, so no request asks OpenTelemetry for anything (B-3709).
+
+    Shown through what FastAPI documents only, its ``telemetry`` argument (B-3724: the first test patched names inside
+    ``fastapi.telemetry``, which FastAPI 0.165.2 took away): the dashboard's app is given providers that note every ask,
+    beside the switches it passes itself, and they are asked nothing; with the same switches on they are asked, so the
+    nothing is not for want of a telemetry to ask them."""
+    import fastapi
+
+    from ap_coder.web import app as app_module
+
+    if "telemetry" not in inspect.signature(fastapi.FastAPI).parameters:
+        pytest.skip("this FastAPI has no telemetry of its own")
+    asked: list[str] = []
+    given: list[dict] = []
+    switches: dict[str, bool] = {}
+
+    class Watched(fastapi.FastAPI):
+        def __init__(self, *args, telemetry=None, **kwargs):
+            given.append(dict(telemetry or {}))
+            super().__init__(*args, telemetry={**(telemetry or {}), **_asked_providers(asked), **switches}, **kwargs)
+
+    monkeypatch.setattr(app_module, "FastAPI", Watched)
+
+    def a_day() -> list[int]:
+        client = TestClient(create_app(web_settings(), store, start_reader=False), base_url="http://localhost",
+                            raise_server_exceptions=False)  # fmt: skip
+        loaded = client.post("/demo/load", data={"back": "/review"}, headers={**PAGE, "Origin": "http://localhost"})
+        return [client.get("/healthz").status_code, client.get("/review").status_code, loaded.status_code]
+
+    assert a_day() == [200, 200, 200] and store.demo_count() > 0
+    assert given == [app_module.NO_TELEMETRY] and asked == []
+    switches.update(tracing=True, metrics=True, logs=True)  # the same app with FastAPI's telemetry left on: it asks
+    assert a_day() == [200, 200, 200] and asked
+
+
+def test_a_fastapi_without_its_own_telemetry_still_makes_the_app(store, monkeypatch):
+    """pyproject.toml lets FastAPI from 0.115 in; its ``telemetry`` argument came in 0.142: an older one is not given
+    it (B-3709)."""
+    import fastapi
+
+    from ap_coder.web import app as app_module
+
+    class OlderFastAPI(fastapi.FastAPI):
+        def __init__(self, *, title, docs_url, redoc_url, openapi_url, lifespan):
+            super().__init__(title=title, docs_url=docs_url, redoc_url=redoc_url, openapi_url=openapi_url,
+                             lifespan=lifespan)  # fmt: skip
+
+    monkeypatch.setattr(app_module, "FastAPI", OlderFastAPI)
+    app = create_app(web_settings(), store, start_reader=False)
+    assert isinstance(app, OlderFastAPI) and "/healthz" in {getattr(r, "path", "") for r in app.routes}
 
 
 class FakeServer:

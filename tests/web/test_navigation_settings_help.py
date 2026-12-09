@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
@@ -95,8 +96,10 @@ def test_with_jd_edwards_words_no_text_on_the_suppliers_or_statements_page_says_
     client = TestClient(create_app(web_settings(), store, start_reader=False), base_url="http://localhost")
     key = store.vendor_key_for(store.list_invoices()[0]["vendor_name"])
     store.set_setting(core.SHOW_JDE, "1")
-    for path in ("/vendors", f"/vendors?open={key}#vendor", f"/vendors?open={key}&lang=fr#ask", "/statements"):
-        page = client.get(path).text
+    for path in ("/vendors", "/vendors/" + quote(key, safe=""), "/statements"):
+        answer = client.get(path)
+        assert answer.status_code == 200, path  # (the supplier's own page itself, not its "not in AP Coder")
+        page = answer.text
         # (the import's own report names a file's columns as an ERP's export heads them, "Vendor ID": not page words)
         page = re.sub(r'<div class="imp-report">.*?Download a blank template.*?</div>', " ", page, flags=re.S)
         shown = re.sub(r"<[^>]+>", " ", re.sub(r"<(script|style)\b.*?</\1>", " ", page, flags=re.S))
@@ -116,7 +119,8 @@ def test_with_jd_edwards_words_the_pages_say_supplier_and_vendor_without_them(de
     invoice = store.list_invoices()[0]["id"]
 
     def pages() -> str:
-        return "".join(client.get(path).text for path in ("/review", "/vendors", f"/review/{invoice}", "/process"))
+        return "".join(client.get(path).text for path in ("/review", "/vendors", f"/review/{invoice}",
+                                                          "/settings/start"))  # (the checklist: D-427)  # fmt: skip
 
     said = [
         "Search {} or invoice #",
@@ -221,24 +225,70 @@ def test_the_welcome_checklist_counts_exactly_the_rows_it_shows_with_lm_studio_f
     assert 'action="/settings/reading/check"' in nxt and "Check again" in nxt
 
 
-def test_import_invoices_counts_the_same_rows(client):
-    page = client.get("/process").text
-    card = page.split("<h4>Setup</h4>", 1)[1].split("</section>", 1)[0]
+def _getting_started(page: str) -> str:
+    return page.split("<h4>Getting started</h4>", 1)[1].split("</section>", 1)[0]
+
+
+def test_settings_getting_started_counts_the_same_rows(client):
+    card = _getting_started(client.get("/settings/start").text)
     rows = _step_rows(card)
     assert f"{rows.count('ok')} of {len(rows)} done" in card
     assert _step_labels(card)[0] == "LM Studio running"
 
 
-def test_import_invoices_says_lm_studio_is_not_running_in_its_banner_and_checklist_not_in_a_card_too(client):
+def test_import_invoices_says_lm_studio_is_not_running_in_its_banner_not_in_a_card_too(client):
     """D2: with LM Studio not running, Add invoices said so three times while it said "Ready to read invoices": its
     banner, a big "Next step: Start LM Studio" card and the checklist's first row. The card is left out there (the
-    welcome page keeps it); the next step after it shows instead, if any."""
+    welcome page keeps it); the next step after it shows instead, if any. The checklist, its first row LM Studio, is on
+    Settings → Getting started now (D-427)."""
     page = client.get("/process").text
-    card = page.split("<h4>Setup</h4>", 1)[1].split("</section>", 1)[0]
-    assert _step_rows(card)[0] == "todo" and _step_labels(card)[0] == "LM Studio running"
+    assert "LM Studio isn&#39;t running" in page  # (the banner)
     nxt = page.split('class="card next-step"', 1)[1].split("</section>", 1)[0] if "card next-step" in page else ""
     assert "Start LM Studio" not in nxt and "Developer tab" not in nxt and "Start server" not in nxt
     assert "Add your name" in nxt  # the next step after it
+    card = _getting_started(client.get("/settings/start").text)
+    assert _step_rows(card)[0] == "todo" and _step_labels(card)[0] == "LM Studio running"
+
+
+def test_settings_getting_started_shows_the_checklist_add_invoices_no_longer_does(tmp_path):
+    """The getting-started checklist was a card on Add invoices, after the first invoice the only place it showed. It
+    is a Settings tab, Getting started (D-427); Add invoices keeps its status, its Next step card and the line saying
+    to finish the setup, with a link to the tab."""
+    empty = Store(tmp_path / "empty" / "ap_coder.db")
+    fresh = TestClient(create_app(web_settings(), empty, start_reader=False), base_url="http://localhost")
+    tab = fresh.get("/settings/start")
+    assert tab.status_code == 200 and 'href="/settings/start" class="on" aria-current="page"' in tab.text
+    card = _getting_started(tab.text)
+    rows = _step_rows(card)
+    assert rows and f"{rows.count('ok')} of {len(rows)} done" in card and "GL accounts" in _step_labels(card)
+    assert 'href="/process"' in card  # (its last row: Process your first invoices, on Add invoices)
+    page = fresh.get("/process").text
+    assert "<h4>Setup</h4>" not in page and "<h4>Getting started</h4>" not in page and not _step_rows(page)
+    assert "Setup not finished" in page and "Finish the setup first (GL accounts)" in page
+    assert page.count('href="/settings/start"') == 2  # (beside the status, and the line under Process)
+    assert 'class="card next-step"' in page
+
+
+def test_on_the_server_a_clerk_is_refused_getting_started_and_add_invoices_says_who_sets_up(tmp_path):
+    """A Clerk may open no Settings tab: Getting started is refused them (D-427, no new route), Add invoices links
+    none, and its line under Process still says who does the setup."""
+    from tests.web.test_server_two_step import GOOD, account, server_client
+    from tests.webclient import sign_in
+
+    store = Store(tmp_path / "server" / "ap_coder.db")
+    account(store, "the.clerk")
+    clerk = server_client(store)
+    sign_in(clerk, "the.clerk", GOOD)
+    assert clerk.get("/settings/start").status_code == 403
+    page = clerk.get("/process")
+    assert page.status_code == 200 and 'href="/settings/start"' not in page.text
+    assert "Setup not finished" in page.text and "someone who may change the setup imports them" in page.text
+
+
+def test_settings_still_opens_on_review_with_getting_started_second(client):
+    page = client.get("/settings").text
+    assert _tabs(page)[:2] == ["review", "start"]
+    assert 'href="/settings/review" class="on" aria-current="page"' in page
 
 
 def test_the_province_counts_once_given(client, store):
@@ -290,7 +340,7 @@ def _tabs(html: str) -> list[str]:
 
 def test_settings_opens_on_review_and_hides_jd_edwards_until_asked(client, store):
     page = client.get("/settings").text
-    assert _tabs(page) == ["review", "reading", "automation", "data", "about", "hub"]  # the finance hub last (D-103)
+    assert _tabs(page) == ["review", "start", "reading", "automation", "data", "about", "hub"]  # the hub last (D-103)
     assert 'href="/settings/review" class="on" aria-current="page"' in page
     hidden = client.get("/settings/jde")  # still there (nothing removed), and says how to show it
     assert hidden.status_code == 200 and "Show JD Edwards settings" in hidden.text
@@ -445,13 +495,17 @@ def test_insights_has_no_cloud_cost_offline_and_waits_for_twenty_approvals(demo_
     assert answer["ok"]
 
 
-def test_vendors_say_where_ask_the_vendor_is(demo_store, tmp_path):
+def test_vendors_that_make_work_still_counts_what_only_the_vendor_can_fix_and_names_no_email(demo_store, tmp_path):
+    """The drafted email to a supplier is gone; the card of the vendors that make work still lists one whose invoices
+    lack what only it can fix (the same set of checks), and its words no longer point to an email."""
     doc = demo_store.get_invoice(demo_store.list_invoices()[0]["id"])["ai_output"]
     for n in (1, 2):  # a vendor that makes work, still to review (B-1183)
         demo_store.add_invoice(tmp_path / f"{n}.pdf", {**doc, "invoice_number": f"W-{n}"},
                                {"issues": [{"severity": "error", "code": "GST_HST_NUMBER_MISSING"}]})  # fmt: skip
     page = _demo_client(demo_store).get("/vendors").text
-    assert "Ask the vendor</i> above drafts" not in page and "open a vendor in the list above" in page
+    card = page[page.index('id="workload"') :]
+    assert doc["vendor_name"].replace("&", "&amp;") in card and "GST/HST number" in card
+    assert "Ask the vendor" not in card and "email" not in card
 
 
 def test_exports_open_on_the_last_format_used(demo_store):
@@ -647,3 +701,62 @@ def test_in_a_browser_the_review_screen_says_in_the_supplier_list_with_jd_edward
         match.filter(has_text="In the supplier list").wait_for()
         assert "vendor" not in match.inner_text()
         page.close()
+
+
+# --- The checks' findings in the pages' words (D-429) ------------------------------------------------------------
+
+ADDED = "Pemberton Lake Hardware"
+
+
+def _said(answer: dict) -> str:
+    import json
+
+    return json.dumps(answer, ensure_ascii=False)
+
+
+def test_with_jd_edwards_words_the_no_an8_finding_and_tax_number_note_say_supplier(chart_company, chart_company_client):
+    """With JD Edwards' words the review screen said "vendor" in three places: the note under a tax number box the
+    supplier list filled, the finding of a supplier added here and the one of a supplier with no AN8 (D-429). The
+    second names the person who added the supplier: it keeps its check's own words (B-3714)."""
+    from tests.web.test_web_invoice import check, form_of
+
+    store = chart_company.store
+    store.add_vendor_here(ADDED, gst="811122233 RT0001")
+    invoice_id = chart_company.invoices["four_lines"][1]
+    said = _said(check(chart_company_client, invoice_id, form_of(store, invoice_id, vendor_name=ADDED)))
+    assert "JD Edwards: this supplier has no supplier number (AN8). Pick the supplier from the supplier list" in said
+    assert "A new vendor, added to the vendor list from the review screen" in said
+    page = chart_company_client.get(f"/review/{invoice_id}").text
+    assert "From the supplier list or its approved invoices" in page and "From the vendor list" not in page
+
+
+def test_with_jd_edwards_words_the_queues_reason_says_a_finding_as_its_review_screen_does(
+    chart_company, chart_company_client
+):
+    """A finding that can name suppliers is said in its check's words on the queue, as on its review screen."""
+    page = chart_company_client.get("/review").text
+    assert "This vendor is not in the vendor list imported from the ERP" in page
+    assert "not in the supplier list" not in page
+
+
+def test_with_jd_edwards_words_a_finding_added_on_the_review_screen_is_said_by_its_code_too(
+    chart_company, chart_company_client
+):
+    """The findings the review screen adds to the checks' (the AI reviewer's here) are said by their code as the
+    checks' own are, and as the queue says them (D-429, B-3707): the AI reviewer's quotes what it read, so it keeps
+    its own words (B-3714)."""
+    from ap_coder.ai import verifier
+    from tests.web.test_web_invoice import check
+
+    store = chart_company.store
+    invoice_id = chart_company.invoices["four_lines"][1]
+    name = store.get_invoice(invoice_id)["ai_output"]["vendor_name"]
+    store.queue_verification(invoice_id)
+    while store.next_verification(after_page_reader=False)["invoice_id"] != invoice_id:
+        pass
+    disputed = {"vendor_name": {"value": name, "on_page": "Pemberton Lake Hardware", "reason": "the letterhead"}}
+    store.finish_verification(invoice_id, "done", rounds=1, seconds=12.0, result={
+        "status": verifier.DISAGREES, "fields": disputed, "lines": {}, "rounds": 1, "seconds": 12.0})  # fmt: skip
+    said = _said(check(chart_company_client, invoice_id))
+    assert "VERIFIER_DISAGREES" in said
+    assert "vendor: it reads Pemberton Lake Hardware on the page" in said and "supplier: it reads" not in said

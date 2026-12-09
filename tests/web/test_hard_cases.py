@@ -10,6 +10,7 @@ digital PDF, what is coded is last year's journal. A case today's code gets wron
 import dataclasses
 import datetime as dt
 import logging
+import re
 
 import pymupdf
 import pytest
@@ -20,6 +21,7 @@ from ap_coder.coding.tax import build_gl_distribution, meals_note
 from ap_coder.core import chart
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import APPROVED, FAILED, REJECTED, REVIEW
+from ap_coder.web.core import OUR_WORDS_CODES
 from tests.pdfs import long_invoice
 from tests.review_page import ReviewPage, queue_reasons
 from tests.web.test_chart_company_walk import NEW_SUPPLIER, SEVERAL, TOO_FEW
@@ -102,9 +104,12 @@ def _one(chart_company):
     return supplier, supplier.accounts[0]
 
 
-def _sentence(words: str) -> str:
-    """A finding's words as the queue says them."""
-    return words[0].upper() + words[1:].rstrip(".")
+def _sentence(words: str, code: str = "") -> str:
+    """A finding's words as the queue and the review screen say them: in JD Edwards' words, "supplier" for "vendor"
+    when its check's ``code`` is one of fixed words (``OUR_WORDS_CODES``), else as the check wrote them (D-429)."""
+    said = words[0].upper() + words[1:].rstrip(".")
+    return re.sub(r"\b([Vv])endor(s?)\b", lambda m: ("S" if m[1] == "V" else "s") + "upplier" + m[2], said) if (
+        code in OUR_WORDS_CODES) else said  # fmt: skip
 
 
 def _left_line(accounts: list[str]) -> str:
@@ -216,7 +221,7 @@ def test_f_a_duplicate_of_an_approved_invoice(chart_company, chart_company_clien
     today = dt.date.today()
     said = DUPLICATE.format(first=first, state=f"approved on {today:%b} {today.day}")
     assert (got.severity["DUPLICATE_INVOICE"], got.found["DUPLICATE_INVOICE"]) == ("error", said)
-    assert got.queue == _sentence(said)
+    assert got.queue == _sentence(said, "DUPLICATE_INVOICE")
     assert not ReviewPage(chart_company_client, got.id).approve()["ok"]  # not in one click
 
 
@@ -227,7 +232,7 @@ def test_t_the_same_file_dropped_twice(chart_company, drop, tmp_path):
     said = DUPLICATE.format(first=first, state="waiting for review")
     assert again.id != first and (again.severity["DUPLICATE_INVOICE"], again.found["DUPLICATE_INVOICE"]) == (
         "error", said)  # fmt: skip
-    assert again.queue.startswith(_sentence(said))
+    assert again.queue.startswith(_sentence(said, "DUPLICATE_INVOICE"))
     renamed = tmp_path / "copy of four_lines.pdf"
     renamed.write_bytes(path.read_bytes())
     assert (

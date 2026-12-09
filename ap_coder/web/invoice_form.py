@@ -189,7 +189,6 @@ class Draft:
     override: str = ""  # "approve anyway, despite the errors", ticked for these errors
     override_reason: str = ""  # why, typed with it (D-75)
     reader_at: str = ""  # when OvisOCR2's reading came in, as the screen was drawn ("" before it)
-    mail_lang: str = ""
     absent: list[str] = field(default_factory=list)  # fields marked "Not on this invoice" (ABSENT_FIELDS), blank
     # The tax numbers filled from the vendor list (D-65): {"vendor": the vendor key they were filled for, "fields":
     # {field: number filled}}; {} before any fill was tried.
@@ -300,7 +299,7 @@ class Draft:
                    override=str(form.get("override") or ""),
                    override_reason=" ".join(str(form.get("override_reason") or "").split())[:300],
                    reader_at=str(form.get("reader_at") or base.reader_at),
-                   mail_lang=str(form.get("mail_lang") or ""), absent=absent, from_vendor=from_vendor,
+                   absent=absent, from_vendor=from_vendor,
                    pay_from_for=pay_from_for.strip().upper()[:3],
                    company_how=company_how if company else "")  # fmt: skip
 

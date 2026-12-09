@@ -502,15 +502,35 @@
 {% call table_card(12, "fiscal", "calendar_month", "JD Edwards' fiscal date patterns (F0008), an Excel workbook (.xlsx) or CSV", "/imports/template/") %}
   {% set offered, why = periods %}
   {% if offered %}<div class="stack" id="fiscal-offers">
-    <p class="muted">Each company's open period, the first to the last day of its A/P current period (the companies, card 9) in its fiscal date pattern. Nothing is set until you click: vouchers' G/L dates are then checked against it.</p>
-    {% if can("/jde-files/fiscal/use") %}{% for offer in offered %}
-    <form method="post" action="/jde-files/fiscal/use" class="row" data-refusal>
-      <input type="hidden" name="company" value="{{ offer.company }}">
+    <p class="muted">Each company's open period, the first to the last day of its A/P current period (the companies, card 9) in its fiscal date pattern. Companies with the same dates are offered together. Nothing is set until you click: vouchers' G/L dates are then checked against it. One company's own is changed in Settings, under JD Edwards E1.</p>
+    {% if can("/jde-files/fiscal/use") %}{% for g in period_groups %}
+    <form method="post" action="/jde-files/fiscal/use" class="stack" data-refusal>
+      <input type="hidden" name="group" value="{{ g.group }}">
+      {% for offer in g.companies %}<input type="hidden" name="company" value="{{ offer.company }}">{% endfor %}
+      <div class="row">
+      {% if g.companies | length == 1 %}{% set offer = g.companies[0] %}
       <span><b>{{ offer.company }}</b> {{ offer.name }} · {{ offer.open_from }} to {{ offer.open_to }} <span class="muted">({{ offer.why }})</span></span>
       <button class="btn" type="submit"><span class="ms" aria-hidden="true">event_available</span>Use as its open period</button>
+      {% else %}
+      <span><b>{{ g.companies | length }} companies</b> · {{ g.open_from }} to {{ g.open_to }} <span class="muted">({{ g.why }})</span></span>
+      <button class="btn" type="submit"><span class="ms" aria-hidden="true">event_available</span>Use for these {{ g.companies | length }} companies</button>
+      {% endif %}
+      </div>
+      {% if g.companies | length > 1 %}<details class="imp-more"><summary>Which companies</summary>
+        <p class="muted">{% for offer in g.companies %}<b>{{ offer.company }}</b> {{ offer.name }}{% if not loop.last %} · {% endif %}{% endfor %}</p></details>{% endif %}
     </form>
     {% endfor %}{% endif %}
   </div>{% elif why and loaded.fiscal %}<p class="muted" id="fiscal-why">{{ why }}</p>{% endif %}
+  {% if pattern_periods and can("/jde-files/fiscal/use") %}
+  <form method="post" action="/jde-files/fiscal/use" class="stack" id="fiscal-pick" data-refusal>
+    <p class="muted">No company's A/P current period is loaded (the companies, card 9): pick the open period of every company from the patterns. A company with its own open period in Settings keeps it.</p>
+    <label class="field">Open period
+      <select name="period" required><option value="">(pick a period)</option>
+        {% for p in pattern_periods %}<option value="{{ p.key }}">{{ p.label }}</option>{% endfor %}
+      </select></label>
+    <div class="row"><button class="btn" type="submit"><span class="ms" aria-hidden="true">event_available</span>Use as the open period of every company</button></div>
+  </form>
+  {% endif %}
 {% endcall %}
 </div>
 {% endblock %}

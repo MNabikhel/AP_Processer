@@ -81,6 +81,7 @@ router = page_router()  # each plain handler: one connection a request
 # (key, label) in the order of the tab bar; /settings/<key> is each tab.
 TABS: list[tuple[str, str]] = [
     ("review", "Review"),
+    ("start", "Getting started"),  # the getting-started checklist, the welcome page's (D-427)
     ("reading", "Reading"),
     ("automation", "Automation"),
     ("jde", "JD Edwards E1"),
@@ -167,6 +168,8 @@ def settings_tab(request: Request, tab: str) -> HTMLResponse:
                           **jde_context(get_store(request), request.query_params))  # fmt: skip
     if tab == "review":
         return render_tab(request, tab, **review_context(request))
+    if tab == "start":
+        return render_tab(request, tab, **start_context(request))
     if tab == "hub":
         from ap_coder.web.pages.settings_hub import hub_context
 
@@ -175,6 +178,21 @@ def settings_tab(request: Request, tab: str) -> HTMLResponse:
         return render_tab(request, tab, **data_context(get_store(request), request.query_params.get("restore", ""),
                                                        server=server_mode(request)))  # fmt: skip
     return render_tab(request, tab, **about_context(get_store(request), server=server_mode(request)))
+
+
+# --- Getting started -----------------------------------------------------------------------------------------------
+
+
+def start_context(request: Request) -> dict[str, Any]:
+    """Getting started (D-427): the checklist and its Next step, from the functions the review queue's welcome page
+    uses (``process.first_steps``, ``next_step``, ``shown_setup``), so the two count the same rows (B-503)."""
+    from ap_coder.web.pages.process import first_steps, next_step, shown_setup
+
+    store = get_store(request)
+    steps, done, needed = first_steps(store, get_settings(request), bool(sum(store.status_counts().values())))
+    steps, coming, links = shown_setup(request, steps, next_step(steps, store))
+    return {"steps": steps, "steps_done": done, "steps_needed": needed, "step_links": links, "next": coming,
+            "where": tab_url("start")}  # fmt: skip
 
 
 # --- Review --------------------------------------------------------------------------------------------------------

@@ -192,3 +192,28 @@ def test_where_people_sign_in_another_account_of_the_same_business_waits_for_nob
     assert ann.post(f"/review/{invoice_id}/approve", data=data, headers=PAGE).json()["ok"]
     assert listed.get_invoice(invoice_id)["status"] == APPROVED  # no second approval
     assert [i["id"] for i in listed.unexported_approved()] == [invoice_id]  # ready for a keying sheet
+
+
+def test_without_a_chart_the_line_under_the_supplier_box_leaves_the_tax_numbers_to_their_boxes_in_view(listed):
+    """Without a chart of accounts the tax number boxes are in view right under the Supplier box: the line under it
+    does not name them (D-428: invoice.js ``showVendorMatch``, ``data-tax-numbers``)."""
+    page = client_for(listed).get(f"/review/{add_clean(listed)}").text
+    assert "data-vendor-match" in page and "data-tax-numbers" not in page
+
+
+def test_with_a_chart_the_line_under_the_supplier_box_names_the_tax_numbers_folded_under_more_details(
+    chart_company_client, chart_company
+):
+    page = chart_company_client.get(f"/review/{chart_company.invoices['four_lines'][1]}").text
+    assert re.search(r"<div[^>]*data-vendor-match[^>]*data-tax-numbers", page)
+
+
+def test_without_jd_edwards_words_the_review_screens_findings_and_note_say_vendor_as_before(listed):
+    """The checks' findings and the note under a filled tax number box keep "vendor" without JD Edwards' words
+    (D-252, D-429)."""
+    listed.add_vendor_here("Pemberton Lake Hardware")
+    invoice_id = add_clean(listed, vendor_name="Pemberton Lake Hardware")
+    client = client_for(listed)
+    said = json.dumps(check(client, invoice_id), ensure_ascii=False)
+    assert "A new vendor, added to the vendor list from the review screen" in said and "new supplier" not in said
+    assert "From the vendor list or its approved invoices" in client.get(f"/review/{invoice_id}").text

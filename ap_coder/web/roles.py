@@ -125,6 +125,7 @@ RULES: dict[tuple[str, str], str] = {
         # Bringing invoices in, several files that are one voucher (D-216), the emails' files, a failed one again.
         "GET /process", "POST /process/upload", "POST /process/folder", "GET /process/status",
         "POST /process/voucher",
+        "GET /process/uploads",  # View uploads: the batches brought in, everyone's (D-426)
         "GET /process/inbox/{entry_id}/file/{n}", "POST /process/inbox/{entry_id}/to-queue/{n}",
         "POST /process/inbox/{entry_id}/done", "POST /review/{invoice_id}/retry",
         # Statements compared.
@@ -154,6 +155,7 @@ RULES: dict[tuple[str, str], str] = {
         "POST /search/presets", "POST /search/presets/default", "POST /search/presets/delete",  # their saved views
         # Vendors' hold and notes (off hold: controls, D-142), the setup's pages, what was learned.
         "GET /vendors", "POST /vendors/save",
+        "GET /vendors/{key:path}",  # a vendor's own page: as the list
         "GET /accounts", "GET /accounts/{table}.csv", "GET /accounts/bank/template.csv",
         "GET /jde-files",  # what is loaded of JD Edwards' exports (loading them: setup)
         "GET /jde-files/template/{key}",  # a blank template of a report's columns (D-234)

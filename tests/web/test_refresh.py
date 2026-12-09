@@ -15,6 +15,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.parse import quote
 
 import pytest
 
@@ -1387,7 +1388,7 @@ def test_the_vendor_master_and_past_codings_views_are_never_replaced_by_being_wo
     with sqlite3.connect(store.path) as conn:
         key = conn.execute("SELECT vendor_key FROM invoices LIMIT 1").fetchone()[0]
     views = {
-        "/vendors": {f"/vendors?open={key}": 'id="vendor"', "/vendors?setup=1": 'id="import" open'},
+        "/vendors": {"/vendors/" + quote(key, safe=""): 'id="vendor"', "/vendors?setup=1": 'id="import" open'},
         "/learning": {"/learning?teach=1": 'id="history" open', "/learning?history=gone": 'id="history" open'},
     }
     for report, shown in views.items():

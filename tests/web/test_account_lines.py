@@ -10,6 +10,7 @@ from html import unescape as html_unescape
 import pytest
 
 from ap_coder.core import chart
+from ap_coder.core.tax_setup import PROVINCE_NAMES
 from ap_coder.web import account_lines
 from ap_coder.web.account_lines import LINE_ACCOUNT, SAID_ABOVE
 from ap_coder.web.invoice_form import LINE_REMARK
@@ -318,14 +319,15 @@ def test_the_screen_with_a_chart_puts_the_lines_under_a_compact_header(chart_com
     text = page.text
     assert "data-menu-toggle" in text and 'class="inv-split inv-acct"' in text
     order = ['data-live="checks"', 'class="card inv-details inv-head"', 'data-live="keyed"', "data-more-details",
-             'id="lines"', 'data-fold="tax"', 'data-fold="posting"']  # fmt: skip
+             'id="lines"', 'data-grid="taxes"', 'data-fold="posting"']  # fmt: skip
     assert [text.index(mark) for mark in order] == sorted(text.index(mark) for mark in order)
     head = text[text.index('class="card inv-details inv-head"') : text.index("data-more-details")]
     for name in ("vendor_name", "invoice_number", "invoice_date", "grand_total", "tax_total", "currency", "due_date"):
         assert f'name="{name}"' in head, name
-    folded = text[text.index("data-more-details") : text.index('id="lines"')]
-    for name in ("po_number", "payment_terms", "gst_hst_registration_number", "ship_to_province", "subtotal"):
+    folded = text[text.index("data-more-details") : text.index('<section class="card inv-lines">')]
+    for name in ("po_number", "payment_terms", "gst_hst_registration_number", "subtotal"):
         assert f'name="{name}"' in folded and f'name="{name}"' not in head, name
+    assert 'name="ship_to_province"' not in folded + head  # picked beside the lines (D-421)
     assert '<details class="inv-more-details" data-more-details>' in text  # closed: nothing in it has a finding
 
 
@@ -725,3 +727,151 @@ def test_a_line_filled_on_a_guessed_business_unit_is_marked_to_check(store):
     assert view["why"] == "this supplier's usual object.subsidiary, its business unit a guess"
     picked = account_lines._view(reference, {**row, "predicted_cost_center": "0031061010"}, before, None)
     assert picked["state"] != account_lines.CHECK
+
+
+# --- the printed tax under the lines --------------------------------------------------------------------------------
+
+TAX_NAMES = ("tax_type", "tax_province", "tax_rate_pct", "tax_taxable", "tax_amount")
+
+
+def test_an_invoice_with_two_printed_taxes_approved_untouched_keeps_every_tax_row_to_the_cent(
+    chart_company, chart_company_client
+):
+    """D-418: the printed tax has no card of its own on the screen with a chart; its rows are still posted, once each,
+    so the page sent as opened keeps every tax the invoice prints (a form without them would store none)."""
+    page = _page(chart_company, chart_company_client, "quebec")
+    printed = chart_company.store.get_invoice(page.id)["ai_output"]["tax_lines"]
+    assert len(printed) >= 2
+    before = {name: page.form.get(name) for name in TAX_NAMES}
+    page.check()
+    assert {name: page.form.get(name) for name in TAX_NAMES} == before
+    assert page.approve().get("redirect")
+    kept = chart_company.store.get_invoice(page.id)["final_output"]["tax_lines"]
+    columns = ("tax_type", "rate", "taxable_amount", "tax_amount")
+    assert [[f"{t[c]:.5f}" if c != "tax_type" else t[c] for c in columns] for t in kept] == [
+        [f"{t[c]:.5f}" if c != "tax_type" else t[c] for c in columns] for t in printed
+    ]
+
+
+def test_the_printed_tax_is_corrected_under_the_lines_with_no_card_of_its_own(chart_company, chart_company_client):
+    """D-418: with a chart the "Tax as printed" card is gone; the tax rows are in the lines card's tax table fold,
+    opened by "Correct the printed tax" beside the tax sentence, with "Add a tax the reader missed"."""
+    page = _page(chart_company, chart_company_client, "quebec")
+    text = page.text
+    assert 'data-fold="tax"' not in text and "Tax as printed" not in text
+    card = text[text.index('<section class="card inv-lines">') : text.index('data-fold="posting"')]
+    fold = card[card.index('<details class="inv-taxtable"') :]
+    for name in TAX_NAMES:
+        assert text.count(f'name="{name}"') == fold.count(f'name="{name}"') >= 3, name  # two rows and the template
+    assert '<tbody data-grid="taxes">' in fold and "Add a tax the reader missed" in fold
+    assert card.index('data-live="taxline"') < card.index("data-correct-tax") < card.index('class="inv-taxtable"')
+    assert "Correct the printed tax" in card
+
+
+# --- the place of supply beside the lines ---------------------------------------------------------------------------
+
+
+def test_the_place_of_supply_is_one_select_in_the_lines_card_with_a_mention_left_under_more_details(
+    chart_company, chart_company_client
+):
+    """D-421: with a chart the province whose taxes each line's Tax box offers is picked above the lines, always
+    in view; More details only says it. One select, so one value is posted."""
+    page = _page(chart_company, chart_company_client, "one_line")
+    text = page.text
+    assert text.count('name="ship_to_province"') == 1 and len(page.form["ship_to_province"]) == 1
+    card = text[text.index('<section class="card inv-lines">') : text.index('id="lines"')]
+    pick = card[card.index('data-field="ship_to_province"') :]
+    assert 'name="ship_to_province"' in pick and "<details" not in card
+    more = text[text.index("data-more-details") : text.index('<section class="card inv-lines">')]
+    assert "data-supply-said" in more and 'data-field="ship_to_province"' not in more
+
+
+def _blank_choice(text: str) -> str:
+    select = re.search(r'<select name="ship_to_province".*?</select>', text, flags=re.S).group(0)
+    return html_unescape(re.search(r'<option value=""(?: selected)?>([^<]*)</option>', select).group(1))
+
+
+def test_the_blank_place_of_supply_names_the_province_picking_it_gives_not_the_one_printed(
+    chart_company, chart_company_client
+):
+    """B-3716: the Quebec invoice's ship-to is printed, Settings' province is Alberta: the blank choice says
+    Alberta, the province the checks use once it is picked, and says it again once the page is drawn with it
+    picked."""
+    page = _page(chart_company, chart_company_client, "quebec")
+    assert page.form["ship_to_province"] == ["QC"]
+    assert _blank_choice(page.text) == "Not printed: AB · Alberta"
+    form = {**page.form, "ship_to_province": [""]}
+    answer = chart_company_client.post(f"/review/{page.id}/check", data=form, headers=PAGE).json()
+    assert answer["supply"]["label"] == "AB · Alberta" and answer["supply"]["blank"] == "Not printed: AB · Alberta"
+    assert answer["supply"]["why"].startswith("your province (Settings)")
+    again = _page(chart_company, chart_company_client, "quebec")
+    assert again.form["ship_to_province"] == [""] and _blank_choice(again.text) == "Not printed: AB · Alberta"
+    assert re.search(r"data-supply-said>AB · Alberta<", again.text)
+
+
+def test_the_blank_place_of_supply_is_the_province_the_tax_check_takes_with_no_ship_to():
+    from types import SimpleNamespace
+
+    from ap_coder.coding.tax import place_of_supply
+    from ap_coder.web.invoice_grid import supply_line
+
+    ours = SimpleNamespace(site_provinces={"CC7": "MB"}, our_province="SK")
+    nothing = SimpleNamespace(site_provinces={}, our_province="")
+    cases = [  # (header, cost centers, setup, what the blank choice says)
+        ({"ship_to_province": "QC", "supplier_province": "ON"}, [""], ours, "Not printed: SK · Saskatchewan"),
+        ({"ship_to_province": "QC", "supplier_province": "ON"}, ["cc7"], ours, "Not printed: MB · Manitoba"),
+        ({"ship_to_province": "NB", "supplier_province": "ON"}, [], nothing, "Not printed: ON · Ontario"),
+        ({"ship_to_province": "OUTSIDE_CANADA", "supplier_province": ""}, [], ours, "Not printed: SK · Saskatchewan"),
+        ({"ship_to_province": "", "supplier_province": "NS"}, [], ours, "Not printed: SK · Saskatchewan"),
+        ({"ship_to_province": "PE", "supplier_province": ""}, [], nothing, "Unknown"),
+    ]
+    for header, centers, setup, words in cases:
+        lines = [{"predicted_cost_center": c} for c in centers]
+        assert supply_line(header, lines, setup)["blank"] == words, header
+        blank = SimpleNamespace(ship_to_province="", supplier_province=header["supplier_province"],
+                                line_items=[SimpleNamespace(predicted_cost_center=c) for c in centers])  # fmt: skip
+        checked = place_of_supply(blank, setup)
+        assert words.endswith(f"{checked} · {PROVINCE_NAMES[checked]}" if checked else "Unknown"), header
+        assert supply_line({**header, "ship_to_province": ""}, lines, setup)["blank"] == words, header
+
+
+def test_a_tax_of_another_province_points_at_the_place_of_supply_beside_the_lines(chart_company, chart_company_client):
+    """D-421: QST charged on an invoice set to Alberta: the findings about the province name the place of
+    supply, so their menu's "Go to" lands on the select beside the lines."""
+    page = _page(chart_company, chart_company_client, "quebec")
+    form = {**page.form, "ship_to_province": ["AB"]}
+    checks = chart_company_client.post(f"/review/{page.id}/check", data=form, headers=PAGE).json()["sections"]["checks"]
+    pointed = dict(re.findall(r'data-code="(\w+)" data-field-of="(\w+)"', checks))
+    assert {"TAX_PROVINCE_DIFFERS", "TAX_REGIME_MISMATCH"} <= set(pointed), checks
+    for code in ("TAX_TYPE_NOT_LEVIED", "TAX_REGIME_MISMATCH", "TAX_PROVINCE_DIFFERS"):
+        assert pointed.get(code, "ship_to_province") == "ship_to_province", code
+
+
+def test_an_unknown_place_of_supply_points_at_the_select_beside_the_lines(chart_company, chart_company_client):
+    """B-3720: no ship-to, no vendor province and none in Settings: the finding's menu goes to the place of supply
+    above the lines, and its Help says where that is."""
+    from ap_coder.ops.help import CHECKS
+
+    chart_company.store.set_setting("our_province", "")
+    page = _page(chart_company, chart_company_client, "quebec")
+    form = {**page.form, "ship_to_province": [""], "supplier_province": [""]}
+    checks = chart_company_client.post(f"/review/{page.id}/check", data=form, headers=PAGE).json()["sections"]["checks"]
+    pointed = dict(re.findall(r'data-code="(\w+)" data-field-of="(\w+)"', checks))
+    assert pointed.get("PROVINCE_UNKNOWN") == "ship_to_province", checks
+    assert "above the lines" in CHECKS["PROVINCE_UNKNOWN"].action
+
+
+def test_the_right_panel_names_its_invoice_and_lines_sections(
+    chart_company, chart_company_client, demo_template, tmp_path
+):
+    """D-424: with a chart the invoice card and the lines card each open on a one-line head; the place of supply
+    is on the lines' head. The screen without a chart keeps its own heads."""
+    text = _page(chart_company, chart_company_client, "one_line").text
+    head = text[text.index('class="card inv-details inv-head"') : text.index("data-more-details")]
+    assert '<div class="inv-card-head"><b>Invoice</b>' in head
+    lines = text[text.index('<section class="card inv-lines">') : text.index('id="lines"')]
+    named = lines[lines.index('<div class="inv-card-head inv-lines-head"><b>Lines</b>') :]
+    assert 'name="ship_to_province"' in named
+    store = copy_database(demo_template, tmp_path / "plain" / "ap_coder.db")
+    plain = client_for(store).get(f"/review/{store.list_invoices()[0]['id']}").text
+    assert "inv-card-head" not in plain and "Invoice details" in plain and "Line items" in plain

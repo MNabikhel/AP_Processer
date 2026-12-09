@@ -28,6 +28,10 @@ How AP Coder decides, in this order:
 3. Else your province (Settings → Review, "Your province").
 4. Only when none is known: the vendor's province, shown on the review screen as a guess to confirm.
 
+With a chart of accounts loaded, the place of supply is picked above the lines on the review screen, always in view:
+it sets the taxes each line's Tax box offers and the voucher's tax area, so a tax of another province is answered by
+picking the province there, not by a line's code (D-421).
+
 ## Which lines carry which tax, tax by tax
 
 Line amounts are before tax. For each tax of the place of supply, a line is in one of three states (decision D-64):

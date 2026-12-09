@@ -362,8 +362,9 @@ def vendor_findings(
     # JD Edwards' own answer says more (the voucher, paid or not) than the register the sync filled: said instead
     # of it (B-1217)
     jde_said = any(code in ("DUPLICATE_IN_ERP", "DUPLICATE_OTHER_COMPANY") for _, code, _ in live)
-    for posted in [] if jde_said else store.in_erp(coding.vendor_name, coding.invoice_number, coding.grand_total)[:2]:
-        findings.append(entered_finding(posted, posted["companies"], coding.company, "the ERP"))
+    if not jde_said:
+        findings += [said for _posted, said in in_erp_findings(store, coding.vendor_name, coding.invoice_number,
+                                                               coding.grand_total, coding.company)]  # fmt: skip
     findings += live
     for other in store.duplicates_elsewhere(
         coding.vendor_name, coding.invoice_number, coding.grand_total, exclude_invoice_id, key=key
@@ -725,6 +726,49 @@ def entered_finding(posted: dict[str, Any], companies: list[str], company: str, 
                 f"{' and '.join(others)}{said}, not {mine}: check it isn't keyed to the wrong company")  # fmt: skip
     return (ERROR, "DUPLICATE_IN_ERP", f"invoice {posted['invoice_number']} from this vendor is already in {where}"
             f"{said}: possible duplicate payment")  # fmt: skip
+
+
+def in_erp_findings(store: Store, vendor_name: str, invoice_number: str, total: float | None, company: str,
+                    an8: str | None = None) -> list[tuple[dict[str, Any], tuple[str, str, str]]]:  # fmt: skip
+    """[(the bill, its finding)] of the first two bills the register loaded holds of this invoice (``Store.in_erp``,
+    ``entered_finding``): the check's own rule, for ``vendor_findings`` and the list of them (``entered_in_erp``).
+    ``an8``: the supplier's number as ``in_erp`` takes it (None: read there)."""
+    return [(posted, entered_finding(posted, posted["companies"], company, "the ERP"))
+            for posted in store.in_erp(vendor_name, invoice_number, total, an8=an8)[:2]]  # fmt: skip
+
+
+ENTERED_SHOWN = 200  # the invoices ``entered_in_erp`` lists at most, the newest
+
+
+def entered_in_erp(store: Store, most: int = ENTERED_SHOWN) -> tuple[list[dict[str, Any]], int]:
+    """([each invoice not yet exported that the register loaded already holds, the newest first, at most ``most``],
+    how many there are): worked out now, by the check's own rule (``in_erp_findings``), never from the checks stored
+    (an invoice read before its bill was loaded has none). Each with its "bills": the register's invoice number,
+    date, gross and companies, JD Edwards' documents, and the finding's code (DUPLICATE_IN_ERP, or
+    DUPLICATE_OTHER_COMPANY under another company: D-267). An exported invoice is left out: its own voucher back in
+    the list is no duplicate (B-2149). JD Edwards' live check (D-104) is not asked: as the list loaded here has it."""
+    ids = store.vendor_ids()  # (once, not once an invoice)
+    found = []
+    for row in store.not_exported():
+        if bills := store.in_erp(row["vendor_name"] or "", row["invoice_number"] or "", row["grand_total"],
+                                 an8=master_vendor_id(ids, row["vendor_name"])):  # fmt: skip
+            found.append((row, bills))
+    shown = found[:most]
+    docs = {inv["id"]: inv["final_output"] or inv["ai_output"] or {} for inv in store.get_invoices(
+        [row["id"] for row, _bills in shown])}  # fmt: skip
+    out = []
+    for row, _bills in shown:
+        an8 = master_vendor_id(ids, row["vendor_name"])
+        company = str(docs.get(row["id"], {}).get("company") or "")
+        bills = []
+        for posted, (_severity, code, _said) in in_erp_findings(store, row["vendor_name"] or "",
+                                                                row["invoice_number"] or "", row["grand_total"],
+                                                                company, an8=an8):  # fmt: skip
+            documents = store.erp_vouchers_of(row["vendor_name"] or "", posted["invoice_number"], posted["total"],
+                                              an8=an8)  # fmt: skip
+            bills.append({**posted, "code": code, "documents": [v["erp_key"] for v in documents]})
+        out.append({**row, "company": company, "bills": bills})
+    return out, len(found)
 
 
 def _jde_live_findings(

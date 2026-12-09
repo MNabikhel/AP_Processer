@@ -312,7 +312,8 @@ def test_is_admin_on_a_laptop_and_on_the_server(monkeypatch):
 
 @pytest.mark.slow
 def test_in_a_browser_no_page_breaks_the_content_security_policy(store, server_on):
-    if chromium_path() is None:
+    chrome = chromium_path()  # before Playwright starts (B-3723)
+    if chrome is None:
         pytest.skip("Playwright with Chromium isn't installed")
     import socket
     import time
@@ -341,7 +342,7 @@ def test_in_a_browser_no_page_breaks_the_content_security_policy(store, server_o
     problems: list[str] = []
     try:
         with sync_playwright() as p:
-            chromium = p.chromium.launch(executable_path=chromium_path(), args=["--no-proxy-server"])
+            chromium = p.chromium.launch(executable_path=chrome, args=["--no-proxy-server"])
             context = chromium.new_context(viewport={"width": 1366, "height": 768})
             # As a header: the __Host- cookie is Secure, which Chromium doesn't take for this http:// address
             context.set_extra_http_headers({"Cookie": f"{SESSION_COOKIE}={session}"})

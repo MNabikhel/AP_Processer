@@ -76,7 +76,7 @@ def test_getting_started_asks_for_your_province_and_counts_it(tmp_path, monkeypa
     page = client.get("/review").text
     assert "Ontario" in page.split("Getting started", 1)[1]
     assert re.search(r"aria-label='(\d+)/(\d+)'", page).groups() == (str(int(ring[0]) + 1), "10")
-    assert "Your province" in client.get("/process").text
+    assert "Your province" in client.get("/settings/start").text  # (the checklist there too: D-427)
 
 
 # --- The review queue ---------------------------------------------------------------------------------------------
@@ -121,8 +121,8 @@ def test_approve_also_opens_the_invoice_that_followed_on_screen(client, store):
     answer = client.post(f"/review/{current}/approve", data=data, headers=PAGE).json()
     if not answer.get("ok"):  # a check to tick first: "Approve anyway"
         key = invoice_view.analyse(store, Settings(), store.reference_data(), store.get_invoice(current),
-                                   invoice_form.Draft.stored(store.get_invoice(current)["ai_output"]),
-                                   "Pat Tester").live["bar"]["override_key"]  # fmt: skip
+                                   invoice_form.Draft.stored(store.get_invoice(current)["ai_output"])
+                                   ).live["bar"]["override_key"]  # fmt: skip
         answer = client.post(
             f"/review/{current}/approve",
             data={**data, "override": key, "override_reason": "checked with the buyer"},

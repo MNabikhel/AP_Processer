@@ -253,7 +253,7 @@ def test_the_new_suppliers_line_is_left_with_no_account_offered(chart_company, c
     assert not any("candidates" in line or "decided_by" in line for line in stored)
     assert list(page.findings) == ["GL_UNASSIGNED", "CC_UNASSIGNED", "VENDOR_NOT_IN_MASTER", "JDE_NO_AN8",
                                    "NO_TAX_CHARGED"]  # fmt: skip
-    assert page.not_ready == "JD Edwards: this vendor has no supplier number (AN8)"
+    assert page.not_ready == "JD Edwards: this supplier has no supplier number (AN8)"  # (JD Edwards' words, D-429)
 
 
 # --- the chart's checks -------------------------------------------------------------------------------------------
@@ -558,7 +558,7 @@ def test_the_new_suppliers_invoice_cannot_be_approved_until_the_supplier_has_its
     page = _coded(chart_company_client, chart_company, "usd_new_supplier")
     assert not page.check()["allow"]
     assert {"VENDOR_NOT_IN_MASTER", "JDE_NO_AN8"} <= set(page.findings)
-    assert page.not_ready == "JD Edwards: this vendor has no supplier number (AN8)"
+    assert page.not_ready == "JD Edwards: this supplier has no supplier number (AN8)"  # (JD Edwards' words, D-429)
     assert page.approve() == {"ok": False, "error": f"Not ready: {page.not_ready}."}
     refused = post(chart_company_client, "/exports/create", {"fmt": jde_keying.FORMAT, "ids": [invoice_id]})
     assert (refused.status_code, refused.json()) == (400, {

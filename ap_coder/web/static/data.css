@@ -81,6 +81,11 @@ fieldset.radios legend {float: left; margin-right: 6px; padding: 0;}
 section.card.sample .card-head {align-items: center;}
 section.card.sample .apc-empty-sm {flex: 1;}
 .batch-pick {align-items: center;}
+/* The list's filter: a search box and a category list, in place of a pill a category */
+.acc-search {flex: 0 1 360px; min-width: 0; position: relative; display: flex; align-items: center;}
+.acc-search .ms {position: absolute; left: 9px; color: var(--lg-subtle);}
+.acc-search input {width: 100%; padding-left: 34px;}
+.acc-filter select {max-width: 100%;}
 
 /* Space between a form's table and its buttons */
 .card form:not(.stack):not(.row) > * + * {margin-top: 12px;}

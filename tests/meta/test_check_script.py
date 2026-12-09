@@ -38,6 +38,18 @@ def test_a_changed_test_runs_itself_and_a_page_script_its_page_tests():
     assert "tests/web/test_web_invoice.py" in check.tests_for(["ap_coder/web/static/js/invoice.js"])
 
 
+def test_the_review_screens_script_and_template_bring_its_browser_tests_named_otherwise():
+    """B-3715: the review screen's account picker, its tax and lines and its fit in every window are tested in a
+    browser in files not named after invoice.js or invoice.html: a change to either ran none of them, so a defect of
+    the screen's main path got through the check."""
+    for changed in ("ap_coder/web/static/js/invoice.js", "ap_coder/web/templates/invoice.html"):
+        picked = check.tests_for([changed])
+        for test in ("test_account_picker.py", "test_review_tax_and_lines.py", "test_screens_fluid.py",
+                     "test_web_invoice.py", "test_web_invoice_together.py", "test_invoice_totals.py"):  # fmt: skip
+            assert f"tests/web/{test}" in picked, (changed, test)
+        assert "tests/erp/test_invoice_summary.py" in picked, changed
+
+
 def test_a_script_the_package_and_the_shared_test_files_bring_their_tests():
     assert "tests/launcher/test_update.py" in check.tests_for(["scripts/upgrade.py"])
     assert check.picks(["ap_coder/__init__.py"]) == {"ap_coder/__init__.py": {"tests/meta/test_moved_modules.py"}}
