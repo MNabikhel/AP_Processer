@@ -99,11 +99,12 @@ format, a bank's or another system's behaviour, or what a spec, a report or anot
 each. Give its J-nn or T-nn when a facts doc already states it. Read only; change nothing.`,
   { label: 'facts:list', phase: 'Facts', schema: CLAIMS, agentType: 'developer' })
 // An agent that returns nothing (skipped, or its request failed for good) gave no answer: the run stops and names
-// it, never building as if no claim had needed a check. Resumed in the same session, the answers before it are kept.
-const gone = (label) => {
-  throw new Error(`${label} returned nothing: the facts were not checked, so nothing was built. Run it again.`)
+// it, never going on as if it had answered. Resumed in the same session, the answers before it are kept.
+const gone = (label, left) => {
+  throw new Error(`${label} returned nothing: ${left}. Run it again.`)
 }
-if (!listed) gone('facts:list')
+const UNCHECKED = 'the facts were not checked, so nothing was built'
+if (!listed) gone('facts:list', UNCHECKED)
 const claims = listed.claims || []
 
 const check = (who) => agent(`${RULES}
@@ -116,8 +117,8 @@ unverifiable (no public source: say what is unknown). A source for each: its URL
 CLAIMS: ${JSON.stringify(claims)}`,
   { label: `facts:check-${who}`, phase: 'Facts', schema: CHECKED, agentType: 'developer' })
 const [first, second] = await parallel([() => check('a'), () => check('b')])
-if (!first) gone('facts:check-a')
-if (!second) gone('facts:check-b')
+if (!first) gone('facts:check-a', UNCHECKED)
+if (!second) gone('facts:check-b', UNCHECKED)
 
 // A verdict stands only when both checks give it; a claim either one contradicts is contradicted; any other
 // disagreement leaves it unverifiable (made harmless or configurable, never built on as it is).
@@ -154,15 +155,17 @@ with its source, in the same change. Test-first: a failing test, the change, its
 B|D --file F), a commit each piece; python scripts/check.py passing at the end.
 FACTS: ${JSON.stringify(facts)}`,
   { label: `build:${branch}`, phase: 'Build', schema: BUILT, agentType: 'developer' })
+if (!built) gone(`build:${branch}`, 'what it left on the branch is not known and was not reviewed')
 
 phase('Review')
-const review = built && await agent(`${RULES}
+const review = await agent(`${RULES}
 Review branch ${branch} (worktree ${built.worktree}) adversarially, commit by commit, as .claude/agents/reviewer.md
 says. The builder's report: ${JSON.stringify(built)}
 The facts it was to build on, with their verdicts: ${JSON.stringify(facts)}
 Besides the checklist: every outside claim the change rests on has a verdict and a source; spot-check at least one
 source yourself; code built on a contradicted or unchecked claim, or a company's value in code, is a finding.`,
   { label: `review:${branch}`, phase: 'Review', schema: REVIEWED, agentType: 'reviewer' })
+if (!review) gone(`review:${branch}`, 'the branch was built and has not been reviewed')
 
 // Logged, not returned: a top-level return is not valid JavaScript in a module (node --check).
 log(JSON.stringify({ facts, built, review }))

@@ -5,6 +5,7 @@ keeps each list a deliberate choice."""
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -93,6 +94,8 @@ ANSWERS = {
 
 def _check_then_build(tmp_path: Path, answers: dict) -> dict:
     node = shutil.which("node")
+    if not node and os.environ.get("GITHUB_ACTIONS") == "true":
+        pytest.fail("no Node.js on CI: the saved workflow's tests would pass by never running")
     if not node:
         pytest.skip("Node.js, which runs the saved workflow here, is not installed")
     saved = (ROOT / ".claude" / "workflows" / "check-then-build.js").read_text(encoding="utf-8")
@@ -115,8 +118,29 @@ def test_check_then_build_checks_the_facts_then_builds_then_reviews(tmp_path):
 def test_check_then_build_builds_nothing_when_an_agent_of_its_facts_step_returns_nothing(tmp_path, gone):
     """B-3787: an agent the Workflow tool gives up on returns nothing. With no list of claims the two checks got an
     empty list, "0 of 0 claims confirmed by both checks" was said and the build went ahead on no fact at all; with a
-    check gone every claim came out unverifiable, as if a source had been looked for and not found. The run stops
-    and names the agent, so the session that started it runs it again."""
+    check gone every claim the other check did not contradict came out unverifiable, as if a source had been looked
+    for and not found. The run stops and names the agent, so the session that started it runs it again."""
     out = _check_then_build(tmp_path, {label: answer for label, answer in ANSWERS.items() if label != gone})
     assert not [label for label in out["started"] if label.startswith(("build:", "review:"))], out["started"]
     assert gone in out["stopped"], out
+
+
+@pytest.mark.parametrize("gone", ["build:a-branch", "review:a-branch"])
+def test_check_then_build_stops_when_its_build_or_its_review_agent_returns_nothing(tmp_path, gone):
+    """B-3787: a build agent that returned nothing ended the run with no review and no word of it, and a review agent
+    that returned nothing ended it like a run whose branch had been reviewed. The run stops and names the agent."""
+    out = _check_then_build(tmp_path, {label: answer for label, answer in ANSWERS.items() if label != gone})
+    assert gone in out["stopped"], out
+    assert out["started"][-1] == gone, out["started"]  # and nothing is started after it
+
+
+def test_the_saved_workflows_tests_fail_on_ci_without_node_and_skip_elsewhere(tmp_path, monkeypatch):
+    """They skip where Node.js is not installed (a laptop); on GitHub's CI that would let them pass by never running,
+    as the browser tests once could (AP_REQUIRE_BROWSER)."""
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    with pytest.raises(pytest.skip.Exception):
+        _check_then_build(tmp_path, ANSWERS)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    with pytest.raises(pytest.fail.Exception):
+        _check_then_build(tmp_path, ANSWERS)
