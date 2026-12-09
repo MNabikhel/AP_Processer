@@ -98,7 +98,13 @@ List every claim this task depends on about something outside the code: how JD E
 format, a bank's or another system's behaviour, or what a spec, a report or another agent says. One testable claim
 each. Give its J-nn or T-nn when a facts doc already states it. Read only; change nothing.`,
   { label: 'facts:list', phase: 'Facts', schema: CLAIMS, agentType: 'developer' })
-const claims = (listed && listed.claims) || []
+// An agent that returns nothing (skipped, or its request failed for good) gave no answer: the run stops and names
+// it, never building as if no claim had needed a check. Resumed in the same session, the answers before it are kept.
+const gone = (label) => {
+  throw new Error(`${label} returned nothing: the facts were not checked, so nothing was built. Run it again.`)
+}
+if (!listed) gone('facts:list')
+const claims = listed.claims || []
 
 const check = (who) => agent(`${RULES}
 Check each claim below against its primary source: Oracle's documentation (docs.oracle.com); the CRA, Revenu Québec
@@ -110,10 +116,12 @@ unverifiable (no public source: say what is unknown). A source for each: its URL
 CLAIMS: ${JSON.stringify(claims)}`,
   { label: `facts:check-${who}`, phase: 'Facts', schema: CHECKED, agentType: 'developer' })
 const [first, second] = await parallel([() => check('a'), () => check('b')])
+if (!first) gone('facts:check-a')
+if (!second) gone('facts:check-b')
 
 // A verdict stands only when both checks give it; a claim either one contradicts is contradicted; any other
 // disagreement leaves it unverifiable (made harmless or configurable, never built on as it is).
-const byId = (result) => Object.fromEntries(((result && result.verdicts) || []).map((v) => [v.id, v]))
+const byId = (result) => Object.fromEntries((result.verdicts || []).map((v) => [v.id, v]))
 const one = byId(first)
 const two = byId(second)
 const facts = claims.map((claim) => {
