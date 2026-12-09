@@ -101,8 +101,8 @@ each. Give its J-nn or T-nn when a facts doc already states it. Read only; chang
 const claims = (listed && listed.claims) || []
 
 const check = (who) => agent(`${RULES}
-Check each claim below against its PRIMARY source: Oracle's documentation (docs.oracle.com); the CRA, Revenu Québec
-or the province's act and bulletins; the format's own specification; the code itself. Try to REFUTE each one: assume
+Check each claim below against its primary source: Oracle's documentation (docs.oracle.com); the CRA, Revenu Québec
+or the province's act and bulletins; the format's own specification; the code itself. Try to refute each one: assume
 it is wrong until a primary source shows it. A claim a facts doc states is checked against the source the doc cites.
 Verdicts: confirmed (a primary source says so); contradicted (a source says otherwise: give the true fact); company
 practice (each company's own choice: say whether AP Coder should take it from a setting or a loaded table);
@@ -138,7 +138,7 @@ phase('Build')
 const built = await agent(`${RULES}
 TASK: ${task}
 Work on branch ${branch} in its own worktree (.claude/worktrees/${branch}, added from origin/main when it is not
-there); run from its root with PYTHONPATH set to it. Build ONLY on the facts below, as their verdicts say:
+there); run from its root with PYTHONPATH set to it. Build only on the facts below, as their verdicts say:
 confirmed: build on it. Company practice: a setting, or read from a loaded table; never a company's values in code.
 Contradicted: build on the true fact given, never on the claim. Unverifiable: make it harmless or configurable, and
 say so in the entry. A confirmed fact the facts docs lack goes into docs/JDE_E1_FACTS.md or docs/TAX_LAW_FACTS.md,
