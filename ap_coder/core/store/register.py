@@ -23,9 +23,9 @@ from collections.abc import Iterable
 from typing import Any
 
 from ..keys import company_code, master_vendor_id, register_keys
-from ..memory import vendor_key
-from ._base import _in_list, _norm_number, _now
-from .dialect import ROWID, add_column, begin_write, table_names
+from ..memory import AUTONOMOUS_REVIEWER, vendor_key
+from ._base import APPROVED, _in_list, _norm_number, _now
+from .dialect import ROWID, add_column, begin_write, json_get, json_valid, table_names
 from .dialect import columns as table_columns
 from .journal import supplier_key as journal_supplier
 from .learning import one_snapshot
@@ -340,6 +340,23 @@ class RegisterMixin:
                 found |= {r[0] for r in conn.execute(
                     "SELECT DISTINCT substr(erp_key, 1, instr(erp_key, '-') - 1) FROM erp_vouchers "
                     "WHERE vendor_key = ?", (vendor,))}  # fmt: skip
+        return {company_code(c) for c in found if str(c or "").strip()}
+
+    def approved_companies(self, key: str) -> set[str]:
+        """The companies of the invoices filed under the vendor ``key`` (``vendor_key_for``) that a person picked
+        (their coding's ``company_how``, ``companies.PICKED``: never one the name, a PO, the history or the business
+        units decided, nor one kept with no "how") and approved here, and that stay approved (not reopened or rejected
+        since; one waiting for a second approver not yet; one AP Coder approved alone never): what a name on the page
+        is confirmed by beside ``supplier_companies`` (``companies._decided``, D-431, B-3756), never the name itself.
+        Read off the index of the vendor's invoices."""
+        if not key:
+            return set()
+        with self._conn() as conn:
+            found = {r[0] for r in conn.execute(
+                f"SELECT DISTINCT CASE WHEN {json_valid('final_output')} THEN CASE WHEN "
+                f"{json_get('final_output', '$.company_how')} = ? THEN {json_get('final_output', '$.company')} END "
+                "END FROM invoices WHERE vendor_key = ? AND status = ? AND COALESCE(reviewer, '') != ?",
+                ("picked", key, APPROVED, AUTONOMOUS_REVIEWER))}  # fmt: skip
         return {company_code(c) for c in found if str(c or "").strip()}
 
     # --- JD Edwards' vouchers, from the API's sync (D-181) ----------------------------------------------

@@ -16,6 +16,7 @@ import subprocess
 import sys
 import threading
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1491,6 +1492,8 @@ def test_the_launchers_table_finder_comes_from_its_mirror_when_its_site_never_an
 
     monkeypatch.setattr(launch, "plain_download", lambda: True)  # GitHub's ZIP
     monkeypatch.setattr(fetch_models, "intact", lambda path, model: path.is_file() and path.stat().st_size > 0)
+    pinned = tuple(replace(m, sha256=hashlib.sha256(b"model").hexdigest()) for m in offline.ocr_files())
+    monkeypatch.setattr(offline, "ocr_files", lambda: pinned)  # (in place and intact: each start checks the SHA-256)
     for model in offline.ocr_files():  # (in place)
         (offline.model_dir() / model.name).write_bytes(b"model")
     finder = tmp_path / "data_models" / offline.TABLE_FINDER_NAME
@@ -2007,3 +2010,657 @@ def test_the_lock_file_says_no_holder_once_its_start_has_let_go(lock, tmp_path, 
     assert lock.lock_holders_data().endswith("demo")
     lock.release_lock()
     assert lock.lock_holders_data() == ""
+
+
+def test_the_readiness_summary_warns_when_scans_are_read_with_one_ocr_engine(launch, no_models, monkeypatch):
+    """The OCR line was a green tick when scans were read by one engine, and it took PP-OCRv5's files by their
+    presence while capture checks their SHA-256 (a damaged file: "OCR for scanned invoices", read with one). It is a
+    warning now, checked as capture does; with both engines intact it is the same tick and words as before (B-3730)."""
+    from ap_coder.ops import offline
+
+    files = {"v4_det.onnx": b"made-up v4", "cls.onnx": b"made-up cls", "v5_det.onnx": b"made-up v5"}
+    pinned = {name: offline.ModelFile(name, f"https://models.invalid/{name}", hashlib.sha256(data).hexdigest())
+              for name, data in files.items()}  # fmt: skip
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: (pinned["v4_det.onnx"], pinned["cls.onnx"]))
+    monkeypatch.setattr(offline, "ppocrv5_files", lambda: (pinned["v5_det.onnx"], pinned["cls.onnx"]))
+    monkeypatch.setattr(offline, "ocr_files", lambda: tuple(pinned.values()))
+    monkeypatch.setattr(launch, "chat_status", lambda: SimpleNamespace(reachable=False, active=False, server="-"))
+    monkeypatch.setattr(launch, "setup_check_lines", lambda: [])
+    monkeypatch.setattr(launch, "plain_download", lambda: True)  # GitHub's ZIP
+    folder = offline.model_dir()
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+
+    def ocr_line() -> tuple[str, str]:
+        (line,) = [line for line in launch.readiness(("ok", "Packages: -")) if line[1].startswith("OCR")]
+        return line
+
+    assert ocr_line() == ("ok", "OCR for scanned invoices")
+    (folder / "v5_det.onnx").write_bytes(b"damaged")
+    assert ocr_line() == ("warn", f"OCR for scanned invoices ({launch.one_engine(True)})")
+    (folder / "v5_det.onnx").unlink()
+    assert ocr_line() == ("warn", f"OCR for scanned invoices ({launch.one_engine(True)})")
+
+
+@pytest.fixture
+def copy_in(no_models, monkeypatch, tmp_path):
+    """Two made-up OCR model files, each with its pinned SHA-256, and the data folder's models folder IT copies them
+    into by hand."""
+    from ap_coder.ops import offline
+
+    files = {"v5_det.onnx": b"made-up v5 det", "v5_rec.onnx": b"made-up v5 rec"}
+    pinned = tuple(offline.ModelFile(name, f"https://www.modelscope.cn/{name}", hashlib.sha256(data).hexdigest())
+                   for name, data in files.items())  # fmt: skip
+    monkeypatch.setattr(offline, "ocr_files", lambda: pinned)
+    folder = tmp_path / "data_models"  # (no_models: the data folder's models folder)
+    folder.mkdir()
+    return no_models, folder, files
+
+
+def test_ocr_model_files_copied_into_the_data_folders_models_folder_are_put_in_place_at_the_next_start(
+    launch, copy_in, monkeypatch, capsys
+):
+    """On a copy that cannot download (AP_ALLOW_INTERNET=0 here), the second OCR engine had no repair but the offline
+    bundle. Its files copied by hand into the data folder's models folder are put in place at the next start, each only
+    if its SHA-256 is the pinned one; none is downloaded. A file copied there makes a failed try run again (D-432)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    state: dict = {}
+    launch.ensure_models(first=True, state=state)  # nothing copied in yet: said once, with the repair
+    out = capsys.readouterr().out
+    assert "never downloads them" in out and offline.ppocrv5_repair() in out and state["models_failed"]
+    launch.ensure_models(first=False, state=state)
+    assert capsys.readouterr().out == ""  # (not tried again: nothing changed)
+
+    (folder / "v5_det.onnx").write_bytes(files["v5_det.onnx"])
+    (folder / "v5_rec.onnx").write_bytes(b"damaged")
+    launch.ensure_models(first=False, state=state)  # a file copied in: tried again
+    target = offline.model_dir()
+    assert (target / "v5_det.onnx").read_bytes() == files["v5_det.onnx"] and not (target / "v5_rec.onnx").exists()
+    assert "models_failed" in state and "OCR models ready" not in capsys.readouterr().out
+
+    (folder / "v5_rec.onnx").write_bytes(files["v5_rec.onnx"])  # the right file this time
+    launch.ensure_models(first=False, state=state)
+    out = capsys.readouterr().out
+    assert (target / "v5_rec.onnx").read_bytes() == files["v5_rec.onnx"] and "models_failed" not in state
+    assert f"OCR models ready: 1 copied from {folder}; 1 already in place." in out
+    assert downloads == []
+
+
+def test_a_copy_from_the_code_alone_on_a_blocked_network_takes_the_copied_in_files_without_downloading(
+    launch, copy_in, monkeypatch, capsys, tmp_path
+):
+    """From GitHub's ZIP on a network that blocks the model sites (the table finder's model in place): the OCR model
+    files IT copied into the data folder's models folder are put in place and nothing is asked of the sites (D-432)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setattr(launch, "plain_download", lambda: True)
+    monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "data_models" / "finder.onnx")
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    state: dict = {}
+    launch.ensure_models(first=True, state=state)
+    out = capsys.readouterr().out
+    assert downloads == [] and "Downloading" not in out and "models_failed" not in state
+    assert f"OCR models ready: 2 copied from {folder}." in out
+
+
+def test_a_damaged_ocr_model_file_is_repaired_at_a_later_start_as_the_words_say(launch, copy_in, monkeypatch, capsys):
+    """A damaged PP-OCRv5 file in place (the right name, the wrong bytes) is one engine for capture, and the launcher's
+    readiness line, Settings → Reading and the doctor say what repairs it: the files copied into the data folder's
+    models folder, the bundle unzipped again, or a download at the next start. On a later start the launcher only
+    looked whether the files were there, so none of these ever replaced it. Each file is checked by its SHA-256 at
+    every start now, as capture checks it (B-3738)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    target = offline.model_dir()
+    (target / "v5_det.onnx").write_bytes(b"damaged")
+    (target / "v5_rec.onnx").write_bytes(files["v5_rec.onnx"])
+    state: dict = {}
+    launch.ensure_models(first=False, state=state)  # nothing copied in: said once, with the repair
+    out = capsys.readouterr().out
+    assert offline.ppocrv5_repair() in out and state["models_failed"]
+    assert (target / "v5_det.onnx").read_bytes() == b"damaged"
+
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    launch.ensure_models(first=False, state=state)
+    out = capsys.readouterr().out
+    assert (target / "v5_det.onnx").read_bytes() == files["v5_det.onnx"] and "models_failed" not in state
+    assert f"OCR models ready: 1 copied from {folder}; 1 already in place." in out
+    assert downloads == []
+
+
+def test_a_damaged_ocr_model_file_is_put_back_from_the_bundles_models_folder_at_a_later_start(
+    launch, no_models, monkeypatch, tmp_path, capsys
+):
+    """On a copy from the offline bundle, a damaged PP-OCRv5 file is put back from the bundle's models folder at the
+    next start, as the words for it say (unzip the bundle again, then start AP Coder), with nothing downloaded
+    (B-3738)."""
+    fetch_models, downloads = no_models
+    from ap_coder.ops import offline
+
+    data = b"made-up v5 det"
+    model = offline.ModelFile("v5_det.onnx", "https://www.modelscope.cn/v5_det.onnx", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(offline, "ocr_files", lambda: (model,))
+    bundle = tmp_path / "models"
+    bundle.mkdir()
+    (bundle / model.name).write_bytes(data)
+    target = offline.model_dir()
+    (target / model.name).write_bytes(b"damaged")
+    state: dict = {}
+    launch.ensure_models(first=False, state=state)
+    assert (target / model.name).read_bytes() == data and "models_failed" not in state
+    assert "OCR models ready" in capsys.readouterr().out and downloads == []
+
+
+@pytest.fixture
+def held(monkeypatch):
+    """The OCR model files another program holds without read sharing (on Windows: a copy still writing it): opening
+    one to check its SHA-256 raises, as Windows does. Add a path to hold it, remove it to let go."""
+    from ap_coder.ops import offline
+
+    paths: set[Path] = set()
+    real = offline.sha256
+
+    def sha256(path):
+        if Path(path) in paths:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another "
+                                  "process", str(path))  # fmt: skip
+        return real(path)
+
+    monkeypatch.setattr(offline, "sha256", sha256)
+    return paths
+
+
+def _ocr_line(launch, monkeypatch) -> tuple[str, str]:
+    monkeypatch.setattr(launch, "chat_status", lambda: SimpleNamespace(reachable=False, active=False, server="-"))
+    monkeypatch.setattr(launch, "setup_check_lines", lambda: [])
+    (line,) = [line for line in launch.readiness(("ok", "Packages: -")) if line[1].startswith("OCR")]
+    return line
+
+
+@pytest.mark.parametrize("first", [False, True], ids=["later start", "first start"])
+def test_an_ocr_model_file_that_cannot_be_read_never_stops_the_start(launch, copy_in, held, monkeypatch, capsys, first):
+    """A PP-OCRv5 file in place that another program holds (or a copy still writes) raised PermissionError where its
+    SHA-256 is checked, now at every start (B-3738): the start stopped on "an unexpected error". It counts as not
+    there: the start goes on, said and warned as for a missing engine, and the file is left where it is (B-3741)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: ())
+    monkeypatch.setattr(offline, "ppocrv5_files", offline.ocr_files)
+    target = offline.model_dir()
+    for name, data in files.items():
+        (target / name).write_bytes(data)
+    held.add(target / "v5_rec.onnx")
+    state: dict = {}
+    launch.ensure_models(first=first, state=state)
+    out = capsys.readouterr().out
+    assert offline.ppocrv5_repair() in out and state["models_failed"]
+    assert _ocr_line(launch, monkeypatch) == ("warn", f"OCR for scanned invoices ({launch.one_engine(True)})")
+    assert (target / "v5_rec.onnx").read_bytes() == files["v5_rec.onnx"] and downloads == []
+    held.clear()  # let go: the next start finds both engines
+    launch.ensure_models(first=False, state=state)
+    assert "models_failed" not in state and capsys.readouterr().out == ""
+    assert _ocr_line(launch, monkeypatch) == ("ok", "OCR for scanned invoices")
+
+
+def test_an_ocr_model_file_still_being_copied_in_is_passed_over_and_taken_at_the_next_start(
+    launch, copy_in, held, monkeypatch, capsys
+):
+    """A file in the data folder's models folder still being copied in (held, on Windows) stopped the start where it
+    was checked (D-432). It is passed over, said, and not taken as a try that failed: the next start takes it, even
+    with nothing changed in that folder (B-3741)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    held.add(folder / "v5_rec.onnx")
+    state: dict = {}
+    launch.ensure_models(first=True, state=state)
+    out = capsys.readouterr().out
+    target = offline.model_dir()
+    assert (target / "v5_det.onnx").read_bytes() == files["v5_det.onnx"]
+    assert sorted(p.name for p in target.iterdir()) == ["v5_det.onnx"]  # (nothing under its name, no .part left)
+    assert f"v5_rec.onnx in {folder} could not be read yet: it is taken at the next start." in out
+    assert "models_failed" not in state
+    held.clear()
+    launch.ensure_models(first=False, state=state)
+    out = capsys.readouterr().out
+    assert (target / "v5_rec.onnx").read_bytes() == files["v5_rec.onnx"] and "models_failed" not in state
+    assert f"OCR models ready: 1 copied from {folder}; 1 already in place." in out and downloads == []
+
+
+def test_a_copy_in_cut_off_half_way_leaves_no_damaged_file_under_the_models_name(launch, copy_in, monkeypatch, capsys):
+    """A copy from the data folder's models folder that fails half-way (the source let go of, a full disk) leaves
+    nothing under the model's own name, nor its part: the start goes on, and the next one copies it again (B-3741)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    real = fetch_models.shutil.copyfile
+
+    def cut_off(src, dst):
+        Path(dst).write_bytes(Path(src).read_bytes()[:5])
+        raise PermissionError(13, "The process cannot access the file", str(src))
+
+    monkeypatch.setattr(fetch_models.shutil, "copyfile", cut_off)
+    state: dict = {}
+    launch.ensure_models(first=True, state=state)
+    target = offline.model_dir()
+    assert list(target.iterdir()) == [] and "Couldn't get v5_det.onnx" in capsys.readouterr().out
+    monkeypatch.setattr(fetch_models.shutil, "copyfile", real)
+    launch.ensure_models(first=False, state=state)
+    assert sorted(p.name for p in target.iterdir()) == ["v5_det.onnx", "v5_rec.onnx"] and downloads == []
+
+
+@pytest.mark.parametrize("fault", ["disk full", "destination", "source"])
+def test_a_copy_in_that_fails_says_why_in_true_words_at_each_start(launch, copy_in, monkeypatch, capsys, fault):
+    """Offline, a copy from the data folder's models folder that failed said "Copying the OCR models from ... (once)."
+    and "the download didn't finish" at every start: nothing is downloaded, and a full disk or a folder that cannot be
+    written to was never named. It says the copy didn't finish, why where the error tells it, and that it is tried
+    again at the next start, which it still is (B-3741)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    target = offline.model_dir()
+
+    def failing(src, dst):
+        if fault == "disk full":
+            raise OSError(28, "No space left on device")
+        if fault == "destination":
+            raise PermissionError(13, "Permission denied", str(dst))
+        raise PermissionError(13, "The process cannot access the file", str(src))
+
+    monkeypatch.setattr(fetch_models.shutil, "copyfile", failing)
+    cause = {"disk full": "the disk is full", "destination": f"the folder {target} cannot be written to",
+             "source": "the file could not be read"}[fault]  # fmt: skip
+    state: dict = {}
+    for start in range(3):
+        launch.ensure_models(first=start == 0, state=state)
+        out = capsys.readouterr().out
+        assert f"Copying the OCR models from {folder}.\n" in out and "(once)" not in out, start
+        for name in files:
+            said = f"  Couldn't get {name}: the copy didn't finish because {cause}; it is tried again at the next start"
+            assert said + ".\n" in out, (start, out)
+        assert "download" not in out and "models_failed" not in state
+    assert list(target.iterdir()) == [] and downloads == []
+
+
+@pytest.mark.parametrize("held", ["the model file", "its part"])
+def test_a_copy_in_stopped_by_a_file_another_program_holds_never_says_the_folder_cannot_be_written(
+    launch, copy_in, monkeypatch, capsys, held
+):
+    """A copy from the data folder's models folder refused on one file of the models folder (the damaged model file
+    it replaces, or a ".part" left by an earlier try, held by an antivirus or a sync tool, or read-only) said "the
+    folder ... cannot be written to", which sends a person to the folder's rights: the folder can be written. It says
+    a file in the folder is in use by another program or read-only; a full disk or a folder that cannot be written to
+    is said as before, with no parentheses inside the parentheses of the closing line (B-3766)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    target = offline.model_dir()
+    model = target / "v5_rec.onnx"
+    model.write_bytes(b"damaged")
+    refused = model if held == "the model file" else target / "v5_rec.onnx.part"
+    refused.write_bytes(b"damaged")
+    real_copy, real_replace = fetch_models.shutil.copyfile, fetch_models.os.replace
+
+    def copy(src, dst):
+        if Path(dst) == refused:
+            raise PermissionError(13, "The process cannot access the file", str(dst))
+        return real_copy(src, dst)
+
+    def replace(src, dst):
+        if Path(dst) == refused:
+            raise PermissionError(13, "Access is denied", str(src), None, str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(fetch_models.shutil, "copyfile", copy)
+    monkeypatch.setattr(fetch_models.os, "replace", replace)
+    launch.ensure_models(first=False, state={})
+    out = capsys.readouterr().out
+    assert (
+        f"  Couldn't get v5_rec.onnx: the copy didn't finish because a file in the folder {target} is in use by "
+        "another program or read-only; it is tried again at the next start.\n"
+    ) in out, out
+    assert "cannot be written" not in out and (target / "v5_det.onnx").read_bytes() == files["v5_det.onnx"]
+    full = fetch_models.copy_reason(OSError(28, "No space left on device"), folder, target)
+    assert full == "the copy didn't finish because the disk is full"
+
+
+@pytest.mark.parametrize("downloads_allowed", [False, True])
+def test_a_copy_in_refused_where_its_files_cannot_even_be_looked_at_never_stops_the_start(
+    launch, copy_in, monkeypatch, capsys, tmp_path, downloads_allowed
+):
+    """A copy from the data folder's models folder refused on a file of a models folder whose files cannot even be
+    looked at (no right to search it, or a path the system refuses): telling a file in use from a folder that cannot
+    be written to asked whether that file is there, which raised on Python 3.11 to 3.13, and the start stopped on "an
+    unexpected error" (Python 3.14 answers "not there" instead). A look that fails is taken as not there on every
+    Python: a folder whose files cannot be looked at cannot be written to either, and that is said; the start goes on,
+    offline and with downloads allowed (B-3770). ``Path.exists`` is what the code calls, so it stands in for the
+    refused look (``os.stat`` is not reached by it on every Python)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: downloads_allowed)
+    monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "finder.onnx")  # (in place: nothing to get)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    target = offline.model_dir()
+    real_exists = Path.exists
+
+    def refused(src, dst):
+        raise PermissionError(13, "Permission denied", str(dst))
+
+    def exists(self, *args, **kwargs):
+        if self.parent == target:
+            raise PermissionError(13, "Permission denied", str(self))
+        return real_exists(self, *args, **kwargs)
+
+    monkeypatch.setattr(fetch_models.shutil, "copyfile", refused)
+    monkeypatch.setattr(Path, "exists", exists)
+    state: dict = {}
+    for start in range(2):
+        launch.ensure_models(first=start == 0, state=state)
+        out = capsys.readouterr().out
+        for name in files:
+            said = f"  Couldn't get {name}: the copy didn't finish because the folder {target} cannot be written to"
+            assert said in out, (start, out)
+        assert "in use by another program" not in out
+    assert list(target.iterdir()) == [] and downloads == []
+
+
+@pytest.mark.parametrize("allowed_by", ["the code alone", "the opt-in"])
+def test_with_downloads_allowed_a_failed_copy_in_leaves_when_it_is_tried_again_to_the_closing_line(
+    launch, copy_in, monkeypatch, capsys, tmp_path, allowed_by
+):
+    """With downloads allowed, a copy from the data folder's models folder cut off (a full disk) said each file is
+    "tried again at the next start", true only offline: there the try counts, 3 starts a day, so the day's third start
+    said it beside "AP Coder will try again tomorrow", and the fourth tried nothing. Each file's line now says no time;
+    the closing line, which counts the day's tries, says when (B-3771)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setattr(launch, "plain_download", lambda: allowed_by == "the code alone")
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "1" if allowed_by == "the opt-in" else "0")
+    monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "finder.onnx")  # (in place: nothing to get)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+
+    def disk_full(src, dst):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(fetch_models.shutil, "copyfile", disk_full)
+    state: dict = {}
+    for when in ("next time it starts", "next time it starts", "tomorrow"):
+        launch.ensure_models(first=not state, state=state)
+        out = capsys.readouterr().out
+        for name in files:
+            assert f"  Couldn't get {name}: the copy didn't finish because the disk is full.\n" in out, (when, out)
+        assert "next start" not in out and f"AP Coder will try again {when};" in out, (when, out)
+    launch.ensure_models(first=False, state=state)
+    assert capsys.readouterr().out == "" and downloads == [] and list(offline.model_dir().iterdir()) == []
+
+
+@pytest.mark.parametrize("sites", ["answer", "fail"])
+@pytest.mark.parametrize("allowed_by", ["the code alone", "the opt-in"])
+def test_with_downloads_allowed_a_copied_in_file_not_readable_yet_is_downloaded_with_no_promise_of_the_next_start(
+    launch, copy_in, held, monkeypatch, capsys, tmp_path, allowed_by, sites
+):
+    """With downloads allowed, a file in the data folder's models folder that could not be read yet (held by another
+    program) was said as "it is taken at the next start", but that same start downloads it, and on the day's third
+    failed try the closing line says "tomorrow". Its line now says only that it could not be read yet; the download,
+    its lines and the closing line are unchanged (B-3774, the rule of B-3771 for B-3741's line)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setattr(launch, "plain_download", lambda: allowed_by == "the code alone")
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "1" if allowed_by == "the opt-in" else "0")
+    monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "finder.onnx")  # (in place: nothing to get)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    held.add(folder / "v5_rec.onnx")
+
+    def download(url, dest, waits=None, timeout=None, elsewhere=False):
+        downloads.append(url)
+        if sites == "fail":
+            raise OSError("network blocked")
+        Path(dest).write_bytes(files[url.rsplit("/", 1)[-1]])
+
+    monkeypatch.setattr(fetch_models, "download", download)
+    target = offline.model_dir()
+    state: dict = {}
+    for when in ("next time it starts", "next time it starts", "tomorrow"):
+        monkeypatch.setattr(fetch_models, "_told", set())  # (each start is its own run)
+        launch.ensure_models(first=not state, state=state)
+        out = capsys.readouterr().out
+        assert f"  v5_rec.onnx in {folder} could not be read yet.\n" in out and "next start" not in out, out
+        assert "Downloading v5_rec.onnx ..." in out, out
+        if sites == "answer":
+            assert "OCR models ready: 1 downloaded; 1 already in place." in out, out
+            assert (target / "v5_rec.onnx").read_bytes() == files["v5_rec.onnx"] and state == {}
+            break
+        assert f"AP Coder will try again {when};" in out, (when, out)
+    assert downloads == ["https://www.modelscope.cn/v5_rec.onnx"] * (1 if sites == "answer" else 3)
+
+
+def test_offline_a_copied_in_file_not_readable_yet_is_still_said_as_taken_at_the_next_start(
+    launch, copy_in, held, monkeypatch, capsys
+):
+    """Offline the copy from the data folder's models folder does take a file that could not be read yet at the next
+    start (B-3741): its line still says so, at each start it is held, and nothing is downloaded (B-3774)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+    monkeypatch.setattr(launch, "plain_download", lambda: False)
+    for name, data in files.items():
+        (folder / name).write_bytes(data)
+    held.add(folder / "v5_rec.onnx")
+    state: dict = {}
+    for _start in range(2):
+        monkeypatch.setattr(fetch_models, "_told", set())  # (each start is its own run)
+        launch.ensure_models(first=not state, state=state)
+        out = capsys.readouterr().out
+        said = f"  v5_rec.onnx in {folder} could not be read yet: it is taken at the next start.\n"
+        assert out == f"Copying the OCR models from {folder}.\n{said}"
+        assert "models_failed" not in state
+    held.clear()
+    launch.ensure_models(first=False, state=state)
+    assert f"OCR models ready: 1 copied from {folder}; 1 already in place." in capsys.readouterr().out
+    assert (offline.model_dir() / "v5_rec.onnx").read_bytes() == files["v5_rec.onnx"] and downloads == []
+
+
+def test_a_part_file_another_program_holds_never_stops_the_start_nor_counts_as_the_model(
+    launch, copy_in, monkeypatch, capsys, tmp_path
+):
+    """A download's ".part" file that could not be removed after a failed try (held by an antivirus or a sync tool, on
+    Windows) stopped the start on "an unexpected error" where it was cleaned up. It is left where it is: the start goes
+    on with the same warning as any other failed try, the ".part" never counts as the model even holding its whole
+    file, and the next try overwrites it."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setattr(launch, "plain_download", lambda: True)  # GitHub's ZIP: downloads allowed
+    monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "data_models" / "finder.onnx")
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: ())
+    monkeypatch.setattr(offline, "ppocrv5_files", offline.ocr_files)
+    target = offline.model_dir()
+    part = target / "v5_det.onnx.part"
+    part.write_bytes(files["v5_det.onnx"])  # (left by an earlier try: the whole file, under the part's name)
+    held = {part}
+    real_unlink = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self in held:
+            raise PermissionError(13, "The process cannot access the file because it is being used by another "
+                                  "process", str(self))  # fmt: skip
+        return real_unlink(self, missing_ok=missing_ok)
+
+    serving: list[bool] = []
+
+    def download(url, dest, waits=None, timeout=None, elsewhere=False):
+        downloads.append(url)
+        if Path(dest) in held:
+            raise PermissionError(13, "The process cannot access the file", str(dest))
+        if not serving:
+            raise OSError("network blocked")
+        Path(dest).write_bytes(files[url.rsplit("/", 1)[-1]])
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    monkeypatch.setattr(fetch_models, "download", download)
+    state: dict = {}
+    launch.ensure_models(first=True, state=state)
+    out = capsys.readouterr().out
+    assert "Couldn't download the OCR models" in out and "will try again next time it starts" in out
+    assert state["models_failed"] and part.read_bytes() == files["v5_det.onnx"]
+    assert not (target / "v5_det.onnx").exists()
+    assert _ocr_line(launch, monkeypatch) == ("warn", f"OCR for scanned invoices ({launch.one_engine(True)})")
+
+    held.clear()  # let go; the sites answer
+    serving.append(True)
+    launch.ensure_models(first=False, state=state)
+    assert "OCR models ready: 2 downloaded." in capsys.readouterr().out and "models_failed" not in state
+    assert sorted(p.name for p in target.iterdir()) == ["v5_det.onnx", "v5_rec.onnx"]
+    assert _ocr_line(launch, monkeypatch) == ("ok", "OCR for scanned invoices")
+
+
+def test_a_models_folder_that_cannot_be_made_never_stops_the_start(launch, copy_in, monkeypatch, capsys, tmp_path):
+    """The folder a model file is fetched into is made first; one that could not be made (a data folder that cannot
+    be written to, or a file where the folder should be) stopped the start on "an unexpected error". The try fails,
+    said with why, and the start goes on; nothing is downloaded for that folder."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setattr(launch, "plain_download", lambda: True)  # GitHub's ZIP: the table finder is due
+    for name, data in files.items():
+        (offline.model_dir() / name).write_bytes(data)  # (the OCR models in place)
+    blocked = tmp_path / "data_folder_file"
+    blocked.write_bytes(b"a file where the data folder should be")
+    monkeypatch.setattr(offline, "table_finder_dirs", lambda: [tmp_path / "code_models", blocked / "models"])
+    state: dict = {}
+    launch.ensure_models(first=True, state=state)
+    out = capsys.readouterr().out
+    assert (
+        f"Couldn't download the table finder's model (the folder {blocked / 'models'} cannot be written to). AP "
+        "Coder will try again next time it starts; line items are still read without it meanwhile."
+    ) in out
+    assert state["models_failed"] and downloads == []
+
+
+def test_how_it_runs_says_a_model_file_held_in_place_is_fetched_again_as_the_launcher_does(
+    launch, no_models, held, monkeypatch, capsys, tmp_path
+):
+    """docs/HOW_IT_RUNS.md said a model file another program holds counts as missing and never stops the start, not
+    that with downloads allowed the launcher fetches it again: from its site, then its mirror, on 3 starts a day at
+    most (Windows refuses to replace a held file), each start going on."""
+    fetch_models, downloads = no_models
+    from ap_coder.ops import offline
+
+    data = b"made-up v5 det"
+    model = offline.ModelFile("v5_det.onnx", "https://www.modelscope.cn/v5_det.onnx",
+                              hashlib.sha256(data).hexdigest(), "https://huggingface.co/v5_det.onnx")  # fmt: skip
+    monkeypatch.setattr(offline, "ocr_files", lambda: (model,))
+    monkeypatch.setattr(launch, "plain_download", lambda: True)  # GitHub's ZIP: downloads allowed
+    monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "finder.onnx")
+    target = offline.model_dir() / model.name
+    target.write_bytes(data)
+    held.add(target)
+
+    def download(url, dest, waits=None, timeout=None, elsewhere=False):
+        downloads.append(url.split("/")[2])
+        Path(dest).write_bytes(data)
+
+    real_replace = fetch_models.os.replace
+
+    def replace_held(src, dst):
+        if Path(dst) in held:
+            raise PermissionError(13, "Access is denied", str(src), None, str(dst))
+        return real_replace(src, dst)
+
+    monkeypatch.setattr(fetch_models, "download", download)
+    monkeypatch.setattr(fetch_models.os, "replace", replace_held)
+    state: dict = {}
+    for start in range(4):
+        launch.ensure_models(first=start == 0, state=state)
+        assert target.read_bytes() == data and state["models_failed"]
+    assert downloads == ["www.modelscope.cn", "huggingface.co"] * 3 and "Couldn't download" in capsys.readouterr().out
+    section = (ROOT / "docs" / "HOW_IT_RUNS.md").read_text(encoding="utf-8").split("## 7. ", 1)[1].split("\n## ")[0]
+    said = " ".join(section.split())
+    assert ("With downloads allowed, a model file in place but held by another program at a start counts as not "
+            "there, so the launcher fetches it again (twice a start at most: from its site, then its mirror; on 3 "
+            "starts a day at most) and goes on either way") in said  # fmt: skip
+
+
+def test_the_readiness_summary_says_the_ocr_line_once_with_its_mark_and_logs_nothing(
+    launch, copy_in, monkeypatch, caplog
+):
+    """With the second engine's files missing, the readiness summary asked `ppocrv5_ready`, which logs its repair: the
+    launcher sets up no logging, so Python printed it on stderr, a second time with no mark and not in launch.log. The
+    summary checks the same files by the same SHA-256 check and logs nothing (B-3742; B-3730's mark the only change)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    monkeypatch.setattr(offline, "_warned", set())
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: ())
+    monkeypatch.setattr(offline, "ppocrv5_files", offline.ocr_files)
+    (offline.model_dir() / "v5_det.onnx").write_bytes(files["v5_det.onnx"])
+    with caplog.at_level("DEBUG"):
+        line = _ocr_line(launch, monkeypatch)
+    assert line == ("warn", f"OCR for scanned invoices ({launch.one_engine(True)})")
+    assert [r for r in caplog.records if r.name.startswith("ap_coder") and r.levelname == "WARNING"] == []
+    (offline.model_dir() / "v5_rec.onnx").write_bytes(files["v5_rec.onnx"])
+    assert _ocr_line(launch, monkeypatch) == ("ok", "OCR for scanned invoices")
+
+
+@pytest.mark.parametrize("online", [False, True], ids=["offline", "downloads allowed"])
+def test_a_copied_in_ocr_model_file_that_is_not_the_right_one_is_named(launch, copy_in, monkeypatch, capsys, tmp_path,
+                                                                        online):  # fmt: skip
+    """A file in the data folder's models folder with the right name and the wrong bytes was passed over without a
+    word, and the window said again to copy the files there. It is named, with its folder and to copy it again (before
+    any download of it), and still never put in place (B-3745)."""
+    (fetch_models, downloads), folder, files = copy_in
+    from ap_coder.ops import offline
+
+    if online:
+        monkeypatch.setattr(launch, "plain_download", lambda: True)
+        monkeypatch.setattr(offline, "table_finder_path", lambda: tmp_path / "data_models" / "finder.onnx")
+    else:
+        monkeypatch.setenv("AP_ALLOW_INTERNET", "0")
+        monkeypatch.setattr(launch, "plain_download", lambda: False)
+    (folder / "v5_det.onnx").write_bytes(files["v5_det.onnx"])
+    (folder / "v5_rec.onnx").write_bytes(b"not the model")
+    launch.ensure_models(first=True, state={})
+    out = capsys.readouterr().out
+    said = f"v5_rec.onnx in {folder} is not the right file (its SHA-256 differs from the one it should have): copy it"
+    assert out.count(said) == 1 and "v5_det.onnx in" not in out
+    assert not (offline.model_dir() / "v5_rec.onnx").exists()
+    assert (offline.model_dir() / "v5_det.onnx").read_bytes() == files["v5_det.onnx"]
+    if online:
+        assert out.index(said) < out.index("Downloading v5_rec.onnx") and downloads

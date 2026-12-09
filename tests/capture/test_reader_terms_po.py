@@ -469,3 +469,22 @@ def test_a_due_date_over_its_label_beside_a_name_starting_with_a_label_word_is_r
              (180, 100, "2026-11-05"), (180, 114, "Due Date"), (40, 114, "Vendor"), (350, 300, "Total"),
              (480, 300, "50.00")]  # fmt: skip
     assert _read(_pdf(tmp_path, lines))["due_date"].value == "2026-11-05"
+
+
+@pytest.mark.parametrize("line", ["P/O #: 66104527", "P/O No. 66104527", "P/O: 66104527", "P / O Number 66104527"])
+def test_a_po_number_printed_after_p_slash_o_is_read_as_the_po(tmp_path, line):
+    """A "P/O #", "P/O No.", "P/O:" beside the customer's order number gave no PO number (only "PO" and "P.O." were
+    labels), and the chat model's reading of it was not taken beside a label AP Coder did not know (B-3659); it is
+    never the invoice number either (B-3735)."""
+    fields = _read(_pdf(tmp_path, [*_HEAD, (380, 115, line), *_TABLE]))
+    assert fields["po_number"].value == "66104527", fields["po_number"]
+    assert fields["invoice_number"].value == "NS-20418"
+    model = analyze(_pdf(tmp_path, [*_HEAD, (380, 115, line), *_TABLE], name="model.pdf"), ocr=False, today=TODAY,
+                    ai_values={"po_number": "66104527"}).fields["po_number"]  # fmt: skip
+    assert model.value == "66104527", model
+
+
+def test_a_p_slash_o_box_in_an_address_is_no_po_number(tmp_path):
+    """A "P/O Box 4471" in the supplier's address gives no PO number, as "P.O. Box" does not (B-3735)."""
+    fields = _read(_pdf(tmp_path, [*_HEAD, (60, 110, "P/O Box 4471, Halifax, NS B3J 2R7"), *_TABLE]))
+    assert fields["po_number"].value is None, fields["po_number"]

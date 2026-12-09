@@ -5,7 +5,10 @@ a credit note's own number beside the invoice it credits, and day/month order. E
 from __future__ import annotations
 
 import datetime as dt
+import itertools
 from pathlib import Path
+
+import pytest
 
 from ap_coder.capture import analyze
 from ap_coder.capture.normalize import parse_date
@@ -524,3 +527,606 @@ def test_a_date_labelled_after_the_invoice_number_on_its_line_is_read(tmp_path):
     items = [(40, 50, "Northwind Supply Ltd."), (40, 110, "PO 4471 Date: 2026-09-15"), (350, 300, "Total"),
              (480, 300, "50.00")]  # fmt: skip
     assert _read(_pdf(tmp_path, items, name="po_line.pdf")).fields["invoice_date"].value != "2026-09-15"
+
+
+def test_the_invoice_number_and_date_after_an_account_label_on_one_line_are_read(tmp_path):
+    """A header line set one space apart that starts with another field's label ("Account: 6618002945 Invoice: 30417
+    Date: 2026-08-14"): the labels after the account's number were not looked for, so neither the invoice number nor
+    the date was read, and the chat model's reading filled them (B-3733)."""
+    rows = [(60, 50, "Hollow Pine Telecom Inc.", 14), (60, 90, "Account: 6618002945 Invoice: 30417 Date: 2026-08-14"),
+            (380, 600, "Subtotal"), (500, 600, "80.00"), (380, 615, "GST 5%"), (500, 615, "4.00"),
+            (380, 630, "Total"), (500, 630, "84.00")]  # fmt: skip
+    f = _read(_pdf(tmp_path, rows)).fields
+    assert f["invoice_number"].value == "30417", f["invoice_number"]
+    assert f["invoice_date"].value == "2026-08-14", f["invoice_date"]
+    layout = _scan([(0.07, 0.1, "Hollow Pine Telecom Inc."), (0.07, 0.2, "Customer # 6618002945 Bill Date 2026-08-14")])
+    assert _top(layout, "invoice_date").value == "2026-08-14"
+    assert _top(layout, "invoice_number") is None
+
+
+def test_a_header_row_of_an_account_number_and_a_bill_date_with_the_values_below_gives_the_date(tmp_path):
+    """A header row "ACCOUNT NUMBER  BILL DATE" as one line, the values below: no label started the line, so no
+    date was read. A label may start where such a label ends when no value follows it on the line; the account number
+    is still no invoice number (B-3733)."""
+    layout = _scan([(0.07, 0.1, "Hollow Pine Telecom Inc."), (0.55, 0.2, "ACCOUNT NUMBER BILL DATE"),
+                     (0.55, 0.225, "6618002945"), (0.66, 0.225, "2026-08-14")])  # fmt: skip
+    assert _top(layout, "invoice_date").value == "2026-08-14"
+    assert _top(layout, "invoice_number") is None
+    # A label that is some field's own is not split there: "Total before tax" is the subtotal, no total tax.
+    totals = _scan([(0.07, 0.1, "Hollow Pine Telecom Inc."), (0.55, 0.5, "Total before tax"), (0.8, 0.5, "80.00")])
+    assert _top(totals, "tax_total") is None and _top(totals, "subtotal").value == 80.0
+
+
+def test_a_date_or_number_after_an_amount_on_an_account_summary_row_is_not_the_invoices(tmp_path):
+    """An account summary's row, one space apart ("Previous Balance 84.00 Due Date 2026-07-23", "GST 7.50 Due Date
+    ..."): the labels after an amount's label or value were looked for too, so the earlier bill's date or number
+    replaced the invoice's own, or filled a box left empty. Only after an identifier's label (an account, a customer,
+    an order); a remittance stub's due date after its account number is still read (B-3740)."""
+
+    def fields(*header):
+        rows = [(60, 50, "Ridgeback Power Co.", 14), *[(60, 90 + 15 * i, t) for i, t in enumerate(header)],
+                (380, 600, "Subtotal"), (500, 600, "150.00"), (380, 615, "HST 13%"), (500, 615, "19.50"),
+                (380, 630, "Total"), (500, 630, "169.50")]  # fmt: skip
+        return _read(_pdf(tmp_path, rows)).fields
+
+    f = fields("Date: 2026-08-03", "Previous Balance 84.00 Invoice Date 2026-07-02")
+    assert f["invoice_date"].value == "2026-08-03", f["invoice_date"]
+    f = fields("Invoice # 71204", "Amount due by 2026-09-04", "Previous Balance 84.00 Due Date 2026-07-23")
+    assert f["due_date"].value == "2026-09-04", f["due_date"]
+    for row in ("GST 7.50 Due Date", "Balance Forward 0.00 Due", "Invoice Amount 84.00 Due"):
+        f = fields("Invoice # 71206", "Date: 2026-08-03", row + " 2026-07-23")
+        assert f["due_date"].value is None, (row, f["due_date"])
+    for row in ("Previous Balance 84.00 Invoice 63310", "Payment Received 84.00 Invoice 63317"):
+        assert fields("Date: 2026-08-03", row)["invoice_number"].value is None, row
+    f = fields("Invoice # 71211", "Date: 2026-08-03", "Account Number 4410023 Amount Due 169.50 Due Date 2026-08-24")
+    assert f["due_date"].value == "2026-08-24", f["due_date"]
+
+
+def test_an_invoice_number_or_due_date_after_a_phone_number_a_box_or_another_date_is_not_read(tmp_path):
+    """A row one space apart that starts with a label no value is read under but names no account, customer or order
+    ("Phone ... Fax ... Invoice 6643", "Ship Date ... Invoice 6641", "PO Box ... Invoice 6670", "Order Date ... Due
+    Date ..."): the invoice's number or due date after it was read, though it may be anything's. Only after an
+    account's, a customer's or an order's label, as "Customer ID 3381 Invoice 6673" still is (B-3752)."""
+
+    def fields(row):
+        rows = [(60, 50, "Quillmark Gas Ltd.", 14), (60, 90, "Date: 2026-08-03"), (60, 120, row),
+                (380, 600, "Subtotal"), (500, 600, "240.00"), (380, 615, "GST 5%"), (500, 615, "12.00"),
+                (380, 630, "Total"), (500, 630, "252.00")]  # fmt: skip
+        return _read(_pdf(tmp_path, rows)).fields
+
+    for row in ("Ship Date 2026-07-01 Invoice 6641", "Phone 555 0144 Fax 555 0145 Invoice 6643",
+                "Tel 555 0144 Invoice 6660", "PO Box 1234 Invoice 6670", "PO Date 2026-07-01 Invoice 6677",
+                "Order Date 2026-07-01 Invoice 6651", "Quote 5512 Invoice 6672"):  # fmt: skip
+        assert fields(row)["invoice_number"].value is None, row
+    for row in ("Fax 555 0145 Due Date 2026-06-10", "Order Date 2026-07-01 Due Date 2026-06-11"):
+        assert fields(row)["due_date"].value is None, row
+    for row, number in (("Customer ID 3381 Invoice 6673", "6673"), ("Sales Order 5512 Invoice 6671", "6671"),
+                        ("P.O. 4471 Invoice 6674", "6674"), ("No de compte 3381 Facture 6676", "6676")):  # fmt: skip
+        assert fields(row)["invoice_number"].value == number, row
+    assert fields("PO 4471 Due Date 2026-08-31")["due_date"].value == "2026-08-31"
+
+
+def test_a_date_or_number_after_an_earlier_bill_on_a_row_an_account_label_starts_is_not_the_invoices(tmp_path):
+    """A row one space apart that starts with an account's or a customer's label, then an earlier bill's, a payment's
+    or a balance carried over ("Account No 7720 Previous Balance 63.00 Due Date ..."): the labels after every number of
+    the row were looked for, so the earlier bill's date replaced the invoice's own or filled an empty due date, and
+    its number filled an empty invoice number. The search stops at such a label; a remittance stub's "Account Number
+    ... Amount Due ... Due Date ..." and what stands before the label are still read (B-3762)."""
+
+    def fields(*header):
+        rows = [(60, 50, "Larchmere Water Co.", 14), *[(60, 90 + 15 * i, t) for i, t in enumerate(header)],
+                (380, 600, "Subtotal"), (500, 600, "210.00"), (380, 615, "GST 5%"), (500, 615, "10.50"),
+                (380, 630, "Total"), (500, 630, "220.50")]  # fmt: skip
+        return _read(_pdf(tmp_path, rows)).fields
+
+    for row in ("Account No 7720 Previous Balance 63.00 Due Date 2026-06-19",
+                "Account # 7720 Balance Forward 0.00 Due Date 2026-06-19",
+                "Client No 7720 Past Due 0.00 Due Date 2026-06-19"):  # fmt: skip
+        f = fields("Invoice # 52107", "Date: 2026-08-12", row)
+        assert f["due_date"].value is None, (row, f["due_date"])
+    for row in ("Account Number 7720 Previous Bill 63.00 Bill Date 2026-07-09",
+                "Customer # 7720 Payment Received 63.00 Invoice Date 2026-07-09",
+                "Account No 7720 Last Statement 63.00 Bill Date 2026-07-09"):  # fmt: skip
+        f = fields("Invoice # 52108", "Date: 2026-08-12", row)
+        assert f["invoice_date"].value == "2026-08-12", (row, f["invoice_date"])
+    for row in ("Account # 7720 Balance 63.00 Invoice 52190", "Customer # 7720 Last Payment 2026-07-28 Invoice 52191",
+                "Customer Number 7720 Previous Balance 140.00 Invoice 52192",
+                "Client No 7720 Prior Invoice 63.00 Invoice 52193", "Account # 7720 Arrears 0.00 Invoice 52195",
+                "Account # 7720 Opening Balance 63.00 Invoice 52194",
+                "No de compte 7720 Solde précédent 63.00 Facture 52196",
+                "Account # 7720 Invoice Amount 63.00 Previous Balance 63.00 Invoice 52197"):  # fmt: skip
+        assert fields("Date: 2026-08-12", row)["invoice_number"].value is None, row
+    f = fields("Invoice # 52109", "Date: 2026-08-12", "Account Number 6630 Amount Due 220.50 Due Date 2026-09-01")
+    assert f["due_date"].value == "2026-09-01", f["due_date"]
+    for row, number in (("Account Number 6630 Amount Due 220.50 Invoice 52198", "52198"),
+                        ("Account # 6630 Invoice 52199 Previous Balance 63.00", "52199")):  # fmt: skip
+        assert fields("Date: 2026-08-12", row)["invoice_number"].value == number, row
+    # OCR glues the words of a scan's row: "CustomerNumber7720PreviousBalance 140.00 Invoice52192".
+    layout = _scan([(0.07, 0.1, "Larchmere Water Co."), (0.07, 0.2, "Date:2026-08-12"),
+                    (0.07, 0.25, "CustomerNumber7720PreviousBalance 140.00 Invoice52192")])  # fmt: skip
+    assert _top(layout, "invoice_number") is None
+
+
+def test_an_order_label_followed_by_a_total_an_amount_or_a_date_opens_no_wider_search(tmp_path):
+    """A row one space apart that starts with an order's label followed by a word naming a total, an amount, a balance,
+    a date or a charge ("Order Total 135.00 Invoice ...", "P.O. Amount 410.00 Invoice ..."): only the order's word was
+    looked at, so the invoice number or the due date after the amount was read as the invoice's. Such a label names no
+    identifier; "Order No", "Order #", "Account No", "Customer #" and "Client No" still do (B-3763)."""
+
+    def fields(*header):
+        rows = [(60, 50, "Fernhollow Gravel Ltd.", 14), *[(60, 90 + 15 * i, t) for i, t in enumerate(header)],
+                (380, 600, "Subtotal"), (500, 600, "300.00"), (380, 615, "GST 5%"), (500, 615, "15.00"),
+                (380, 630, "Total"), (500, 630, "315.00")]  # fmt: skip
+        return _read(_pdf(tmp_path, rows)).fields
+
+    for row in ("Order Total 135.00 Invoice 47301", "Order Amount 135.00 Invoice 47302",
+                "P.O. Amount 410.00 Invoice 47303", "PO Total 410.00 Invoice 47304",
+                "Order Charges 12.00 Invoice 47305", "Account Balance 63.00 Invoice 47306",
+                "Account Total 63.00 Invoice 47307", "Customer Total 63.00 Invoice 47308",
+                "Order Date 2026-07-01 Invoice 47309", "Account Date 2026-07-01 Invoice 47310",
+                "Client Payment 63.00 Invoice 47311"):  # fmt: skip
+        assert fields("Date: 2026-08-12", row)["invoice_number"].value is None, row
+    for row in ("Order Total 135.00 Due Date 2026-06-22", "PO Amount 410.00 Due Date 2026-06-22"):
+        assert fields("Invoice # 47312", "Date: 2026-08-12", row)["due_date"].value is None, row
+    for row, number in (("Order No 5520 Invoice 47313", "47313"), ("Order # 5520 Invoice 47314", "47314"),
+                        ("Order Number 5520 Invoice 47315", "47315"), ("Account No 7720 Invoice 47316", "47316"),
+                        ("Customer # 7720 Invoice 47317", "47317"),
+                        ("Client No 7720 Invoice 47318", "47318")):  # fmt: skip
+        assert fields("Date: 2026-08-12", row)["invoice_number"].value == number, row
+
+
+def test_a_date_or_number_after_an_earlier_bill_on_a_row_a_po_or_date_label_starts_is_not_the_invoices(tmp_path):
+    """A row one space apart that starts with the PO number's own label or a date's ("PO 4471 Previous Balance 63.00
+    Due Date ...", "Date 2026-08-12 Previous Balance ..."): the search for labels after its numbers stopped at an
+    earlier bill's label only on a row an account's or a customer's label starts, so the earlier bill's due date or
+    number was still read here. It stops there on every row but one the invoice number's own label starts; what stands
+    before the earlier bill's label, and "PO 4471 Due Date ...", are still read (B-3767)."""
+
+    def fields(*header):
+        rows = [(60, 50, "Saltmarsh Propane Ltd.", 14), *[(60, 90 + 15 * i, t) for i, t in enumerate(header)],
+                (380, 600, "Subtotal"), (500, 600, "140.00"), (380, 615, "GST 5%"), (500, 615, "7.00"),
+                (380, 630, "Total"), (500, 630, "147.00")]  # fmt: skip
+        return _read(_pdf(tmp_path, rows)).fields
+
+    for row in ("PO 4471 Previous Balance 63.00 Due Date 2026-06-19",
+                "P.O. 4471 Balance Forward 0.00 Due Date 2026-06-19",
+                "Date 2026-08-12 Previous Balance 63.00 Due Date 2026-06-19"):  # fmt: skip
+        f = fields("Invoice # 52310", "Date: 2026-08-12", row)
+        assert f["due_date"].value is None, (row, f["due_date"])
+    for row in ("PO # 4471 Balance 63.00 Invoice 52311", "Customer PO 4471 Previous Balance 140.00 Invoice 52312",
+                "Due Date 2026-09-01 Previous Balance 63.00 Invoice 52313"):  # fmt: skip
+        assert fields("Date: 2026-08-12", row)["invoice_number"].value is None, row
+    assert fields("Date: 2026-08-12", "PO 4471 Invoice 52314 Previous Balance 63.00")["invoice_number"].value == "52314"
+    f = fields("Invoice # 52315", "Date: 2026-08-12", "PO 4471 Due Date 2026-09-01")
+    assert f["due_date"].value == "2026-09-01", f["due_date"]
+
+
+def _summary_fields(tmp_path, *header):
+    rows = [(60, 50, "Tamarack Hydro Ltd.", 14), *[(60, 90 + 15 * i, t) for i, t in enumerate(header)],
+            (380, 600, "Subtotal"), (500, 600, "220.00"), (380, 615, "GST 5%"), (500, 615, "11.00"),
+            (380, 630, "Total"), (500, 630, "231.00")]  # fmt: skip
+    return _read(_pdf(tmp_path, rows)).fields
+
+
+# An account summary's words before an earlier bill's date or number: a payment, a credit, an adjustment, a fee, any
+# words the reader's tables know as no label of this invoice ("Payment - Thank You", "Solde", "Amount Paid").
+_SUMMARY_WORDS = ("Payment - Thank You 47.25", "Payment 47.25", "Payments 47.25", "Payments & Credits 47.25",
+                  "Payments and Adjustments 47.25", "Adjustments 47.25", "Adjustment 47.25", "Credits 47.25",
+                  "Credit 47.25", "Late Fee 5.00", "Late Payment Charge 5.00", "Amount Paid 47.25", "Paid 47.25",
+                  "Interest 0.95", "Received 2026-05-29", "Total Payments 47.25", "Total Credits 47.25",
+                  "Total Paid 47.25", "Amount Credited 47.25", "Credit Total 47.25", "Thornbury Cartage 47.25",
+                  "LastPaymentReceived 47.25", "PreviousBalanceForward 47.25", "PREVIOUSBALANCEFORWARD 47.25",
+                  "PreviousBillDate 2026-05-11", "PaymentThankYou 47.25")  # fmt: skip
+_FRENCH_SUMMARY_WORDS = ("Paiement - Merci 47,25", "Paiement 47,25", "Solde 47,25", "Solde du dernier relevé 47,25",
+                         "Montant dû antérieur 47,25", "Ajustements 47,25", "Crédits 47,25", "Intérêts 0,95",
+                         "Montant crédité 47,25")  # fmt: skip
+
+
+def test_the_search_after_an_account_label_stops_at_the_first_words_no_label_of_this_invoice_starts(tmp_path):
+    """A row one space apart that an account's, a customer's, a PO's or a date's label starts, then an account
+    summary's words ("Account No 5806 Payment - Thank You 47.25 Due Date ...", "No de compte 5806 Solde 47,25 Facture
+    ..."): the search for labels after its numbers stopped only at the earlier bill's labels its pattern named, so
+    after any other words the earlier bill's due date or number was read. It goes on only while a label of a field, an
+    account's or this invoice's amount (with its amount after it) starts after the number; at any other words it stops
+    (B-3772)."""
+    bad = []
+    for lead in ("Account No 5806", "Customer # 5806", "PO 3925", "Date 2026-09-14"):
+        for words in _SUMMARY_WORDS:
+            row = f"{lead} {words} Due Date 2026-06-08"
+            if got := _summary_fields(tmp_path, "Invoice # 61840", "Date: 2026-09-14", row)["due_date"].value:
+                bad.append((row, got))
+            row = f"{lead} {words} Invoice 58213"
+            if got := _summary_fields(tmp_path, "Date: 2026-09-14", row)["invoice_number"].value:
+                bad.append((row, got))
+    for lead in ("No de compte 5806", "No de client 5806"):
+        for words in _FRENCH_SUMMARY_WORDS:
+            row = f"{lead} {words} Date d'échéance 2026-06-08"
+            if got := _summary_fields(tmp_path, "Facture no 61841", "Date : 2026-09-14", row)["due_date"].value:
+                bad.append((row, got))
+            row = f"{lead} {words} Facture 58214"
+            if got := _summary_fields(tmp_path, "Date : 2026-09-14", row)["invoice_number"].value:
+                bad.append((row, got))
+    assert not bad, bad
+
+
+def test_the_search_after_an_account_label_still_reads_through_the_labels_it_knows(tmp_path):
+    """What the search after an account's label reads still: the invoice's number and due date after another field's
+    label, an account's, or this invoice's own amount ("Amount Due 231.00", "Current Charges 220.00"), and what stands
+    before the first words it does not know (B-3772)."""
+    bad = []
+    for row, field, want in (
+        ("Account No 5806 Invoice 58215 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account Number 5806 Amount Due 231.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806 Balance Due 231.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Customer # 5806 Current Charges 220.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806 Total 231.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("No de compte 5806 Montant dû 231,00 Date d'échéance 2026-10-14", "due_date", "2026-10-14"),
+        ("PO 3925 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Bill Date 14 September 2026 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806 Bill Date 14 September 2026 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806 Payment Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account Number 5806 Amount Due 231.00 Invoice 58216", "invoice_number", "58216"),
+        ("Account No 5806 Total Due 231.00 Invoice 58217", "invoice_number", "58217"),
+        ("Account No 5806 Customer # 7731 Invoice 58218", "invoice_number", "58218"),
+        ("Account No 5806 Invoice 58219 Previous Balance 47.25", "invoice_number", "58219"),
+        ("Account No 5806 Invoice 58220 Payment - Thank You 47.25", "invoice_number", "58220"),
+        ("No de client 5806 Facture 58221 Solde 47,25", "invoice_number", "58221"),
+    ):  # fmt: skip
+        header = ("Invoice # 61842", "Date: 2026-09-14") if field == "due_date" else ("Date: 2026-09-14",)
+        if (got := _summary_fields(tmp_path, *header, row)[field].value) != want:
+            bad.append((row, got))
+    assert not bad, bad
+    # The row an invoice number's own label starts reads as it did (B-2624).
+    f = _summary_fields(tmp_path, "Invoice # 58222 Payment 47.25 Date: 2026-09-14")
+    assert f["invoice_number"].value == "58222" and f["invoice_date"].value == "2026-09-14", f
+
+
+def test_the_search_after_an_account_label_stops_at_words_ocr_glued_to_the_accounts_number(tmp_path):
+    """OCR glued an account summary's words to the account's number ("Account No 5806PaymentThankYou 47.25 Due Date
+    ...", "Account No 5806PreviousInvoiceNo4127 Invoice58240"): no space stood before the words, so the search after
+    the row's numbers never looked at them and read the earlier bill's due date or a number after them. Words glued
+    to a number stop it as words after a space do; two letters inside the account's own number ("58AB306") and a
+    label the reader knows ("5806Amount Due 231.00") do not (B-3773)."""
+    bad = []
+    for words in ("PaymentThankYou 47.25", "Adjustments 47.25", "PreviousInvoiceNo4127", "LatePaymentCharge 5.00"):
+        row = f"Account No 5806{words} Due Date 2026-06-08"
+        if got := _summary_fields(tmp_path, "Invoice # 61843", "Date: 2026-09-14", row)["due_date"].value:
+            bad.append((row, got))
+        row = f"Customer # 5806{words} Invoice 58240"
+        if got := _summary_fields(tmp_path, "Date: 2026-09-14", row)["invoice_number"].value:
+            bad.append((row, got))
+    row = "No de compte 5806Solde 47,25 Facture 58243"
+    if got := _summary_fields(tmp_path, "Date : 2026-09-14", row)["invoice_number"].value:
+        bad.append((row, got))
+    assert not bad, bad
+    layout = _scan([(0.07, 0.1, "Tamarack Hydro Ltd."), (0.07, 0.2, "Date:2026-09-14"),
+                    (0.07, 0.25, "Account No 5806PaymentThankYou 47.25 Invoice58244")])  # fmt: skip
+    assert _top(layout, "invoice_number") is None
+    for row, field, want in (
+        ("Account No 58AB306 Invoice 58245", "invoice_number", "58245"),
+        ("Account No 5806Amount Due 231.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806 Amount Due 231.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+    ):  # fmt: skip
+        header = ("Invoice # 61844", "Date: 2026-09-14") if field == "due_date" else ("Date: 2026-09-14",)
+        assert _summary_fields(tmp_path, *header, row)[field].value == want, row
+
+
+def test_the_search_after_an_account_label_stops_at_words_after_a_comma_or_a_bar(tmp_path):
+    """An account summary's words after a comma, a semicolon or a bar ("Account No 5806, Late Fee 5.00 Due Date ...",
+    the page reader's "Account No 5806 | Paid 47.25 Invoice ..."): the place after the separator was no place the
+    search after the row's numbers looked at, so it went on past those words and read the earlier bill's due date or
+    a number after them. Words after a separator stop it as words after a space do; a label it knows there does not
+    ("Account No 5806, Invoice 58250 Due Date ...") (B-3775)."""
+    bad = []
+    for sep in (",", ";", " |"):
+        for words in ("Late Fee 5.00", "Payment - Thank You 47.25", "Paid 47.25", "Thornbury Cartage 47.25"):
+            row = f"Account No 5806{sep} {words} Due Date 2026-06-08"
+            if got := _summary_fields(tmp_path, "Invoice # 61845", "Date: 2026-09-14", row)["due_date"].value:
+                bad.append((row, got))
+            row = f"Customer # 5806{sep} {words} Invoice 58251"
+            if got := _summary_fields(tmp_path, "Date: 2026-09-14", row)["invoice_number"].value:
+                bad.append((row, got))
+    assert not bad, bad
+    for row, field, want in (
+        ("Account No 5806, Invoice 58250 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806; Amount Due 231.00 Due Date 2026-10-14", "due_date", "2026-10-14"),
+        ("Account No 5806 | Due Date 2026-10-14 Invoice 58252", "invoice_number", "58252"),
+    ):  # fmt: skip
+        header = ("Invoice # 61846", "Date: 2026-09-14") if field == "due_date" else ("Date: 2026-09-14",)
+        assert _summary_fields(tmp_path, *header, row)[field].value == want, row
+
+
+def _row_read(row: str) -> dict:
+    """What the rule reader reads of one row of a digital page's words, set one space apart: the invoice number and
+    its two dates."""
+    from ap_coder.capture.layout import group_lines
+
+    words, at = [], 0.07
+    for w in ("Tamarack", "Hydro", "Ltd."):
+        words.append(Word(w, Box(1, at, 0.1, at + 0.0085 * len(w), 0.116), 1.0, "text"))
+        at += 0.0085 * len(w) + 0.006
+    at = 0.07
+    for w in row.split():
+        words.append(Word(w, Box(1, at, 0.2, at + 0.0085 * len(w), 0.216), 1.0, "text"))
+        at += 0.0085 * len(w) + 0.006
+    found = read_fields(DocLayout([PageLayout(1, 1700, 2200, words, group_lines(words, 1))], "text"))
+    return {f: found[f][0].value if found.get(f) else None for f in ("invoice_number", "invoice_date", "due_date")}
+
+
+_OPENINGS = ("Account No", "Customer #", "Customer ID", "Client No", "No de compte", "Order No", "PO", "Bill Date")
+_OPENING_VALUES = ("5806", "5806A", "ACME", "LGAS", "58AB306", "(5806)", "5806.", "5806:", "CUST-05806", "ACCT5806",
+                   "ACME06")  # fmt: skip
+_SEPARATORS = (" ", " - ", " – ", " — ", " / ", ": ", ". ", " ** ", " * ", " • ", " · ", " > ", " # ", " ( ", ", ",
+               "; ", " | ", " ~ ", " = ", " + ")  # fmt: skip
+_ACCOUNT_WORDS = ("Payment - Thank You", "Payment", "Paid", "Credit", "Credits", "Adjustments", "Late Fee", "Interest",
+                  "Received", "Paiement - Merci", "Solde", "Thornbury Cartage")  # fmt: skip
+_TAILS = (("47.25", " Due Date 2026-07-14"), ("47.25", " Invoice 58215"), ("2026-07-01", " Bill Date 2026-06-14"))
+
+
+@pytest.mark.parametrize("sep", _SEPARATORS)
+def test_nothing_after_an_account_summarys_words_is_read_whatever_stands_between_them(sep):
+    """A row one space apart that an account's, a customer's, an order's, a PO's or a date's label starts, then an
+    account summary's words after any separator ("Account No 5806 - Payment Thank You 47.25 Due Date ...", "Customer #
+    ACME Payment ...", "Account No (5806) Paid 47.25 Invoice ..."): the search for labels after the row's numbers
+    looked only at the places after a number and a space, glued to a number, or after a comma or a bar, so words
+    anywhere else were passed and the earlier bill's due date or a number after them was read. Every word after the
+    opening label is now accounted for, and the first one that is no label, no label's value, no number and no part of
+    a date stops it: each row reads what it reads with the earlier bill's tail cut off. A sample of the grid, the same
+    every run (every 55th row of each separator's 3,168: 58 rows each, 1,160 in all, every opening with every value;
+    B-3776; codes of letters and digits as the account's number too, B-3778; the sample, B-3784)."""
+    grid = list(itertools.product(_OPENINGS, _OPENING_VALUES, _ACCOUNT_WORDS, _TAILS))
+    # A value or an opening added later still runs with every opening and every value somewhere in the sample.
+    sampled = {(o, v) for at in range(len(_SEPARATORS)) for o, v, _w, _t in grid[at % 55 :: 55]}
+    assert sampled == set(itertools.product(_OPENINGS, _OPENING_VALUES)), "choose a step that samples every pair"
+    bad = []
+    for opening, value, words, (amount, tail) in grid[_SEPARATORS.index(sep) % 55 :: 55]:
+        value = "2026-06-02" if opening == "Bill Date" else value
+        cut = f"{opening} {value}{sep}{words} {amount}"
+        if (got := _row_read(cut + tail)) != (want := _row_read(cut)):
+            bad.append((cut + tail, got, want))
+    assert not bad, bad
+
+
+def test_the_search_after_an_account_label_still_reads_its_labels_values_and_punctuation():
+    """What the search after an account's label still reads when every word after it is accounted for: labels it
+    knows and their values, an account's number of letters before a label, and punctuation between them (B-3776)."""
+    bad = []
+    for row, want in (
+        ("Customer # ACME Invoice 58215 Due Date 2026-09-02", (None, None, "2026-09-02")),
+        ("Account No 5806 Invoice 58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Account No 5806A Invoice 58215 Due Date 2026-09-02", (None, None, "2026-09-02")),
+        ("Account No (5806) Invoice 58215 Due Date 2026-09-02", (None, None, "2026-09-02")),
+        ("Account No 5806 Terms Net 30 Due Date 2026-09-02", (None, None, "2026-09-02")),
+        ("Account No 5806 Invoice INV-5521 Due Date 2026-09-02", ("INV-5521", None, "2026-09-02")),
+        ("Account No 5806 Bill Date Sept. 21, 2026 Invoice 58215", ("58215", "2026-09-21", None)),
+        ("Account Number 5512 Amount Due 226.00 Due Date 2026-08-26", (None, None, "2026-08-26")),
+        ("PO 4471 Due Date 2026-08-31", (None, None, "2026-08-31")),
+        ("Account No 5806Amount Due 231.00 Due Date 2026-08-26", (None, None, "2026-08-26")),
+        # Punctuation alone stops nothing.
+        ("Account No 5806 Amount Due $231.00 Due Date 2026-09-02", (None, None, "2026-09-02")),
+        ("Account No 5806 Invoice #58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Account No #5806 Invoice 58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Account No: 5806 Invoice: 58215 Due Date: 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Customer #: 5806 - Invoice 58215 Due Date 2026-09-02", (None, None, "2026-09-02")),
+        ("Account No 5806 - 01 Invoice 58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Account No 5806-01 Invoice 58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Account No 5806 Bill Date: Aug 14, 2026 Due Date 2026-09-02", (None, "2026-08-14", "2026-09-02")),
+        ("Account No 5806 Invoice No. 58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Customer # 5806 Statement Date 2026-08-14 Due Date 2026-09-02", (None, "2026-08-14", "2026-09-02")),
+        ("Customer # 5806 Payment Due Date 2026-09-02 Invoice 58215", ("58215", None, "2026-09-02")),
+        ("Account No 5806 Invoice 58215 Terms Net 30 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Order No 5520 PO 4471 Invoice 58215 Due Date 2026-09-02", ("58215", None, "2026-09-02")),
+        ("Account No 5806 Account Number 5806 Invoice 58215", ("58215", None, None)),
+    ):  # fmt: skip
+        if (got := tuple(_row_read(row).values())) != want:
+            bad.append((row, got, want))
+    assert not bad, bad
+
+
+def test_an_account_summarys_due_date_after_a_customer_id_of_letters_is_not_the_invoices_through_the_pipeline(tmp_path):
+    """Through the whole pipeline: a utility bill that prints its account summary as "Customer # ACME Payment - Thank
+    You 47.25 Due Date 2026-10-14" under its own bill date leaves the due date empty, as the released build did, and
+    says nothing of a due date before the invoice date (the earlier bill's date is not read; B-3776)."""
+    import dataclasses as dc
+
+    from ap_coder.ai.pipeline import InvoicePipeline
+    from ap_coder.core.config import Settings
+    from ap_coder.core.store import Store, load_sample_setup
+
+    store = Store(tmp_path / "ap.db")
+    load_sample_setup(store)
+    settings = Settings()
+    settings = dc.replace(settings, llm=dc.replace(settings.llm, provider="off"))
+    rows = [(60, 50, "Tamarack Hydro Ltd.", 14), (380, 60, "Date: 2026-11-05"),
+            (60, 120, "Customer # ACME Payment - Thank You 47.25 Due Date 2026-10-14"),
+            (60, 200, "Gas supply"), (500, 200, "220.00"), (380, 600, "Subtotal"), (500, 600, "220.00"),
+            (380, 615, "GST 5%"), (500, 615, "11.00"), (380, 630, "Total"), (500, 630, "231.00")]  # fmt: skip
+    result = InvoicePipeline(settings, store.reference_data(), store=store).process(_pdf(tmp_path, rows))
+    assert result.ok, result.error
+    assert result.output["invoice_date"] == "2026-11-05"
+    assert not result.output.get("due_date"), result.output.get("due_date")
+    assert "DUE_BEFORE_INVOICE" not in {i.code for i in result.report.issues}
+
+
+def test_an_account_number_without_letters_is_the_one_word_of_its_label_value():
+    """After an account's or a customer's label, its value is one word: an account number of digits, then
+    punctuation, then a summary's word before a label the reader knows ("Account No 5806 - Paid Total 47.25 Due Date
+    ...") had the summary's word taken as the account's value too, so the earlier bill's due date or number after it
+    was read. Only a word of letters right after the label is taken as its value when a known label follows (B-3777)."""
+    bad = []
+    for row, want in (
+        ("Account No 5806 - Paid Total 47.25 Due Date 2026-07-14", (None, None, None)),
+        ("Account No (5806) Payment Amount Due 47.25 Due Date 2026-07-14", (None, None, None)),
+        ("Account No 5806: Credit Terms Net 30 Due Date 2026-07-14", (None, None, None)),
+        ("Customer # 5806 / Adjustments Amount Due 47.25 Invoice 58215", (None, None, None)),
+        # What the search still reads: a known label right after the number and its punctuation.
+        ("Account No 5806 - Amount Due 47.25 Due Date 2026-07-14", (None, None, "2026-07-14")),
+        ("Customer # ACME Total 47.25 Due Date 2026-07-14", (None, None, "2026-07-14")),
+    ):  # fmt: skip
+        if (got := tuple(_row_read(row).values())) != want:
+            bad.append((row, got, want))
+    assert not bad, bad
+
+
+def test_an_account_number_of_letters_and_digits_is_the_one_word_of_its_label_value():
+    """After an account's, a customer's or an order's label, its value may be a code of letters and digits
+    ("CUST-00731", "ACCT6142", "ACME07"): such a word was tested as a label, being three letters or more together,
+    was none, and stopped the search, so the row's own invoice number and dates were not read. It is the label's one
+    word when a label the reader knows starts right after it, it holds no amount and no three letters follow a digit
+    in it; each row reads what it read before the search stopped at every word it did not know (B-3778)."""
+    bad = []
+    for row, want in (
+        ("Customer # CUST-00731 Invoice 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+        ("Account No ACCT6142 Invoice 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+        ("Account: ACCT6142 Invoice: 61377 Date: 2026-09-11", ("61377", "2026-09-11", None)),
+        ("Customer ID: CUS-0083 Invoice No: 61377 Invoice Date: 2026-09-11 Due Date: 2026-10-09",
+         ("61377", "2026-09-11", "2026-10-09")),
+        ("Customer # ACME07 Invoice 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+        ("Customer No. TAMH004 Invoice No. 70452 Date 2026-09-11", ("70452", "2026-09-11", None)),
+        ("Customer No TOR-20001 Invoice 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+        ("Order No ORD-6630 Invoice 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+        ("No de compte CPT-6142 Facture 61377 Date d'échéance 2026-10-09", ("61377", None, "2026-10-09")),
+        ("Account Number ACCT4415 Amount Due 312.70 Due Date 2026-11-16", (None, None, "2026-11-16")),
+        ("Account No ACCT6142 - Invoice 61377 Due Date 2026-10-09", (None, None, "2026-10-09")),
+    ):  # fmt: skip
+        if (got := tuple(_row_read(row).values())) != want:
+            bad.append((row, got, want))
+    assert not bad, bad
+
+
+def test_a_summary_word_in_the_place_of_an_account_number_of_letters_and_digits_reads_nothing_after_it():
+    """What an account's code of letters and digits does not let through: a summary's word after it or glued to it,
+    one standing in its place glued to an amount or to a digit, two codes, three letters after a digit. Each row
+    reads what it reads cut after the amount: the earlier bill's due date or number after it is not read (B-3778)."""
+    bad = []
+    for cut, tail in (
+        ("Customer # CUST-00731 Paid 38.60", " Due Date 2026-08-19"),
+        ("Account No ACCT6142 Payment 38.60", " Due Date 2026-08-19"),
+        ("Customer # CUST-00731 - Payment Thank You 38.60", " Invoice 61377"),
+        ("Customer # CUST-00731Paid 38.60", " Due Date 2026-08-19"),
+        ("Customer # Paid38.60", " Due Date 2026-08-19"),
+        ("Customer # Solde38,60", " Due Date 2026-08-19"),
+        ("Customer # Payment1 38.60", " Due Date 2026-08-19"),
+        ("Account No 6142_Payment 38.60", " Due Date 2026-08-19"),
+        ("Account No 6142-Payment 38.60", " Due Date 2026-08-19"),
+        ("Account No 6142​Payment 38.60", " Due Date 2026-08-19"),
+        ("Account No 6142-THB 38.60", " Due Date 2026-08-19"),
+        ("Account No ACCT6142 (Payment) 38.60", " Invoice 61377"),
+        ("Customer # ACME07 Previous Balance 38.60", " Due Date 2026-08-19"),
+        ("Customer # CUST-00731 ACCT-77 Paid 38.60", " Invoice 61377"),
+    ):  # fmt: skip
+        if (got := _row_read(cut + tail)) != (want := _row_read(cut)):
+            bad.append((cut + tail, got, want))
+    assert not bad, bad
+
+
+def test_a_bilingual_account_label_is_passed_as_one_label():
+    """An account's or a customer's label printed in English and French ("Account No / No de compte 6142 ..."): the
+    "No" its French half starts with was passed as the rest of the English label, so the "de" after it stopped the
+    search and the row's due date was not read. The French half is the label the tables know; a summary's word after
+    the label, in the account number's place or after it, still stops the search (B-3779)."""
+    bad = []
+    for row, want in (
+        ("Account No / No de compte 6142 Invoice / Facture 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+        ("Customer # / No de client 6142 Invoice / Facture 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+    ):  # fmt: skip
+        if (got := tuple(_row_read(row).values())) != want:
+            bad.append((row, got, want))
+    for cut, tail in (
+        ("Account No / Paid 38.60", " Due Date 2026-08-19"),
+        ("Account No / No de compte Payé 38,60", " Date d'échéance 2026-08-19"),
+        ("Account No 6142 / Paiement - Merci 38,60", " Date d'échéance 2026-08-19"),
+        ("Account No / No de compte 6142 Paiement reçu 38,60", " Facture 61377"),
+    ):  # fmt: skip
+        if (got := _row_read(cut + tail)) != (want := _row_read(cut)):
+            bad.append((cut + tail, got, want))
+    assert not bad, bad
+
+
+def test_an_amount_glued_to_letters_in_the_place_of_an_account_number_reads_nothing_after_it():
+    """A credit's or a debit's amount OCR glued to its letters ("CR38.60") where an account's, a customer's or an
+    order's number stands, in one language or two: a word with a digit and two letters was passed, so the earlier
+    bill's due date or number after it was read. A word holding an amount is no such label's value; each row reads
+    what it reads cut after the amount (B-3781)."""
+    bad = []
+    for cut, tail in (
+        ("Customer # CR38.60", " Due Date 2026-08-19"),
+        ("Account No: DR38.60", " Invoice 61377"),
+        ("No de compte CR38,60", " Date d'échéance 2026-08-19"),
+        ("Account No / No de compte CR38.60", " Due Date 2026-08-19"),
+        ("Customer # / No de client - CR38.60", " Bill Date 2026-07-02"),
+    ):  # fmt: skip
+        if (got := _row_read(cut + tail)) != (want := _row_read(cut)):
+            bad.append((cut + tail, got, want))
+    assert not bad, bad
+
+
+def test_a_credit_amount_glued_to_its_letters_or_a_date_glued_to_a_word_after_an_account_label_reads_nothing_after_it():
+    """A credit's or a debit's amount glued to its letters ("CR38.60", "38.60CR") after an account's number, and a
+    date glued to a word where the account's number stands ("Paid2026-07-03"): such a word was passed as a word with a
+    digit and no three letters together, or as a code of letters and digits before a known label, so the earlier bill's
+    due date or number after it was read; after a bilingual label too, where the search had stopped at its "de". A word
+    with letters and an amount, outside a field's value, and a word with letters and a date in the account number's
+    place now stop the search: each row reads what it reads cut there (B-3782)."""
+    bad = []
+    for cut, tail in (
+        ("Account No / No de compte 6142 - CR38.60", " Due Date 2026-08-19"),
+        ("Customer # / No de client 6142A CR38.60", " Invoice 61377"),
+        ("Account No / No de compte 6142 / 41.90CR", " Due Date 2026-08-19"),
+        ("Account No 6142 - CR38.60", " Due Date 2026-08-19"),
+        ("Customer # CUST-00731 DR38.60", " Invoice 61377"),
+        ("Customer # Paid2026-07-03", " Due Date 2026-08-19"),
+        ("Account No / No de compte Pmt03/07/2026", " Invoice 61377"),
+    ):  # fmt: skip
+        if (got := _row_read(cut + tail)) != (want := _row_read(cut)):
+            bad.append((cut + tail, got, want))
+    for row, want in (
+        ("Invoice A12.5 Due Date 2026-10-09", ("A12.5", None, "2026-10-09")),
+        # A field's value with letters and an amount after an account's label: the search goes on past it (B-3785).
+        ("Account No 6142 Invoice A12.5 Due Date 2026-10-09", ("A12.5", None, "2026-10-09")),
+        ("Account No 6142 PO B7.25 Due Date 2026-10-09", (None, None, "2026-10-09")),
+        ("Customer # 6142 PO AB12.5 Invoice 61377", ("61377", None, None)),
+        ("Account No / No de compte 6142 Invoice / Facture 61377 Due Date 2026-10-09", ("61377", None, "2026-10-09")),
+    ):  # fmt: skip
+        if (got := tuple(_row_read(row).values())) != want:
+            bad.append((row, got, want))
+    assert not bad, bad
+
+
+def test_a_long_word_in_the_place_of_an_account_number_takes_time_that_grows_with_its_length_not_its_square():
+    """One very long word in an account number's place ("Account No A1111... Invoice ..."): whether three letters
+    follow a digit in it was searched for from each of its digits to its end, so a word of tens of thousands of
+    characters stalled the page's reading for a minute. It takes about as long as a long word of digits alone does:
+    the two rows are timed on the same machine, so a slow one slows both (a search from each digit takes hundreds of
+    times as long at this length; once from the first digit, about as long; B-3783)."""
+    import time
+
+    def took(row: str) -> float:
+        best = float("inf")
+        for _ in range(2):
+            started = time.perf_counter()
+            assert _row_read(row) == {"invoice_number": "61377", "invoice_date": None, "due_date": "2026-10-09"}, row
+            best = min(best, time.perf_counter() - started)
+        return best
+
+    digits = took(f"Account No {'7' * 80_001} Invoice 61377 Due Date 2026-10-09")
+    assert took(f"Account No K{'7' * 80_000} Invoice 61377 Due Date 2026-10-09") < 20 * digits
+
+
+def test_known_limits_on_an_account_code_holding_a_date_or_an_amount_or_a_summary_word_glued_to_a_digit():
+    """docs/KNOWN_LIMITS.md item 8, as the reader reads it: a code holding a date, a number with a point or a comma, or
+    digits set apart as theirs are, in an account's, a customer's or an order's number place, reads nothing after it
+    (left for the chat model or a person, as on the released build), and a payment's or a credit's word glued to a
+    digit in that place is taken as the account's code, so the date or number after it is read (B-3782, B-3786)."""
+    bad = []
+    for row, want in (
+        ("Order No SO-2026-07-15 Invoice 61377 Due Date 2026-10-09", (None, None, None)),
+        ("Customer # C20417.01 Invoice 61377 Due Date 2026-10-09", (None, None, None)),
+        ("Account No B-512-40-7781 Invoice 61377 Date 2026-09-11 Due Date 2026-10-09", (None, None, None)),
+        ("Customer # K2,418 Due Date 2026-10-09", (None, None, None)),
+        ("Customer # Paid38 Due Date 2026-08-19", (None, None, "2026-08-19")),
+        ("Customer # Credit2 Invoice 61377", ("61377", None, None)),
+    ):  # fmt: skip
+        if (got := tuple(_row_read(row).values())) != want:
+            bad.append((row, got, want))
+    assert not bad, bad

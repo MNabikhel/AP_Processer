@@ -26,7 +26,7 @@ from typing import Any
 from .confidence import LABELS, TAKEN_OFF_REASON, TAX_FIELDS, fuse
 from .instructions import addressed_to_software
 from .layout import IMAGE_EXTENSIONS, CannotRead, build_layout, ocr_available, read_pages
-from .locate import OWN_LABEL, labels_beside, locate
+from .locate import OTHER_LABEL, OWN_LABEL, labels_beside, locate, ocr_copy
 from .normalize import find_amounts
 from .not_invoice import not_an_invoice, several_invoices
 from .reader import (
@@ -43,6 +43,7 @@ from .reader import (
 from .reader.progress import layout_rows, read_progress
 from .types import (
     AMOUNT_FIELDS,
+    BESIDE_ANOTHER_LABEL,
     CHECK,
     EXTRA_FIELDS,
     FIELDS,
@@ -347,6 +348,10 @@ def _with_di_lines(items: list[LineReading], di_items: list[LineReading]) -> lis
 
 # The fields the chat model's value fills only when a copy of it is printed beside the field's own label (B-3659).
 _ONLY_BESIDE_ITS_LABEL = ("po_number",)
+# The fields whose chat-model value printed right after a label they never follow is not taken: the invoice number
+# ("Account Number"; also when printed nowhere); or comes after any labelled reading, every copy so: the date
+# ("Billing Period").
+_NEVER_BESIDE_ANOTHER = ("invoice_number", "invoice_date")
 
 
 def _ai_readings(layout: DocLayout, ai_values: dict[str, Any]) -> dict[str, list[Reading]]:
@@ -355,17 +360,34 @@ def _ai_readings(layout: DocLayout, ai_values: dict[str, Any]) -> dict[str, list
         if field not in FIELDS or value in (None, "", 0) and field not in ("subtotal", "grand_total"):
             continue
         found = locate(layout, field, value)
-        unlabelled = field in _ONLY_BESIDE_ITS_LABEL and not any(
-            copy.kind == OWN_LABEL for copy in labels_beside(layout, field, value)
+        # On a scan, OCR's "72O18" for 72018: a copy misread, whose labels say whether it is taken; the reading stays
+        # one not found on the page, as printed it is not (B-3743).
+        misread = ocr_copy(layout, value) if not found and field == "invoice_number" else ""
+        copies = (
+            labels_beside(layout, field, misread or value)
+            if field in (*_ONLY_BESIDE_ITS_LABEL, *_NEVER_BESIDE_ANOTHER)
+            else []
         )
+        own = any(copy.kind == OWN_LABEL for copy in copies)
+        # Its own label beside no copy, and another field's label right before one (each, for a date): which.
+        other = (
+            ""
+            if own or field not in _NEVER_BESIDE_ANOTHER
+            else next((copy.label for copy in copies if copy.kind == OTHER_LABEL), "")
+        )
+        if field == "invoice_date" and any(copy.kind != OTHER_LABEL for copy in copies):
+            other = ""
+        unlabelled = (field in _ONLY_BESIDE_ITS_LABEL and not own) or (
+            field == "invoice_number" and (other or not (found or misread))
+        )
+        mark = (UNLABELLED if unlabelled else "") + (BESIDE_ANOTHER_LABEL + other if other else "")
         if found:
             best = found[0]
             out[field] = [Reading(field, value, best.raw, best.boxes, min(1.0, 0.75 + 0.25 * best.score),
-                                  "ai-located" + (UNLABELLED if unlabelled else ""))]  # fmt: skip
+                                  "ai-located" + mark)]  # fmt: skip
         else:
             # Not found on the page: weak evidence (it may be derived, or invented).
-            out[field] = [Reading(field, value, str(value), [], 0.45,
-                                  "ai-not-on-page" + (UNLABELLED if unlabelled else ""))]  # fmt: skip
+            out[field] = [Reading(field, value, str(value), [], 0.45, "ai-not-on-page" + mark)]
     return out
 
 

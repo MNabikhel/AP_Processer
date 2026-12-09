@@ -151,3 +151,28 @@ def test_amounts_the_model_writes_as_text_are_read_as_printed():
     got = clean_header({"grand_total": "1 234,56 $", "subtotal": "1.234,56", "gst_amount": "-12.50 CR",
                         "hst_amount": "nan", "qst_amount": "Infinity", "pst_amount": float("inf")})  # fmt: skip
     assert got == {"grand_total": 1234.56, "subtotal": 1234.56, "gst_amount": -12.5}
+
+
+def test_the_prompts_say_the_invoice_number_and_date_are_never_another_fields_and_old_readings_are_asked_again(
+    monkeypatch, reference
+):
+    """The chat model was told only that the PO number is no account number: its header reading gave a bill's account
+    number as its invoice number and a billing period's date as its date. Both prompts now say what the invoice number
+    and date are not, and a header reading kept under the earlier prompt is asked again (B-3734)."""
+    from types import SimpleNamespace
+
+    from ap_coder.ai import inference
+    from ap_coder.ai.prompts import build_system_prompt
+    from ap_coder.core import paths
+
+    for prompt in (HEADER_SYSTEM, build_system_prompt(reference)):
+        said = " ".join(prompt.split())
+        assert "never the customer's account, customer or order number" in said, prompt
+        assert "never a billing or service period's dates or the due date" in said, prompt
+    sha = "ab" * 32
+    kept = paths.private_dir() / ".cache" / "model_reading" / f"{sha}-qwen3.5-9b-v1.json"
+    kept.parent.mkdir(parents=True, exist_ok=True)
+    kept.write_text(json.dumps({"invoice_number": "6618002945"}), encoding="utf-8")
+    monkeypatch.setattr(inference, "read_header", lambda coder, images: {"invoice_number": "30417"})
+    coder = SimpleNamespace(_prepare_local=lambda: "qwen3.5-9b", profile=SimpleNamespace(supports_vision=True))
+    assert InvoicePipeline._model_reading(SimpleNamespace(coder=coder), SAMPLE, sha) == {"invoice_number": "30417"}

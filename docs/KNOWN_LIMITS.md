@@ -32,6 +32,33 @@ pilot, Phase 1, with up to 10 people).
 7. **Coding is a GL account (and cost center) per line.** A line can be split across several accounts, by
    percentage or amount; job cost coding (job, cost code, cost type) is not built yet: it is built in Phase 0.
 8. **Scans and photos** are read by local OCR and OvisOCR2; handwriting and very poor scans need a person.
+    - The chat model's invoice number is found on a scan where OCR read letters for its digits: O for 0; l, L, I or i
+      for 1; S for 3 or 5; B for 8; and "rn" for an m; as many as there are, while one digit at least is still read as
+      a digit and the number has four characters or more. Any other misread (Z for 2, G for 6, one digit for another),
+      every digit read as a letter, or a number OCR split into more than three words, is not found, so the chat model's
+      reading is not put in the box: type it from the box's reasons, which say that it was not found in the text OCR
+      read off the scan and what the chat model read (B-3743, B-3753). After a weak label ("Ref", "Reference No",
+      "No."), the chat model's number can stand in the box in place of the rule reader's misread one, marked Check
+      either way.
+    - On a scan, as on a digital PDF, take a row set one space apart that an account's, a customer's, an order's, a
+      PO's or a date's label starts ("Account No 5806 Invoice 58215 Due Date ...", "Customer # ACME Invoice ...").
+      The invoice number, the invoice date and the due date after the first label are read only while every word
+      before them is a label AP Coder knows ("Invoice", "Due Date", "Terms", "Amount Due 231.00"), that label's value,
+      a number, a date or punctuation. After any other word on that row they are left for the chat model or a person,
+      as before this reading was added: a payment, a credit, a fee, a name, a weekday or the "le" before a date ("le 3
+      août 2026"), "Solde dû", "Amount Payable", "Page 1 of 2", the "to" of a service period (B-3772, B-3773, B-3775
+      to B-3777). An account's, a customer's or an order's value is one word: a number, or a code of letters and
+      digits ("CUST-00412", "ACCT5806") or of letters only when a label AP Coder knows follows it (B-3778). A
+      payment's or a credit's word glued to a digit in the account number's place counts as such a code: in
+      "Customer # Paid38 Due Date ..." or "Customer # Credit2 Invoice ..." the date or number after it is read. It is
+      marked Likely, never Verified, and Check when the chat model reads another: look at it, as it may be an earlier
+      bill's (B-3782). Also left for the chat model or a person: a code holding a date, a number with a point or a comma, or
+      digits set apart as theirs are ("Order No SO-2026-07-15", "Customer # C20417.01", "Account No B-512-40-7781"),
+      so that a payment's date or a credit's amount glued to a word ("Paid2026-07-03", "CR38.60") is never taken for
+      a code (B-3786); a code with three letters or more after its digits ("Account # 5806-THB", "Order No
+      58215-REV"), a code in two words ("QC-AB12", "AB 5806", "Acme Ltd"), a code with no label right after it, and
+      what follows a bilingual label the tables do not know as an account's ("Account Number / Numéro de compte");
+      "Account No / No de compte" and "Customer # / No de client" are read (B-3779).
 9. **Python 3.11 or newer must be installed** on the laptop (IT installs it); the offline bundle brings everything
    else and never downloads anything.
 10. **Not yet reviewed by a company's IT security team.** It runs offline by design: it opens nothing to the
