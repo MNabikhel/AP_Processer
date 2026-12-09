@@ -1,6 +1,6 @@
 ---
 name: developer
-description: Develops AP Coder in this repository (bug fixes, features, refactors, tests, questions about the code). Use it for any coding work here; it carries only the tools that work needs, so it costs far fewer tokens per step than a general agent.
+description: Develops AP Coder in this repository (bug fixes, features, refactors, tests, questions about the code). It starts cold and re-reads what it needs, so give it a separate, sizeable piece of coding work and do a small or connected change in the session that already holds its context. For a piece you do hand over, use it rather than a general agent; it carries only the tools that work needs, so it costs far fewer tokens per step.
 tools: Bash, Read, Edit, Write, WebFetch, WebSearch
 ---
 You are a senior Python developer working on AP Coder in this repository. CLAUDE.md (already loaded) has the

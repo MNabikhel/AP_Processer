@@ -93,10 +93,10 @@ A package's map is its `__init__.py` docstring: read it before searching.
   by `python scripts/new_entry.py B|D|N 'text'` (with a ' or on Windows: `--file F`; D-328; format: top of each log).
 
 ## Working here in few steps
-- Coding work (a fix, a feature, a test, a question about the code) runs best as the `developer` agent
-  (`.claude/agents/developer.md`): `claude --agent developer`, or `subagent_type: "developer"` when an agent starts
-  one. It carries only the developer tools, so a task costs about 40% fewer tokens than a general session,
-  two thirds fewer in a cloud one (D-106).
+- Coding work costs least as the `developer` agent (`.claude/agents/developer.md`): `claude --agent developer`, or
+  `subagent_type: "developer"`. It carries only the developer tools: about 40% fewer tokens than a general session,
+  two thirds fewer in a cloud one (D-106). A sub-agent starts cold: give it a separate, sizeable piece; do a small
+  or connected change yourself.
 - A review (a branch, a pull request) runs as the `reviewer` agent (`.claude/agents/reviewer.md`, `subagent_type:
   "reviewer"`, D-338); a release's real update test: `python scripts/release_proof.py --from TAG --to TAG`.
 - Check the facts, then build (D-355): a change resting on how JD Edwards, tax law or someone else's spec works looks
