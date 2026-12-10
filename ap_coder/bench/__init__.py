@@ -11,7 +11,8 @@ as a pull's CSV parts: ``with_history``, ``pull_csvs``), ``jde_po_vouchers`` (th
 invoices), ``coding_journal`` (GL coding from last year's journal) and ``pilot_day`` (a pilot day end to end, its
 tables loaded from the workbook or, the rehearsal of ``jde import``, from a pull: ``--whole-set --load pull``), and
 ``jde_timed`` (a pull's load timed table by table, and the first invoices and pages after it: docs/SCALE.md).
-Beside them: ``adversarial`` (invoices carrying text addressed to software), ``di_compare`` (Azure Document
+Beside them: ``adversarial`` (invoices carrying text addressed to software), ``reviewer_trial`` (the AI reviewer's
+instructions tried, variant by variant, on invoices with planted errors), ``di_compare`` (Azure Document
 Intelligence beside AP Coder's readers), ``lines`` (line items wrong once and right the next time), ``wording``
 (labels as suppliers print them), ``msgwriter`` (Outlook .msg emails for the tests); and for the server's scale
 ``seed`` (a big data folder, fast), ``volume`` (one person on big data) and ``load`` (many people at once).
