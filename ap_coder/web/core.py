@@ -50,7 +50,7 @@ from fastapi.templating import Jinja2Templates
 from markupsafe import Markup
 from starlette.concurrency import run_in_threadpool
 
-from ap_coder.core import paths, ui
+from ap_coder.core import paths, problems, ui
 from ap_coder.core.config import Settings
 from ap_coder.core.reference_data import UNASSIGNED, ReferenceData
 from ap_coder.core.store import REVIEW, Store, reports
@@ -1063,6 +1063,48 @@ def admin_notice(request: Request) -> dict[str, str] | None:
     return certificate_notice(getattr(request.app.state, "certfile", None))
 
 
+def problems_shown(request: Request, store: Store) -> list[dict[str, Any]]:
+    """The Problems card's entries (``_problems.html``; ``core/problems.py`` ``shown``): the pages named as this
+    set-up names them, and on the company server someone who may change settings to tell rather than the pilot
+    tester (as ``pages/invoice_check.py`` says it). Each with ``shared``: a kind several processes write, said with no
+    count; and ``started``: how long ago it started ("" for a start this build does not write, so neither its text
+    nor a time with a UTC offset, which ``time_ago`` can't subtract, reaches or breaks the page). [] when nothing is
+    shown."""
+    from ap_coder.ops import health  # (shown as the doctor and /readyz count it: their conditions loaded first)
+
+    titles = {key: meta.title for key in problems.PAGES if (meta := page_meta(store, key)) is not None}
+    tell = "someone who may change settings" if server_mode(request) else "the pilot tester"
+    simple = simple_screens(store)
+    return [{**item, "title": item["title"].replace("the pilot tester", tell),
+             "todo": _tab_shown(item["todo"].replace("the pilot tester", tell), simple),
+             "shared": problems.KINDS[item["kind"]].shared, "started": _started(item["first_at"])}
+            for item in health.problems_shown(store, titles)]  # fmt: skip
+
+
+# A Settings tab the Simple screens leave out (SIMPLE_HIDDEN_TABS) as an entry names it, and how to show it.
+_HIDDEN_TAB_WAY = {"Settings → Finance hub": "Settings → Finance hub (choose Everything under Settings → About → What "
+                   "is shown first)"}  # fmt: skip
+
+
+def _tab_shown(todo: str, simple: bool) -> str:
+    """``todo`` with each Settings tab it names that the Simple screens leave out said with how to show it."""
+    for tab, way in _HIDDEN_TAB_WAY.items() if simple else ():
+        todo = todo.replace(tab, way)
+    return todo
+
+
+def _started(at: str) -> str:
+    """How long ago a problem started at ``at`` ("3 hours ago"), said in this computer's time; "" when ``at`` is not
+    a time."""
+    try:
+        then = dt.datetime.fromisoformat(at)
+    except (TypeError, ValueError):
+        return ""
+    if then.tzinfo is not None:
+        then = then.astimezone().replace(tzinfo=None)
+    return ui.time_ago(then.isoformat())
+
+
 def render(request: Request, template: str, page: str, status_code: int = 200, *, reading_status: Any = _UNASKED,
            **context: Any) -> HTMLResponse:  # fmt: skip
     """Draw ``template`` (which extends base.html) as page ``page`` (a key of ``pages.PAGES``): the rail, the
@@ -1108,6 +1150,7 @@ def render(request: Request, template: str, page: str, status_code: int = 200, *
         "can": functools.partial(can, request),
         "our_words": our_words(store),  # "supplier" for vendor with JD Edwards' words: the ``words`` filter (D-252)
         "page_title": lambda key: page_meta(store, key).title,  # a page's name as the menu shows it now
+        "problems_shown": functools.partial(problems_shown, request, store),  # read only where the card is drawn
     }
     base.update(context)
     response = templates.TemplateResponse(request, template, base, status_code=status_code)

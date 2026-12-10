@@ -61,7 +61,9 @@ SCHEMA_VERSION = 32  # 19: the invoices' summary and its triggers (summary.py, `
 # tax_code and tax_area: what JD
 # Edwards' voucher match names of an order and its lines ('' and NULL for a PO imported before, D-264)
 # learned_whole came later in 32 (by _SCHEMA, no version of its own: an older version leaves it be; what the past
-# coding and the chart give as a whole, worked out when they are loaded and kept under their stamp, prior.py)
+# coding and the chart give as a whole, worked out when they are loaded and kept under their stamp, prior.py);
+# problems came later in 32 (by _SCHEMA, no version of its own: an older version leaves it be; what went wrong in the
+# background, problems.py)
 # 32: purchase_orders.number_key, the PO number as people mean it (``keys.po_key``), and po_key the order's identity
 # (``keys.order_key``: its company, type and number when the file gave them), each such PO kept again under it (D-267):
 # an older AP Coder would look such a PO up by its number alone and find none
@@ -180,6 +182,15 @@ CHART_TABLES = (
     "CREATE INDEX IF NOT EXISTS chart_accounts_code ON chart_accounts (object, subsidiary)",
     "CREATE INDEX IF NOT EXISTS business_units_company ON business_units (company)",
 )
+# What went wrong while AP Coder worked with nobody watching (problems.py, ``core/problems.py``): one row a kind of
+# ``core/problems.py`` ``KINDS``, and no text but that code. ``first_at``, ``last_at`` and ``cleared_at`` ('' while
+# open) are local time as ``_now`` writes them; ``last_utc_at`` the last failure in seconds since 1970 on the
+# database's clock (UTC): what a kind's quiet time is compared by. ``times``: the failures since ``first_at``; ``n``:
+# the kind's own number (files, emails, vouchers; an exit code). Made by ``_SCHEMA`` and in a restore's copy of an
+# older backup (``_own_triggers``); its rows are in no backup (``ephemeral.without_waiting``).
+PROBLEMS = ("CREATE TABLE IF NOT EXISTS problems (kind TEXT PRIMARY KEY, first_at TEXT NOT NULL, last_at TEXT NOT "
+            "NULL, last_utc_at REAL NOT NULL DEFAULT 0, times INTEGER NOT NULL DEFAULT 1, n INTEGER NOT NULL DEFAULT "
+            "0, cleared_at TEXT NOT NULL DEFAULT '')")  # fmt: skip
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS gl_accounts (
@@ -418,7 +429,8 @@ CREATE TABLE IF NOT EXISTS journal_lines (voucher_id INTEGER NOT NULL, n INTEGER
     subsidiary TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', amount REAL NOT NULL DEFAULT 0,
     remark TEXT NOT NULL DEFAULT '', kind TEXT NOT NULL, PRIMARY KEY (voucher_id, n));
 """
-_SCHEMA += ";\n".join((ANSWER_WANTS, *CHART_TABLES)) + ";\n"  # (made in a restore's copy of an older backup too)
+# (made in a restore's copy of an older backup too)
+_SCHEMA += ";\n".join((ANSWER_WANTS, *CHART_TABLES, PROBLEMS)) + ";\n"
 
 # The page reader's queue (``page_reads.status``, ``page_queue``). A read not renewed for READING_STALE_SECONDS was
 # interrupted (the computer slept, its process paused): it waits in line again. ``reader`` names the process reading

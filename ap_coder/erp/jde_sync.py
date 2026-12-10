@@ -50,7 +50,7 @@ from ..coding import po as po_mod
 from ..coding.posting_edits import SUBLEDGER, SUMMARIZED, UNITS
 from ..coding.vendor_info import kept_tax_id
 from ..coding.vendors import dropped_digits, entered_finding, master_rows, never_taken, norm_invoice_number
-from ..core import chart, import_lock
+from ..core import chart, import_lock, problems
 from ..core.caches import MB, Bounded
 from ..core.keys import company_code, order_key_of
 from ..core.memory import vendor_key
@@ -693,6 +693,10 @@ def sync(store: Any, *, parts: tuple[str, ...] = PARTS, client: jde_ais.AisClien
         saved["at"] = report["at"]
     if not lost:  # (else the sync that took over says how it went)
         store.set_setting(STATE_KEY, json.dumps(saved))
+        if not report["ok"]:  # (the problems log: the nightly one or Sync now alike)
+            problems.went_wrong(store, "jde_sync")
+        elif set(PARTS) <= set(parts):  # (a sync of some parts says nothing of the others)
+            problems.works_again(store, "jde_sync")
     store.log_event("jde_synced", actor=actor, detail={
         "ok": report["ok"], **{p: {k: _count(r, k) if isinstance(v, list) else v for k, v in r.items()}
                                for p, r in report["parts"].items()}, "errors": sorted(report["errors"])})  # fmt: skip
@@ -935,17 +939,25 @@ def tick(store: Any, now: dt.datetime | None = None) -> list[str]:
         except import_lock.Unlocked as exc:  # (the lock file can't be opened: no other load, said in the log, B-3435)
             log.warning("the nightly JD Edwards sync did not run: %s", exc)
             done.append(f"sync not run: {exc}")
+            problems.went_wrong(store, "jde_sync")
         except import_lock.Busy as exc:  # (a load or a restore: nothing tried or saved, tried again at the next look)
             log.warning("the nightly JD Edwards sync did not run: %s", exc)  # (who holds it, since when: B-3444)
             done.append("sync not run: another load of JD Edwards' files is under way")
         except jde_ais.AisError as exc:
             log.warning("the nightly JD Edwards sync did not run: %s", exc)
+            problems.went_wrong(store, "jde_sync")
     if cfg.step2:
         from . import jde_post
 
         if jde_post.waiting(store, due_only=True):
             found = jde_post.retry_queue(store, actor="the JD Edwards queue")
             done.append(f"queue: {found['posted']} posted")
+            if found["skipped"]:  # (each says why on Exports; the problems log counts them)
+                problems.went_wrong(store, "jde_queue", n=len(found["skipped"]))
+            elif not found["error"]:  # (a run that stopped sending, JD Edwards not reached: the rest not looked at)
+                problems.works_again(store, "jde_queue")
+        elif not jde_post.waiting(store):
+            problems.works_again(store, "jde_queue")
     return done
 
 
@@ -966,10 +978,16 @@ class Background:
         self.stopping.set()
 
     def _run(self) -> None:
+        """Each look; one that stops is said in the log and kept in the problems log (``jde_background``) until a
+        look returns."""
         while not self.stopping.wait(self.every):
+            store = None
             try:
                 store = self.store_factory()
                 if not store.restoring():
                     tick(store)
+                    problems.works_again(store, "jde_background")
             except Exception:  # noqa: BLE001 - never stop the dashboard
                 log.warning("the JD Edwards background work failed", exc_info=True)
+                if store is not None:
+                    problems.went_wrong(store, "jde_background")

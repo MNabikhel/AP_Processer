@@ -484,6 +484,8 @@ def why_changed(table: str, kind: str, was: dict | None, now: dict | None, moved
         return "the search index's own pages, merged (its words are invoice_search_content's)"
     if table == "report_answers":
         return "the reports' answers kept for their next ask, worked out again from the data"
+    if table == "problems":  # (``core/problems.py``: a kind's code, times and counts, no text)
+        return "the background's problems log, as it ran (no data a person entered)"
     if kind == "added" and table == "events":
         if now.get("action") == "files_moved":
             return "the update's note that it pointed the invoices at their files' new place (files_moved)"

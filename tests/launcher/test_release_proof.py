@@ -138,11 +138,50 @@ def test_the_data_is_compared_table_by_table_and_what_an_update_changes_is_named
          {"key": "summary_generation/all", "value": "2"}, "re-check"),
         ("sqlite_sequence", "changed", {"name": "events", "seq": 26}, {"name": "events", "seq": 28}, "row number"),
         ("vendors", "changed", {"notes": "a"}, {"notes": "b"}, ""),
+        ("problems", "added", None, {"kind": "backup", "times": 1, "n": 0, "cleared_at": ""}, "problems log"),
+        ("problems", "gone", {"kind": "backup", "times": 1, "n": 0, "cleared_at": ""}, None, "problems log"),
+        ("problems", "changed", {"kind": "jde_sync", "times": 1, "n": 2, "cleared_at": ""},
+         {"kind": "jde_sync", "times": 4, "n": 3, "cleared_at": ""}, "problems log"),
+        ("problems", "changed", {"kind": "backup", "cleared_at": ""}, {"kind": "backup", "cleared_at": "2"},
+         "problems log"),
     ],
 )  # fmt: skip
 def test_the_rows_an_update_always_changes_are_named_and_nothing_else(table, kind, was, now, named):
     why = proof.why_changed(table, kind, was, now, (OLD_FOLDER, NEW_FOLDER))
     assert (named in why) if named else why == ""
+
+
+def test_what_the_background_recorded_in_the_problems_log_during_the_update_is_named_and_nothing_else(tmp_path):
+    """The problems table holds no data a person entered: what the update's first start recorded in it, counted up
+    or cleared (``core/problems.py`` ``went_wrong``, ``works_again``) is named, and a setting a person changed beside
+    it still is not. A build before the table lists it under the tables added, its rows not compared."""
+    from ap_coder.core.problems import went_wrong, works_again
+    from ap_coder.core.store import Store
+
+    before, after, older = tmp_path / "before.db", tmp_path / "after.db", tmp_path / "older.db"
+    store = Store(before)
+    went_wrong(store, "backup")
+    went_wrong(store, "jde_sync", n=2)
+    proof.copy_database(before, after)
+    proof.copy_database(before, older)
+    later = Store(after)
+    went_wrong(later, "finance_hub")  # added
+    went_wrong(later, "jde_sync", n=3)  # counted up
+    works_again(later, "backup")  # cleared
+    later.set_setting("approval_limit", "30000")
+    found = proof.compare_tables(before, after, (OLD_FOLDER, NEW_FOLDER))
+    assert found["expected"]["problems"] == ["3 rows: the background's problems log, as it ran (no data a person "
+                                             "entered)"]  # fmt: skip
+    unexpected = "\n".join(found["unexpected"])
+    assert "settings key='approval_limit'" in unexpected and "problems" not in unexpected
+
+    conn = sqlite3.connect(older)
+    conn.execute("DROP TABLE problems")  # (an AP Coder before the problems log)
+    conn.commit()
+    conn.close()
+    found = proof.compare_tables(older, after, (OLD_FOLDER, NEW_FOLDER))
+    assert found["tables added"] == ["problems"] and "problems" not in found["expected"]
+    assert "problems" not in "\n".join(found["unexpected"])  # (the first release with it: not a failure)
 
 
 SUMMARY_ID, OTHER_ID = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"  # (B-3645)

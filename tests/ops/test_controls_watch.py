@@ -116,7 +116,7 @@ def test_an_error_outside_one_invoice_does_not_stop_the_watcher(tmp_path, monkey
 
     checks: list[int] = []
 
-    def unpack_folder(folder):
+    def unpack_folder(folder, now=None, locked=None):
         checks.append(1)
         raise PermissionError("chart_of_accounts.csv is open in Excel")
 

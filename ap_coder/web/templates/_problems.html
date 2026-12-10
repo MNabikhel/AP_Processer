@@ -1,0 +1,20 @@
+{#- The Problems card on To review, the welcome page and Add invoices: what went wrong while AP Coder worked on its
+   own (core/problems.py), each gone once it works again or that work is switched off. It only shows: no button, no
+   link. Not drawn at all when nothing is shown, so the page is then as it was to the byte (its include sits on a line
+   of the page's own). Needs: problems_shown (core.render). -#}
+{%- set problems = problems_shown() -%}
+{% if problems -%}
+<section class="card" id="problems">
+  <div class="card-head">
+    <div><h4><span class="ms" aria-hidden="true">report</span> Problems</h4>
+      <p class="muted">What went wrong while AP Coder worked on its own. Each one goes away once it works again, or once that work is switched off.</p></div>
+    {{ ui.pill(problems | length | plural("problem"), "warn") }}
+  </div>
+  {% for p in problems %}
+  <div class="flash warn" id="problem-{{ p.kind }}"><span class="ms" aria-hidden="true">warning</span>
+    <div><b>{{ p.title }}</b>
+      {% if p.started %}<div class="muted">Started {{ p.started }}{% if not p.shared %}; failed {{ p.times | plural("time") }} so far{% endif %}.</div>{% endif %}
+      <div>{{ p.todo }}</div></div></div>
+  {% endfor %}
+</section>
+{%- endif %}

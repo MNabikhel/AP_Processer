@@ -382,7 +382,11 @@ or data) is not found again on later starts (`upgrade.left_to_clean`), so it is 
   nightly sync when it is due, then the vouchers waiting in the queue, retried after 5, 15 and 60 minutes, then
   hourly; nothing while both are off). The finance hub feed runs on its schedule (`ap_coder/erp/hub/run.py:HubSchedule`:
   every 1, 4, 12 or 24 hours, or only by hand) from the pages served, like the daily backup: a dashboard nobody
-  opens runs nothing, so a scheduled `python -m ap_coder hub export` covers that.
+  opens runs nothing, so a scheduled `python -m ap_coder hub export` covers that. What goes wrong in the daily backup,
+  the JD Edwards worker, the finance hub feed, the review queue's re-check after a change of settings and each
+  capture process's reading of the import queue while nobody watches is recorded in the problems log (section 9,
+  `ap_coder/core/problems.py:went_wrong`), and cleared once the same work succeeds; the page reader's and the Azure
+  check's threads record nothing there.
 * **Static files** (D-161): the styles, scripts, fonts and logo are read once when `serve` starts
   (`ap_coder/web/core.py:read_static`) and answered from memory (`app.StaticFromMemory`). The pages link them at
   kept addresses (`core.static_url`: `/static/<build>/app.css`, the build a hash of the files' contents), which the
@@ -637,6 +641,7 @@ can corrupt an open SQLite database).
 | `.ap_coder_server.json` | the running server: pid, port, folder, version, token, user (the computer account) | `web/server.write_server_file` |
 | `.ap_coder_worker-<pid>.json` | a running `watch` or `read-pages`: pid, command, folder, version | `ops/cli.running_note` |
 | `.ap_coder_pickup.lock` | one pick-up of new invoices at a time: a `watch` check, a dashboard import or `ap_coder process` (the operating system's lock) | `mailbox.pickup_lock` |
+| `.ap_coder_share_stop` | mark (empty): `share --stop` asked the shared laptop's server to stop, so its window does not record it in the problems log as stopped by itself; taken away by that window once its server ends (only a mark newer than that server's start counts) | `ops/share.stop` (made), `share.serve` (`_stop_asked`: read and taken away) |
 | `.cache/extraction/`, `.cache/page_reader/` | text read from each file, OvisOCR2's readings (by SHA-256) | capture, `page_reader` |
 | `.cache/ocr/` | each scanned page's OCR, per engine, and each file's tables (by what was asked: the file's SHA-256, the page, how it is drawn, the engine and its models, the libraries' versions, D-170): a page is drawn and OCR'd once however often its invoice is read, by any process; at most 512 MB, the oldest removed first | `capture/layout.ocr_cache` (the pipeline) |
 | `output/`, `share_report.md`, `share_report_key.csv`, `labels.xlsx` | command-line outputs | `ap_coder/ops/cli.py` |
@@ -662,6 +667,31 @@ can corrupt an open SQLite database).
 migration and before an update repoints file paths; manual ones from Settings; optionally copied to a second folder
 (the same layout, so it restores on its own). Restore from Settings → Data & backups (or `python -m ap_coder backup
 restore`): the files added since that backup are moved to `backups/set-aside-<stamp>/`.
+
+**Problems** (the problems log): what went wrong while AP Coder worked with nobody watching is kept in the database's
+`problems` table (`ap_coder/core/store/problems.py:ProblemsMixin`), one row a kind (`ap_coder/core/problems.py:KINDS`):
+when it began, when it last failed, how many times, and one number (files, emails or vouchers; an exit code). It has no
+column for text: every word a person reads of it is a fixed sentence of its kind. The background work records into it
+from its own `except`, after its own handling (`ap_coder/core/problems.py:went_wrong`: at once the first time, then at
+most once a minute a kind; never raising, logging at DEBUG at most, on a connection of its own that asks SQLite to wait
+200 ms for another writer: about 0.2 s, longer on Windows, never a Store's 30 s), and clears it once the same work
+succeeds (`ap_coder/core/problems.py:works_again`). Each kind,
+where it is recorded and cleared: the daily backup (`ap_coder/web/app.py:DailyBackup`; any backup made clears it, by
+hand too: `ap_coder/core/store/backups.py:_backup_now`); the nightly JD Edwards sync (`ap_coder/erp/jde_sync.py:tick`,
+`ap_coder/erp/jde_sync.py:sync`, Sync now too), the vouchers the queue could not send (`ap_coder/erp/jde_sync.py:tick`)
+and the JD Edwards worker that stopped (`ap_coder/erp/jde_sync.py:Background`); the finance hub feed
+(`ap_coder/erp/hub/run.py:_record`, `ap_coder/erp/hub/run.py:HubSchedule`); the review queue's re-check
+(`ap_coder/coding/bulk.py:QueueRecheck`); the import queue's reading, by the laptop's import job
+(`ap_coder/web/pages/process.py:_read_here`, cleared a while after with `ap_coder/web/pages/process.py:_clear_later`)
+and by each capture process (`ap_coder/web/server.py:_capture_loop`); a `watch` check's files and saved emails it could
+not open and a check that stopped (`ap_coder/ops/cli.py:_new_reads`, `ap_coder/ops/cli.py:_check`,
+`ap_coder/ops/cli.py:_watch`); and the shared laptop's server that stopped by itself (`ap_coder/ops/share.py:serve`).
+What a person is shown of it is `ap_coder/core/problems.py:shown`, read by the Problems card, the doctor and `/readyz`
+through `ap_coder/ops/health.py:problems_shown` and `ap_coder/ops/health.py:problems_summary`, which first load the
+modules that say when a kind still applies (`ap_coder/ops/health.py:CONDITIONS`: JD Edwards' API steps, the finance
+hub's schedule). No backup holds its rows and no restore brings them back
+(`ap_coder/core/store/ephemeral.py:without_waiting`). It came within schema 32 (no new version): an older AP Coder opens
+the database and leaves the table be, so an entry left open stays until this build runs that work again.
 
 **Logs**: on a server, `<data folder>\logs\service.log`. On a laptop, `~/.ap_coder/logs/launch.log` holds every
 start (a header line with the time, options, Python and folder;

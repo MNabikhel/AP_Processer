@@ -1015,7 +1015,8 @@ seconds); none of the capture processes runs. Everything else is a warning (stil
 certificate expires within 30 days; the last backup failed, or the newest is over 36 hours old, or there is none; the
 next backup won't fit on its disk; no second backup folder, or one that can't be reached or is on the database's disk;
 fewer capture processes than started; a model server's calls on its backup; the server's clock in another time zone
-than the business's. The body holds no password, token, path, person's or vendor's name:
+than the business's; something that went wrong in the background and has not worked again since (below). The body
+holds no password, token, path, person's or vendor's name:
 
 ```json
 {"ready": true, "status": "warn", "app": "ap-coder", "version": "0.3.0", "server": true,
@@ -1034,7 +1035,8 @@ than the business's. The body holds no password, token, path, person's or vendor
  "capture": {"alive": 6, "started": 6, "status": "ok"},
  "imports": {"waiting": 40, "reading": 6, "oldest_wait_seconds": 95},
  "page_reader": {"waiting": 310, "reading": 1, "oldest_wait_seconds": 5400},
- "model_servers": {"status": "ok", "model_server": {"on": "primary", "since": null, "moves": 0}}}
+ "model_servers": {"status": "ok", "model_server": {"on": "primary", "since": null, "moves": 0}},
+ "background_problems": {"count": 0, "kinds": [], "since": null, "status": "ok"}}
 ```
 
 Each process works it out at most every 5 seconds (several monitors every 10 seconds cost nothing), and the second
@@ -1051,6 +1053,15 @@ stop` and `service start`, or wait: it is read at each request):
   one of these networks) is answered without a token, for a probe that can't send a header.
 
 The Host check still applies: the monitor opens AP Coder by one of its names or by the server's IP address.
+
+**What went wrong in the background** (`background_problems`): what AP Coder's work with nobody watching could not do
+(the nightly JD Edwards sync, the daily backup, the finance hub feed, the folder check...) and has not done since, as
+the Problems card on To review lists it: `count`, the `kinds` (codes such as `backup` or `jde_sync`) and `since`, when
+the oldest began. Each one goes once that work succeeds again, or once it is switched off (the folder check's also 2
+days after its last failure, the shared laptop's 7 days after). It is a warning, never a failure: with any open,
+`/readyz` still answers 200 and `"ready": true`, but the overall `"status"` is `"warn"`, with the line "2 things went
+wrong in the background since 2026-12-09 02:14: the Problems card on the review queue says what to do." in `problems`: a
+monitor that alerts on `"warn"` alerts on these too. `doctor` says the same in its "background problems" line.
 
 **`doctor --json`**: the same checks as `doctor`, as JSON (`{"checks": [{"area", "status", "detail"}], "failures",
 "warnings"}`), with the same exit code (1 when one failed). On the server `doctor` also says when the certificate

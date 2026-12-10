@@ -153,9 +153,69 @@ def test_the_answer_says_each_check_as_documented(store):
     body = _client(_server(store), "127.0.0.1").get("/readyz").json()
     for key in ("ready", "status", "app", "version", "server", "checked_at", "problems", "database", "data_disk",
                 "backups_disk", "backup", "second_backup_folder", "time_zone", "background", "capture", "imports",
-                "page_reader", "model_servers"):  # fmt: skip
+                "page_reader", "model_servers", "background_problems"):  # fmt: skip
         assert key in body, key
     assert set(body["data_disk"]) == {"free_bytes", "total_bytes", "reserve_bytes", "status"}
     assert set(body["backup"]) == {"newest", "age_hours", "last_failed", "being_made", "status"}
     assert set(body["imports"]) == {"waiting", "reading", "oldest_wait_seconds"}
+    assert set(body["background_problems"]) == {"status", "count", "kinds", "since"}
     assert json.loads(json.dumps(body)) == body
+
+
+# --- What went wrong in the background (the problems log, core/problems.py) -----------------------------------------
+
+
+def _went_wrong(store, *kinds):
+    """Each of ``kinds`` open, as often in a row as it takes to be shown."""
+    from ap_coder.core.problems import KINDS
+
+    for kind in kinds:
+        store.note_problem(kind, times=KINDS[kind].after)
+
+
+@pytest.mark.parametrize("server", [False, True])
+def test_a_fresh_laptop_or_server_says_nothing_went_wrong_in_the_background(store, server):
+    body = (_client(_server(store), "127.0.0.1") if server else client_for(store)).get("/readyz").json()
+    assert body["background_problems"] == {"status": "ok", "count": 0, "kinds": [], "since": None}
+    assert "background_problems" not in {p["check"] for p in body["problems"]}
+    others = {found["status"] for name, found in body.items() if isinstance(found, dict) and "status" in found}
+    assert body["status"] == ("fail" if "fail" in others else "warn" if "warn" in others else "ok")  # (as before)
+
+
+@pytest.mark.parametrize("server", [False, True])
+def test_what_went_wrong_in_the_background_is_counted_and_the_answer_still_ready(store, tmp_path, server):
+    from ap_coder.core import problems
+
+    store.add_user("jsmith", GOOD, role="admin", display_name="Jane Smith")
+    _went_wrong(store, "share_stopped", "watch")
+    answer = (_client(_server(store), "127.0.0.1") if server else client_for(store)).get("/readyz")
+    body = answer.json()
+    assert answer.status_code == 200 and body["ready"] is True and body["status"] == "warn"
+    found = body["background_problems"]
+    assert found["status"] == "warn" and found["count"] == 2 and found["kinds"] == ["share_stopped", "watch"]
+    said = next(p["text"] for p in body["problems"] if p["check"] == "background_problems")
+    assert said.startswith("2 things went wrong in the background since ")
+    for kind in problems.KINDS.values():
+        assert kind.title not in answer.text and kind.short not in answer.text
+    for named in ("jsmith", "Jane", str(tmp_path), str(store.path)):
+        assert named not in answer.text, named
+
+
+def test_a_colleague_still_gets_only_whether_it_is_ready_with_problems_open(store):
+    _went_wrong(store, "share_stopped", "watch")
+    shared = create_app(web_settings(), store, start_reader=False, address="0.0.0.0")
+    colleague = TestClient(shared, base_url="http://localhost", client=("192.168.1.30", 50000))
+    assert colleague.get("/readyz").json() == {"ready": True, "app": "ap-coder"}
+    assert colleague.get("/healthz").json() == {"ok": True, "app": "ap-coder"}
+
+
+def test_a_server_web_workers_readyz_counts_only_what_applies(store):
+    """In a new process, as a server's web worker answers it: a JD Edwards or finance hub entry counts only while
+    that work is switched on (``problems.applies_while``, given by that work's modules)."""
+    from tests.web.test_problems_card import CONDITIONED, in_a_fresh_process
+
+    look = """
+def look():
+    return worker().get("/readyz").json()["background_problems"]["kinds"]
+"""
+    assert in_a_fresh_process(store, look) == [["backup"], ["backup", *CONDITIONED]]
