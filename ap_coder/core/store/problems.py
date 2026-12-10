@@ -8,11 +8,13 @@ watching, one row a kind (``core/problems.py``, which alone writes it, keeps the
   (UTC, ``dialect.NOW_SECONDS``, as B-1770's leases): a kind's quiet time is compared by it, so the hour the clocks go
   back in the autumn neither clears an entry early nor keeps it an hour late.
 * **On a connection of its own** (``_on_its_own``), never the caller's session or transaction: a failure noted inside
-  work that is then undone is kept, and none of that work is committed with it. It waits ``BRIEF_WAIT_MS`` for another
-  writer at most, then raises ``sqlite3.OperationalError`` and keeps nothing (inside a caller's transaction that has
+  work that is then undone is kept, and none of that work is committed with it. SQLite is asked to wait
+  ``BRIEF_WAIT_MS`` (200 ms) for another writer: about 0.2 s, and longer on Windows (about 0.45 s on CI with the
+  journal one file, where SQLite on Windows tries the lock taken on the way to reading up to three times), never a
+  Store's 30 s. Then it raises ``sqlite3.OperationalError`` and keeps nothing (inside a caller's transaction that has
   already written, that is always so). It never makes a database file.
 * **Without a Store** (``ProblemsAt``: a process that has none): only on a database of this version, never made,
-  brought up to date or waited for longer, as a Store would.
+  brought up to date or waited for 30 s, as a Store would.
 * **In no backup:** ``ephemeral.without_waiting`` deletes the rows from every backup's copy and a restore's.
 """
 
@@ -41,9 +43,9 @@ _QUIET = f" AND last_utc_at < {NOW_SECONDS} - ?"  # (its last failure more than 
 
 class ProblemsMixin:
     def _on_its_own(self) -> sqlite3.Connection:
-        """A connection of the problems log's own to this database, whose writes wait BRIEF_WAIT_MS at most (set as it
-        opens: nothing on it waits longer), opened read-write only if the file is there (``mode=rw``; a network path
-        named as ``peek.read_only_uri`` does, B-2569)."""
+        """A connection of the problems log's own to this database, on which SQLite is asked to wait BRIEF_WAIT_MS for
+        another writer (set as it opens, for all on it: see above), opened read-write only if the file is there
+        (``mode=rw``; a network path named as ``peek.read_only_uri`` does, B-2569)."""
         conn = sqlite3.connect(read_only_uri(self.path.resolve(), "mode=rw"), uri=True, timeout=BRIEF_WAIT_MS / 1000)
         conn.row_factory = sqlite3.Row
         return conn

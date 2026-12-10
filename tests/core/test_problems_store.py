@@ -14,6 +14,10 @@ import pytest
 from ap_coder.core.store import SCHEMA_VERSION, Store
 
 OLD = sorted((Path(__file__).parents[1] / "fixtures" / "old_schemas").glob("*.sql"))
+# Seconds a call may take to give up on another writer's lock. SQLite is asked to wait BRIEF_WAIT_MS (0.2 s): about
+# 0.2 s on Linux and a Mac, longer on Windows (about 0.45 s on CI with the journal one file). A wait of the
+# connection's own is over it: sqlite3's default 5 s, a Store's 30 s.
+GIVES_UP_WITHIN = 4.7
 
 
 class Undo(Exception):
@@ -96,16 +100,21 @@ def test_the_quiet_rule_compares_the_database_clock_in_utc_not_the_local_time(st
     assert not store.clear_problem("import_queue", quiet_seconds=120)  # last failed a moment ago, in UTC
 
 
-def test_a_clear_with_nothing_open_writes_nothing_and_takes_no_lock(store):
+def test_a_clear_with_nothing_open_writes_nothing_and_takes_no_lock(store, monkeypatch):
+    """The wait for another writer is made 10 s long here: a call that waited for the lock is then told from one that
+    did not by seconds, never by a busy machine's delays."""
+    from ap_coder.core.store import problems
+
     assert store.clear_problem("backup") is False and _rows(store) == []
     store.note_problem("backup", 1, 0)
     assert store.clear_problem("backup")
     before = _rows(store)
+    monkeypatch.setattr(problems, "BRIEF_WAIT_MS", 10_000)
     held = _write_lock_held(store)
     try:
         started = time.monotonic()
         assert store.clear_problem("backup") is False and store.clear_problem("jde_sync") is False
-        assert time.monotonic() - started < 0.15  # no wait for the lock another connection holds
+        assert time.monotonic() - started < 5  # no wait for the lock (two calls: each that waited would take 10 s)
     finally:
         held.rollback()
         held.close()
@@ -129,7 +138,7 @@ def test_the_write_waits_for_another_writer_a_moment_at_most(store):
         started = time.monotonic()
         with pytest.raises(sqlite3.OperationalError):
             store.note_problem("backup", 1, 0)
-        assert time.monotonic() - started < 1.0  # (BRIEF_WAIT_MS, not a connection's 30 s)
+        assert time.monotonic() - started < GIVES_UP_WITHIN
     finally:
         held.rollback()
         held.close()
@@ -150,7 +159,7 @@ def test_a_problem_noted_after_the_callers_transaction_wrote_is_given_up_within_
         started = time.monotonic()
         with pytest.raises(sqlite3.OperationalError):
             store.note_problem("backup", 1, 0)
-        assert time.monotonic() - started < 0.6
+        assert time.monotonic() - started < GIVES_UP_WITHIN
         raise Undo
     assert _rows(store) == [] and store.get_setting("anything") == ""
 

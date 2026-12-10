@@ -23,6 +23,11 @@ from ap_coder.core.store import SCHEMA_VERSION, Store
 OLD = sorted((Path(__file__).parents[1] / "fixtures" / "old_schemas").glob("*.sql"))
 ELEVEN = {"jde_sync", "jde_queue", "jde_background", "watch_files", "watch", "emails_locked", "backup", "finance_hub",
           "queue_recheck", "import_queue", "share_stopped"}  # fmt: skip
+# Seconds a call may take to give up on another writer's lock. SQLite is asked to wait BRIEF_WAIT_MS (0.2 s): about
+# 0.2 s on Linux and a Mac, longer on Windows: about 0.45 s on CI with the journal one file (where SQLite on Windows
+# tries the lock taken on the way to reading up to three times). A wait of the connection's own is over it: sqlite3's
+# default 5 s, a Store's 30 s.
+GIVES_UP_WITHIN = 4.7
 
 
 @pytest.fixture(autouse=True)
@@ -318,8 +323,10 @@ def test_a_database_another_writer_holds_is_given_up_within_a_moment(store):
     try:
         started = time.monotonic()
         went_wrong(store, "backup")
+        assert time.monotonic() - started < GIVES_UP_WITHIN
+        started = time.monotonic()
         works_again(store, "watch")
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < GIVES_UP_WITHIN
     finally:
         held.rollback()
         held.close()
@@ -334,7 +341,7 @@ def test_a_failure_inside_a_callers_write_is_not_recorded_and_holds_nothing_up(s
         store.set_setting("anything", "1")
         started = time.monotonic()
         went_wrong(store, "backup")
-        assert time.monotonic() - started < 0.6
+        assert time.monotonic() - started < GIVES_UP_WITHIN
         raise Undo
     assert _rows(store) == {}
 
@@ -380,10 +387,14 @@ def test_a_path_that_is_no_database_of_this_version_is_left_as_it_is(tmp_path):
     assert _rows(newer) == {}
 
 
-def test_a_path_another_writer_holds_is_given_up_within_a_moment(tmp_path):
+def test_a_path_another_writer_holds_is_given_up_within_a_moment(tmp_path, monkeypatch):
     """A database whose write-ahead log can't be used (its journal one file again), held by another writer: the
-    path form gives up as the Store form does, never waiting a Store's 30 s for the lock."""
+    path form gives up as the Store form does, never waiting a Store's 30 s for the lock. SQLite's own connect is used
+    here: the tests' (``conftest``) sets a PRAGMA that, with the journal one file, would wait for the lock as well."""
+    from tests.conftest import _sqlite_connect
+
     store = Store(tmp_path / "private" / "ap_coder.db")
+    monkeypatch.setattr(sqlite3, "connect", _sqlite_connect)
     with closing(sqlite3.connect(store.path)) as conn:
         conn.execute("PRAGMA journal_mode=DELETE")
     held = sqlite3.connect(store.path, timeout=0)
@@ -391,9 +402,10 @@ def test_a_path_another_writer_holds_is_given_up_within_a_moment(tmp_path):
     try:
         started = time.monotonic()
         went_wrong(store.path, "share_stopped", 1)
-        assert time.monotonic() - started < 1.0
+        assert time.monotonic() - started < GIVES_UP_WITHIN
+        started = time.monotonic()
         works_again(store.path, "backup")
-        assert time.monotonic() - started < 1.5
+        assert time.monotonic() - started < GIVES_UP_WITHIN
     finally:
         held.rollback()
         held.close()

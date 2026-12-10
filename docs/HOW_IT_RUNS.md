@@ -673,8 +673,9 @@ restore`): the files added since that backup are moved to `backups/set-aside-<st
 when it began, when it last failed, how many times, and one number (files, emails or vouchers; an exit code). It has no
 column for text: every word a person reads of it is a fixed sentence of its kind. The background work records into it
 from its own `except`, after its own handling (`ap_coder/core/problems.py:went_wrong`: at once the first time, then at
-most once a minute a kind; never raising, logging at DEBUG at most, waiting 200 ms at most for another writer, on a
-connection of its own), and clears it once the same work succeeds (`ap_coder/core/problems.py:works_again`). Each kind,
+most once a minute a kind; never raising, logging at DEBUG at most, on a connection of its own that asks SQLite to wait
+200 ms for another writer: about 0.2 s, longer on Windows, never a Store's 30 s), and clears it once the same work
+succeeds (`ap_coder/core/problems.py:works_again`). Each kind,
 where it is recorded and cleared: the daily backup (`ap_coder/web/app.py:DailyBackup`; any backup made clears it, by
 hand too: `ap_coder/core/store/backups.py:_backup_now`); the nightly JD Edwards sync (`ap_coder/erp/jde_sync.py:tick`,
 `ap_coder/erp/jde_sync.py:sync`, Sync now too), the vouchers the queue could not send (`ap_coder/erp/jde_sync.py:tick`)

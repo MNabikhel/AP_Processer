@@ -5,15 +5,16 @@ off (D-435). Its table is the store's ``problems`` (``core/store/problems.py``);
 * ``went_wrong(store, kind, n=0)``: called from a loop's ``except`` (or where it found something it could not do),
   after its own handling. ``works_again(store, kind)``: called where the same work succeeds. ``store`` is a ``Store``
   or the path of its database file (a process that has no Store: only a database of this version there is written
-  to, never made, brought up to date or waited for longer than ``BRIEF_WAIT_MS``).
+  to, never made, brought up to date or waited for 30 s as a Store would).
 * **No text is ever written:** there is no parameter for one and the table has no column for one. ``kind`` must be a
   key of ``KINDS`` (anything else is ignored), ``n`` a whole number (anything else is kept as 0). Every word a person
   reads is a sentence below, filled in with ``n``, a time and a page's name.
 * **It never adds a failure to the one it records:** it never raises, logs at DEBUG at most (the kind and the
-  exception's class, never its text), does nothing while a backup is being restored, and waits for another writer
-  ``BRIEF_WAIT_MS`` at most, on a connection of its own (``Store.note_problem``): so a failure inside a caller's
-  transaction that has already written is not written then (that transaction holds the only write lock): it is
-  counted here and written with the next write allowed, if one comes.
+  exception's class, never its text), does nothing while a backup is being restored, and asks SQLite to wait
+  ``BRIEF_WAIT_MS`` for another writer (about 0.2 s, longer on Windows; never a Store's 30 s), on a connection of its
+  own (``Store.note_problem``): so a failure inside a caller's transaction that has already written is not written
+  then (that transaction holds the only write lock): it is counted here and written with the next write allowed, if
+  one comes.
 * **At most one write a minute a kind** (``WRITE_EVERY``): the first failure is written at once, those after it are
   counted here and written with the next one allowed. ``works_again`` writes only when this process wrote the kind,
   or a look (once a minute at most) finds it open; it also lets the next failure be written at once (a kind several
