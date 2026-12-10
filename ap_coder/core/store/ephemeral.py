@@ -29,11 +29,13 @@ def _kinds(kind: str, any_of: bool) -> tuple[str, tuple[str, ...]]:
 def without_waiting(conn: sqlite3.Connection) -> None:
     """What waits a short while (``ephemeral``: an upload until its Load, a message for the next page, a lease)
     deleted from the copy on ``conn`` and overwritten (``dialect.overwrite_deleted``): never part of a backup (B-3537).
-    Before the copy counts as made (core/store/backups.py); a database without the table is left as it is."""
-    if "ephemeral" in dialect.table_names(conn):
+    The problems log too (``problems``: what went wrong on the computer that ran, so a restore never shows it as now).
+    Before the copy counts as made (core/store/backups.py); a database without a table is left as it is."""
+    tables = dialect.table_names(conn)
+    for table in (t for t in ("ephemeral", "problems") if t in tables):
         dialect.overwrite_deleted(conn)
         with conn:
-            conn.execute("DELETE FROM ephemeral")
+            conn.execute(f"DELETE FROM {table}")
 
 
 def forget_waiting(path: Path) -> None:

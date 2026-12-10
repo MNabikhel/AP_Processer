@@ -45,3 +45,46 @@ def test_the_setups_downloads_from_the_code_alone_are_said():
     windows = text.split("### Windows: `APProcessor.bat`", 1)[1].split("\n### ", 1)[0]
     step = next(s for s in re.split(r"\n(?=\d\. )", windows) if "`:installpython`" in s)
     assert "the code alone" in step and "AP_ALLOW_INTERNET=0" in step
+
+
+def test_the_problems_log_is_where_the_background_work_and_the_data_folder_say():
+    """The server's background work (section 8) records what went wrong into the problems log, and what AP Coder
+    writes (section 9) says what that table holds: both cite the helper that writes it (``core/problems.py``
+    ``went_wrong``), section 9 its table's store part and that no backup keeps its rows."""
+    text = DOC.read_text(encoding="utf-8")
+    server = text.split("\n## 8. ", 1)[1].split("\n## ", 1)[0]
+    written = text.split("\n## 9. ", 1)[1].split("\n## ", 1)[0]
+    went_wrong = "`ap_coder/core/problems.py:went_wrong`"
+    assert went_wrong in server and "problems log" in server
+    paragraph = next(p for p in written.split("\n\n") if p.startswith("**Problems**"))
+    assert went_wrong in paragraph and "`problems` table" in paragraph
+    for cited in ("`ap_coder/core/store/problems.py:ProblemsMixin`", "`ap_coder/core/problems.py:works_again`",
+                  "`ap_coder/core/store/ephemeral.py:without_waiting`"):  # fmt: skip
+        assert cited in paragraph, cited
+
+
+def test_the_server_says_which_background_work_records_into_the_problems_log():
+    """Section 8 lists the page reader's and the Azure check's threads beside the work that records into the problems
+    log: its sentence names that work, and says those two record nothing there (no kind of ``core/problems.py``
+    ``KINDS`` is theirs)."""
+    text = DOC.read_text(encoding="utf-8")
+    server = text.split("\n## 8. ", 1)[1].split("\n## ", 1)[0]
+    app = " ".join(next(b for b in server.split("\n* ") if b.startswith("**App**")).split())
+    said = next(s for s in app.split(". ") if "`ap_coder/core/problems.py:went_wrong`" in s)
+    for work in ("daily backup", "JD Edwards worker", "finance hub feed", "page reader", "Azure check"):
+        assert work in said, work
+    assert "record nothing there" in said
+
+
+def test_every_place_that_records_into_the_problems_log_is_cited_and_the_share_stop_mark_listed():
+    """Section 9 names, with a citation, each file that records into the problems log (``went_wrong``), and its table
+    lists the mark ``share --stop`` leaves in the data folder (``ops/share.py`` ``STOP_ASKED``)."""
+    from ap_coder.ops.share import STOP_ASKED
+
+    written = DOC.read_text(encoding="utf-8").split("\n## 9. ", 1)[1].split("\n## ", 1)[0]
+    paragraph = " ".join(next(p for p in written.split("\n\n") if p.startswith("**Problems**")).split())
+    cited = {file for file, _name in CITATION.findall(paragraph)}
+    recording = {path.relative_to(ROOT).as_posix() for path in (ROOT / "ap_coder").rglob("*.py")
+                 if "went_wrong(" in path.read_text(encoding="utf-8")} - {"ap_coder/core/problems.py"}  # fmt: skip
+    assert recording and recording <= cited, sorted(recording - cited)
+    assert [row for row in written.splitlines() if row.startswith(f"| `{STOP_ASKED}` |")]

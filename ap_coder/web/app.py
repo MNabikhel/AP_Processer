@@ -44,7 +44,7 @@ from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from ap_coder import __version__
-from ap_coder.core import envfile, import_lock, paths
+from ap_coder.core import envfile, import_lock, paths, problems
 from ap_coder.core.config import Settings, process_var
 from ap_coder.core.store import Store, default_db_path, reports
 from ap_coder.core.store.sign_in import LAPTOP, LAPTOP_IDLE_SECONDS, SIGN_IN
@@ -239,11 +239,34 @@ class DailyBackup:
     def _run(self, started: bool = False) -> None:
         from ap_coder.core.store.backups import BACKUP_HOURS_ENV, backup_window
 
+        before = _whole_dailies(self.store)
         try:
             self.store.auto_backup(window=backup_window(os.environ.get(BACKUP_HOURS_ENV)), now=self.clock(),
                                    at=self.store.backup_at(), started=started)  # fmt: skip
         except Exception:  # noqa: BLE001 - a backup problem must never reach a page
             logging.getLogger(__name__).warning("the daily backup was not made", exc_info=True)
+            if not _made_since(self.store, before):  # (made, then an old one not deleted: no "not made" to show)
+                problems.went_wrong(self.store, "backup")  # (cleared by any backup made: ``Store.backup_now``)
+
+
+def _whole_dailies(store: Store) -> set[str] | None:
+    """The names of the whole daily backups (their list of files beside them) now; None when they can't be read
+    (whatever stops it: this look is the problems log's own, and never stops the backup it is made around)."""
+    from ap_coder.core.store.backup_files import list_path
+    from ap_coder.core.store.backups import DAILY
+
+    try:
+        return {b.name for b in store.list_backups() if DAILY.fullmatch(b.stem) and list_path(b).is_file()}
+    except Exception:  # noqa: BLE001 - the problems log never adds a failure to the one it records
+        return None
+
+
+def _made_since(store: Store, before: set[str] | None) -> bool:
+    """Whether a whole daily backup is there now that was not in ``before`` (``_whole_dailies`` as the run began): by
+    name, never by the time in it, so one named ahead of the clock (made while it was ahead, kept as the newest) is
+    not taken for one made now. False when either can't be read."""
+    now = _whole_dailies(store)
+    return before is not None and now is not None and bool(now - before)
 
 
 def forget_expired(store: Store) -> None:

@@ -64,6 +64,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlsplit
 
+from ..core import problems
+
 log = logging.getLogger(__name__)
 
 SETTING_KEY = "jde_ais"
@@ -244,6 +246,14 @@ def load(store: Any) -> AisSettings:
     cfg = AisSettings.from_json(store.get_setting(SETTING_KEY))
     cfg.password = _password()
     return cfg
+
+
+# What went wrong with JD Edwards in the background (``jde_sync``'s, ``core/problems.py``) is shown only while that
+# work is switched on here: the nightly sync with step 1, the vouchers waiting with step 2, the background work with
+# either.
+problems.applies_while("jde_sync", lambda store: load(store).step1)
+problems.applies_while("jde_queue", lambda store: load(store).step2)
+problems.applies_while("jde_background", lambda store: load(store).on)
 
 
 def clean_base_url(value: str) -> str:

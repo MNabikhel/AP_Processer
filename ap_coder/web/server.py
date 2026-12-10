@@ -40,7 +40,7 @@ from typing import Any
 import anyio.to_thread
 
 from ap_coder import __version__
-from ap_coder.core import paths
+from ap_coder.core import paths, problems
 from ap_coder.core.store import Store, dialect
 from ap_coder.ops import health, system_log
 from ap_coder.ops.offline import ADDRESS_ENV, browser_wanted, dashboard_address, server_mode
@@ -1337,8 +1337,10 @@ def _capture_loop(store: Store, reader: Any, halt: threading.Event) -> None:
             read = reader.read_all(halt)
         except Exception:  # noqa: BLE001 - the GL accounts unreadable, a busy database: looked at again shortly
             log.exception("the import queue could not be read just now")
+            problems.went_wrong(store, "import_queue")  # (each capture process: cleared once none failed a while)
             halt.wait(5.0)
             continue
+        problems.works_again(store, "import_queue")
         if not read:
             halt.wait(5.0 if reader.paused else CAPTURE_IDLE_SECONDS)
 

@@ -281,6 +281,26 @@ def no_backup_left_running():
     assert not [t for t in left if t.is_alive()], "a backup the test's dashboard started was still being made"
 
 
+def stop_later_looks() -> int:
+    """Each look the laptop's import job left for later (``web/pages/process.py`` ``_clear_later``: a timer of 181 s
+    that clears the problems log's ``import_queue``) stopped: how many were. Else it would open its test's database
+    in whichever test that worker runs then, and count as a connection where a test counts them."""
+    import threading
+
+    left = [t for t in threading.enumerate() if t.name == "ap-coder-clear-later" and isinstance(t, threading.Timer)]
+    left = [t for t in left if not t.finished.is_set()]
+    for timer in left:
+        timer.cancel()
+    return len(left)
+
+
+@pytest.fixture(autouse=True)
+def no_later_look_left():
+    """Every test ends with no look of the import job left for later running (``stop_later_looks``)."""
+    yield
+    stop_later_looks()
+
+
 @pytest.fixture(autouse=True)
 def no_system_log(monkeypatch):
     """Never write to this computer's Event Log or syslog (server mode tells it of failures, D-187): what would be

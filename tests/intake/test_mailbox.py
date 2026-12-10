@@ -302,3 +302,29 @@ def test_a_saved_email_still_being_copied_is_left_for_later_never_filed_as_done(
 
     with patch("pathlib.Path.read_bytes", read_while_written):
         assert unpack_folder(tmp_path) == [] and emails_in(tmp_path) == [growing]
+
+
+def test_given_a_list_unpack_folder_collects_the_emails_it_could_not_open_and_returns_what_it_did_without(tmp_path):
+    """The folder watcher's problems log counts the saved emails that stay locked (open in Outlook): ``locked`` gets
+    each one skipped on an OSError; one still being saved is not locked, and what is returned is as without it."""
+    from ap_coder.intake import mailbox
+
+    for name in ("good.eml", "locked.msg", "saving.eml", "damaged.eml"):
+        (tmp_path / name).write_bytes(_email().as_bytes())
+
+    def unpack(path, folder=None, now=None):
+        if path.name == "locked.msg":
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        if path.name == "saving.eml":
+            raise mailbox.StillBeingSaved(f"{path.name} is still being saved")
+        if path.name == "damaged.eml":
+            raise ValueError("not an email")
+        return mailbox.Unpacked(path.name, "Invoice INV-1")
+
+    later, locked = time.time() + 60, []
+    with patch.object(mailbox, "unpack", unpack), patch.object(mailbox, "_unreadable", lambda p, f, e: p.name):
+        without = unpack_folder(tmp_path, now=later)
+        assert unpack_folder(tmp_path, now=later, locked=locked) == without
+        assert unpack_folder(tmp_path, now=later, locked=None) == without
+    assert without == ["damaged.eml", mailbox.Unpacked("good.eml", "Invoice INV-1")]
+    assert locked == [tmp_path / "locked.msg"]

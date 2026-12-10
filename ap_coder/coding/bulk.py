@@ -33,6 +33,7 @@ from ..ai.extraction import kept_extraction
 from ..ai.pipeline import finalise_coding
 from ..capture.supplier import ALWAYS_A_PERSON, others_coded, others_reason, touchless_gates
 from ..capture.workflow import learn_from_approval
+from ..core import problems
 from ..core.config import Settings
 from ..core.memory import vendor_key
 from ..core.reference_data import ReferenceData
@@ -376,6 +377,7 @@ class QueueRecheck:
 
     def _run(self) -> None:
         while not self.stopping.wait(self.every):
+            store = None
             try:
                 store = self.store_factory()
                 if (
@@ -386,6 +388,10 @@ class QueueRecheck:
                     recheck_queue(store, self.settings_factory(), stopping=self.stopping.is_set)
             except Exception:  # noqa: BLE001 - never stop the dashboard
                 log.warning("the queue's re-check failed", exc_info=True)
+                if store is not None:  # (none to be had: nowhere to record it)
+                    problems.went_wrong(store, "queue_recheck")
+            else:
+                problems.works_again(store, "queue_recheck")
 
 
 def clean_candidates(store: Store) -> list[dict[str, Any]]:

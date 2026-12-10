@@ -34,6 +34,7 @@ from ..coding.tax import TaxRateTable, TaxSetup, load_tax_mapping
 from ..core import import_lock, ui
 from ..core.config import Settings
 from ..core.paths import PROJECT_DIR, env_path
+from ..core.problems import went_wrong, works_again
 from ..core.reference_data import ReferenceData, load_reference_data, load_table, parse_policy_notes
 from ..core.schema import build_json_schema
 from ..core.store import SAMPLE_DATA_DIR, DatabaseTooNew, Store, default_db_path, private_dir
@@ -787,7 +788,11 @@ def _new_reads(folder: Path, store: Store, now: float | None = None, fresh: Coll
     def settling(path: Path) -> bool:  # a file being copied, locked by a scanner or removed meanwhile: next check
         return str(path) not in just_made and abs(now - path.stat().st_mtime) < SETTLE_SECONDS  # (far ahead: settled)
 
-    read, _, _ = pick_up(store, folder, settling)
+    read, unreadable, _ = pick_up(store, folder, settling)
+    if unreadable:  # (open in another program, a cloud placeholder not downloaded: the problems log, check by check)
+        went_wrong(store, "watch_files", n=len(unreadable))
+    else:
+        works_again(store, "watch_files")
     store.note_files(read)  # what the import page lists
     known, seen, found = store.known_files([r[3] for r in read], include_failed=True), set(), []
     for r in read:  # the contents already in this check: the store knows them only once processed
@@ -851,7 +856,8 @@ def _check(args: argparse.Namespace, store: Store, folder: Path) -> tuple[int, i
 
     done = failed = 0
     taken_out: list[Path] = []  # invoices just written from emails: read in this check, not the next one
-    for mail in unpack_folder(folder):  # saved emails (.eml, .msg), sorted by triage; a bad one is filed away
+    locked: list[Path] = []  # saved emails that could not be opened (open in Outlook): left for the next check
+    for mail in unpack_folder(folder, locked=locked):  # saved emails (.eml, .msg), sorted by triage; a bad one filed
         if mail.error:
             print(f"{time.strftime('%H:%M:%S')} {mail.email}: {mail.error}; moved to emails/could not read",
                   file=sys.stderr)  # fmt: skip
@@ -860,6 +866,10 @@ def _check(args: argparse.Namespace, store: Store, folder: Path) -> tuple[int, i
         print(f"{time.strftime('%H:%M:%S')} {mail.email}: {_sorted_line(mail)}", file=sys.stderr)
         log_sorted(store, mail)
         taken_out += mail.saved
+    if locked:
+        went_wrong(store, "emails_locked", n=len(locked))
+    else:
+        works_again(store, "emails_locked")
     now = time.time()
     found = _new_reads(folder, store, now=now, fresh=set(taken_out))
     copying = still_copying(folder, now, fresh=set(taken_out))
@@ -963,9 +973,11 @@ def _watch(args: argparse.Namespace, settings: Settings) -> int:
                 again = "run it again" if args.once else "trying again at the next check"
                 print(f"{time.strftime('%H:%M:%S')} this check stopped: {type(exc).__name__}: {exc} ({again})",
                       file=sys.stderr)  # fmt: skip
+                went_wrong(store, "watch")
                 if args.once:
                     return 1
             else:
+                works_again(store, "watch")
                 if args.once:
                     return 1 if done and failed == done else 0  # all failed (invoices, emails): tell Task Scheduler
             time.sleep(max(args.every, 5))
