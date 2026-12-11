@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(/private/**)",
+      "Edit(/private/**)",
+      "Read(/.env)",
+      "Edit(/.env)",
+      "Read(/.env.moved-to-data-folder)",
+      "Edit(/.env.moved-to-data-folder)",
+      "Read(~/APCoder/**)",
+      "Edit(~/APCoder/**)"
+    ]
+  }
+}
