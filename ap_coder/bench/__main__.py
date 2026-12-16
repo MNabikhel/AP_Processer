@@ -16,6 +16,8 @@ python -m ap_coder.bench po-vouchers --out DIR   (PO-matched invoices for JD Edw
 python -m ap_coder.bench pilotday [--quick] [--seed 1] [--scanned 0.1] [--po-keying gl]   (the pilot day: pilot_day.py)
     [--whole-set] [--load pull] [--part-rows 10000]   (the group's whole set of tables; loaded by jde import)
     [--tax-setup own]   (on the company's own tax areas and codes, the QST recovered: D-390)
+python -m ap_coder.bench reviewer-trial [--quick] [--seed 1] [--stand-in]   (the AI reviewer's instructions tried
+    on made-up invoices with planted errors, against the laptop's chat model: reviewer_trial.py)
 
 --quick on run, learn, lines, speed, coding and triage: a small run to check a change (sizes in ``QUICK``)."""
 
@@ -50,11 +52,13 @@ def _add_parts(sub: Any) -> Any:
         jde_po_vouchers,
         load,
         pilot_day,
+        reviewer_trial,
         seed,
         volume,
     )
 
-    parts = (load, seed, volume, coding_journal, di_compare, adversarial, jde_po_vouchers, companies_speed, pilot_day)
+    parts = (load, seed, volume, coding_journal, di_compare, adversarial, jde_po_vouchers, companies_speed, pilot_day,
+             reviewer_trial)  # fmt: skip
     for part in parts:
         part.add_parser(sub)
     return load

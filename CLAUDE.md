@@ -3,7 +3,7 @@
 An offline accounts-payable app for Canadian invoices, on one laptop (or a company server: docs/SERVER.md): it reads
 each PDF or picture locally, codes the GL accounts and cost centers, checks GST/HST/PST/QST and the math, learns from
 what AP approves, and exports approved invoices to JD Edwards E1 or Excel/CSV. People review on a local dashboard
-(FastAPI) at 127.0.0.1 (or a company server: docs/SERVER.md).
+(FastAPI) at 127.0.0.1.
 
 This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.
 
@@ -91,21 +91,22 @@ A package's map is its `__init__.py` docstring: read it before searching.
 - User-facing wording: "pilot tester" for the person running the pilot, never "manager". Plain English.
 - A bug fix starts with a failing test, then the fix, then its entry; a significant choice too: a file each, numbered
   by `python scripts/new_entry.py B|D|N 'text'` (with a ' or on Windows: `--file F`; D-328; format: top of each log).
+- Never skip, disable or weaken a test or check to make it pass; never delete files or data you didn't create.
 
 ## Working here in few steps
-- Coding work (a fix, a feature, a test, a question about the code) runs best as the `developer` agent
-  (`.claude/agents/developer.md`): `claude --agent developer`, or `subagent_type: "developer"` when an agent starts
-  one. It carries only the developer tools, so a task costs about 40% fewer tokens than a general session,
-  two thirds fewer in a cloud one (D-106).
-- A review (a branch, a pull request) runs as the `reviewer` agent (`.claude/agents/reviewer.md`, `subagent_type:
-  "reviewer"`, D-338); a release's real update test: `python scripts/release_proof.py --from TAG --to TAG`.
+- Coding work costs least as the `developer` agent (`.claude/agents/developer.md`): `claude --agent developer`, or
+  `subagent_type: "developer"`. It carries only the developer tools: 40% fewer tokens than a general session, 66% in
+  a cloud one (D-106). A sub-agent starts cold: give it a separate, sizeable piece; do a small or connected change
+  yourself.
+- A review runs as the `reviewer` agent (`.claude/agents/reviewer.md`, `subagent_type: "reviewer"`, D-338); a
+  release's real update test: `python scripts/release_proof.py --from TAG --to TAG`.
 - Check the facts, then build (D-355): a change resting on how JD Edwards, tax law or someone else's spec works looks
   its claims up in `docs/JDE_E1_FACTS.md` / `docs/TAX_LAW_FACTS.md` (else their primary source) first; a large one
   runs the saved workflow `.claude/workflows/check-then-build.js`.
 Every step re-reads the whole conversation, so fewer, fuller steps cost less:
 - Put independent lookups in one command (several `grep -n` / `sed -n A,Bp` joined with `;`), and read the lines
   around a match rather than whole files.
-- Make the change, then check once with `python scripts/check.py`; don't wait on the whole suite (CI runs it).
+- Make the change, then check once with `python scripts/check.py`.
 - Search code with `grep -rn --include=*.py PATTERN ap_coder tests scripts` (skips `__pycache__`; never `.`:
   `.claude/worktrees/` holds other checkouts). `docs/archive/` (bugs B-01 to B-1441 and decisions in full) is skipped
   by ripgrep and the Grep tool (`.ignore`): look a number up (or D-34) with

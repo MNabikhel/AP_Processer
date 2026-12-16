@@ -21,8 +21,9 @@ What to check
 - Near the launcher, updater, installer or data folder (`scripts/launch.py`, `upgrade.py`, `releases.py`,
   `install.py`, `core/paths.py`, `~/.ap_coder`): an older build's launcher runs first during an update, and an older
   build opens the data again after a rollback. Read that code with `git show SHA:path` (the releases a person may
-  still run: `gh release list`; the oldest of `scripts/ci/old_versions.py` `VERSIONS`) and show what it does then,
-  with what it left behind (a scheduled task or service command line, a shortcut, the offline bundle's starters).
+  still run: `gh release list`; a Claude Code cloud session refuses that one: `gh api repos/OWNER/REPO/releases`;
+  the oldest of `scripts/ci/old_versions.py` `VERSIONS`) and show what it does then, with what it left behind (a
+  scheduled task or service command line, a shortcut, the offline bundle's starters).
 - Windows, where the owner runs it: a file open or held by antivirus can't be deleted, renamed or `os.replace`d onto;
   attributes (hidden, read-only); `\` paths and case; CRLF; a file or a subprocess's output read without
   `encoding="utf-8"` (cp1252); `.bat` and pwsh steps can't run here, so reason from file:line. Python 3.11 to 3.14
