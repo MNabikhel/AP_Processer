@@ -15,7 +15,7 @@ from ap_coder.core.paths import file_sha256
 from ap_coder.core.store import APPROVED, PARKED, PENDING, REVIEW, SCHEMA_VERSION, Store, database_schema
 from ap_coder.erp import insights, spend
 from tests import summary_reference as ref
-from tests.conftest import isolated
+from tests.conftest import hold_the_clock, isolated
 
 YEAR = (dt.date.today() - dt.timedelta(days=400), dt.date.today())
 
@@ -165,7 +165,11 @@ def test_the_big_reports_give_what_they_gave_on_the_seed(seeded, tmp_path, monke
 
         client = client_for(store)
         client.app.add_api_route("/old-spend", old.spend_page)
-        today = dt.date.today()
+        from ap_coder.core import ui
+        from ap_coder.web import core as web_core
+
+        # (one clock for both renders: the Spend page's period ends today, and the rail counts today's approvals)
+        today = hold_the_clock(monkeypatch, ui, web_core, spend).date()
         for query in ("", "?currency=CAD", "?currency=USD", f"?start={today - dt.timedelta(days=60)}&end={today}"):
             new, was = (re.sub(r"(apc-chart-[a-z0-9-]+?)-\d+-", r"\1-0-", client.get(f"{path}{query}").text)
                         for path in ("/spend", "/old-spend"))  # fmt: skip
@@ -205,15 +209,16 @@ def test_exports_activity_and_automation_show_on_the_seed_what_they_showed_befor
 
     people = {p["role"]: p for p in json.loads((seeded / "users.json").read_text(encoding="utf-8"))}
     from ap_coder.core import ui
+    from ap_coder.core.store import capture
+    from ap_coder.erp import jde_post
     from ap_coder.web import core as web_core
+    from ap_coder.web.pages import activity
 
-    at, ago = dt.datetime.now(), ui.time_ago  # one clock for every render: Activity's "97 days ago" turns "98 days ago"
-
-    def time_ago(iso: str | None, now: dt.datetime | None = None) -> str:  # when a day's end passes between two renders
-        return ago(iso, now or at)  # a moment apart (the seed dates its events back from the moment it seeds)
-
-    monkeypatch.setattr(ui, "time_ago", time_ago)
-    monkeypatch.setitem(web_core.templates.env.filters, "time_ago", time_ago)
+    # One clock for every render: when a day's end passes between two renders a moment apart, Activity's "97 days ago"
+    # turns "98 days ago" (the seed dates its events back from the moment it seeds), and its From and To boxes, its
+    # count of the last 7 days and its controls report move a day; the rail's approved today, the touchless numbers'
+    # 30 days, the JD Edwards check's G/L date and its queue's waits are read off the clock too (B-3792).
+    hold_the_clock(monkeypatch, ui, web_core, activity, exports_page, jde_settings, jde_post, capture, old)
     monkeypatch.setattr(summary, "COUNTS_SETTLE", 0.0)  # (the rail's counts exact: their settle, D-164, not compared)
     with isolated(tmp_path):
         store = copy_database(seeded / "ap_coder.db", tmp_path / "private" / "ap_coder.db")

@@ -468,6 +468,29 @@ def demo_db(demo_template):
     return demo_template
 
 
+def hold_the_clock(monkeypatch, *modules):
+    """One clock, its day too, for every render a test compares with another a moment apart: the ``dt`` of each module
+    named held at this moment, which it returns, so a day's end passing between two renders moves neither (B-3792)."""
+    import datetime as dt
+
+    at = dt.datetime.now()
+
+    class Held(dt.datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return at
+
+    class Today(dt.date):
+        @classmethod
+        def today(cls):
+            return at.date()
+
+    clock = SimpleNamespace(**{**vars(dt), "datetime": Held, "date": Today})
+    for module in modules:
+        monkeypatch.setattr(module, "dt", clock)
+    return at
+
+
 def copy_database(template: Path, target: Path):
     """A Store at ``target`` holding a copy of ``template`` (one of the fixtures above)."""
     from ap_coder.core.store import Store

@@ -23,7 +23,7 @@ from ap_coder.core.store._base import SCHEMA_VERSION
 from ap_coder.core.store.samples import load_sample_purchase_orders
 from ap_coder.erp import accruals, directory, insights, search, spend
 from tests import summary_reference as ref
-from tests.conftest import SAMPLES, copy_database, isolated
+from tests.conftest import SAMPLES, copy_database, hold_the_clock, isolated
 
 YEAR = (dt.date(2025, 10, 1), dt.date(2026, 12, 31))
 PERIODS = [YEAR, (dt.date(2026, 1, 1), dt.date(2026, 3, 31)), (dt.date(2026, 7, 1), dt.date(2026, 9, 30))]
@@ -165,12 +165,18 @@ def test_spend_gives_what_it_gave(year):
             )
 
 
-def test_the_spend_page_shows_what_it_showed(year, tmp_path):
+def test_the_spend_page_shows_what_it_showed(year, tmp_path, monkeypatch):
     """D-156: the Spend page's figures summed by SQLite, not every cost line of the period made a Python object: the
     page as it was (``tests/reports_reference.py``), word for word, in each currency and all in CAD, over each period,
     with a rate that makes conversions land on half a cent, and with dates it can't read or backwards."""
+    from ap_coder.core import ui
+    from ap_coder.web import core as web_core
     from tests import reports_reference as old
     from tests.webclient import client_for
+
+    # (one clock for both renders: a date it can't read is the period's default, ending today; the rail counts today's
+    # approvals)
+    hold_the_clock(monkeypatch, ui, web_core, spend)
 
     def shown(address: str) -> str:  # each chart's id numbered as the first of the page
         page = client.get(address).text.replace("/old-spend", "/spend")
