@@ -70,6 +70,46 @@ is called that.
   (`inference.THINKING_TOKENS`): smaller pictures would save little time and cost what the reviewer can read, so
   they are not offered. On a computer too slow for the reviewer, set it to answer at once (D-414).
 
+### Trying the AI reviewer's instructions on this laptop
+
+Whether three things in the reviewer's instructions earn their cost (the sentence "Think it through step by step",
+the paragraph asking it to check the arithmetic and tax, and its three rounds) is known only from a run against this
+laptop's chat model. Close AP Coder first (its black window) and keep it closed until the run ends, so the trial has
+LM Studio to itself; leave LM Studio running with the chat model loaded, and the laptop plugged in with its lid open.
+Then double-click `scripts\terminal.bat` in AP Coder's folder (a plain command prompt's `python` is not AP Coder's)
+and type `python -m ap_coder.bench reviewer-trial`. It makes 43 made-up invoices (33 with one planted error, 10 clean)
+and has the reviewer check all of them four times, as shipped and then without each of the three: 172 reviews of up
+to 5 minutes each, so up to about 15 hours when every review answers on its first try; each try again adds up to
+about 6 minutes. Start it at the end of a day; the laptop is kept from going to sleep while it runs. A review that
+gets no answer is tried again a minute later, three tries at most, as the app does; after three reviews in a row get
+none (or only replies that think until their token limit), the trial stops and says why: if LM Studio had stopped,
+start it with the chat model loaded and run the trial again; a chat model out of time or only thinking cannot be
+tried here with thinking on. That stop is the trial's own: the app's reviewer pauses sooner for answers out of time,
+counting each try, after as many reviews whose replies only think, and never for a stopped LM Studio (D-413). To
+check the kit first, `python -m ap_coder.bench reviewer-trial --quick --stand-in` runs 13 invoices against a
+stand-in model in under a minute, whose numbers prove only that the kit works; `--quick` without `--stand-in` asks
+the chat model: 52 reviews, up to about 4.5 hours. Nothing in the app changes. The trial asks as the app does at its
+defaults (thinking on, 3 rounds, 5 minutes an invoice): if Settings → Reading has the reviewer answer at once
+(D-414), the think sentence is never sent on this laptop and its line does not apply here.
+
+Each run is kept in a new folder of its own in AP Coder's folder, named for it: `bench_reviewer\seed-1`, then
+`bench_reviewer\seed-2` (`seed-1-quick-stand-in` for the kit's check; a run again with the same seed gets `-2` after
+the name), so a later run never writes over an earlier one. The window names the run's `report.md` as it starts and
+as it ends, and shows each review as it ends. Open that `report.md` with Notepad (right-click, Open with). It is
+written again as each variant ends (each review is kept in `reviews.jsonl` beside it), so a run stopped with Ctrl+C
+or a closed window keeps the variants it finished; a stopped run is started again from the beginning.
+
+Under its table, a line per variant ends in yes when that variant caught as many planted errors (as many of those
+printed on the page too) and raised no more false alarms (clean invoices it did not agree on, which the app holds for
+a person) than the shipped instructions. One run can say yes by chance: once it ends, run it again with `--seed 2`
+(another set), AP Coder still closed; a yes in both runs is a reason to change the instructions, a no in either is a
+reason to keep them. A run against the stand-in, a `--quick` run, or one where the shipped instructions caught
+nothing, got no usable answer on some invoices and then held a clean one or missed a planted error, or held every
+clean invoice gives no yes or no, and says why. Send `report.md` and `report.json` of both runs' folders to whoever
+looks after AP Coder: the invoices in them are made up, and besides them they hold only the chat model's name, the
+address AP Coder asks it at (`http://127.0.0.1:1234/v1` when LM Studio runs on this laptop), what it said and its
+server's error messages.
+
 ## Settings in LM Studio for both apps
 
 1. **Developer → Start server** (`http://127.0.0.1:1234`). LM Studio 0.4.8 or newer (it honours "thinking off").
