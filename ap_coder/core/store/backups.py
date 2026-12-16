@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from .. import import_lock
+from .. import import_lock, problems
 from ..paths import pid_alive
 from . import backup_files, dialect
 from ._base import (
@@ -27,6 +27,7 @@ from ._base import (
     _SCHEMA,
     ANSWER_WANTS,
     CHART_TABLES,
+    PROBLEMS,
     SCHEMA_VERSION,
     _forget_learning,
     _now,
@@ -606,6 +607,7 @@ class BackupsMixin:
         with contextlib.suppress(OSError, sqlite3.Error):  # (a busy database: the backup is made all the same, B-1564)
             if self.get_setting(BACKUP_STATUS):
                 self.set_setting(BACKUP_STATUS, "")
+        problems.works_again(self, "backup")  # (any backup made, by hand too: the daily one's entry cleared)
         if label == "manual":
             self.log_event("backup_made", actor=actor, detail={"file": made.name})
         if label in ("", "manual") or label.startswith("before-update"):
@@ -837,7 +839,7 @@ class BackupsMixin:
             ):  # (the kept answers read as this version reads them: B-2045)
                 _answer_work(None, conn)
             conn.execute(ANSWER_WANTS)  # (the settled answers asked, D-198: a backup from before has none)
-            for table in CHART_TABLES:  # (the chart of accounts, D-209: the reference data asks them)
+            for table in (*CHART_TABLES, PROBLEMS):  # (the chart of accounts, D-209; the problems log)
                 conn.execute(table)
             if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings'").fetchone():
                 conn.execute("INSERT INTO settings (key, value) VALUES ('summary_id', ?) ON CONFLICT(key) DO UPDATE "

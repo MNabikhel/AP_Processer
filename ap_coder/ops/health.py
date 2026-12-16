@@ -8,8 +8,9 @@ disk has less than ``backups.BACKUP_RESERVE`` free (nothing is read or backed up
 the server's background process gave no heartbeat for ``STALE_SECONDS``, or none of its capture processes runs. The
 rest is a warning (200): the certificate within 30 days of its end, a backup failed or old, the second backup folder
 missing, unreachable or on the database's disk, a model server's calls on its backup, fewer capture processes than
-started, this computer's clock in another time zone than the business's. Nothing in it is a secret, a person's or a
-vendor's name, or a path: it may be shown to a monitor on the network (``monitor_allowed``).
+started, this computer's clock in another time zone than the business's, something that went wrong in the background
+(``background_problems``: the problems log's count). Nothing in it is a secret, a person's or a vendor's name, or a
+path: it may be shown to a monitor on the network (``monitor_allowed``).
 
 Cheap enough for several monitors every 10 seconds: counts through the queues' indexes, a heartbeat row, the
 backups folder's listing, the disks' free space, the certificate file; each process keeps its answer
@@ -22,6 +23,7 @@ import base64
 import contextlib
 import datetime as dt
 import hmac
+import importlib
 import ipaddress
 import math
 import os
@@ -481,6 +483,50 @@ def model_servers(settings: Any) -> dict[str, Any]:
     return found
 
 
+# The modules that say when a kind of the problems log still applies (``problems.applies_while``, at their top level:
+# JD Edwards' API steps, the finance hub's schedule), loaded before anything is shown: a process that has not loaded
+# them (a web worker, the doctor) would show an entry of work switched off. Every module that gives one is listed
+# (tests/ops/test_health.py).
+CONDITIONS = ("ap_coder.erp.jde_ais", "ap_coder.erp.hub.run")
+
+
+def problems_shown(store: Any, pages: Mapping[str, str] | None = None) -> list[dict[str, Any]]:
+    """``problems.shown`` (the Problems card, ``web/core.py``), with CONDITIONS loaded first."""
+    from ..core import problems
+
+    _conditions()
+    return problems.shown(store, pages)
+
+
+def problems_summary(store: Any) -> dict[str, Any]:
+    """``problems.summary`` (/readyz and the doctor), with CONDITIONS loaded first."""
+    from ..core import problems
+
+    _conditions()
+    return problems.summary(store)
+
+
+def _conditions() -> None:
+    for module in CONDITIONS:
+        importlib.import_module(module)  # (once loaded: a look in sys.modules)
+
+
+def background_problems(store: Any) -> dict[str, Any]:
+    """What went wrong while AP Coder worked with nobody watching (the problems log, ``core/problems.py``), as its
+    Problems card shows it: a warning with the count, the kinds and when the oldest began, never a failure (the server
+    works meanwhile, and a 503 would take it out of a load balancer). Never the card's words."""
+    from ..core.ui import plural
+
+    found = problems_summary(store)
+    since = dt.datetime.fromisoformat(found["since"]) if found["count"] else None
+    said = {"count": found["count"], "kinds": found["kinds"],
+            "since": since.astimezone().isoformat(timespec="seconds") if since else None}  # fmt: skip
+    if since is None:
+        return {**said, "status": OK}
+    return {**said, "status": WARN, "problem": f"{plural(found['count'], 'thing')} went wrong in the background since "
+            f"{since:%Y-%m-%d %H:%M}: the Problems card on the review queue says what to do."}  # fmt: skip
+
+
 # --- What /readyz answers --------------------------------------------------------------------------------------------
 
 
@@ -516,6 +562,7 @@ def readiness(store: Any, settings: Any, *, server: bool, processes: int = 1, ce
         "imports": lambda: imports(store),
         "page_reader": lambda: page_reader(store),
         "model_servers": lambda: model_servers(settings),
+        "background_problems": lambda: background_problems(store),
     })  # fmt: skip
     body: dict[str, Any] = {}
     problems: list[dict[str, str]] = []

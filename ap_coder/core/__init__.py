@@ -7,5 +7,6 @@ data folder ``paths``. Learning: ``memory`` (past approvals as examples; ``vendo
 people mean them: ``keys``, ``parsing``, ``headers`` (column names), ``csvio`` and ``safe`` (files read and written);
 a JD Edwards account string ``chart``, its file ``chart_file``. Signing in: ``permissions``, ``authenticator``.
 ``audit``: what an approval changed; ``ui``: the dashboard's HTML pieces; ``caches``: what each process keeps;
-``import_lock``: one load of JD Edwards' files at a time.
+``import_lock``: one load of JD Edwards' files at a time. ``problems``: the problems log, what went wrong while AP Coder
+worked with nobody watching (``went_wrong``, ``works_again``; ``shown`` for the pages, the doctor and ``/readyz``).
 """

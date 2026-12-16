@@ -39,7 +39,7 @@ from ap_coder.ai.local_llm import provider_status
 from ap_coder.ai.pipeline import PipelineResult
 from ap_coder.capture.layout import ocr_available
 from ap_coder.coding.tax import PROVINCE_NAMES, TAX_TYPES
-from ap_coder.core import paths, ui
+from ap_coder.core import paths, problems, ui
 from ap_coder.core.config import Settings
 from ap_coder.core.reference_data import ReferenceData
 from ap_coder.core.store import EVENT_ACTOR, EVENT_ORIGIN, REVIEW, Store
@@ -982,6 +982,8 @@ FOLLOW_SECONDS = 1.0  # while another reader holds the last files, the job looks
 # Paused (the disk nearly full, a backup being restored) or stopped by an error (the GL accounts open in Excel), the job
 # looks again this often while files wait, as the server's capture processes do (B-1764).
 LOOK_AGAIN_SECONDS = 5.0
+# The job's own failures in the problems log: cleared this long after it ended with the queue read (``_clear_later``).
+CLEAR_LATER_SECONDS = problems.QUIET_SECONDS + problems.WRITE_EVERY + 1
 PICKUP_PATIENCE = 3.0  # the Process button waits this long at most for another pick-up of the folder (B-1771)
 BUSY_PICKUP = ("Another pick-up of invoices is under way (a scheduled watch, or ap_coder process): press Process "
                "again in a moment.")  # fmt: skip
@@ -1030,7 +1032,7 @@ def _again(app: Any, job: Job) -> None:
 def _read_here(store: Store, settings: Any, stop: threading.Event) -> Any:
     def work(job: Job) -> dict[str, Any]:
         reader = Reader(store, settings, READER, attention=needs_attention, cache_dir=cache_dir(store))
-        said = ""
+        said, failed = "", False
         while not stop.is_set():
             try:
                 reader.read_all(stop)
@@ -1039,16 +1041,34 @@ def _read_here(store: Store, settings: Any, stop: threading.Event) -> Any:
                 if str(exc) != said:  # (logged once, not every few seconds; the Process page says why)
                     logging.getLogger(__name__).warning("the import queue could not be read just now", exc_info=True)
                 said = str(exc)
+                problems.went_wrong(store, "import_queue")
+                failed = True
                 stop.wait(LOOK_AGAIN_SECONDS)
                 continue
             said = ""
+            problems.works_again(store, "import_queue")
             if not found["waiting"] and not found["reading"]:
+                if failed:
+                    _clear_later(store)
                 return {}
             # Paused (no room, a restore) or another reader holds the last ones (a watch): until they are done.
             stop.wait(LOOK_AGAIN_SECONDS if reader.paused else FOLLOW_SECONDS)
         return {}
 
     return work
+
+
+def _clear_later(store: Store) -> threading.Timer | None:
+    """The job ends, the queue read, after reads that failed: ``import_queue`` is a kind several processes write, so
+    its clean read just now was too soon to clear it (``problems.QUIET_SECONDS``), and on a laptop nothing reads the
+    queue again until the next import. One more look once none failed meanwhile clears it (a failure since keeps it)."""
+    try:
+        later = threading.Timer(CLEAR_LATER_SECONDS, problems.works_again, (str(store.path), "import_queue"))
+        later.name, later.daemon = "ap-coder-clear-later", True
+        later.start()
+    except RuntimeError:  # (no thread to be had: the next import's read clears it)
+        return None
+    return later
 
 
 def stop_reading(app: Any) -> None:

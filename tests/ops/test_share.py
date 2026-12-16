@@ -4,13 +4,16 @@ is missing with the next step, makes what it can without administrator rights, a
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import ssl
+import time
 import types
 from pathlib import Path
 
 import pytest
 
+from ap_coder.core import problems
 from ap_coder.core.store import Store
 from ap_coder.ops import cli, offline, safety, service, share
 from tests.ops.test_safety import team_server_stand_in
@@ -423,3 +426,151 @@ def test_after_the_data_folder_moved_share_uses_its_own_certificate_where_the_fo
     said = Said()
     assert share.prepare(data, db, said, openssl="openssl", run=openssl_stand_in(calls)) is None
     assert "server.json names files that are not there" in said.all and len(calls) == 2
+
+
+# --- The shared server that stops by itself: the problems log (share_stopped) ----------------------------------------
+
+
+@pytest.fixture
+def serving(laptop, monkeypatch):
+    """``serve`` as ``share`` runs it, with a stand-in server; its child counts as serving from the start."""
+    monkeypatch.setattr(service, "WINDOWS", False)  # (no job object for the stand-in server)
+    monkeypatch.setattr(share, "SERVING_SECONDS", 0)
+    return laptop
+
+
+def _server(code: int, meanwhile=lambda: None):
+    """A stand-in ``serve --server`` child: ``meanwhile()`` while it serves, then it ends with ``code``."""
+
+    class Child:
+        def __init__(self, cmd, **kwargs):
+            pass
+
+        def wait(self):
+            meanwhile()
+            return code
+
+    return Child
+
+
+def _serve(data: Path, child) -> int:
+    return SERVE(data, service.ServerSettings(certfile="c.pem", keyfile="k.pem"), child, say=lambda text: None)
+
+
+def _problems(db: Path) -> dict[str, dict]:
+    return {row["kind"]: row for row in Store(db).open_problems()}
+
+
+def test_a_shared_server_that_stopped_by_itself_is_recorded_with_its_exit_code_and_its_code_returned(serving):
+    data, db = serving
+    assert _serve(data, _server(3)) == 3
+    assert _problems(db)["share_stopped"]["n"] == 3 and _problems(db)["share_stopped"]["times"] == 1
+    from ap_coder.core.problems import shown
+
+    (item,) = shown(Store(db))
+    assert (
+        item["title"]
+        == "The shared AP Coder stopped by itself: colleagues could not sign in until it was started again."
+    )
+    assert "3" not in item["title"] + item["todo"]  # the exit code is for the doctor, not the card
+
+
+def test_a_server_that_ended_well_or_never_served_or_was_stopped_with_ctrl_c_is_not_recorded(serving, monkeypatch):
+    data, db = serving
+    assert _serve(data, _server(0)) == 0
+    pressed = []
+
+    def ctrl_c():
+        if not pressed:
+            pressed.append(1)
+            raise KeyboardInterrupt  # Ctrl+C in the window: it reached the server too, which finishes and ends
+
+    assert _serve(data, _server(3221225786, ctrl_c)) == 3221225786
+    monkeypatch.setattr(share, "SERVING_SECONDS", 60)
+    assert _serve(data, _server(1)) == 1  # its port taken: it ended as it started, before anyone could sign in
+    assert _problems(db) == {}
+
+
+def test_a_server_share_stop_was_asked_to_stop_is_not_recorded_and_a_later_stop_by_itself_is(serving, monkeypatch):
+    data, db = serving
+    monkeypatch.setattr(service, "dashboard_answer", lambda data, s: ("https", {"server_mode": True}))
+    monkeypatch.setattr(service, "host_running", lambda data: False)
+    monkeypatch.setattr(service, "dashboard_stopped", lambda data, s: True)
+    s = service.settings(data)
+    # It did not stop when asked within 45 s, and was ended (exit code 1 on Windows): still a stop that was asked for.
+    assert _serve(data, _server(1, lambda: share.stop(data, s, Said()))) == 1
+    assert _problems(db) == {}
+    assert _serve(data, _server(1)) == 1  # the next time it ends by itself
+    assert _problems(db)["share_stopped"]["n"] == 1
+
+
+def test_a_server_a_newer_ap_coder_took_over_from_is_not_recorded_unless_its_note_is_old(serving, monkeypatch):
+    from tests.scripts import load_script
+
+    data, db = serving
+    running = load_script("running", "ap_script_running_share")
+    port = service.ServerSettings().port
+    assert _serve(data, _server(1, lambda: running.note_takeover(port, data / "newer"))) == 1
+    assert running.taken_over(port) and _problems(db) == {}
+    note = json.loads((data / "user-settings.json").read_text(encoding="utf-8"))
+    note["taken_over"]["at"] -= 3600  # an hour ago: about another start
+    (data / "user-settings.json").write_text(json.dumps(note), encoding="utf-8")
+    assert _serve(data, _server(1)) == 1 and _problems(db)["share_stopped"]["n"] == 1
+
+
+def test_a_mark_left_before_it_started_or_a_note_about_another_port_does_not_hide_a_stop_by_itself(serving):
+    """Only a stop asked of this server counts: a mark ``share --stop`` left before it started (its window closed
+    before it took the mark away) or a newer AP Coder's note about another port is about another server."""
+    from tests.scripts import load_script
+
+    data, db = serving
+    mark = data / share.STOP_ASKED
+    mark.touch()
+    os.utime(mark, (time.time() - 3600, time.time() - 3600))
+    running = load_script("running", "ap_script_running_share")
+    running.note_takeover(service.ServerSettings().port + 1, data / "newer")
+    assert _serve(data, _server(1)) == 1
+    assert _problems(db)["share_stopped"]["n"] == 1 and not mark.exists()
+
+
+def test_serving_again_long_enough_clears_an_earlier_stop_and_its_exit_code_is_still_returned(serving, monkeypatch):
+    from ap_coder.core.problems import went_wrong
+
+    data, db = serving
+    went_wrong(db, "share_stopped", n=1)
+    monkeypatch.setattr(share, "SERVED_SECONDS", 0.05)
+
+    def until_cleared():
+        for _ in range(100):
+            if "share_stopped" not in _problems(db):
+                return
+            time.sleep(0.05)
+
+    assert _serve(data, _server(0, until_cleared)) == 0
+    assert _problems(db) == {}
+
+
+def test_the_database_the_server_uses_is_the_one_recorded_and_one_not_there_is_never_made(serving, monkeypatch):
+    data, db = serving
+    elsewhere = data / "elsewhere" / "ap_coder.db"
+    monkeypatch.setenv("AP_DB_PATH", str(elsewhere))
+    assert _serve(data, _server(5)) == 5  # (no database there: nothing written, nothing raised)
+    assert not elsewhere.parent.exists() and _problems(db) == {}
+    Store(elsewhere)
+    problems._MARKS.clear()  # (the next share is another process)
+    assert _serve(data, _server(5)) == 5
+    assert _problems(elsewhere)["share_stopped"]["n"] == 5 and _problems(db) == {}
+
+
+def test_a_stop_by_itself_is_not_shown_a_week_after_it(serving):
+    """The laptop no longer shared (or shared again from another folder) leaves nothing on the card for good."""
+    import sqlite3
+    from contextlib import closing
+
+    from ap_coder.core.problems import shown
+
+    data, db = serving
+    assert _serve(data, _server(3)) == 3 and len(shown(Store(db))) == 1
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("UPDATE problems SET last_utc_at = last_utc_at - 7 * 86400 - 60")
+    assert shown(Store(db)) == []

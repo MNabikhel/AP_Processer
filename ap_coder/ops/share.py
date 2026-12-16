@@ -11,17 +11,21 @@ administrator rights, so it is said, with its command, not made. Standard librar
 from __future__ import annotations
 
 import argparse
+import contextlib
 import dataclasses
 import os
 import shutil
 import socket
 import subprocess
 import sys
+import threading
+import time
 from collections.abc import Callable
 from pathlib import Path, PureWindowsPath
 from typing import Any
 
-from ..core.paths import PROJECT_DIR, env_path, private_dir
+from ..core.paths import PROJECT_DIR, env_path, private_dir, read_user_settings
+from ..core.problems import went_wrong, works_again
 from . import service
 
 TLS_DIR = "tls"  # in the data folder, as docs/SERVER.md section 3 has it
@@ -34,6 +38,12 @@ GUIDE = "docs/SERVER.md section 16"
 SHARED_ENV = "AP_SHARED"  # "1" in the server share starts: its messages name the share's own ways, not the service's
 # Where Git for Windows keeps the openssl it brings, when it is not on the PATH.
 GIT_OPENSSL = ("Git/usr/bin/openssl.exe", "Git/mingw64/bin/openssl.exe")
+# The problems log's share_stopped: a server that ended with an error after it had served this long stopped by itself
+# (one that ends sooner never served: its port taken, say), and one that served this long again clears that.
+SERVING_SECONDS, SERVED_SECONDS = 60, 600
+STOP_ASKED = ".ap_coder_share_stop"  # in the data folder: ``share --stop`` asked the shared server to stop
+# A newer AP Coder's note that it stopped this one, in the settings file, and how long it holds (scripts/running.py).
+TAKEN_OVER, TAKEOVER_FRESH = "taken_over", 600.0
 
 Say = Callable[[str], None]
 
@@ -285,6 +295,8 @@ def stop(data: Path, s: service.ServerSettings, say: Say) -> int:
     if service.host_running(data):  # the installed service would start it again
         say("AP Coder runs as this computer's service here: stop it with python -m ap_coder service stop")
         return 1
+    with contextlib.suppress(OSError):  # (its window then knows it did not stop by itself)
+        (data / STOP_ASKED).touch()
     if not service.dashboard_stopped(data, s):
         say("AP Coder did not stop: close its window, or end python.exe in Task Manager (Details).")
         return 1
@@ -298,24 +310,57 @@ def stop(data: Path, s: service.ServerSettings, say: Say) -> int:
 def serve(data: Path, s: service.ServerSettings, popen: Callable[..., Any] | None = None, say: Say = print) -> int:
     """AP Coder as the server (``serve --server``, as the service's host starts it), in this window, until it ends:
     the window closed, Ctrl+C, or ``share --stop``. Meanwhile Windows is asked not to put the laptop to sleep by
-    itself (B-2311): colleagues may be signed in while its owner is away from it."""
+    itself (B-2311): colleagues may be signed in while its owner is away from it. It is never started again here: one
+    that stopped by itself, after it had served, goes in the problems log (share_stopped, its exit code its number),
+    cleared once it serves SERVED_SECONDS again."""
     from .awake import stay_awake
 
+    db = env_path("AP_DB_PATH") or data / "ap_coder.db"  # the server's database, as main chooses it
     env = {**os.environ, **service.serve_env(s, data), SHARED_ENV: "1"}
+    started, began, asked = time.time(), time.monotonic(), False
     child = (popen or subprocess.Popen)(service.serve_command(s, sys.executable), env=env, cwd=str(PROJECT_DIR))
     if service.WINDOWS:
         service.backend().tie_to_host(child)  # it ends with this window, however that is closed
-    with stay_awake(serving=True) as awake:
-        if awake:
-            say(
-                "While it serves, Windows does not put this laptop to sleep by itself (the screen may still turn "
-                "off); closing the lid or the power button still does. Once it stops, the laptop sleeps as before."
-            )
-        while True:
-            try:
-                return int(child.wait() or 0)
-            except KeyboardInterrupt:  # Ctrl+C reached it too: it is finishing what is under way
-                continue
+    served = threading.Timer(SERVED_SECONDS, works_again, args=(db, "share_stopped"))
+    served.daemon = True
+    served.start()
+    try:
+        with stay_awake(serving=True) as awake:
+            if awake:
+                say(
+                    "While it serves, Windows does not put this laptop to sleep by itself (the screen may still turn "
+                    "off); closing the lid or the power button still does. Once it stops, the laptop sleeps as before."
+                )
+            while True:
+                try:
+                    code = int(child.wait() or 0)
+                    break
+                except KeyboardInterrupt:  # Ctrl+C reached it too: it is finishing what is under way
+                    asked = True
+    finally:
+        served.cancel()
+        served.join()  # (a clear under way is over before a stop is recorded)
+    asked = _stop_asked(data, s.port, started) or asked
+    if code and not asked and time.monotonic() - began >= SERVING_SECONDS:
+        went_wrong(db, "share_stopped", n=code)
+    return code
+
+
+def _stop_asked(data: Path, port: int, since: float) -> bool:
+    """Whether the server on ``port`` was stopped on purpose since ``since`` (``time.time``): by ``share --stop`` (its
+    mark, taken away here) or by a newer AP Coder taking over (the launcher's note, fresh)."""
+    mark = data / STOP_ASKED
+    try:
+        asked = mark.stat().st_mtime >= since - 2  # (a file's time may be a moment behind the clock's)
+    except OSError:
+        asked = False
+    with contextlib.suppress(OSError):
+        mark.unlink()
+    note = read_user_settings().get(TAKEN_OVER)
+    if not asked and isinstance(note, dict) and note.get("port") == port:
+        with contextlib.suppress(TypeError, ValueError):
+            asked = 0 <= time.time() - float(note.get("at") or 0) <= TAKEOVER_FRESH
+    return asked
 
 
 def prepare(data: Path, db: Path, say: Say, *, allow: str = "", ask: Callable[[str], str] | None = None,

@@ -11,7 +11,8 @@ There is one way to read an invoice, with nothing to choose:
    master, purchase order, duplicates, bank account);
 4. no invoice is approved without a person before every reader has read it.
 
-``reading_status`` is what the Settings page, the doctor and the banner on every page show.
+``reading_status`` is what the Settings page, the doctor and the banner on Add invoices and To review show
+(``web/pages`` ``BANNER_PAGES``; not the invoice screen, B-467).
 """
 
 from __future__ import annotations
@@ -61,7 +62,7 @@ class ReadingStatus:
     eta_minutes: float | None = None  # until the queue is read, when there is a measured page time
     figures_agree: float | None = None  # share of figures it read as the PDF's text layer has them (digital PDFs)
     figures_count: int = 0  # figures behind ``figures_agree``
-    banner: str = ""  # a one-line warning for every page ("" when all is well)
+    banner: str = ""  # a one-line warning at the top of Add invoices and To review ("" when all is well)
     lm_studio: bool = False  # LM Studio (or another local model server) answers
     refused: str = ""  # its address isn't contacted by this offline build: why, and what to set
     gl_model: str = ""  # the chat model that suggests GL accounts ("" when none answers)
@@ -297,8 +298,8 @@ def _queue(settings: Any, store: Any, out: ReadingStatus) -> None:
 
 
 def _banner(out: ReadingStatus) -> str:
-    """One line for the top of every page while the page reader isn't ready; once it is, while the AI reviewer is
-    paused; "" when all is well."""
+    """One line for the top of Add invoices and To review (``web/pages`` ``BANNER_PAGES``) while the page reader
+    isn't ready; once it is, while the AI reviewer is paused; "" when all is well."""
     if out.page_reader_ready:
         return out.reviewer_paused
     if out.self_test == "no model":

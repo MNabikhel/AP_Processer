@@ -554,9 +554,10 @@ def emails_in(folder: Path) -> list[Path]:
     return [folder / name for name in folder_names(folder)[1]]
 
 
-def unpack_folder(folder: Path, now: float | None = None) -> list[Unpacked]:
+def unpack_folder(folder: Path, now: float | None = None, locked: list[Path] | None = None) -> list[Unpacked]:
     """Unpack every saved email in ``folder`` that has finished copying (unchanged for ``SETTLE_SECONDS``, and whole:
-    ``unpack``'s ``now``). One email that cannot be read is filed away with the reason; it never stops the others."""
+    ``unpack``'s ``now``). One email that cannot be read is filed away with the reason; it never stops the others.
+    ``locked`` (a list) gets each email that could not be opened (one still being saved is not)."""
     now = time.time() if now is None else now
     out = []
     for path in emails_in(folder):
@@ -564,7 +565,9 @@ def unpack_folder(folder: Path, now: float | None = None) -> list[Unpacked]:
             if abs(now - path.stat().st_mtime) < SETTLE_SECONDS:  # (a time far ahead of the clock is not "now")
                 continue  # still being written: the next check picks it up
             out.append(unpack(path, folder, now))
-        except OSError:
+        except OSError as exc:
+            if locked is not None and not isinstance(exc, StillBeingSaved):
+                locked.append(path)
             continue  # locked, removed or still being saved meanwhile: the next check picks it up
         except Exception as exc:  # noqa: BLE001 - anything else about this one email: file it away, go on
             out.append(_unreadable(path, folder, exc))

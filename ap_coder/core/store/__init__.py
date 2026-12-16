@@ -41,9 +41,10 @@ and a vendor's approved lines, counted, D-212), ``rules`` (the fixed coding rule
 lines each coded, D-217), ``joined`` (the files a person joined into one voucher, D-216), ``loaded`` (what is loaded of
 JD Edwards' files, read a page at a time) and ``by_hand`` (what a person changed by hand in it, kept across the next
 load, D-221), ``fx`` (the exchange rates AP sets, for the second-approval limit), ``old_readings`` (the invoices read
-before D-89, scored again once) and ``peek`` (a data folder's database read without a Store, which would migrate it: the
-launcher's first look). A test that patches a module-level name (``_now``, ``json``...) patches it in the part that uses
-it.
+before D-89, scored again once), ``problems`` (the problems log's table: what went wrong while AP Coder worked with
+nobody watching, one row a kind, written by ``core/problems.py``) and ``peek`` (a data folder's database read without a
+Store, which would migrate it: the launcher's first look). A test that patches a module-level name (``_now``,
+``json``...) patches it in the part that uses it.
 
 Every SQL statement AP Coder runs is in this folder (D-189: ``tests/meta/test_sql_in_store.py``; the benchmark's
 tools excepted), so moving to another database changes this folder only.
@@ -145,6 +146,7 @@ from .managers import ManagersMixin
 from .page_queue import PageQueueMixin
 from .postings import PostingsMixin
 from .prior import PriorMixin
+from .problems import ProblemsMixin
 from .purchasing import PurchasingMixin
 from .receipts import ReceiptsMixin
 from .register import RegisterMixin
@@ -198,6 +200,7 @@ class Store(
     RulesMixin,
     LoadedMixin,
     ByHandMixin,
+    ProblemsMixin,
 ):
     """The local SQLite database: one class, its parts in this folder by subject (see the module list above)."""
 

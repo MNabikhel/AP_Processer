@@ -12,6 +12,7 @@ import shutil
 import sqlite3
 import ssl
 import subprocess
+import sys
 import time
 import zoneinfo
 from pathlib import Path
@@ -409,6 +410,148 @@ def test_a_backup_failed_old_or_a_model_server_on_its_backup_is_a_warning_not_a_
     assert set(warned) == {"backup", "model_servers"}
     assert "2026-11-06 01:00" in warned["backup"] and "Northwind" not in json.dumps(found)  # never the reason
     assert found["model_servers"]["model_server"]["on"] == "backup" and "10.0.0" not in json.dumps(found)
+
+
+# --- What went wrong in the background (the problems log, core/problems.py) -----------------------------------------
+
+NOTHING_WRONG = {"status": health.OK, "count": 0, "kinds": [], "since": None}
+
+
+def _went_wrong(store: Store, *kinds: str) -> None:
+    """Each of ``kinds`` open, as often in a row as it takes to be shown."""
+    from ap_coder.core.problems import KINDS
+
+    for kind in kinds:
+        store.note_problem(kind, times=KINDS[kind].after)
+
+
+def _server_readiness(store: Store) -> dict:
+    return health.readiness(store, web_settings(), server=True, processes=4, certfile=str(LONG_LIVED))
+
+
+def test_with_nothing_wrong_in_the_background_readiness_is_as_before(tmp_path, monkeypatch, no_system_log):
+    """A laptop and a server where all is fine: the new check is fine, and the answer is still ok with no problem said
+    (as ``test_readiness_on_a_laptop_...`` and ``..._on_the_server_with_every_check_fine`` had it before)."""
+    laptop = Store(tmp_path / "ap.db")
+    laptop.backup_now()
+    found = health.readiness(laptop, web_settings(), server=False)
+    assert found["background_problems"] == NOTHING_WRONG and found["status"] == health.OK and found["problems"] == []
+    found = _server_readiness(_ready_server(tmp_path, monkeypatch))
+    assert found["background_problems"] == NOTHING_WRONG and found["status"] == health.OK and found["problems"] == []
+
+
+def test_what_went_wrong_in_the_background_is_a_warning_with_its_count_kinds_and_time(tmp_path, monkeypatch,
+                                                                                      no_system_log):  # fmt: skip
+    from ap_coder.core import problems
+
+    store = _ready_server(tmp_path, monkeypatch)
+    _went_wrong(store, "share_stopped", "backup")
+    first_at = problems.summary(store)["since"]
+    found = _server_readiness(store)
+    assert found["ready"] is True and found["status"] == health.WARN
+    since = dt.datetime.fromisoformat(first_at).astimezone().isoformat(timespec="seconds")  # (with its offset)
+    assert found["background_problems"] == {"status": health.WARN, "count": 2, "kinds": ["backup", "share_stopped"],
+                                            "since": since}  # fmt: skip
+    said = {p["check"]: p for p in found["problems"]}
+    assert set(said) == {"background_problems"} and said["background_problems"]["status"] == health.WARN
+    assert said["background_problems"]["text"] == (f"2 things went wrong in the background since "
+                                                   f"{first_at[:16].replace('T', ' ')}: the Problems card on the "
+                                                   "review queue says what to do.")  # fmt: skip
+    text = json.dumps(found)
+    for kind in problems.KINDS.values():  # counts, kinds and a time: never what the card says
+        assert kind.title not in text and kind.short not in text
+    assert str(tmp_path) not in text and no_system_log == []  # (a warning is not told to the system's log)
+    # Its own name: the list of problems and the background process's heartbeat are where they were.
+    assert isinstance(found["problems"], list) and found["background"]["heartbeat_age_seconds"] < 5
+
+
+def test_one_thing_gone_wrong_is_said_in_the_singular(tmp_path):
+    store = Store(tmp_path / "ap.db")
+    _went_wrong(store, "watch")
+    said = {p["check"]: p["text"] for p in health.readiness(store, web_settings(), server=False)["problems"]}
+    assert said["background_problems"].startswith("1 thing went wrong in the background since ")
+
+
+def test_with_every_kind_gone_wrong_readiness_warns_and_never_fails(tmp_path, monkeypatch, no_system_log):
+    from ap_coder.core import problems
+
+    store = _ready_server(tmp_path, monkeypatch)
+    _went_wrong(store, *problems.KINDS)
+    found = _server_readiness(store)
+    shown = problems.summary(store)
+    assert found["ready"] is True and found["status"] == health.WARN and shown["count"] >= 1
+    assert found["background_problems"]["status"] == health.WARN
+    assert (found["background_problems"]["count"], found["background_problems"]["kinds"]) == (shown["count"],
+                                                                                            shown["kinds"])  # fmt: skip
+
+    def unreadable(*args, **kwargs):
+        raise sqlite3.OperationalError("no such table: problems")
+
+    monkeypatch.setattr(store, "open_problems", unreadable)  # (a table it can't read: nothing to count, not a failure)
+    found = _server_readiness(store)
+    assert found["ready"] is True and found["background_problems"] == NOTHING_WRONG
+
+
+def test_readiness_counts_only_what_the_problems_card_shows(tmp_path, monkeypatch, no_system_log):
+    """``problems.shown``: a kind not yet failed often enough in a row, or no longer kept, is not counted."""
+    from ap_coder.core.problems import KINDS
+
+    store = _ready_server(tmp_path, monkeypatch)
+    store.note_problem("watch_files", times=KINDS["watch_files"].after - 1)  # (shown from its third in a row)
+    store.note_problem("share_stopped")
+    with store._conn() as conn:  # (it stopped 8 days ago: not shown after 7)
+        conn.execute("UPDATE problems SET last_utc_at = last_utc_at - ? WHERE kind = 'share_stopped'", (8 * 86400,))
+    found = _server_readiness(store)
+    assert found["background_problems"] == NOTHING_WRONG and found["problems"] == []
+
+
+FRESH_PROCESS = """
+import json, sys
+from ap_coder.core.store import Store
+from ap_coder.ops import {module}
+found = {call}
+print(json.dumps([found, [m in sys.modules for m in health.CONDITIONS]]))
+"""
+
+
+def _in_a_fresh_process(tmp_path, module: str, call: str):
+    code = FRESH_PROCESS.format(module=module, call=call)
+    env = {**os.environ, "AP_PRIVATE_DIR": str(tmp_path)}
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env, timeout=120)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout.splitlines()[-1])
+
+
+def test_a_process_that_never_ran_the_work_counts_as_the_one_that_did(tmp_path):
+    """A server's web worker answers /readyz without the JD Edwards or finance hub work ever started in it: what says
+    whether their kinds still apply (``problems.applies_while``, given by those modules) is loaded first."""
+    from ap_coder.core import problems
+    from ap_coder.erp import jde_ais  # noqa: F401 - (as the process that runs that work has them)
+    from ap_coder.erp.hub import run  # noqa: F401
+
+    store = Store(tmp_path / "ap.db")
+    _went_wrong(store, *problems.KINDS)
+    found, loaded = _in_a_fresh_process(tmp_path, "health", f"health.background_problems(Store({str(store.path)!r}))")
+    assert loaded == [True, True]
+    assert (found["count"], found["kinds"]) == (problems.summary(store)["count"], problems.summary(store)["kinds"])
+
+
+def test_every_module_that_says_when_a_kind_still_applies_is_loaded_before_anything_is_shown():
+    """The card, the doctor and /readyz read the problems log through ``health.problems_shown`` /
+    ``problems_summary``, which load ``health.CONDITIONS`` first: each module that gives a condition
+    (``problems.applies_while``) is listed there, and nothing else is."""
+    import ast
+
+    root = Path(health.__file__).parents[1]
+    giving = set()
+    for path in root.rglob("*.py"):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            called = getattr(node, "func", None)
+            if isinstance(node, ast.Call) and getattr(called, "attr", getattr(called, "id", "")) == "applies_while":
+                giving.add(".".join(path.relative_to(root.parent).with_suffix("").parts))
+    giving.discard("ap_coder.core.problems")  # (where it is defined)
+    assert giving and giving == set(health.CONDITIONS)
 
 
 def test_an_answer_is_worked_out_once_every_few_seconds(monkeypatch):

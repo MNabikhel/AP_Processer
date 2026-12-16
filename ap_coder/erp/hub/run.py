@@ -35,6 +35,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from ...core import problems
 from ...core.envfile import read_env
 from ...core.store.hub import HUB_RUN, HubState
 from . import landing
@@ -175,6 +176,19 @@ def save_config(store: Any, config: HubConfig, actor: str | None = None, secret:
     if changed:
         store.log_event("settings_changed", actor=actor, detail={"keys": sorted(changed), "finance_hub": True})
     return changed
+
+
+def _on_schedule(store: Any) -> bool:
+    """Whether the feed runs on its schedule (on, every N hours above 0: ``due``), read as ``HubConfig.load`` reads
+    those two settings: the problems log shows a run that failed only then (off, or by hand only, no run is due)."""
+    try:
+        every = int(store.get_setting(KEYS["every_hours"], str(DEFAULT_EVERY)) or DEFAULT_EVERY)
+    except ValueError:
+        every = DEFAULT_EVERY
+    return _on(store.get_setting(KEYS["enabled"])) and (every if every in EVERY_HOURS else DEFAULT_EVERY) > 0
+
+
+problems.applies_while("finance_hub", _on_schedule)
 
 
 def last_run(store: Any) -> dict[str, Any] | None:
@@ -441,6 +455,11 @@ def _record(store: Any, result: Result, started: str, actor: str | None) -> None
             "files": len(result.files), "tables": result.tables, "started_at": started, "seconds": result.seconds,
             "ok": result.ok, **({"error": result.error} if result.error else {}),
         })  # fmt: skip
+    # (a run refused because another is under way is one too: the same HubError, told apart only by its words)
+    if result.ok:
+        problems.works_again(store, "finance_hub")
+    else:
+        problems.went_wrong(store, "finance_hub")
 
 
 # --- The schedule -------------------------------------------------------------------------------------------------
@@ -487,3 +506,4 @@ class HubSchedule:
                 export(self.store, config, actor=SCHEDULE_ACTOR)
         except Exception:  # noqa: BLE001 - the feed must never reach a page
             log.warning("the finance hub run was not made", exc_info=True)
+            problems.went_wrong(self.store, "finance_hub")

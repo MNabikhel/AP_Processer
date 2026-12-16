@@ -35,6 +35,8 @@ STATE = {
     "ap_coder.core.config:_LEFT_OUT": "the .env's settings that hold a null character, one line each (B-3561)",
     "ap_coder.core.import_lock:_holds": "one lock a database while its load runs, let go when it ends (D-399)",
     "ap_coder.core.paths:_kept_pruned": "one time a folder",
+    "ap_coder.core.problems:_MARKS": "one mark a database and kind (KINDS: eleven)",
+    "ap_coder.core.problems:_APPLIES": "one condition a kind (KINDS: eleven)",
     "ap_coder.core.store._base:_RESTORING": "the databases being restored now",
     "ap_coder.core.store.learning:_READING": "a lock a memory read (one a database and cap)",
     "ap_coder.core.store.reports:_WORKING": "a lock an answer, let go past 4 x KEPT_HERE",

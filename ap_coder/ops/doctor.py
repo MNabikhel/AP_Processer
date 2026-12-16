@@ -427,11 +427,34 @@ def _keying_not_set_up(store: Any) -> str:
     )
 
 
+def _background_problems(store: Any) -> Check:
+    """What went wrong while AP Coder worked with nobody watching, as the Problems card shows it (the problems log,
+    ``core/problems.py``): how many, since when and the kinds' short names (the shared laptop's server with its exit
+    code, kept for here), a warning at most. Here, not in the launcher's start window (``setup_checks``)."""
+    from ..core.problems import KINDS
+    from ..web.core import page_meta
+    from .health import problems_shown
+
+    found = sorted(problems_shown(store), key=lambda item: item["kind"])
+    if not found:
+        return Check("background problems", PASS, "nothing went wrong in the background")
+    import datetime as dt
+
+    try:  # (as /readyz reads it: a time written by hand or another build is left out, never copied into the report)
+        since = f" since {dt.datetime.fromisoformat(min(item['first_at'] for item in found)):%Y-%m-%d %H:%M}"
+    except (TypeError, ValueError):
+        since = ""
+    shorts = ", ".join(KINDS[item["kind"]].short + (f" (exit code {item['n']})" if item["kind"] == "share_stopped"
+                                                    and item["n"] else "") for item in found)  # fmt: skip
+    return Check("background problems", WARN, f"{len(found)} open{since}: {shorts}. The Problems card on "
+                 f"{page_meta(store, 'review').title} says what to do.")  # fmt: skip
+
+
 def store_checks(store: Any, server: bool) -> list[Check]:
     """What the database holds that the rest of the doctor can't see (B-1213): the accounts on the company server (none:
     nobody can log in), and its data folder's disk, newest backup and second backup folder (D-187); matching to JD
-    Edwards' receipts with none loaded; the JD Edwards API (on, its password, the last test, the vouchers waiting) and
-    the finance hub feed (on, its folder, the last run)."""
+    Edwards' receipts with none loaded; what went wrong in the background (the problems log); the JD Edwards API (on,
+    its password, the last test, the vouchers waiting) and the finance hub feed (on, its folder, the last run)."""
     from pathlib import Path
 
     from ..erp import jde_ais, jde_post, jde_settings
@@ -451,6 +474,7 @@ def store_checks(store: Any, server: bool) -> list[Check]:
 
     if paused := verifier.pause_notice(verifier.paused(store)):  # it gave no answer in time to reviews in a row
         checks.append(Check("AI reviewer", WARN, paused))
+    checks.append(_background_problems(store))
     if jde_settings.receipts_none(store):
         checks.append(Check("JD Edwards receipts", WARN, jde_settings.receipts_none_said()))
     if jde_settings.po_none(store):
