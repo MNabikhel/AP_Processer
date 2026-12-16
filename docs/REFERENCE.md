@@ -92,7 +92,7 @@ JD Edwards on also adds the JD Edwards checks on every invoice. Setup: [docs/JDE
 
 ## Server mode
 
-For a team, AP Coder can run on a company server instead of one laptop: HTTPS, logins and four roles, each person
+For a team, AP Coder can run on a company server instead of one laptop: HTTPS, logins and five roles, each person
 with their own account. It runs as a service (`python -m ap_coder service`: a scheduled task on Windows, a
 LaunchDaemon on a Mac, a systemd unit on Linux) and updates with `python -m ap_coder server-update`. Setup and questions: [docs/SERVER.md](SERVER.md).
 
@@ -530,7 +530,7 @@ check ap_coder tests scripts && ruff format --check ap_coder tests scripts`.
 
 ## Phase 2 hooks (beyond the pilot)
 
-Built since: **a shared dashboard with sign-in** (server mode: HTTPS, logins and four roles,
+Built since: **a shared dashboard with sign-in** (server mode: HTTPS, logins and five roles,
 [docs/SERVER.md](SERVER.md)), **posting to the ERP** (the JD Edwards AIS API, [docs/JDE_E1.md](JDE_E1.md))
 and **reporting tables** (the finance hub feed for Microsoft Fabric, [docs/FINANCE_HUB.md](FINANCE_HUB.md)).
 Still ideas:

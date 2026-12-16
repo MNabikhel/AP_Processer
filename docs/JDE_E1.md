@@ -7,7 +7,7 @@ E1's Voucher Batch Processor (**R04110ZA**, or the older R04110Z) reads from its
 | --- | --- | --- |
 | `F0411Z1.csv` | F0411Z1 (Voucher Transactions - Batch File) | voucher pay item |
 | `F0911Z1.csv` | F0911Z1 (Journal Entry Transactions - Batch File) | G/L distribution line |
-| `F0411Z1T.csv` | *(not a standard table: see "PO-matched vouchers")* | PO match line |
+| `F0411Z1T.csv` | F0411Z1T (Voucher Match Automation; its columns here unconfirmed: see "PO-matched vouchers", J-139) | PO match line |
 
 The code is in `ap_coder/erp/jde.py` and the `jde_<subject>.py` modules beside it (pure logic; the top of `jde.py`
 says what each holds), the settings in `ap_coder/web/pages/settings_jde.py` (Settings → **JD Edwards E1**) and the

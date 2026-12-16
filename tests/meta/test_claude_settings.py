@@ -41,7 +41,7 @@ def test_the_settings_hold_those_rules_and_nothing_else():
 
 
 def test_a_persons_own_claude_settings_are_never_committed():
-    """``.claude/settings.local.json`` is where a person lifts or adds a rule for themselves: git ignores it."""
+    """``.claude/settings.local.json`` is where a person adds a rule for themselves: git ignores it."""
     git = shutil.which("git")
     if not (ROOT / ".git").exists() or not git:
         pytest.skip("not a git checkout")

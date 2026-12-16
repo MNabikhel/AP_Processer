@@ -685,6 +685,23 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     checklist (`web/pages/settings_jde.py` `CHECKLIST`) and the worksheet's question `info:duplicate_edit`
     (`erp/jde_worksheet.py`) ask which value is set, giving each value's meaning, and whether R04110ZA applies it
     (B-3476).
+- **J-139** · confirmed · F0411Z1T (Voucher Transactions Batch Upload - Voucher Match Automation) is Oracle's own
+  table, of the voucher match automation process: its driver, R4304010, selects the F0411Z1 rows and matches them to
+  receipts (F43121) or order lines (F4311), and F0411Z1T holds each one's item information and match status (`STAVM`,
+  blank when the row is written). `EDUS`, `EDBT`, `EDTN` and `EDLN` are required, each as on its F0411Z1 row; the
+  item (`ITM`, `LITM` or `CITM`) only when the supplier's matching asks for it. E1 fills it by its standard import
+  alone (or a company's scanning software or own programs). Its primary key adds `DOCO`, `DCTO`, `KCOO`, `SFXO`,
+  `LNID`, `NLIN` and `DOC` to those four.
+  - Unverifiable: the table's other columns (`DSC1`, `UORG`, `PRRC`, `AEXP`, `CRCD`, `SBL`, `SBLT` were not on the
+    pages read), and whether the company matches PO vouchers this way at all.
+  - Sources: <https://docs.oracle.com/en/applications/jd-edwards/financials/9.2/eoaap/mapping-fields-in-the-voucher-transactions-batch-upload-voucher.html>;
+    <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoapr/populate-the-voucher-transaction-batch-upload-voucher-match.html>;
+    <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoapr/understanding-the-voucher-match-automation-process-1.html>;
+    <https://docs.oracle.com/en/applications/jd-edwards/supply-management/9.2/eoapr/understanding-validations-and-requirements-for-matching.html>;
+    <https://erpref.com/920/Table/Detail/F0411Z1T> (the key)
+  - AP Coder: writes `F0411Z1T.csv` with columns of its own choosing (`erp/jde_zfiles.py` `MATCH_COLUMNS`), a row
+    for each invoice line, `LITM` blank and no `STAVM`; the whole file stays unconfirmed (`erp/jde.py`
+    `UNCONFIRMED`) until the JD Edwards team says how they match PO vouchers.
 
 ## Posting edit codes, level of detail, business units (F0901, F0006)
 
