@@ -408,7 +408,7 @@ or data) is not found again on later starts (`upgrade.left_to_clean`), so it is 
 **Server mode** (a company server instead of a laptop, [SERVER.md](SERVER.md); `AP_SERVER_MODE=1`,
 `python -m ap_coder serve --server`): the same app on every network card, with HTTPS (`--certfile`, `--keyfile`;
 `ap_coder/web/server.py:tls_refusal` refuses to start without them unless `--insecure-http`, a first test only),
-logins and four roles (`ap_coder/web/roles.py`), and no browser. It is not a Windows service: `python -m ap_coder
+logins and five roles (`ap_coder/web/roles.py`), and no browser. It is not a Windows service: `python -m ap_coder
 service install` registers a **scheduled task** that starts at boot under its own account and runs
 `<data folder>\service\run.cmd`; that runs the service host (`ap_coder/ops/service.py:run_host`), which starts the
 dashboard, starts it again when it stops, and writes what it says to `<data folder>\logs\service.log`. On a Mac it is

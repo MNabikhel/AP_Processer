@@ -290,7 +290,7 @@ checked by CI on Windows with the real LM Studio before it was tagged (`.github/
 | Part | State |
 |---|---|
 | Laptop release | Ready. A demo run sheet (`docs/DEMO_RUN_SHEET.md`) and an offline install zip for Windows. The pilot itself runs on the server mode, after Phase 0 (section 8, `docs/PILOT_PLAN.md`) |
-| Company server | Built, security-reviewed within the project (not yet by the company's IT security team: Phase 0), tested (HTTPS, logins, four roles, Windows service); not installed anywhere |
+| Company server | Built, security-reviewed within the project (not yet by the company's IT security team: Phase 0), tested (HTTPS, logins, five roles, Windows service); not installed anywhere |
 | JD Edwards E1 | Batch-voucher export built and tested; AIS API built against a stand-in; never run against a real E1 |
 | Finance Hub | Feed to Microsoft Fabric built (off by default); not tried against a real workspace |
 | Mailbox | Saved emails dropped in a folder; no direct mailbox connection by design |
@@ -425,8 +425,8 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
   (D-382).
   **Not in the worksheet:** payment terms → VLPTC codes (Settings → JD Edwards E1 → terms table), VLGLBA per bank
   account, and everything for the API (6.2).
-- **Not confirmed with a real E1** (`jde.UNCONFIRMED`): the PO extra columns and the whole F0411Z1T layout (not a
-  standard Oracle table), VNEDLN numbering, whether line numbers load as 1 or 1000, the tax area names, blank VLCRR,
+- **Not confirmed with a real E1** (`jde.UNCONFIRMED`): the PO extra columns and the whole F0411Z1T layout (Oracle's
+  table, J-139; AP Coder's columns), VNEDLN numbering, whether line numbers load as 1 or 1000, the tax area names, blank VLCRR,
   VLGLBA. The worksheet also asks (`info:` questions) whether code E with no tax area posts lines as sent and whether
   BUs are right-justified. `docs/JDE_E1.md` has the open questions.
 - **Prove it:** the pilot's parallel week scores AP Coder's vouchers (written to E1's test environment, PY)
@@ -453,10 +453,10 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
   `APC_Voucher_Create` (PROOF and FINAL modes), `APC_Voucher_Status`; built and tested in PY in Phase 0 (section 8).
   In the pilot `APC_Voucher_Create` makes *pending* batches: E1's batch approval (*Manager Approval of Input*) keeps
   a person's final check, as AP approves and posts each batch in E1. Also the AIS address, environment (a test one
-  first), a service user and role with the table and program security listed there, and the 14 "To confirm" points
+  first), a service user and role with the table and program security listed there, and the 22 "To confirm" points
   in that file. The password goes in the data folder's `.env` (`JDE_AIS_PASSWORD`), never in git.
 - **Not done:** never run against a real AIS; the orchestrations don't exist yet (Phase 0 builds them);
-  `ChangedSince` is always blank (full read each time).
+  `ChangedSince` (what changed since the last read, D-181: four reads; the business units are read whole) is untried.
 - **Code and tests:** the three modules, `web/pages/settings_jde.py`, `web/pages/exports.py` (the `jde-api` routes);
   `tests/erp/test_jde_ais*.py`, `test_jde_sync*.py`, `test_jde_post*.py`, `test_jde_api_web.py`; stand-in
   `tests/fake_ais.py`.
@@ -564,8 +564,8 @@ aliases each). Every import and setting page is Admin-only in server mode (`web/
 ### 6.10 Server mode (one AP Coder for the team)
 
 - **What:** `AP_SERVER_MODE=1`: logins (AP Coder's own accounts, with a code from an authenticator app at every
-  login, D-146), four roles
-  (Read-only, Clerk, Approver, Admin, enforced per route in `web/roles.py`), HTTPS with the company's certificate, an
+  login, D-146), five roles (Read-only, Clerk, Approver, Admin, and one that only confirms the coding sent to it, 6.13;
+  enforced per route in `web/roles.py`), HTTPS with the company's certificate, an
   allowed-hosts list, a service (`python -m ap_coder service install ...`: a Windows scheduled task, a macOS
   LaunchDaemon, or on Linux `docs/SERVER.md` section 15), `server-update <bundle.zip> --sha256` with rollback. All in
   `docs/SERVER.md`, step by step for IT.

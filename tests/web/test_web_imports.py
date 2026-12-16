@@ -1082,10 +1082,22 @@ def test_a_voucher_list_widened_with_a_bank_account_column_refused_by_its_card_i
     _nowhere(store, store.path.parent, "46207318")
 
 
-def test_the_companys_own_bank_accounts_list_still_loads_on_its_tab_and_is_none_of_jd_edwards_reports(client, store):
+@pytest.mark.parametrize("code", [None, "6ljvx47VZI96BaNk"], ids=["a random link code", "a link code holding bank"])
+def test_the_companys_own_bank_accounts_list_still_loads_on_its_tab_and_is_none_of_jd_edwards_reports(
+    client, store, monkeypatch, code
+):
     """The Bank accounts tab of /accounts takes the company's own accounts (its template's columns), never a supplier
-    bank file; the JD Edwards files page says it is none of its reports."""
+    bank file; the JD Edwards files page says it is none of its reports. B-3791: the workbook's answer is a link
+    holding a random code, which may hold "bank" (once in about 80,000): what the answer says is looked at without
+    it."""
+    from ap_coder.core.store import Store
     from ap_coder.web.pages.accounts import BANK_TEMPLATE
+    from ap_coder.web.pages.jde_workbook import CARD, KIND
+
+    if code:  # (the code the workbook upload's answer carried on CI)
+        kept = Store.keep_ephemeral
+        monkeypatch.setattr(Store, "keep_ephemeral", lambda self, kind, *a, **k: kept(
+            self, kind, *a, **({"token": code} if kind == KIND else {}), **k))  # fmt: skip
 
     for name, data in (("bank_accounts_template.csv", BANK_TEMPLATE.encode("utf-8-sig")),
                        ("our_banks.xlsx", _xlsx([[c.label for c in SPECS["bank_accounts"].columns],
@@ -1099,7 +1111,9 @@ def test_the_companys_own_bank_accounts_list_still_loads_on_its_tab_and_is_none_
             page = client.get(answer.json()["redirect"]).text.replace("&#39;", "'")
             assert "none of JD Edwards' reports" in page and "bank accounts" not in page.split("workbook-summary")[-1]
         else:
-            assert "bank" not in answer.text.lower(), answer.text
+            link = parse_qs(urlsplit(answer.json().get("redirect", "")).query).get(CARD, [""])[0]
+            assert code in (None, link), answer.text
+            assert "bank" not in answer.text.replace(link, "").lower(), answer.text
     assert import_specs.own_banks([c.label for c in SPECS["bank_accounts"].columns])
     assert import_specs.own_banks(BANK_TEMPLATE.splitlines()[0].split(","))
 
