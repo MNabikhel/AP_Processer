@@ -335,9 +335,11 @@ _RELS = (b'<Relationship Id="rId1" Type="x/worksheet" Target="worksheets/sheet1.
 def _crafted(rows: bytes = _ROW, shared: bytes = b"<sst><si><t>x</t></si></sst>",
              sheets: bytes = b'<sheet name="S" r:id="rId1"/>', rels: bytes = _RELS) -> bytes:  # fmt: skip
     """A workbook of the XML given, as no program writes it: its sheet's rows, its shared strings, the sheets its
-    workbook lists and its relationships."""
+    workbook lists and its relationships. Packed as small as it goes (level 9), the size the same whatever compressor
+    the Python has (B-3790): at the default level zlib-ng 2.3 makes 2,199 bytes of the relationships never closed, as
+    Python 3.14.11 did on Windows, where zlib makes 1,236."""
     out = io.BytesIO()
-    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as z:
         z.writestr("xl/workbook.xml", b'<workbook xmlns:r="r"><sheets>' + sheets + b"</sheets></workbook>")
         z.writestr("xl/_rels/workbook.xml.rels", b"<Relationships>" + rels + b"</Relationships>")
         z.writestr("xl/sharedStrings.xml", shared)
