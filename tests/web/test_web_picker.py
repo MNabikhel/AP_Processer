@@ -746,7 +746,9 @@ def test_in_a_browser_the_vendor_list_ends_with_add_as_a_new_vendor(browser, sto
     vendor.type(vendors["list"][0]["name"][:3].lower())
     _options(page).last.click()
     page.wait_for_function("document.querySelector('[data-vendor-add]').open")
-    assert page.input_value("[data-new=name]") == vendors["list"][0]["name"][:3].lower()
+    typed = vendors["list"][0]["name"][:3].lower()  # filled by its "toggle", a moment after it opened
+    wait_until(page, lambda: page.input_value("[data-new=name]") == typed)
+    assert page.input_value("[data-new=name]") == typed
     assert not _is_open(page)
     # The name of a vendor of the list, typed in full: nothing to add
     vendor.fill("")

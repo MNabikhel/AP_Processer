@@ -94,6 +94,21 @@ def wait_until(page: Any, condition: Any, timeout: float = 5.0) -> None:
         page.wait_for_timeout(50)
 
 
+def pop_up_box(page: Any, selector: str, timeout: float = 5.0) -> dict:
+    """The box of the pop-up just opened (``selector``: its ``.pop-body``), once it is inside the window, waited for
+    at most ``timeout`` seconds: app.js moves an opened pop-up into the window on "toggle", which the browser fires a
+    moment after the click, so a box read straight after it can be the pop-up not yet moved (B-125, B-3793). The caller
+    asserts it is inside: one the page never moves there still fails, after the wait."""
+    width = page.viewport_size["width"]
+
+    def inside() -> bool:
+        box = page.locator(selector).bounding_box()
+        return box is not None and box["x"] >= 0 and box["x"] + box["width"] <= width
+
+    wait_until(page, inside, timeout)
+    return page.locator(selector).bounding_box()
+
+
 # What a page says is at work (aria-busy, D-299): the review screen's form while an edit waits for its check or the
 # check runs, a line action's button until its lines are drawn, a file being read, a slow page's link until it comes.
 BUSY = '[aria-busy]:not([aria-busy="false"])'
