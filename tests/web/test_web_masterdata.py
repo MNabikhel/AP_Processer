@@ -421,7 +421,8 @@ def test_a_back_address_off_the_suppliers_list_is_never_used(client, store, tmp_
     assert back not in text and back.replace("&", "&amp;") not in text and 'href="/vendors"' in text
     saved = client.post("/vendors/save", data={"key": "larchmont rentals", "status": "active", "back": back},
                         headers=PAGE).json()  # fmt: skip
-    assert saved["redirect"].startswith("/vendors/larchmont%20rentals") and "evil" not in saved["redirect"]
+    went = re.sub(r"flash=[\w-]+", "flash=", saved["redirect"])  # (its message's random code may hold "evil": B-3791)
+    assert went.startswith("/vendors/larchmont%20rentals") and "evil" not in went, saved["redirect"]
     assert "back=" not in saved["redirect"]
 
 
