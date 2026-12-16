@@ -1469,15 +1469,18 @@ def recorded_schema(database: Path) -> int | None:
 
 
 def models_attempt() -> str:
-    """What a copy of the OCR models depends on: this version, the opt-in, and the bundle's models/ folder. A copy
-    from the bundle that failed is tried again only when one of them changes (e.g. the full bundle is unzipped)."""
+    """What a copy of the OCR models depends on: this version, the opt-in, the bundle's models/ folder and the OCR
+    model files copied into the data folder's (``fetch_models.copied_in``). A copy that failed is tried again only when
+    one of them changes (e.g. the full bundle is unzipped, or IT copies the files in)."""
     folder = fetch_models.BUNDLE_MODELS
     try:
         files = sorted(f"{p.name}:{p.stat().st_size}" for p in folder.iterdir()) if folder.is_dir() else []
     except OSError:
         files = []
     online = setup_online() and not folder.is_dir()
-    return f"{fingerprint()}|{online}|{folder.is_dir()}|{','.join(files)}"
+    attempt = f"{fingerprint()}|{online}|{folder.is_dir()}|{','.join(files)}"
+    dropped = fetch_models.copied_in()
+    return f"{attempt}|{','.join(dropped)}" if dropped else attempt  # (as before when nothing is copied in)
 
 
 # A download that failed (the code alone) is tried again at the next start, at most this many starts a day: a laptop
@@ -1512,27 +1515,42 @@ def _models_failed(state: dict, attempt: str, online: bool) -> str:
 
 
 def ensure_models(first: bool, state: dict) -> None:
-    """The OCR models (PP-OCRv4's come inside RapidOCR's package), put in place only when missing (checksums checked
-    on the first run): copied from the offline bundle's models/ folder; downloaded only when the setup may
-    (:func:`setup_online`: the code alone, or AP_ALLOW_INTERNET=1), with the table finder's model then too (into the
-    data folder's models/ folder, so the
-    code folder never looks like a bundle). A download is tried 3 times; when it still fails it is said plainly and
+    """The OCR models (PP-OCRv4's come inside RapidOCR's package), put in place only when missing or damaged (each
+    file's SHA-256 checked at every start, as capture checks it, B-3738): copied from the offline
+    bundle's models/ folder; downloaded only when the setup may (:func:`setup_online`: the code alone, or
+    AP_ALLOW_INTERNET=1), with the table finder's model then too (into the data folder's models/ folder, so the code
+    folder never looks like a bundle). A download is tried 3 times; when it still fails it is said plainly and
     tried again at the next start (up to MODEL_TRIES_A_DAY starts a day). A copy from the bundle that failed is said
-    once, and tried again when the bundle's models folder changes."""
+    once, and tried again when the bundle's models folder changes. On any copy, OCR model files copied by hand into
+    the data folder's models/ folder (``fetch_models.copy_in_dir``: a network that blocks the model sites) are put in
+    place first, each only if its SHA-256 is the pinned one, and nothing is downloaded for them."""
     from ap_coder.ops import offline
 
     online = not fetch_models.BUNDLE_MODELS.is_dir() and setup_online()
     finder = online and offline.onnxruntime_installed() and offline.table_finder_path() is None
-    if (not offline.ppocrv5_installed() or not offline.missing_models(verify=first)) and not finder:
+    # each file's SHA-256, as capture checks it (hashed once a file version: the readiness lines reuse it)
+    if (not offline.ppocrv5_installed() or not offline.missing_models(verify=True)) and not finder:
         state.pop("models_failed", None)
         state.pop("models_tries", None)
         return
     attempt = models_attempt()
     if not models_due(state, attempt, online):
         return  # said when it failed; the readiness summary still says scans are read with one engine
+    if fetch_models.copied_in() and not finder:  # copied in by hand: put in place with nothing downloaded
+        say(f"Copying the OCR models from {fetch_models.copy_in_dir()}.")  # (again at each start its copy fails)
+        # (a copy cut off is taken at the next start offline; with downloads allowed the closing line says when)
+        result = fetch_models.setup(online=False, table_finder=False, first=first, say=say, log=log,
+                                    next_start=not online)  # fmt: skip
+        if result.ok:
+            state.pop("models_failed", None)
+            state.pop("models_tries", None)
+            say(f"OCR models ready: {models_said(result)}.")
+            return
+        if result.unreadable and not online:  # still being copied in (said): not a try that failed, so taken next start
+            return
     if not online and not fetch_models.BUNDLE_MODELS.is_dir():
-        say("The PP-OCRv5 OCR models are not here, and this offline build never downloads them: they come from the "
-            "offline bundle's models folder. Scans are read with the other OCR engine.")  # fmt: skip
+        say("The PP-OCRv5 OCR models are not here, and this offline build never downloads them. Scans are read with "
+            f"the other OCR engine. {offline.ppocrv5_repair()}")  # fmt: skip
         state["models_failed"] = attempt
         return
     older = older_models() if online and not finder else None
@@ -1601,7 +1619,8 @@ def models_said(result: Any, copied_from: str = "the offline bundle") -> str:
 
     finder = offline.TABLE_FINDER_NAME
     parts = []
-    for how, files in (("downloaded", result.downloaded), (f"copied from {copied_from}", result.copied)):
+    for how, files in (("downloaded", result.downloaded), (f"copied from {copied_from}", result.copied),
+                       (f"copied from {fetch_models.copy_in_dir()}", result.copied_in)):  # fmt: skip
         ocr = len([f for f in files if f != finder])
         if ocr and finder in files:
             parts.append(f"{ocr} {how}, and the table finder's")
@@ -1924,10 +1943,11 @@ def readiness(packages: tuple[str, str], state: dict | None = None, force: bool 
 
     lines = [("ok", f"Python {sys.version.split()[0]}"), packages]
     v4, v5 = offline.ppocrv4_installed(), offline.ppocrv5_installed()
-    if v5 and not offline.missing_models():
+    # as capture checks them (each file's SHA-256), but with nothing logged: the window and launch.log get say()
+    if v5 and not offline.missing_models(verify=True, models=(*offline.ppocrv4_files(), *offline.ppocrv5_files())):
         lines.append(("ok", "OCR for scanned invoices"))
     elif v4 or v5:
-        lines.append(("ok", f"OCR for scanned invoices ({one_engine(v5)})"))
+        lines.append(("warn", f"OCR for scanned invoices ({one_engine(v5)})"))
     else:
         lines.append(("warn", "OCR not installed: scanned invoices can't be read (text PDFs are fine)"))
     data = paths.private_dir()

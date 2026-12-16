@@ -32,7 +32,10 @@ from ._common import (
     plain_with_offsets,
 )
 from .labels import (
+    _DISTRACT,
+    _LABELS,
     _NEXT_WORD,
+    _NO,
     _OCR_LABEL_GAP,
     _OCR_LABEL_ONE,
     _OCR_LABEL_ZERO,
@@ -77,19 +80,233 @@ def _label_hits(line: Line) -> list[_LabelHit]:
         seen = {h.field for h in hits}
         hits += [h for h in _hits_at(line, text, after_colon, chained=set(after_colon))
                  if "/" in h.label_text and h.field not in seen]  # fmt: skip
+    # A header row of labels set one space apart that starts with one no value is read under ("ACCOUNT NUMBER BILL
+    # DATE", the values below): a label may also start where such a label ends, when no value follows it on the line.
+    # Not a label of the field it is no label of: "Applies to Invoice #" is the invoice a credit note credits; and
+    # only where it is no field's label itself ("Total before tax" is the subtotal's, not a total and a "tax").
+    # Only an identifier's label (an account, a customer, an order): not an amount's ("Previous Balance", "Invoice
+    # Amount"), a phone's, a box's or another date's ("Fax", "PO Box", "Ship Date", "Order Date").
+    others = [found for st in first if (found := _identifier_label_at(text, st))[0] and not _hits_at(line, text, [st])]
+    seen = {h.field for h in hits}
+    for end, fields in others:
+        m = _NEXT_WORD.match(text, end)
+        if m and m.end() not in starts:
+            hits += [h for h in _hits_at(line, text, [m.end()], chained={m.end()})
+                     if h.field not in seen | fields and not _value_reading(h.field, line, h.end, 1.0, "x")]  # fmt: skip
     # "Invoice # 55012 Date: 2026-10-04", one space apart (a text invoice, the page reader's line): the date's label
-    # after the invoice's number on a line the number's label starts (B-2624).
-    if any(h.field == "invoice_number" and h.start == 0 for h in hits):
+    # after the invoice's number on a line the number's label starts (B-2624). After another label's value, one no
+    # value is read under too ("Account: 6618002945 Invoice: 30417"), the invoice number's label, and a date's that
+    # names it: "PO 4471 Date: ..." is the order's date, "Customer # 6618002945 Bill Date ..." the invoice's. Not on a
+    # line an amount's label starts: "GST 7.50 Due Date ..." is an account summary's row, an earlier bill's date.
+    numbered = any(h.field == "invoice_number" and h.start == 0 for h in hits)
+    led = numbered or any(h.start == 0 and h.field not in AMOUNT_FIELDS and not _NO_IDENTIFIER_NEXT.match(text, h.end)
+                          for h in hits)  # fmt: skip
+    if led or others:
         after_number = [m.end() for m in re.finditer(r"\d\s+(?=[a-z])", text) if m.end() not in starts]
+        opened = [end for end, _ in others] + [h.end for h in hits if h.start == 0 and h.field not in AMOUNT_FIELDS]
+        if not numbered:
+            # "Account No 7720 Previous Balance 63.00 Due Date ...", "Customer # ACME Payment - Thank You 63.00 Due Date
+            # ...": on a row no invoice number's label opens, every word after the label that opens it is accounted
+            # for, left to right, and the search stops for the row at the first word that is no label the reader
+            # knows, no such label's value, no number or punctuation, no part of a date and no number with letters
+            # (``_first_unknown_word``): the date or number after an earlier bill's, a payment's, a fee's or a name's
+            # words may be an earlier bill's.
+            start = min(opened)
+            earlier = _EARLIER_BILL.search(text, start)
+            stop = earlier.start() if earlier else len(text)
+            ends, known = {end for end, _ in others}, {}
+            stop = _first_unknown_word(line, text, start, stop,
+                                       [] if start in ends else [h for h in hits if h.end == start], known)  # fmt: skip
+            # And, as before, the words after a number, glued to one or after a comma or a bar must be a label it
+            # knows or inside a date there ("Terms 2% 10 Net 30 Due Date ...", "Account No 7720 AB12 Invoice ..."
+            # stop at "Net" and "AB12"), so nothing is read that was not.
+            glued = [m.end() for m in re.finditer(r"\d(?=[a-z]{3})", text) if m.end() not in starts]
+            dates = None
+            for at in sorted({*after_number, *glued, *starts}):
+                if at < start:
+                    continue  # before the label that opens the row
+                if at >= stop:
+                    break
+                if _known_label_at(line, text, at, known)[0]:
+                    continue
+                if dates is None:
+                    dates = [(a, b) for _d, a, b, _amb in parse_dates(text)]
+                if not any(a < at < b for a, b in dates):  # not inside a date ("14 September 2026")
+                    stop = at
+                    break
+            after_number = [at for at in after_number if at < stop]
         seen = {h.field for h in hits}
-        hits += [h for h in _hits_at(line, text, after_number, chained=set(after_number))
-                 if h.field in ("invoice_date", "due_date") and h.field not in seen]  # fmt: skip
+        more = [h for h in _hits_at(line, text, after_number, chained=set(after_number)) if h.field not in seen]
+        numbered = numbered or any(h.field == "invoice_number" for h in more)
+        hits += [h for h in more if h.field == "invoice_number" or h.field in ("invoice_date", "due_date")
+                 and (numbered or h.strength >= _NAMED_DATE)]  # fmt: skip
     if len(text) != len(line.text):
         # "Fittings ½ in., PO # 4500123456": "½" is three characters in plain text; the value is read from the line.
         at = plain_with_offsets(line.text)[1]
         for h in hits:
             h.start, h.end = at[min(h.start, len(at) - 1)], at[min(h.end, len(at) - 1)]
     return hits
+
+
+_NOT_AN_IDENTIFIER = r"total|amount|montant|balance|solde|date|box|charge"
+_NO_IDENTIFIER = re.compile(_NOT_AN_IDENTIFIER)  # "Invoice Total", "Order Date", "PO Box"
+# The word after the label: "Order Total", "P.O. Amount".
+_NO_IDENTIFIER_NEXT = re.compile(rf"[\s.]*(?:{_NOT_AN_IDENTIFIER})")
+_IDENTIFIER = re.compile(r"account|customer|client|compte|order|commande|(?<![a-z])p(?:\.|\s?/\s?)?o(?![a-z])")
+
+# An earlier bill's, a payment's or a balance carried over (``DISTRACTORS["grand_total"]``, ``line_items._ACCOUNT_ROW``):
+# "Previous Balance", "Last Payment", "Balance Forward", "Solde précédent", a bare "Balance" but not "Balance Due"; and
+# a credit's total, which the tables know as a credit note's ("Amount Credited", "Credit Total", "Montant crédité").
+_EARLIER_BILL = re.compile(
+    r"(?<![a-z])(?:(?:previous|prior|last|opening)\s*(?:account\s*)?(?:balance|bill|invoice|statement|payment)s?|previous"
+    r"|balance\s*(?:brought\s*|carried\s*)?forward|balance(?!\s*due)|payments?\s*(?:received|applied|recu)"
+    r"|paiements?\s*recus?|overdue|past\s*due|arrears"
+    r"|solde\s*(?:precedent|anterieur|reporte)"
+    r"|(?:amount|total)\s*credited|credit\s*total|montant\s*credite|total\s*(?:du\s*)?credit)(?![a-z])"
+)
+
+_NAMED_DATE = 0.7  # a date's label that names it ("Bill Date", "Due"), not the bare "Date" (0.55)
+
+# This invoice's amount right after its label: "Amount Due 220.50", "Montant dû : 220,50 $", "Total $220.50", not
+# "Total Payments 63.00" (the bare "Total" then a payment's word) nor "Montant dû antérieur 63,00".
+_AMOUNT_AFTER = re.compile(r"[\s:]*[$(-]?\s*\$?\s*\d")
+
+
+def _identifier_label_at(text: str, at: int) -> tuple[int, set[str]]:
+    """Where an identifier's label no value is read under (an account's, a customer's, a client's, an order's:
+    "Account No", "Customer #", "P.O.") starting at ``at`` ends (0 when none starts there), and the fields it is no
+    label of. Not an amount's, a phone's, a box's or a date's ("Account Balance", "PO Box", "Order Date"); a field's
+    own label starting there is the caller's to rule out."""
+    found = _other_label_at(text, at)
+    if (found[0] and not found[1] & set(AMOUNT_FIELDS)
+            and _IDENTIFIER.search(text, at, found[0]) and not _NO_IDENTIFIER.search(text, at, found[0])
+            and not _NO_IDENTIFIER_NEXT.match(text, found[0])):  # fmt: skip
+        return found
+    return 0, set()
+
+
+def _known_label_at(line: Line, text: str, at: int, known: dict | None = None) -> tuple[int, list[_LabelHit]]:
+    """Where a label the reader knows starting at ``at`` ends (0 when none starts there), and its field's hits (none
+    for an identifier's): a field's own that is no amount's ("Invoice", "Due Date", "PO"), an identifier's ("Customer
+    #"), or this invoice's total with its amount right after it ("Amount Due 220.50", "Current Charges 210.00").
+    ``known``: the answers found before on this line, by place."""
+    if known is not None:
+        if at not in known:
+            known[at] = _known_label_at(line, text, at)
+        return known[at]
+    if not _ANY_LABEL.match(text, at):
+        return 0, []  # (most words: no label of the tables starts there)
+    if hits := _hits_at(line, text, [at]):
+        ok = [h for h in hits if h.field not in AMOUNT_FIELDS or h.field == "grand_total"
+              and _AMOUNT_AFTER.match(text, h.end)]  # fmt: skip
+        return max((h.end for h in ok), default=0), ok
+    return _identifier_label_at(text, at)[0], []
+
+
+# Every label of the tables and every label no value is read under, in one pattern: where none of them matches, no
+# label starts (``_hits_at`` and ``_other_label_at`` try each).
+_ANY_LABEL = re.compile("|".join(f"(?:{rx.pattern})" for rx in [*(rx for pats in _LABELS.values() for rx, _s in pats),
+                                                                 *(rx for rxs in _DISTRACT.values() for rx in rxs)]))  # fmt: skip
+_WORD = re.compile(r"\S+")
+_LETTER = re.compile(r"[^\W\d_]")
+_LETTER_RUN = re.compile(r"[^\W\d_]{3,}")
+_NUMBER_WORD = re.compile(rf"{_NO}(?![a-z])")
+_ALNUM_CHAR = re.compile(r"[^\W_]")
+_ALNUM = re.compile(r"[^\W_](?:.*[^\W_])?")  # a word without the punctuation glued to it: "(5806)", "Fee:"
+_AMOUNT_IN_WORD = re.compile(r"\d[.,]\d")  # "Paid47.25", "Solde47,25"
+_DATE_IN_WORD = re.compile(r"\d[-/.]\d\d?[-/.]\d")  # "Paid2026-07-03", "Pmt03/07/2026"
+_DIGIT = re.compile(r"\d")
+
+
+def _letters_after_digit(word: str) -> bool:
+    """Whether three letters together follow a digit in ``word`` ("5806-Payment", "5806_Payment", "58215-REV"): looked
+    for from its first digit on, once, so the time grows with the word's length, not with its square."""
+    digit = _DIGIT.search(word)
+    return bool(digit and _LETTER_RUN.search(word, digit.start()))
+
+
+def _first_unknown_word(line: Line, text: str, start: int, stop: int, opening: list[_LabelHit], known: dict) -> int:
+    """Where the first word after ``start`` (the end of the label that opens the row; ``opening``: its field's hits,
+    none for an identifier's) that the search for labels may not go past starts, ``stop`` when none before it. It goes
+    past (a) a label the reader knows (``_known_label_at``), at a word's start or glued after a number ("5806Invoice");
+    (b) that label's value: for a field's label what the reader reads as its value there ("Terms Net 30", "Invoice
+    INV-5521"), for an identifier's one word: a number, one with a digit and no three letters together ("5806A"), or,
+    only when a label it knows follows, one of letters ("Customer # ACME Invoice ...") or of letters and digits with
+    no three letters after a digit ("Customer # CUST-00412 Invoice ..."), never one with letters and an amount
+    ("CR47.25"), a date ("Paid2026-07-03") or digits set apart as theirs are ("SO-2026-07-15", "B-512-40-7781",
+    "C20417.01"); (c) a word with no letter (a number, an amount, "-", "**", "(5806)");
+    (d) a word inside a date (the "September" of "14 September 2026"); (e) a word with a digit and no three letters
+    together and no amount ("3rd", "58AB306"). Any other word stops it: "Payment", "Paid", "Late Fee", a name,
+    "5806PaymentThankYou", a credit's amount glued to its letters ("CR47.25") outside a field's value."""
+    dates = value_end = None
+    pos, label_end, hits, identifier = start, start, opening, not opening
+    while (m := _WORD.search(text, pos)) and m.start() < stop:
+        a, pos = m.span()
+        core = _ALNUM.search(m.group())
+        if not core or not _LETTER.search(core.group()):  # (c)
+            identifier = identifier and not core  # a number is an identifier's one word ("5806 - Paid Total ...")
+            continue
+        at = a + core.start()
+        if identifier and _NUMBER_WORD.match(text, at):
+            end, found = _known_label_at(line, text, at, known)
+            if end and not found:  # (a) a bilingual identifier's label in full: "Account No / No de compte"
+                pos = end
+            continue  # (a) the rest of an identifier's label: "Order Number", "Order No."
+        # (b) an identifier's value, one word, never one with letters and an amount or a date, or digits set apart as
+        # theirs are ("CR47.25", "Paid2026-07-03", "B-512-40-7781"): one with a digit and no three letters together is
+        # passed as (e) passes it; one of letters only ("ACME"), or of letters and digits ("CUST-00412", "ACCT5806")
+        # with no three letters after a digit ("5806-Payment"), only when a label it knows follows.
+        if identifier:
+            identifier = False
+            word = core.group()
+            if _AMOUNT_IN_WORD.search(word) or _DATE_IN_WORD.search(word):
+                return a
+            nxt = _ALNUM_CHAR.search(text, pos)  # the next word, past punctuation: "Customer # ACME - Invoice ..."
+            if ((word.isalpha() or any(c.isdigit() for c in word) and not _letters_after_digit(word))
+                    and nxt and _known_label_at(line, text, nxt.start(), known)[0]):  # fmt: skip
+                continue
+        if any(c.isdigit() for c in core.group()):
+            run = _LETTER_RUN.search(core.group())
+            if not run and not _AMOUNT_IN_WORD.search(core.group()):  # (e)
+                continue
+            at += run.start() if run else 0  # letters glued to a number: tested as a word; "CR47.25" is no
+            # label, so it stops the search unless it is a field's value ("Invoice A12.5")
+        end, found = _known_label_at(line, text, at, known)
+        if end:  # (a)
+            pos, label_end, hits, identifier, value_end = end, end, found, not found, None
+            continue
+        if hits and value_end is None:
+            value_end = _value_end(line, text, label_end, hits)
+        if hits and a < value_end:  # (b) a field's value
+            pos = max(pos, value_end)
+            continue
+        if dates is None:
+            dates = [(da, db) for _d, da, db, _amb in parse_dates(text)]
+        if any(da < at < db for da, db in dates):  # (d)
+            continue
+        return a
+    return stop
+
+
+def _value_end(line: Line, text: str, end: int, hits: list[_LabelHit]) -> int:
+    """Where the value the reader reads under a field's label (``hits``, ending at ``end``) ends, when it follows the
+    label with no letter between ("Terms Net 30", "Invoice: INV-5521"); ``end`` when there is none. Read as printed, in
+    the next 80 characters (a value is shorter: a long row's labels are not each read to its end)."""
+    cut = min(h.end for h in hits)
+    near = Line([], line.box, line.text[cut : end + 80])
+    for h in hits:
+        if (r := _value_reading(h.field, near, h.end - cut, 1.0, "x")) and r.raw:
+            at = text.find(plain(r.raw), h.end)
+            if at >= 0 and not _LETTER.search(text, h.end, at):
+                return at + len(plain(r.raw))
+    return end
+
+
+def _other_label_at(text: str, at: int) -> tuple[int, set[str]]:
+    """Where the longest label no value is read under (``DISTRACTORS``: "Account Number", "Customer #") starting at
+    ``at`` of ``text`` ends (0 when none starts there), and the fields it is no label of."""
+    found = [(m.end(), f) for f, rxs in _DISTRACT.items() for rx in rxs if (m := rx.match(text, at))]
+    return max((end for end, _ in found), default=0), {f for _, f in found}
 
 
 def _span_words(line: Line, start: int, end: int) -> list[Word]:
@@ -421,7 +638,7 @@ _TERMS_SENTENCE_END = re.compile(r"(?<=[\w)%])[.;!?](?=\s+[A-Z])(?!\s+(?i:net|n\
 _TERMS_NEXT_LABEL = re.compile(
     r"\s{2,}(?!\s|(?i:net|n\s*/|\d))|(?<=\S)\s+(?=[A-Z][A-Za-z.#/'-]*(?: [A-Za-z#][A-Za-z.#/'-]*)?\s?:)"
     r"|(?<=\S)\s+(?=(?i:ship(?:ping)?\s*(?:via|date)|lead\s*time|freight|(?<!on )deliver(?:y|ed)|livraison|statements?|"
-    r"f\.?o\.?b|(?:sales\s*)?rep|carrier|due\s*date|customer|account|p\.?o\.?\s*(?:#|no|number))(?![a-z]))"
+    r"f\.?o\.?b|(?:sales\s*)?rep|carrier|due\s*date|customer|account|p(?:\.|\s?/\s?)?o\.?\s*(?:#|no|number))(?![a-z]))"
 )
 
 _TERMS_LABEL_WORDS = re.compile(r"(?i)\s*(?:payment\s*)?terms?(?:\s*of\s*payment)?\s*:|\s*conditions?\b[^:]{0,30}:")

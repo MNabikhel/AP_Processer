@@ -13,6 +13,7 @@ from ap_coder.coding import companies
 from ap_coder.core.chart import BuRow, ChartRow
 from ap_coder.core.config import Settings
 from ap_coder.core.headers import match_columns
+from ap_coder.core.memory import AUTONOMOUS_REVIEWER
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store
 from ap_coder.erp import import_specs, jde_settings
@@ -132,6 +133,173 @@ def test_a_companys_name_on_the_page_decides_but_never_the_suppliers_own(group, 
     output, _codes, _report = _check(group, reference, _coding(ground_truth), "Ship to: CASCADE LINE, Yard 4")
     assert output["company"] == "00320"
     assert {"maple ridge holdings", "cascade line", "maple ridge builders", "fraser bend civil"} <= our_name_keys(group)
+
+
+def test_a_company_named_that_the_suppliers_history_never_billed_holds_it_to_pick_naming_both(
+        group, reference, ground_truth):  # fmt: skip
+    """A company's name on the page decided before the supplier's history, so an invoice addressed to one company of
+    the group went to it though its supplier had only ever billed another (B-3726, D-431): now neither decides alone."""
+    supplier = _coding(ground_truth, vendor_name="Lakeside Steel Ltd")
+    voucher = {"key": "00320-PV-810201-001", "vendor_name": "Lakeside Steel Ltd", "invoice_number": "LS-71",
+               "total": 25.5, "invoice_date": "2026-02-03", "an8": "", "document": "810201"}  # fmt: skip
+    group.import_erp_vouchers([voucher, {**voucher, "key": "00320-PV-810202-001", "invoice_number": "LS-72"}])
+    page = "Lakeside Steel Ltd\nSold to: FRASER BEND CIVIL LTD., 12 Quarry Rd, Kamloops BC\n"
+    output, codes, report = _check(group, reference, supplier, page)
+    assert "company" not in output and codes["COMPANY_UNKNOWN"].severity == "error"
+    assert codes["COMPANY_UNKNOWN"].message == (
+        "Pick the company this invoice is for (it could be 00230 Fraser Bend Civil Ltd. or 00320 Cascade Line "
+        "Contractors Inc.): 00230 Fraser Bend Civil Ltd. is named on the invoice, but this supplier has only billed "
+        "00320 Cascade Line Contractors Inc."
+    )
+    assert report.checks["company"]["could_be"] == ["00230", "00320"]
+    # a person's pick is kept, whichever of the two
+    picked = _coding(ground_truth, vendor_name="Lakeside Steel Ltd", company="00230", company_how="picked")
+    output, codes, _report = _check(group, reference, picked, page)
+    assert (output["company"], output["company_how"]) == ("00230", "picked") and "COMPANY_UNKNOWN" not in codes
+    # the named company among those it billed: the name still decides
+    group.import_erp_vouchers([{**voucher, "key": "00230-PV-810203-001", "invoice_number": "LS-73"}])
+    output, codes, report = _check(group, reference, supplier, page)
+    assert (output["company"], report.checks["company"]["how"]) == ("00230", "name")
+    # its PO still decides first
+    line = {"po_number": "PO-55107", "vendor_name": "Lakeside Steel Ltd", "order_type": "OP", "order_company": "00320",
+            "line_number": 1, "description": "Rebar", "quantity": 2, "unit_price": 12.75, "amount": 25.5,
+            "status": "open"}  # fmt: skip
+    group.import_purchase_orders([line])
+    output, _codes, _report = _check(group, reference, _coding(ground_truth, vendor_name="Lakeside Steel Ltd",
+                                                               po_number="PO-55107"), page)  # fmt: skip
+    assert output["company"] == "00320"
+
+
+def test_an_invoice_held_for_a_named_company_its_supplier_never_billed_is_first_coded_with_no_company(group):
+    """The lines of an invoice D-431 holds are first coded from the supplier's whole history: no company is decided
+    before them (``early`` gives none, B-3749), where the name alone once narrowed them to its business units."""
+    group.import_erp_vouchers([{"key": "00320-PV-662310-001", "vendor_name": "Osprey Valve Supply",
+                                "invoice_number": "OV-12", "total": 47.6, "invoice_date": "2026-07-02", "an8": "",
+                                "document": "662310"}])  # fmt: skip
+    named = "Osprey Valve Supply\nBill to: Fraser Bend Civil Ltd., 3 Ferry Lane\n"
+    assert companies.early(group, "Osprey Valve Supply", "", "", named) == ""
+    # its history's one company still narrows them when no other company is named
+    assert companies.early(group, "Osprey Valve Supply", "", "", "Osprey Valve Supply\nThank you\n") == "00320"
+
+
+def test_a_company_named_beside_a_history_of_several_others_says_it_billed_each_of_them(group, ground_truth):
+    """The finding of a name the supplier's history never billed lists each company it did bill with "and": it billed
+    them all, not one or another (B-3737, D-431)."""
+    voucher = {"vendor_name": "Lakeside Steel Ltd", "total": 14.25, "invoice_date": "2026-03-09", "an8": ""}
+    billed = ["00220", "00310", "00320"]
+    group.import_erp_vouchers([{**voucher, "key": f"{co}-PV-81030{n}-001", "invoice_number": f"LS-8{n}",
+                                "document": f"81030{n}"} for n, co in enumerate(billed)])  # fmt: skip
+    page = "Lakeside Steel Ltd\nSold to: Fraser Bend Civil Ltd., 12 Quarry Rd\n"
+    decision = companies.decide(group, _coding(ground_truth, vendor_name="Lakeside Steel Ltd"), page)
+    assert decision.company == "" and decision.could_be == ["00220", "00230", "00310", "00320"]
+    assert companies.unknown_finding(decision, group)[2].endswith(
+        ": 00230 Fraser Bend Civil Ltd. is named on the invoice, but this supplier has only billed 00220 Maple Ridge "
+        "Constructors Ltd., 00310 Maple Ridge Builders Inc. and 00320 Cascade Line Contractors Inc."
+    )
+
+
+def test_a_company_named_that_the_companies_report_does_not_list_is_said_once_by_its_code(group, ground_truth):
+    """A name written "name = company" for a company report 9 does not list (D-272), beside a history of another
+    company: the finding said its code twice ("00777 00777 is named on the invoice", B-3748); now once."""
+    group.set_setting("our_names", "Tamarack Depot Services = 777")
+    group.import_erp_vouchers([{"key": "00220-PV-655201-001", "vendor_name": "Quillon Hoist Rentals",
+                                "invoice_number": "QH-58", "total": 61.75, "invoice_date": "2026-06-11", "an8": "",
+                                "document": "655201"}])  # fmt: skip
+    page = "Quillon Hoist Rentals\nBill to: Tamarack Depot Services, 5 Siding Rd\n"
+    decision = companies.decide(group, _coding(ground_truth, vendor_name="Quillon Hoist Rentals"), page)
+    assert decision.could_be == ["00220", "00777"]
+    assert companies.unknown_finding(decision, group)[2] == (
+        "Pick the company this invoice is for (it could be 00220 Maple Ridge Constructors Ltd. or 00777): 00777 is "
+        "named on the invoice, but this supplier has only billed 00220 Maple Ridge Constructors Ltd."
+    )
+
+
+def test_a_company_named_and_approved_for_this_supplier_by_a_person_decides_its_next_invoice(
+        group, reference, ground_truth, tmp_path):  # fmt: skip
+    """A person's pick of the company named, approved, did not count as billed: every later invoice of the supplier
+    naming it was held to pick again until JD Edwards' vouchers were loaded once more (B-3747, D-431). It counts for
+    the name only, never for the history alone, and only while approved by a person."""
+    supplier = "Birchwood Fasteners Ltd"
+    group.import_erp_vouchers([{"key": "00220-PV-640117-001", "vendor_name": supplier, "invoice_number": "BF-301",
+                                "total": 38.4, "invoice_date": "2026-05-04", "an8": "",
+                                "document": "640117"}])  # fmt: skip
+    page = f"{supplier}\nBill to: Fraser Bend Civil Ltd., 77 Gravel Way\n"
+    first = _coding(ground_truth, vendor_name=supplier, invoice_number="BF-410")
+    output, codes, _report = _check(group, reference, first, page)
+    assert "company" not in output and "COMPANY_UNKNOWN" in codes  # the first is still picked by a person
+    # approved by AP Coder alone, or for another company, or by a person and then reopened: still held
+    done = {}
+    for n, (company, reviewer) in enumerate([("00230", AUTONOMOUS_REVIEWER), ("00220", "Rowan Ellis"),
+                                             ("00230", "Rowan Ellis")]):  # fmt: skip
+        approved = {**ground_truth, "vendor_name": supplier, "invoice_number": f"BF-41{n}", "company": company}
+        done[n] = group.add_invoice(tmp_path / f"bf{n}.pdf", approved, {"requires_review": True})
+        group.approve_invoice(done[n], approved, reviewer)
+    group.reopen(done[2], "Rowan Ellis")
+    nxt = _coding(ground_truth, vendor_name=supplier, invoice_number="BF-420")
+    assert "COMPANY_UNKNOWN" in _check(group, reference, nxt, page)[1]
+    # a person picked the company named and approved it: the supplier's next invoice naming it is decided by the name
+    group.approve_invoice(done[2], {**ground_truth, "vendor_name": supplier, "invoice_number": "BF-412",
+                                    "company": "00230", "company_how": "picked"}, "Rowan Ellis")  # fmt: skip
+    output, codes, report = _check(group, reference, nxt, page)
+    assert (output["company"], report.checks["company"]["how"]) == ("00230", "name") and "COMPANY_UNKNOWN" not in codes
+    assert companies.early(group, supplier, "", "", page) == "00230"
+    # never the history alone: with no company named, JD Edwards' one company still decides
+    output, _codes, report = _check(group, reference, nxt, f"{supplier}\nBill to: Accounts payable\n")
+    assert (output["company"], report.checks["company"]["how"]) == ("00220", "history")
+
+
+def test_a_company_approved_here_counts_as_billed_only_when_a_person_picked_it(
+        group, reference, ground_truth, tmp_path):  # fmt: skip
+    """An approval counted as billed however its company was set (B-3747): one the name itself decided (singly or in
+    bulk), one decided by a PO or the history, or one stored with no "how" at all (as older builds, where the name
+    always decided, may have kept it) confirmed the name on the supplier's next invoice, though JD Edwards' vouchers
+    show only another company. Only a company a person picked counts (B-3756)."""
+    supplier = "Hollowmere Pump Works"
+    page = f"{supplier}\nBill to: Fraser Bend Civil Ltd., 31 Ferry Ln\n"
+    # no history yet: the name decides, and a person approves it as shown, singly and in bulk
+    first = _coding(ground_truth, vendor_name=supplier, invoice_number="HP-501")
+    output, codes, report = _check(group, reference, first, page)
+    assert (output["company"], output["company_how"]) == ("00230", "name") and "COMPANY_UNKNOWN" not in codes
+    stored = [output, {**output, "company_how": "po"}, {**output, "company_how": "history"},
+              {k: v for k, v in output.items() if k != "company_how"}]  # fmt: skip
+    for n, approved in enumerate(stored):
+        approved = {**approved, "invoice_number": f"HP-51{n}"}
+        done = group.add_invoice(tmp_path / f"hp{n}.pdf", approved, {"requires_review": True})
+        group.approve_invoice(done, approved, "Rowan Ellis", bulk=n % 2 == 1)
+    assert group.approved_companies(group.vendor_key_for(supplier, "")) == set()
+    # JD Edwards' vouchers then show only 00220: the next invoice naming 00230 is held, the finding naming both
+    group.import_erp_vouchers([{"key": "00220-PV-662840-001", "vendor_name": supplier, "invoice_number": "HP-498",
+                                "total": 27.35, "invoice_date": "2026-07-14", "an8": "",
+                                "document": "662840"}])  # fmt: skip
+    nxt = _coding(ground_truth, vendor_name=supplier, invoice_number="HP-520")
+    output, codes, report = _check(group, reference, nxt, page)
+    assert "company" not in output and report.checks["company"]["could_be"] == ["00220", "00230"]
+    assert codes["COMPANY_UNKNOWN"].message.endswith(
+        ": 00230 Fraser Bend Civil Ltd. is named on the invoice, but this supplier has only billed 00220 Maple Ridge "
+        "Constructors Ltd."
+    )
+
+
+def test_a_third_company_named_is_held_naming_the_companies_billed_in_jd_edwards_and_approved_here(
+        group, reference, ground_truth, tmp_path):  # fmt: skip
+    """A company approved here by a person counts as billed for the name (B-3747): a third company named beside it is
+    held, and the finding lists it among those billed, not only JD Edwards' history (B-3754)."""
+    supplier = "Tolmie Gasket Co"
+    group.import_erp_vouchers([{"key": "00220-PV-731406-001", "vendor_name": supplier, "invoice_number": "TG-15",
+                                "total": 52.8, "invoice_date": "2026-04-09", "an8": "",
+                                "document": "731406"}])  # fmt: skip
+    approved = {**ground_truth, "vendor_name": supplier, "invoice_number": "TG-22", "company": "00230",
+                "company_how": "picked"}  # fmt: skip
+    group.approve_invoice(group.add_invoice(tmp_path / "tg.pdf", approved, {"requires_review": True}), approved,
+                          "Rowan Ellis")  # fmt: skip
+    page = f"{supplier}\nBill to: Maple Ridge Holdings Ltd., 4 Spur Rd\n"
+    output, codes, report = _check(group, reference, _coding(ground_truth, vendor_name=supplier), page)
+    assert "company" not in output and report.checks["company"]["could_be"] == ["00210", "00220", "00230"]
+    assert codes["COMPANY_UNKNOWN"].message == (
+        "Pick the company this invoice is for (it could be 00210 Maple Ridge Holdings Ltd. or 00220 Maple Ridge "
+        "Constructors Ltd. or 00230 Fraser Bend Civil Ltd.): 00210 Maple Ridge Holdings Ltd. is named on the invoice, "
+        "but this supplier has only billed 00220 Maple Ridge Constructors Ltd. and 00230 Fraser Bend Civil Ltd."
+    )
 
 
 def test_a_companys_name_inside_the_suppliers_own_never_decides(group, reference, ground_truth):
@@ -291,7 +459,8 @@ def test_report_9_loaded_after_an_invoice_was_read_its_checks_again_read_the_nam
     second approval's) decided the company without the page: its names were read only as it was first read. JD
     Edwards' companies loaded after (the invoices already in the queue), an invoice billed to Maple Ridge Builders
     Inc. (00310, US) by a supplier that had billed only 00220 was given 00220, a Canadian company, by that history:
-    no warning that its tax is not checked, Ready on the queue and approved in bulk."""
+    no warning that its tax is not checked, Ready on the queue and approved in bulk. With the page read, the name it
+    prints and the supplier's history disagree: held to pick the company, never 00220 by the history alone."""
     from ap_coder.coding import bulk
     from ap_coder.core.store import REVIEW, load_sample_setup
     from tests.review_page import ReviewPage
@@ -308,12 +477,14 @@ def test_report_9_loaded_after_an_invoice_was_read_its_checks_again_read_the_nam
     voucher = {"total": 10.0, "invoice_date": "2026-01-02", "an8": "", "document": "700101"}
     store.import_erp_vouchers([{**voucher, "key": "00220-PV-700101-001", "vendor_name": supplier,
                                 "invoice_number": "KF-90"}])  # fmt: skip
-    assert "US_TAX_NOT_CHECKED" in {i["code"] for i in bulk.issues_today(store, [iid])[iid]}
+    named = "00310 Maple Ridge Builders Inc. is named on the invoice"
+    issues = {i["code"]: i["message"] for i in bulk.issues_today(store, [iid])[iid]}
+    assert named in issues["COMPANY_UNKNOWN"]
     result = bulk.bulk_approve(store, store.reference_data(), web_settings(), [iid], "Sam")
     assert result["approved"] == [] and store.get_invoice(iid)["status"] == REVIEW
-    assert "not checked for Canadian tax" in result["skipped"][0][1]
+    assert named in result["skipped"][0][1]
     screen = ReviewPage(client_for(store), iid)
-    assert screen.form["company"] == ["00310"] and "Maple Ridge Builders Inc. is named on the invoice" in screen.text
+    assert screen.form["company"] == [""] and named in screen.text
     stamp = store.checks_stamp()  # a name of Settings → Review decides a company too: the queue checks again
     store.set_setting("our_names", "Kelso Yard = 230")
     assert store.checks_stamp() != stamp

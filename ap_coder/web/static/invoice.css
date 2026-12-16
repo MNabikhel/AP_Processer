@@ -845,7 +845,7 @@ html:has(.inv-acct) .inv-actionbar {margin: 8px -12px -64px; padding: 8px 12px;}
 .inv-head-row.bank {grid-template-columns: minmax(0, 420px);}
 @media (max-width: 600px) {  /* a phone: the vendor on its own line, then two boxes a line */
   .inv-head-row.one, .inv-head-row.two {grid-template-columns: repeat(2, minmax(0, 1fr));}
-  .inv-head-row.one > :first-child {grid-column: 1 / -1;}
+  .inv-head-row.one > .field:first-child {grid-column: 1 / -1;}  /* (over ".field.wide" below) */
 }
 .inv-head-row .field {min-width: 0;}
 .inv-head-row .field input, .inv-head-row .field select {width: 100%; min-width: 0; height: 30px;}

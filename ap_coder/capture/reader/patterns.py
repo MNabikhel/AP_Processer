@@ -345,7 +345,7 @@ def _without_logo_initials(words: list[Word]) -> list[Word]:
 
 _CONTACT = re.compile(
     r"@|www|https?:|\.(?:com|ca|net|org|qc\.ca)\b|^(?:bureau|suite|unit|local|apt|room|piece)\s*\d|"
-    r"^(?:issued|dated?|due|terms|conditions|page|tel|phone|fax|ph(?=\s*[.:#(\d])|p\.?\s?o\.?\s*date|podate|payment|"
+    r"^(?:issued|dated?|due|terms|conditions|page|tel|phone|fax|ph(?=\s*[.:#(\d])|p(?:\.|\s?/)?\s?o\.?\s*date|podate|payment|"
     r"echeance|modalites|reference|ref|c/o|attn|attention|payments?\s+received|balance\s+(?:forward|due|brought))\b|"
     r":\s*$|^\d+(?:\s*,\s*|\s+)(?:[a-z]+\.?\s+)*(?:rue|boul|blvd|ave|av|st|rd|road|street|chemin|ch|route|hwy|dr|way|cres|pkwy)\b|"
     r"\s-\s(?:jan|feb|fev|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aou|sep|oct|nov|dec)"  # "Consulting services - September": a line item
@@ -589,7 +589,7 @@ def _under_seller_label(page: PageLayout, label: Line) -> tuple[str, Box, float]
 
 
 _STREET_START = re.compile(
-    r"^(?:\d{1,6}[a-z]?(?:-\d{1,6})?[\s,]+[a-z]|p\.?\s?o\.?\s*box\b|c\.?p\.?\s*\d|"
+    r"^(?:\d{1,6}[a-z]?(?:-\d{1,6})?[\s,]+[a-z]|p(?:\.|\s?/)?\s?o\.?\s*box\b|c\.?p\.?\s*\d|"
     r"(?:suite|unit|ste|apt|bureau|floor|room)\.?\s*#?\s*\d)"  # "Suite 200, 123 King Street West", "Unit 4 - 88 ..."
 )
 

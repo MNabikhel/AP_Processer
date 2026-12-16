@@ -134,12 +134,14 @@ def _ocr() -> ReaderLine:
     from ..ops import offline
 
     v4 = offline.ppocrv4_installed()
-    v5 = offline.ppocrv5_installed() and not offline.missing_models(models=offline.ppocrv5_files())
+    v5 = offline.ppocrv5_ready()  # as capture checks it: each file's SHA-256 (hashed once a file version)
     photos = "" if importlib.util.find_spec("pillow_heif") else " iPhone photos (HEIC) need the photo add-on too."
     if v4 and v5:
         return ReaderLine(OCR, WARN if photos else OK, "Scans and photos: two OCR models read each page on this "
                                                        f"computer, in seconds.{photos}")  # fmt: skip
-    if v4 or v5:
+    if v4:
+        return ReaderLine(OCR, WARN, f"Scans and photos: one OCR model only. {offline.ppocrv5_repair()}{photos}")
+    if v5:
         return ReaderLine(OCR, WARN, "Scans and photos: one OCR model only (the second comes with the offline "
                                      f"bundle's models folder: double-click APProcessor again).{photos}")  # fmt: skip
     return ReaderLine(OCR, OFF, "Not installed: scans and photos can't be read on this computer (digital PDFs can). "

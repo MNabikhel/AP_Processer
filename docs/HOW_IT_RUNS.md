@@ -322,12 +322,22 @@ or data) is not found again on later starts (`upgrade.left_to_clean`), so it is 
 * **Database too new**: see above.
 * **OCR models** (`scripts/launch.py:ensure_models` → `scripts/fetch_models.py:setup`): RapidOCR 3's models, PP-OCRv4
   (det, cls, rec: inside its package) and PP-OCRv5 (det, rec; the same cls), are copied from the bundle's `models/`
-  into RapidOCR's package folder inside `.venv`, only when missing (SHA-256 checked on the first run,
-  `ap_coder/ops/offline.py:missing_models`). Never downloaded offline; a
+  into RapidOCR's package folder inside `.venv`, only when missing or damaged (SHA-256 checked at every
+  start, as capture checks it, B-3738; `ap_coder/ops/offline.py:missing_models`). Never downloaded offline; a
   failure is said once and not retried until the bundle's `models/` folder changes (`models_attempt`). From the code
   alone each download is tried 3 times; a failure is said in plain words (the error in the log) and tried again at
-  the next start, up to 3 starts a day (`models_due`). Without the PP-OCRv5 models,
-  scans are read by PP-OCRv4 alone (D-163).
+  the next start, up to 3 starts a day (`models_due`). On any copy, OCR model files copied by hand into the data
+  folder's `models/` (`fetch_models.copy_in_dir`: a network that blocks the model sites) are put in place first, each
+  only if its SHA-256 is the pinned one (one that is not is named, to be copied again), nothing downloaded for them; a
+  file copied there makes a failed try run again at the next start (`models_attempt`, D-432). A file that can't be
+  read (held by another program, or still being copied in, on Windows) counts as missing and never stops the start;
+  one in the data folder's `models/` is said and, offline, taken at the next start; with downloads allowed that same
+  start downloads it, the closing line saying when a failed try runs again (B-3774).
+  With downloads allowed, a model file in place but held by another program at a start counts as not there, so the launcher fetches it again (twice a start at
+  most: from its site, then its mirror; on 3 starts a day at most) and goes on either way; a `.part` it cannot remove is
+  left for the next try to overwrite, and never counts as the model (B-3759). Without the PP-OCRv5 models, scans are read
+  by PP-OCRv4 alone (D-163); the readiness line is then a warning, and Settings → Reading and the doctor say the
+  repair for this kind of install (`ap_coder/ops/offline.py:ppocrv5_repair`, D-430).
 * **Table finder** (`ap_coder/ops/offline.py:table_finder_path`): RapidLayout's `yolov8n_layout_general6.onnx` is read in
   place from the bundle's `models/`, else `<data>/models/`, else `AP_TABLE_FINDER_MODEL`; SHA-256 checked; never
   copied or downloaded. Without it, line items are read as before.

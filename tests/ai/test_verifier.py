@@ -464,6 +464,10 @@ def test_the_reviewer_agreeing_leaves_one_whose_company_changed_for_a_person(sto
                                                               (None, None))  # fmt: skip
     if meanwhile == "named":
         store.set_setting("our_names", "Fabrikam Canada = 220")  # the bill-to printed: 00220's
+        # (one the supplier has billed too: a name its history never billed decides nothing, D-431)
+        store.import_erp_vouchers([{"key": "00220-PV-700102-001", "vendor_name": "Harbourview Professional Services "
+                                    "LLP", "invoice_number": "HPS-2025-0002", "total": 100.0,
+                                    "invoice_date": "2025-01-03", "an8": "", "document": "700102"}])  # fmt: skip
     else:
         _companies_loaded(store)
     done = verifier.verify_one(_settings(), store, coder=FakeCoder(_answer()))

@@ -9,7 +9,11 @@ With several, an invoice's company is the first of these that gives one answer (
 
 (a) its PO with its supplier: the company of the supplier's orders of that number;
 (b) the companies' names (report 9's, and the variations of Settings → Review's "Your company's names" written
-    "name = company") printed on the page, the supplier's own name left out (a company of the group billing another);
+    "name = company") printed on the page, the supplier's own name left out (a company of the group billing another),
+    only when the supplier has no history (c) or has billed that company, there or on an invoice of the supplier a
+    person picked it for and approved here (``Store.approved_companies``, never (c) itself, nor a company the name
+    decided: B-3756): a name beside a history of only other companies decides nothing, (c) and (d) included, and the
+    finding names both (D-431);
 (c) the supplier's history: it only ever billed one company (the past invoice coding loaded, the vouchers already in
     JD Edwards);
 (d) the business units its lines are coded to: all of one company (F0006);
@@ -550,12 +554,25 @@ def _decided(store: Store, coding: InvoiceCoding, text: str, table: dict[str, Co
             return Decision(found.pop(), BY_PO, f"the company of PO {coding.po_number.strip()}")
         could |= found
     named = _named(text, name_variations(store), _own_key(coding.vendor_name)) if text else set()
-    if len(named) == 1:
-        code = named.pop()
-        name = table[code].name if code in table else code
-        return Decision(code, BY_NAME, f"{name} is named on the invoice")
-    could |= named
     billed = store.supplier_companies(vendor, supplier)
+    if len(named) == 1:
+        code = next(iter(named))
+        name = table[code].name if code in table else code
+        if not billed or code in billed:
+            return Decision(code, BY_NAME, f"{name} is named on the invoice")
+        # a person picked it on an invoice of this supplier approved here: billed too, for the name only
+        here = store.approved_companies(store.vendor_key_for(coding.vendor_name, coding.gst_hst_registration_number))
+        if code in here:
+            return Decision(code, BY_NAME, f"{name} is named on the invoice, and an invoice of this supplier was "
+                            "approved for it here")  # fmt: skip
+        # its history has only billed others (those approved here too, B-3754): neither decides alone, a person picks
+        billed = billed | here
+        each = [f"{c} {table[c].name}" if c in table else c for c in sorted(billed)]
+        others = f"{', '.join(each[:-1])} and {each[-1]}" if len(each) > 1 else each[0]  # it billed them all
+        shown = f"{code} {name}" if code in table else code  # (one report 9 does not list: its code once)
+        said = f"{shown} is named on the invoice, but this supplier has only billed {others}"
+        return Decision(said=said, could_be=sorted(could | named | billed))
+    could |= named
     if len(billed) == 1:
         return Decision(next(iter(billed)), BY_HISTORY, "the only company this supplier has billed")
     could |= billed
@@ -572,7 +589,9 @@ def _decided(store: Store, coding: InvoiceCoding, text: str, table: dict[str, Co
 def early(store: Any, vendor_name: Any, gst_number: Any = "", po_number: Any = "", text: str = "") -> str:
     """The invoice's company as its lines are first coded (``offline_coder``: the supplier's suggestions limited to
     its business units), by what is read before them: its PO, the names on the page and the supplier's history
-    (``decide``'s (a) to (c)); "" with one company or none decided."""
+    (``decide``'s (a) to (c)); "" with one company or none decided: an invoice held for a company named that its
+    supplier never billed (D-431) is first coded from the supplier's whole history, and a company picked after keeps
+    its lines as they are (B-3749)."""
     if store is None or not several(store) or not str(vendor_name or "").strip():
         return ""
     from types import SimpleNamespace
@@ -609,7 +628,8 @@ def unknown_finding(decision: Decision, store: Any) -> tuple[str, str, str]:
     table = companies(store)
     named = [f"{c} {table[c].name}" if c in table else c for c in decision.could_be]
     could = f" (it could be {' or '.join(named)})" if named else ""
-    return (ERROR, "COMPANY_UNKNOWN", f"Pick the company this invoice is for{could}: nothing on it decides one")
+    why = decision.said or "nothing on it decides one"
+    return (ERROR, "COMPANY_UNKNOWN", f"Pick the company this invoice is for{could}: {why}")
 
 
 def pilot_finding(store: Any, company: str, settings_company: bool = False) -> tuple[str, str, str] | None:

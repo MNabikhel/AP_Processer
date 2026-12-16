@@ -874,7 +874,7 @@ def _terms_sentences(lines: list[Line]) -> list[Reading]:
 # glue it: "UniversityPurchaseOrderNumber:PO12345"), "Rechnung gemäß Bestellung Nr. 2013-471331 vom 01.03.2013". With
 # its "number", so "PO Box" and a "purchase order" in a sentence are not.
 _PO_MENTION = re.compile(
-    r"(?:purchase\s*order|(?<![a-z])p\.?\s?o\.?)\s*(?:number|no(?![a-z])\.?|#|n\s?°)\s*[:#]?"
+    r"(?:purchase\s*order|(?<![a-z])p(?:\.|\s?/)?\s?o\.?)\s*(?:number|no(?![a-z])\.?|#|n\s?°)\s*[:#]?"
     r"|(?<![a-z])bestell(?:ung)?\s*-?\s*(?:nr(?![a-z])\.?|nummer)\s*[:#]?"
     r"|(?<![a-z])bon\s*de\s*commande\s*(?:n\s?[o°]|numero)(?![a-z])\.?\s*[:#]?"
 )

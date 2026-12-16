@@ -901,17 +901,149 @@ def test_a_po_number_the_chat_model_alone_read_with_no_po_label_beside_it_does_n
         assert fr.value == model and fr.status != MISSING, (name, fr)
 
 
-def test_the_invoice_number_and_date_the_chat_model_alone_read_fill_their_fields_as_before(tmp_path):
-    """Only the PO number waits for its label: the chat model's invoice number printed beside an account label, and
-    its date beside a billing period's, fill an empty field as they did (B-3659)."""
+def test_the_chat_models_date_beside_a_billing_period_still_fills_an_empty_date_but_its_account_number_does_not(
+    tmp_path,
+):
+    """The chat model's date printed beside a billing period's label fills an empty date as it did (B-3659), to be
+    checked; its invoice number printed beside an account label no longer fills the field (B-3659's rule for the PO
+    number, now for the invoice number too: B-3731)."""
+    from ap_coder.capture.types import MISSING, VERIFIED
+
     lines = [(50, 60, "Cedar Ridge Aggregates Ltd."), (50, 75, "41 Quarry Rd, Kamloops, BC V2C 1A4"),
              (380, 60, "Account Number: 6612447002"), (380, 75, "Billing Period: 2026-04-01"),
              (380, 320, "Subtotal"), (500, 320, "240.00"), (380, 335, "GST 5%"), (500, 335, "12.00"),
              (380, 350, "Total"), (500, 350, "252.00")]  # fmt: skip
     fields = analyze(_pdf(tmp_path, lines), ocr=False, ai_values={"invoice_number": "6612447002",
                      "invoice_date": "2026-04-01"}, today=TODAY).fields  # fmt: skip
-    assert fields["invoice_number"].value == "6612447002", fields["invoice_number"]
+    assert fields["invoice_number"].value is None and fields["invoice_number"].status == MISSING
     assert fields["invoice_date"].value == "2026-04-01", fields["invoice_date"]
+    assert fields["invoice_date"].status != VERIFIED, fields["invoice_date"]
+
+
+_LARCH = [(50, 60, "Larch Falls Hydro Ltd."), (50, 75, "9 Weir St, Nelson, BC V1L 2B3"),
+          (380, 75, "Statement Date: 2026-07-03"),
+          (380, 320, "Subtotal"), (500, 320, "180.00"), (380, 335, "GST 5%"), (500, 335, "9.00"),
+          (380, 350, "Total"), (500, 350, "189.00")]  # fmt: skip
+
+
+def test_an_invoice_number_the_chat_model_read_beside_an_account_or_order_label_does_not_fill_the_field(tmp_path):
+    """A bill that prints no invoice number: the chat model's account or order number filled the field (to check
+    only), so the duplicate check worked on a number every month's bill shares. Printed right after a label an
+    invoice number never follows, on its line or as the header over it, and beside no invoice-number label, it is
+    left as a rival, its reason naming the label as printed; the field stays empty for a person to type (B-3731)."""
+    from ap_coder.capture.types import MISSING, NOT_TAKEN
+
+    for name, line, model, label in (
+        ("account.pdf", [(380, 60, "Account Number: 5530-2718-44")], "5530-2718-44", "Account Number"),
+        ("order.pdf", [(380, 60, "Order #: KX7730915")], "KX7730915", "Order"),
+        ("grid.pdf", [(380, 40, "CUSTOMER NO."), (380, 55, "5530271844")], "5530271844", "CUSTOMER NO"),
+    ):
+        fr = analyze(_pdf(tmp_path, _LARCH + line, name), ocr=False, ai_values={"invoice_number": model},
+                     today=TODAY).fields["invoice_number"]  # fmt: skip
+        assert fr.value is None and fr.status == MISSING, (name, fr)
+        held = [why for why in fr.reasons if why.endswith(NOT_TAKEN)]
+        assert held and model in held[0] and label in held[0], (name, fr.reasons)
+
+
+def test_an_invoice_number_the_chat_model_read_printed_nowhere_does_not_fill_the_field(tmp_path):
+    """A number the chat model put together (an account number, the month and the service, run into one) and the
+    page prints nowhere filled an empty invoice number: it is said in the reasons only (B-3731)."""
+    from ap_coder.capture.types import MISSING, NOT_TAKEN
+
+    model = "5530271844-202607-HYDRO-SERVICE"
+    fr = analyze(_pdf(tmp_path, _LARCH), ocr=False, ai_values={"invoice_number": model},
+                 today=TODAY).fields["invoice_number"]  # fmt: skip
+    assert fr.value is None and fr.status == MISSING, fr
+    assert any(model in why and "nowhere" in why and why.endswith(NOT_TAKEN) for why in fr.reasons), fr.reasons
+
+
+def test_an_invoice_number_the_chat_model_read_beside_its_own_label_or_none_still_fills_the_field(tmp_path):
+    """Only a number printed after another field's label, or nowhere, waits: one printed with no label at all, and
+    one after an invoice label on a line the rule reader reads nothing on, fill an empty field as before (B-3731)."""
+    for name, line, model in (("bare.pdf", [(380, 60, "55120")], "55120"),
+                              ("inline.pdf", [(50, 110, "Ship Via: Truck Invoice: LF-55120")], "LF-55120"),
+                              ("both.pdf", [(380, 40, "Order/Invoice #: 55121")], "55121")):  # fmt: skip
+        fr = analyze(_pdf(tmp_path, _LARCH + line, name), ocr=False, ai_values={"invoice_number": model},
+                     today=TODAY).fields["invoice_number"]  # fmt: skip
+        assert fr.value == model, (name, fr)
+
+
+def test_an_invoice_number_the_chat_model_read_after_a_label_joining_invoice_and_account_fills_the_field(tmp_path):
+    """A label that names the invoice and the account at once ("Invoice/Account No", "Invoice / Customer #") ends with
+    a label an invoice number never follows, so the number after it, the rule reader reading none, was left out as an
+    account number: the label names the invoice too, so it fills an empty field as before (B-3739). A PO number after
+    "PO/Sales Order" is still a sales order's (B-3679)."""
+    from ap_coder.capture.locate import OTHER_LABEL, OWN_LABEL, labels_beside
+    from ap_coder.capture.types import MISSING
+
+    for name, line, model in (("ia.pdf", "Invoice/Account No: 66410", "66410"),
+                              ("ic.pdf", "Invoice / Customer #: 66411", "66411")):  # fmt: skip
+        pdf = _pdf(tmp_path, _LARCH + [(380, 40, line)], name)
+        assert [b.kind for b in labels_beside(build_layout(pdf, ocr=False), "invoice_number", model)] == [OWN_LABEL]
+        fr = analyze(pdf, ocr=False, ai_values={"invoice_number": model}, today=TODAY).fields["invoice_number"]
+        assert fr.value == model and fr.status != MISSING, (name, fr)
+    pdf = _pdf(tmp_path, _LARCH + [(380, 40, "Invoice Date/Account #: 6641077")], "da.pdf")
+    assert [b.kind for b in labels_beside(build_layout(pdf, ocr=False), "invoice_number", "6641077")] == [OTHER_LABEL]
+    pdf = _pdf(tmp_path, _LARCH + [(380, 40, "PO/Sales Order: SO-66412")], "ps.pdf")
+    assert [b.kind for b in labels_beside(build_layout(pdf, ocr=False), "po_number", "SO-66412")] == [OTHER_LABEL]
+
+
+def _as_scanned(pdf: Path):
+    """``pdf``'s layout as if OCR had read its words off a scan."""
+    layout = build_layout(pdf, ocr=False)
+    for word in layout.words():
+        word.source = "ocr"
+    layout.source = "ocr"
+    return layout
+
+
+def test_an_invoice_number_the_chat_model_read_that_ocr_misread_by_a_lookalike_character_fills_the_field(tmp_path):
+    """On a scan, the chat model read the number right where OCR read a letter for a digit ("72O18", "lnv0lce
+    Nunber"): the copy was not found on the page, so the box was left empty as for a number printed nowhere. It now
+    fills it to check, never verified, as a copy found as read; one beside an account's label is still not taken, and
+    on a page with its own text nothing changes (B-3743)."""
+    from ap_coder.capture.types import CHECK, MISSING, NOT_TAKEN
+
+    for name, line, model in (("o.pdf", "lnv0lce Nunber 72O18", "72018"), ("l.pdf", "72l21", "72121"),
+                              ("b.pdf", "72B23", "72823")):  # fmt: skip
+        pdf = _pdf(tmp_path, _LARCH + [(380, 40, line)], name)
+        fr = analyze(pdf, layout=_as_scanned(pdf), ai_values={"invoice_number": model}, today=TODAY,
+                     second_read=False, tables=False).fields["invoice_number"]  # fmt: skip
+        assert fr.value == model and fr.status == CHECK, (name, fr)
+        fr = analyze(pdf, ocr=False, ai_values={"invoice_number": model}, today=TODAY).fields["invoice_number"]
+        assert fr.value is None and fr.status == MISSING, (name, fr)
+        assert any("nowhere" in why and why.endswith(NOT_TAKEN) for why in fr.reasons), fr.reasons
+    pdf = _pdf(tmp_path, _LARCH + [(380, 40, "Account Number 44lOO23")], "a.pdf")
+    fr = analyze(pdf, layout=_as_scanned(pdf), ai_values={"invoice_number": "4410023"}, today=TODAY,
+                 second_read=False, tables=False).fields["invoice_number"]  # fmt: skip
+    assert fr.value is None and fr.status == MISSING, fr
+    assert any("Account Number" in why and why.endswith(NOT_TAKEN) for why in fr.reasons), fr.reasons
+
+
+def test_a_scans_number_with_another_digit_is_no_misread_copy_of_the_chat_models(tmp_path):
+    """OCR reads a letter for a digit, never one digit for another: "81053" printed on a scan is no copy of the chat
+    model's 81035, though 3 and 5 are both lookalikes of S. The number stays out of the empty box, as one printed
+    nowhere; "81O35" is still a copy (B-3753)."""
+    from ap_coder.capture.types import CHECK, MISSING
+
+    for printed, status in (("81053", MISSING), ("81O35", CHECK)):
+        pdf = _pdf(tmp_path, _LARCH + [(380, 40, printed)], printed + ".pdf")
+        fr = analyze(pdf, layout=_as_scanned(pdf), ai_values={"invoice_number": "81035"}, today=TODAY,
+                     second_read=False, tables=False).fields["invoice_number"]  # fmt: skip
+        assert fr.status == status, (printed, fr)
+
+
+def test_an_invoice_number_the_chat_model_read_not_found_on_a_scan_is_not_said_to_be_printed_nowhere(tmp_path):
+    """A number not found in a scan's text may be printed there, misread by OCR: the reason said "printed nowhere on
+    the page", untrue of a scan; it now says it was not found in the scan's text (B-3743)."""
+    from ap_coder.capture.types import MISSING, NOT_TAKEN
+
+    pdf = _pdf(tmp_path, _LARCH + [(380, 40, "7Z0I9")], "two.pdf")
+    fr = analyze(pdf, layout=_as_scanned(pdf), ai_values={"invoice_number": "72319"}, today=TODAY,
+                 second_read=False, tables=False).fields["invoice_number"]  # fmt: skip
+    assert fr.value is None and fr.status == MISSING, fr
+    why = next(why for why in fr.reasons if "72319" in why)
+    assert "nowhere" not in why and "scan" in why and why.endswith(NOT_TAKEN), why
 
 
 def test_which_label_is_printed_beside_each_copy_of_a_value_and_whether_it_is_printed_at_all(tmp_path):
@@ -978,3 +1110,120 @@ def test_a_po_number_the_chat_model_read_and_was_not_taken_sends_the_invoice_to_
     assert capture.fields["po_number"].value is None, capture.fields["po_number"]
     ok, why = should_auto_approve(AUTONOMOUS, capture, True)
     assert not ok and "po number" in why and "KT55120Q" in why, why
+
+
+_BIRCH = [(50, 60, "Birchwood Septic Services Inc."), (50, 75, "7 Marsh Ln, Orillia, ON L3V 1A1"),
+          (380, 60, "Invoice #: BW-7730"),
+          (380, 320, "Subtotal"), (500, 320, "300.00"), (380, 335, "HST 13%"), (500, 335, "39.00"),
+          (380, 350, "Total"), (500, 350, "339.00")]  # fmt: skip
+
+
+def test_a_date_the_chat_model_read_beside_a_service_or_period_label_comes_after_a_weakly_labelled_date(tmp_path):
+    """The chat model's date printed after a service date's or a billing period's label beat the rule reader's date
+    under a weak invoice-date label ("Date:", "Dated", "Statement Date"): the service or period date became the invoice
+    date (to check), and with it the due date. Printed only after such labels, it now comes after any reading under
+    an invoice-date label, and the reasons say where the chat model read it (B-3732)."""
+    from ap_coder.capture.types import VERIFIED
+
+    for name, lines, model, label, printed in (
+        ("service.pdf", [(380, 75, "Service Date: 2026-05-11"), (380, 90, "Date: 2026-06-01")],
+         "2026-05-11", "Service Date", "2026-06-01"),
+        ("period.pdf", [(380, 75, "Period: 2026-05-01 - 2026-05-31"), (380, 90, "Dated: 2026-06-03")],
+         "2026-05-31", "Period", "2026-06-03"),
+        ("statement.pdf", [(380, 75, "Statement Date: 2026-06-02"),
+                           (380, 90, "Billing Period: 2026-05-01 to 2026-05-31")],
+         "2026-05-01", "Billing Period", "2026-06-02"),
+    ):  # fmt: skip
+        fr = analyze(_pdf(tmp_path, _BIRCH + lines, name), ocr=False, ai_values={"invoice_date": model},
+                     today=TODAY).fields["invoice_date"]  # fmt: skip
+        assert fr.value == printed and fr.status != VERIFIED, (name, fr)
+        assert any(model in why and label in why for why in fr.reasons), (name, fr.reasons)
+
+
+def test_a_date_the_chat_model_alone_read_beside_a_period_label_fills_an_empty_date_to_check(tmp_path):
+    """With no other date read, the chat model's date printed after a billing period's label still fills the field (else
+    the day it was read is put there, B-459), never verified, its reason naming the label; one printed under an
+    invoice-date label is taken as before (B-3732)."""
+    from ap_coder.capture.types import CHECK
+
+    pdf = _pdf(tmp_path, _BIRCH + [(380, 75, "Billing Period: 2026-05-01 to 2026-05-31")], "only.pdf")
+    fr = analyze(pdf, ocr=False, ai_values={"invoice_date": "2026-05-01"}, today=TODAY).fields["invoice_date"]
+    assert fr.value == "2026-05-01" and fr.status == CHECK, fr
+    assert any("Billing Period" in why for why in fr.reasons), fr.reasons
+    pdf = _pdf(
+        tmp_path, _BIRCH + [(380, 75, "Invoice Date: 2026-06-01"), (380, 90, "Service Date: 2026-05-11")], "i.pdf"
+    )
+    fr = analyze(pdf, ocr=False, ai_values={"invoice_date": "2026-06-01"}, today=TODAY).fields["invoice_date"]
+    assert fr.value == "2026-06-01" and not any("Service Date" in why for why in fr.reasons), fr
+
+
+def test_an_invoice_number_the_chat_model_read_glued_to_an_account_or_order_label_does_not_fill_the_field(tmp_path):
+    """OCR often glues a label to the number after it ("Account#5520317"), and an order's label may end with its own
+    number word ("Order No 61402"): the label was looked for only before the word that holds the copy, and "Order No"
+    was no label an invoice number never follows, so an account's or an order's number filled the empty box. A label
+    glued in front of the copy counts as the label beside it, the exact copy and OCR's lookalike copy alike; the
+    number glued to its own label, or to none, still fills the box (B-3764)."""
+    from ap_coder.capture.types import MISSING, NOT_TAKEN
+
+    def number(line, model, scanned):
+        pdf = _pdf(tmp_path, _LARCH + [(380, 40, line)], "glued.pdf")
+        layout = _as_scanned(pdf) if scanned else build_layout(pdf, ocr=False)
+        return analyze(pdf, layout=layout, ai_values={"invoice_number": model}, today=TODAY, second_read=False,
+                       tables=False).fields["invoice_number"]  # fmt: skip
+
+    for line, model, label, scanned in (
+        ("Account#552O317", "5520317", "Account#", True),
+        ("AccountNo:552O317", "5520317", "AccountNo", True),
+        ("Customer#552O317", "5520317", "Customer#", True),
+        ("Account#5520317", "5520317", "Account#", True),
+        ("Account#5520317", "5520317", "Account#", False),
+        ("Order No 6l4O2", "61402", "Order No", True),
+        ("Order Number 6l4O2", "61402", "Order Number", True),
+        ("Order No 61402", "61402", "Order No", False),
+        ("Order # 61402", "61402", "Order", False),
+        ("Sales Order No 61402", "61402", "Order No", False),
+        ("PO#61402", "61402", "PO", False),
+    ):
+        fr = number(line, model, scanned)
+        assert fr.value is None and fr.status == MISSING, (line, scanned, fr)
+        assert any(label in why and why.endswith(NOT_TAKEN) for why in fr.reasons), (line, fr.reasons)
+    for line, model, scanned in (
+        ("Invoice#83019", "83019", True),
+        ("Invoice#83019", "83019", False),
+        ("InvoiceNo:83O19", "83019", True),
+        ("Inv#83019", "83019", True),
+        ("Facture#83019", "83019", True),
+        ("Facture#83019", "83019", False),
+        ("Invoice/Account No 83019", "83019", False),
+        ("83019", "83019", False),
+        ("83O19", "83019", True),
+    ):
+        fr = number(line, model, scanned)  # the rule reader's reading of "InvoiceNo:83O19" still comes first
+        assert fr.value is not None and fr.status != MISSING, (line, scanned, fr)
+        assert not any(why.endswith(NOT_TAKEN) for why in fr.reasons), (line, scanned, fr.reasons)
+
+
+def test_an_invoice_number_the_chat_model_read_after_a_po_label_ending_with_its_number_word_does_not_fill_the_field(
+    tmp_path,
+):
+    """A PO's label may end with its number word ("PO No 61402", "P.O. No. 61402", "PO Number 61402"), which the bare
+    "PO" an invoice number never follows ends before, so the order's number filled the empty invoice number box, as
+    "Order No" did before B-3764. Such a label is one an invoice number never follows; "Invoice/PO No 83019" and a
+    number glued to its own label still fill it (B-3768)."""
+    from ap_coder.capture.types import MISSING, NOT_TAKEN
+
+    def number(line, model, scanned):
+        pdf = _pdf(tmp_path, _LARCH + [(380, 40, line)], "po.pdf")
+        layout = _as_scanned(pdf) if scanned else build_layout(pdf, ocr=False)
+        return analyze(pdf, layout=layout, ai_values={"invoice_number": model}, today=TODAY, second_read=False,
+                       tables=False).fields["invoice_number"]  # fmt: skip
+
+    for line, model, scanned in (("PO No 61402", "61402", False), ("P.O. No. 61402", "61402", False),
+                                 ("PO Number 61402", "61402", False), ("PO No 6l4O2", "61402", True),
+                                 ("P.O. Nº 61402", "61402", False)):  # fmt: skip
+        fr = number(line, model, scanned)
+        assert fr.value is None and fr.status == MISSING, (line, scanned, fr)
+        assert any("not taken" in why and why.endswith(NOT_TAKEN) for why in fr.reasons), (line, fr.reasons)
+    for line, model, scanned in (("Invoice/PO No 83019", "83019", False), ("Invoice#83019", "83019", True)):
+        fr = number(line, model, scanned)
+        assert fr.value is not None and fr.status != MISSING, (line, scanned, fr)

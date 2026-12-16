@@ -252,7 +252,11 @@ def missing_models(folder: Path | None = None, verify: bool = False,
         except OSError:
             out.append(f)
             continue
-        if not path.is_file() or stat.st_size == 0 or (verify and f.sha256 and _sha256_once(path, stat) != f.sha256):
+        try:
+            wrong = verify and f.sha256 and _sha256_once(path, stat) != f.sha256
+        except OSError:  # held by another program, or still being copied in (Windows): not there yet
+            wrong = True
+        if not path.is_file() or stat.st_size == 0 or wrong:
             out.append(f)
     return out
 
@@ -305,11 +309,12 @@ def _ready(name: str, models: tuple[ModelFile, ...]) -> bool:
     if missing and name not in _warned:
         _warned.add(name)
         log.warning(
-            "%s models missing or damaged (%s): scans are read with one OCR engine. They come from the "
-            "offline bundle's models/ folder: 'python scripts/fetch_models.py' copies them.",
+            "%s models missing or damaged (%s): scans are read with one OCR engine. %s",
             name,
             ", ".join(f.name for f in missing),
-        )
+            ppocrv5_repair() if name == "PP-OCRv5" else
+            "They come from the offline bundle's models/ folder: 'python scripts/fetch_models.py' copies them.",
+        )  # fmt: skip
     return not missing
 
 
@@ -341,6 +346,40 @@ def from_bundle() -> bool:
     return (PROJECT_DIR / "models").is_dir()
 
 
+def ppocrv5_repair() -> str:
+    """What puts the second OCR engine (PP-OCRv5) back, in one plain sentence by the kind of install, shared by the
+    Reading page, the doctor and the launcher: an offline bundle (its models folder, manifest or wheelhouse) is unzipped
+    again; the code alone downloads its two files when it starts (IT may need to allow the sites); with
+    AP_ALLOW_INTERNET=0 nothing is downloaded. Each way, the two files may be copied into the data folder's models
+    folder, which the launcher takes them from (checked against their SHA-256) at the next start. On the company
+    server (:func:`server_mode`; not a laptop shared with ``share``) the next ``server-update`` is what sets them up."""
+    from ..core.paths import PROJECT_DIR
+
+    v4 = {f.name for f in ppocrv4_files()}
+    names = " and ".join(f.name for f in ppocrv5_files() if f.name not in v4)
+    folder = table_finder_dirs()[-1]
+    home = Path.home()
+    shown = str(folder)
+    if folder.is_relative_to(home) and folder != home:  # no user name shown (B-1501); Windows has no ~ (B-3744)
+        parts = folder.relative_to(home).parts
+        shown = "%USERPROFILE%\\" + "\\".join(parts) if sys.platform == "win32" else "~/" + "/".join(parts)
+    # a double-click there opens the server's address: only server-update runs the setup (B-3746); a laptop shared
+    # with share (ops/share.py SHARED_ENV) is set up as the laptop it is (B-3611, B-3751)
+    if server_mode() and os.environ.get("AP_SHARED") != "1":
+        return ("On the company server the second OCR engine is put back by the next server-update (python -m ap_coder "
+                "server-update with a newer offline bundle: docs/SERVER.md, section 11), from that bundle's models "
+                f"folder, or from its two files ({names}) if they are copied into {shown} before it.")  # fmt: skip
+    copy_in = (f"copy its two files ({names}) into {shown}, then start AP Coder again (double-click APProcessor): "
+               "they are put in place as it starts")  # fmt: skip
+    if from_bundle() or (PROJECT_DIR / "bundle_manifest.json").exists() or (PROJECT_DIR / "wheelhouse").is_dir():
+        return ("The second OCR engine comes with the offline bundle's models folder: unzip the whole offline bundle "
+                f"again over this folder, or {copy_in}.")  # fmt: skip
+    if (os.environ.get(INTERNET_ENV) or "").strip().lower() in ("0", "false", "no", "off"):
+        return f"The second OCR engine is downloaded when AP Coder starts, and {INTERNET_ENV}=0 forbids it: {copy_in}."
+    return ("The second OCR engine is downloaded when AP Coder starts, from www.modelscope.cn or huggingface.co: if "
+            f"the company network blocks those sites, ask IT to allow them, or {copy_in}.")  # fmt: skip
+
+
 def table_finder_path() -> Path | None:
     """The table finder's model on this computer, intact (its SHA-256 checked once per file version), or None: the
     path in ``AP_TABLE_FINDER_MODEL``, else the first of :func:`table_finder_dirs` that has it. Never downloaded."""
@@ -353,8 +392,11 @@ def table_finder_path() -> Path | None:
             stat = path.stat()
         except OSError:
             continue
-        if path.is_file() and stat.st_size and _sha256_once(path, stat) == TABLE_FINDER_SHA256:
-            return path
+        try:
+            if path.is_file() and stat.st_size and _sha256_once(path, stat) == TABLE_FINDER_SHA256:
+                return path
+        except OSError:  # held by another program, or still being copied in (Windows): not there yet
+            continue
     return None
 
 
@@ -490,10 +532,12 @@ def offline_checks() -> list[tuple[str, str, str]]:
             continue
         missing = missing_models(verify=True, models=models)  # as _ready() checks them (each hashed once per version)
         usable.append(not missing)
+        repair = ". " + ppocrv5_repair() if area == "OCR PP-OCRv5" else \
+            "; copy them from the offline bundle: python scripts/fetch_models.py"  # fmt: skip
         out.append((area, PASS if not missing else WARN,
                     f"{len(models)} model files present" if not missing else
-                    "models missing or damaged (" + ", ".join(f.name for f in missing) + "): scans get one OCR read; "
-                    "copy them from the offline bundle: python scripts/fetch_models.py"))  # fmt: skip
+                    "models missing or damaged (" + ", ".join(f.name for f in missing) + "): scans get one OCR read"
+                    + repair))  # fmt: skip
     if not any(usable):
         out.append(("OCR", WARN, "no local OCR: scanned invoices and photos can't be read here (text PDFs can)"))
     if table_finder_path() is not None and onnxruntime_installed():

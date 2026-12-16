@@ -1321,16 +1321,20 @@ def test_settings_about_on_a_laptop_shared_with_colleagues_says_the_laptops_own_
 def test_the_reference_says_what_the_mark_share_gives_its_server_changes():
     """docs/REFERENCE.md's row for AP_SHARED, the mark ``share`` gives the server it starts, said only what a browser
     is told under a name the laptop does not know (B-3574); the code reads it in one more place, Settings → About's
-    Updating paragraph, which then says the laptop's own way (B-3611). The row names both (B-3629)."""
+    Updating paragraph, which then says the laptop's own way (B-3611), and the second OCR engine's repair sentence
+    (ops/offline.py ppocrv5_repair), which Settings → Reading then says the laptop's way, not the server's (B-3751).
+    The row names all three (B-3629, B-3761)."""
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
     readers = [p for p in sorted((root / "ap_coder").rglob("*.py")) if '"AP_SHARED"' in p.read_text(encoding="utf-8")]
     assert [p.relative_to(root).as_posix() for p in readers] == [
-        "ap_coder/ops/share.py", "ap_coder/web/pages/settings.py", "ap_coder/web/security.py"]  # fmt: skip
+        "ap_coder/ops/offline.py", "ap_coder/ops/share.py", "ap_coder/web/pages/settings.py",
+        "ap_coder/web/security.py"]  # fmt: skip
     reference = (root / "docs" / "REFERENCE.md").read_text(encoding="utf-8")
     row = next(line for line in reference.splitlines() if line.startswith("| `AP_SHARED` |"))
     assert "B-3574" in row and "Settings → About" in row and "B-3611" in row and "never set by hand" in row
+    assert "Settings → Reading" in row and "second OCR engine" in row and "B-3751" in row
 
 
 def test_the_gst_only_cards_blank_says_what_becomes_of_a_gst_only_invoice_on_each_kind_of_area(client):

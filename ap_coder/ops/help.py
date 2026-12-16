@@ -596,8 +596,14 @@ CHECKS: dict[str, CheckHelp] = {
         ERP, "Pick the company",
         "With several JD Edwards companies loaded (JD Edwards files, card 9), nothing on the invoice decides which one "
         "it is for: not its PO, not a company's name printed on it, not the supplier's history (it has billed several "
-        "companies, or none yet), not the business units its lines are coded to. AP Coder never guesses between two.",
-        "Pick the company in the Company box on the review screen. A trade name of yours that would decide it can be "
+        "companies, or none yet), not the business units its lines are coded to. A company's name printed on it "
+        "decides only when the supplier has no history yet or has billed that company before: in JD Edwards (the past "
+        "invoice coding or the vouchers loaded or synced), or here, a company a person picked for an invoice of the "
+        "supplier that was then approved (approving the company the name gave, without picking it, does not count). "
+        "A name the supplier has never billed, beside a history of only other companies, decides "
+        "nothing, and the finding names both. AP Coder never guesses between two.",
+        "Pick the company in the Company box on the review screen: once it is approved, the supplier's next invoice "
+        "naming that company is decided by the name. A trade name of yours that would decide it can be "
         "added in Settings → Review, Your company's names, written \"name = company\".",
     ),
     "COMPANY_NOT_IN_PILOT": CheckHelp(

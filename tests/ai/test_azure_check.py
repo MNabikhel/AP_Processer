@@ -513,9 +513,8 @@ def test_azure_agreeing_leaves_an_invoice_whose_company_was_decided_again_for_a_
                 for n, (d, q, p) in enumerate(items)]  # fmt: skip
 
     _companies_loaded(store)
-    store.import_erp_vouchers([{"key": "00210-PV-700101-001", "vendor_name": vendor, "invoice_number": "NW-2025-0001",
-                                "total": 100.0, "invoice_date": "2025-01-02", "an8": "",
-                                "document": "700101"}])  # fmt: skip
+    # the bill-to printed decides 00210 first (a name the supplier's history contradicted would decide none: D-431)
+    store.set_setting("our_names", "Fabrikam Canada = 210")
     store.import_purchase_orders(order("00210", 1) + order("00220", 100))
     js = jde_settings.load(store)
     js.user, js.company, js.default_bu, js.use_default_rule = "APCODER", "00001", "HQ", True

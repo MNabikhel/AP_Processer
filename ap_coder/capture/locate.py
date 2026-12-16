@@ -9,9 +9,10 @@ highlighted. When a value is printed several times, the copy next to a label for
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import NamedTuple
 
+from .line_memory import fold
 from .normalize import (
     find_amounts,
     find_gst_numbers,
@@ -27,6 +28,7 @@ from .normalize import (
 )
 from .reader import _TERMS, _label_hits, _span_words, plain
 from .reader.labels import DISTRACTORS, _hits_at
+from .reader.values import _DIGIT_LOOKALIKES
 from .types import AMOUNT_FIELDS, DATE_FIELDS, DocLayout, Line, Reading, union_all
 
 
@@ -59,6 +61,11 @@ OWN_LABEL, OTHER_LABEL, NO_LABEL = "own", "other", ""  # the label beside a copy
 
 # The labels a field's value never follows (``DISTRACTORS``: "Sales order", "Account #"), found where a word starts.
 _OTHER_LABELS = {f: [re.compile(rf"(?<![a-z])(?:{rx})") for rx in pats] for f, pats in DISTRACTORS.items()}
+# "Order No 61402", "PO No 61402": an order's label ending with its number word, which the bare "order" or "po" ends
+# before (B-3764, B-3768).
+_OTHER_LABELS["invoice_number"].append(
+    re.compile(r"(?<![a-z])(?:(?:order|p(?:\.|\s?/\s?)?o\.?)\s*(?:no|n°|nº|number))")
+)
 
 
 class Beside(NamedTuple):
@@ -73,11 +80,12 @@ class Beside(NamedTuple):
 def labels_beside(layout: DocLayout, field: str, value: object) -> list[Beside]:
     """Each copy of ``value`` printed on the page with the label beside or above it, read as ``locate`` finds it:
     ``field``'s own label (on its line, or a line just left or above), else one of the labels its value never
-    follows (``DISTRACTORS``: before it on its line, or on a line just left or above), else none. An empty list: the
-    value is printed nowhere."""
+    follows (``DISTRACTORS``: right before it on its line, ending a line just left of it, or the header just above it:
+    ``_other_label_left_or_above``), else none. An empty list: the value is printed nowhere."""
     if value is None or value == "":
         return []
     out: list[Beside] = []
+    pats = _OTHER_LABELS.get(field, [])
     for line in layout.lines():
         printed = _spans(line, field, value)
         if printed is None:
@@ -87,17 +95,75 @@ def labels_beside(layout: DocLayout, field: str, value: object) -> list[Beside]:
             if any(a < y and x < b for x, y in taken) or not union_all([w.box for w in _span_words(line, a, b)]):
                 continue
             taken.append((a, b))
+            # The label OCR glued in front of the copy is the one before it ("Account#5520317", B-3764).
+            at = _glued_start(line.text, a, b, norm_id(str(value))) if field == "invoice_number" else a
             # A label right before the copy on its own line is its label; only a copy with none there takes one from
-            # its line or the lines just left or above ("P.O. Number: 4471" over "Sales Order: SO-12", B-3679).
-            if _own_label_just_before(line, field, a) or (
-                not _another_label_just_before(line, field, a) and _near_label(layout, field, line)
-            ):
+            # its line or the lines just left or above ("P.O. Number: 4471" over "Sales Order: SO-12", B-3679). One
+            # its value never follows comes first ("Service Date: 2026-05-11" is no "Date:"), then the field's own,
+            # then one before a period's first date ("Period: 2026-05-01 - 2026-05-31").
+            other = _label_ending(line.text[:at], pats)
+            own = not other and _own_label_just_before(line, field, at)
+            if own or _own_label_joined_before(line, field, at, pats):
                 out.append(Beside(OWN_LABEL, "", line.text[a:b]))
                 continue
-            texts = [plain(line.text[:a]), *(plain(other.text) for other in _left_or_above(layout, line))]
-            other = next((m.group(0) for t in texts for rx in _OTHER_LABELS.get(field, []) if (m := rx.search(t))), "")
+            other = other or _label_ending(line.text[:at], pats, field in DATE_FIELDS)
+            if not other and not _another_label_just_before(line, field, at) and _near_label(layout, field, line):
+                out.append(Beside(OWN_LABEL, "", line.text[a:b]))
+                continue
+            other = other or _other_label_left_or_above(layout, line, a, b, pats)
             out.append(Beside(OTHER_LABEL if other else NO_LABEL, other, line.text[a:b]))
     return out
+
+
+_SEPARATORS = r"[\s:#.\-–—=|]*"
+
+
+def _other_label_left_or_above(layout: DocLayout, line: Line, a: int, b: int, pats: list[re.Pattern[str]]) -> str:
+    """One of the labels ``pats`` (``DISTRACTORS``) ending a line just left of characters [a, b) of ``line`` on its
+    row, else starting the header just above them where the copy starts, with no value after it there ("ACCOUNT
+    NUMBER" over its number in a grid); as printed, "" when none. A header over a value of its own ("Date: 2026-07-03")
+    is not the copy's."""
+    copy = union_all([w.box for w in _span_words(line, a, b)])
+    for other in _left_or_above(layout, line) if pats and copy else ():
+        found = ""
+        if abs(other.box.cy - line.box.cy) < 0.6 * max(line.box.height, 0.008):
+            found = _label_ending(other.text, pats)
+        else:
+            pos = 0
+            for word in other.words:
+                if word.box.x1 > copy.x0:
+                    found = _label_starting(other.text[pos:], pats)
+                    break
+                pos += len(word.text) + 1
+        if found:
+            return found
+    return ""
+
+
+def _as_printed(text: str, plain_text: str, a: int, b: int) -> str:
+    """Characters [a, b) of ``plain(text)`` as ``text`` prints them, their separators off."""
+    return (text if len(text) == len(plain_text) else plain_text)[a:b].strip(" :|=-–—")
+
+
+# A period's first date and the word or dash to its last ("Period: 2026-05-01 - 2026-05-31", "May 1 to May 31").
+_RANGE_START = r"(?:[a-z0-9/.,' -]*\d[a-z0-9/.,' -]*?(?:[-–—]|\bto\b|\bau\b|\bthrough\b|\bthru\b|\buntil\b)\s*)?"
+
+
+def _label_ending(text: str, pats: list[re.Pattern[str]], dates: bool = False) -> str:
+    """One of ``pats``'s labels ending ``text`` (but for separators; ``dates``: and a period's first date), as printed;
+    "" when none."""
+    p = plain(text)
+    tail = _SEPARATORS + (_RANGE_START if dates else "") + "$"
+    m = next((m for rx in pats if (m := re.search(rf"(?P<label>{rx.pattern}){tail}", p))), None)
+    return _as_printed(text, p, *m.span("label")) if m else ""
+
+
+def _label_starting(text: str, pats: list[re.Pattern[str]]) -> str:
+    """One of ``pats``'s labels starting ``text``, followed by nothing on it or by another label (a grid's header, not
+    "Date: 2026-07-03"), as printed; "" when none."""
+    p = plain(text)
+    m = next((m for rx in pats if (m := rx.match(p)) and re.match(rf"{_SEPARATORS}(?:$|[a-z])", p[m.end() :])), None)
+    return _as_printed(text, p, *m.span()) if m else ""
 
 
 def _own_label_just_before(line: Line, field: str, a: int) -> bool:
@@ -109,6 +175,22 @@ def _own_label_just_before(line: Line, field: str, a: int) -> bool:
     return any(
         h.field == field and re.fullmatch(r"[\s:#.\-–—=|]*", before[h.end :]) for h in _hits_at(line, before, starts)
     )
+
+
+def _own_label_joined_before(line: Line, field: str, a: int, pats: list[re.Pattern[str]]) -> bool:
+    """Whether the label right before character ``a`` of ``line`` joins the invoice number's own label with a slash to
+    one its value never follows ("Invoice/Account No: 66410"): a label that names the invoice too (B-3739). The
+    invoice number's only: a PO number after "PO/Sales Order" stays a sales order's (B-3679)."""
+    if field != "invoice_number":
+        return False
+    before = plain(line.text[:a])
+    m = next((m for rx in pats if (m := re.search(rf"(?:{rx.pattern}){_SEPARATORS}$", before))), None)
+    joined = re.search(r"\s*/\s*$", before[: m.start()]) if m else None
+    if joined is None:
+        return False
+    head = before[: joined.start()]
+    starts = [0] + [m.end() for m in re.finditer(r"[\s/]+", head)]
+    return any(h.field == field and re.fullmatch(r"[\s.#]*", head[h.end :]) for h in _hits_at(line, head, starts))
 
 
 # A label that ends right before a value: words, then a colon ("Ref/Order:", "Ship Via:").
@@ -212,8 +294,46 @@ def _spans(line: Line, field: str, value: object) -> tuple[list[tuple[int, int]]
     return spans, ambiguous
 
 
-def _id_spans(line: Line, target: str) -> list[tuple[int, int]]:
-    """Character spans of runs of 1-3 words whose normalized text equals ``target``."""
+def ocr_copy(layout: DocLayout, value: object) -> str:
+    """An identifier ``value`` as a line OCR read prints it, when they differ only by the characters OCR reads for one
+    another (O and 0; l, I and 1; S, 5 and 3; B and 8: the reader's ``_DIGIT_LOOKALIKES``, then ``line_memory.fold``):
+    "72O18" for 72018. "" when none, and on a page with its own text, whose characters are as printed."""
+    want = _lookalike(str(value))
+    if len(want) < 4 or not any(ch.isdigit() for ch in str(value)):
+        return ""
+    for line in layout.lines():
+        if all(w.source != "text" for w in line.words):
+            for a, b in _id_spans(line, want, _lookalike):
+                copy = line.text[_glued_start(line.text, a, b, want, _lookalike) : b]  # not the label glued before it
+                if any(ch.isdigit() for ch in copy) and not _another_digit(copy, str(value)):
+                    return copy
+    return ""
+
+
+def _glued_start(text: str, a: int, b: int, target: str, norm: Callable[[str], str] = norm_id) -> int:
+    """Where the copy ``target`` (normalized by ``norm``) starts in characters [a, b) of ``text``: after the label OCR
+    glued in front of it in one word ("Account#5520317"), else ``a``."""
+    if norm(text[a:b]) != target:
+        for at in range(a, b):
+            if text[at].isalnum() and norm(text[at:b]) == target:
+                return at
+    return a
+
+
+def _another_digit(printed: str, value: str) -> bool:
+    """Whether ``printed`` has another digit where ``value`` has one ("81053" for 81035: 3 and 5 are both lookalikes
+    of S, but OCR reads a letter for a digit, not one digit for another)."""
+    p, v = norm_id(printed), norm_id(value)
+    p = p[-len(v) :] if len(p) > len(v) else p  # the label glued before it ("InvoiceNo:72O26")
+    return len(p) == len(v) and any(c != d and c.isdigit() and d.isdigit() for c, d in zip(p, v, strict=True))
+
+
+def _lookalike(text: str) -> str:
+    return fold(text.translate(_DIGIT_LOOKALIKES))
+
+
+def _id_spans(line: Line, target: str, norm: Callable[[str], str] = norm_id) -> list[tuple[int, int]]:
+    """Character spans of runs of 1-3 words whose normalized text (``norm``) equals ``target``."""
     if not target:
         return []
     spans = []
@@ -224,13 +344,13 @@ def _id_spans(line: Line, target: str) -> list[tuple[int, int]]:
     for i in range(len(line.words)):
         joined = ""
         for j in range(i, min(i + 3, len(line.words))):
-            joined += norm_id(line.words[j].text)
+            joined += norm(line.words[j].text)
             if joined == target:
                 spans.append((starts[i][0], starts[j][1]))
                 break
             if not target.startswith(joined):
                 # the label may be glued to the value ("InvoiceNo:NW-0912"): look for a suffix match
-                if j == i and norm_id(line.words[i].text).endswith(target) and len(target) >= 4:
+                if j == i and norm(line.words[i].text).endswith(target) and len(target) >= 4:
                     spans.append((starts[i][0], starts[i][1]))
                 break
     return spans

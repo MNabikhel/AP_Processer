@@ -459,3 +459,48 @@ def test_supplier_templates_are_counted(store):
     store.save_supplier_profile("name:other", "Other")
     assert store.supplier_templates_count() == 1
     assert "1 supplier has a template" in reading_status(_settings(), store).reader("Supplier templates").detail
+
+
+@pytest.fixture
+def made_up_ocr_models(tmp_path, monkeypatch):
+    """RapidOCR's models folder holding made-up PP-OCRv4 files, each with its pinned SHA-256, and no PP-OCRv5 file."""
+    import hashlib
+
+    from ap_coder.ops import offline
+
+    def model(name: str, data: bytes) -> offline.ModelFile:
+        return offline.ModelFile(name, f"https://models.invalid/{name}", hashlib.sha256(data).hexdigest())
+
+    folder = tmp_path / "rapidocr_models"
+    folder.mkdir()
+    v4 = (model("v4_det.onnx", b"made-up v4 det"), model("cls.onnx", b"made-up cls"))
+    (folder / "v4_det.onnx").write_bytes(b"made-up v4 det")
+    (folder / "cls.onnx").write_bytes(b"made-up cls")
+    v5 = (model("v5_det.onnx", b"made-up v5 det"), v4[1], model("v5_rec.onnx", b"made-up v5 rec"))
+    monkeypatch.setattr(offline, "ppocrv5_installed", lambda: True)
+    monkeypatch.setattr(offline, "model_dir", lambda: folder)
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: v4)
+    monkeypatch.setattr(offline, "ppocrv5_files", lambda: v5)
+    monkeypatch.setattr(offline, "from_bundle", lambda: False)
+    monkeypatch.delenv(offline.INTERNET_ENV, raising=False)
+    return folder
+
+
+def test_a_damaged_second_ocr_engine_is_one_engine_on_the_reading_page_as_in_capture(made_up_ocr_models):
+    """The Reading page checked PP-OCRv5's files by their presence while capture checks their SHA-256: files of the
+    right names and the wrong bytes showed "two OCR models" while scans were read with one. It now checks as capture
+    does, and says the repair that works on this copy (B-3727, D-430)."""
+    from ap_coder.ai import reading
+    from ap_coder.ops import offline
+
+    (made_up_ocr_models / "v5_det.onnx").write_bytes(b"damaged")
+    (made_up_ocr_models / "v5_rec.onnx").write_bytes(b"made-up v5 rec")
+    assert not offline.ppocrv5_ready()
+    row = reading._ocr()
+    assert row.state == reading.WARN and "two OCR models" not in row.detail
+    assert "one OCR model only" in row.detail and offline.ppocrv5_repair() in row.detail
+    assert "ask IT to allow them" in row.detail and "v5_det.onnx and v5_rec.onnx" in row.detail
+    assert "offline bundle" not in row.detail  # (set up from the code alone: it never had one)
+
+    (made_up_ocr_models / "v5_det.onnx").write_bytes(b"made-up v5 det")  # put right: both engines read
+    assert offline.ppocrv5_ready() and "two OCR models read each page" in reading._ocr().detail

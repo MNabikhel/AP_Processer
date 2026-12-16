@@ -369,6 +369,41 @@ def test_a_damaged_model_file_counts_as_missing_and_is_checked_once(tmp_path, mo
     assert not offline.ppocrv5_ready()
 
 
+def test_a_model_file_that_cannot_be_read_counts_as_missing_and_never_raises(tmp_path, monkeypatch):
+    """A model file another program holds without read sharing (on Windows: a copy still writing it) raised
+    PermissionError where its SHA-256 is checked: the launcher's start, the Reading row and the doctor. It counts as
+    missing, as a damaged one does, and is read again once it can be (B-3741)."""
+    contents = {"det.onnx": b"made-up detector", "finder.onnx": b"made-up finder"}
+    sums = {n: hashlib.sha256(d).hexdigest() for n, d in contents.items()}
+    models = (offline.ModelFile("det.onnx", "https://models.invalid/det.onnx", sums["det.onnx"]),)
+    monkeypatch.setattr(offline, "ppocrv5_files", lambda: models)
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: ())
+    monkeypatch.setattr(offline, "ppocrv5_installed", lambda: True)
+    monkeypatch.setattr(offline, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(offline, "_warned", set())
+    monkeypatch.setattr(offline, "TABLE_FINDER_NAME", "finder.onnx")
+    monkeypatch.setattr(offline, "TABLE_FINDER_SHA256", sums["finder.onnx"])
+    monkeypatch.setattr(offline, "table_finder_dirs", lambda: [tmp_path])
+    for name, data in contents.items():
+        (tmp_path / name).write_bytes(data)
+    held = {tmp_path / "det.onnx", tmp_path / "finder.onnx"}
+    real = offline.sha256
+
+    def sha256(path):
+        if Path(path) in held:
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return real(path)
+
+    monkeypatch.setattr(offline, "sha256", sha256)
+    assert offline.missing_models(verify=True) == list(models) and not offline.ppocrv5_ready()
+    assert offline.table_finder_path() is None
+    (check,) = [c for c in offline.offline_checks() if c[0] == "OCR PP-OCRv5"]
+    assert check[1] == offline.WARN and "det.onnx" in check[2]
+    held.clear()
+    assert offline.missing_models(verify=True) == [] and offline.ppocrv5_ready()
+    assert offline.table_finder_path() == tmp_path / "finder.onnx"
+
+
 def test_only_the_bundle_builder_opts_in_to_the_internet(monkeypatch):
     assert not offline.internet_allowed()  # the default (tests/conftest.py clears it): offline
     for value in ("1", "true", "YES", "on"):
@@ -804,3 +839,136 @@ def test_doctor_checks_the_model_files_as_the_app_does(tmp_path, monkeypatch):
     assert not offline.ppocrv5_ready()
     (check,) = [c for c in offline.offline_checks() if c[0] == "OCR PP-OCRv5"]
     assert check[1] == offline.WARN and "det.onnx" in check[2]
+
+
+@pytest.fixture
+def own_home(tmp_path, monkeypatch) -> Path:
+    """A home folder of the test's own, set the way each system reads it: HOME on a Mac and Linux, USERPROFILE on
+    Windows (Path.home() never reads HOME there). On a Windows runner tmp_path lies under the real home, so a test
+    moving HOME alone still has every folder of its own shown as "%USERPROFILE%\\..."."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    return home
+
+
+@pytest.mark.parametrize("kind", ["bundle", "code", "forbidden"])
+def test_the_second_ocr_engines_repair_is_said_by_the_kind_of_install(tmp_path, monkeypatch, own_home, kind):
+    """The sentence the Reading page, the doctor and the launcher share when PP-OCRv5 is missing: it names the two
+    files and the data folder's models folder they can be copied into, and the way that works on this copy (an offline
+    bundle is unzipped again; the code alone downloads them when it starts, which IT may need to allow; with
+    AP_ALLOW_INTERNET=0 only the copy-in; D-430)."""
+    from ap_coder.core import paths
+
+    code = tmp_path / "code"
+    code.mkdir()
+    if kind == "bundle":
+        (code / "bundle_manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(paths, "PROJECT_DIR", code)
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(tmp_path / "data"))  # (outside own_home: named in full)
+    if kind == "forbidden":
+        monkeypatch.setenv(offline.INTERNET_ENV, "0")
+    else:
+        monkeypatch.delenv(offline.INTERNET_ENV, raising=False)
+    said = offline.ppocrv5_repair()
+    assert "ch_PP-OCRv5_mobile_det.onnx" in said and "ch_PP-OCRv5_rec_mobile_infer.onnx" in said
+    assert "ch_PP-OCRv4" not in said and "ch_ppocr_mobile_v2.0_cls_infer.onnx" not in said  # (they come with RapidOCR)
+    assert str(tmp_path / "data" / "models") in said and "start AP Coder again" in said
+    assert ("unzip the whole offline bundle again" in said) == (kind == "bundle")
+    assert ("ask IT to allow them" in said and "www.modelscope.cn" in said) == (kind == "code")
+    assert ("AP_ALLOW_INTERNET=0" in said) == (kind == "forbidden")
+    assert "fetch_models" not in said
+
+
+@pytest.mark.parametrize("kind", ["bundle", "code", "forbidden"])
+def test_on_the_company_server_the_second_ocr_engines_repair_names_the_next_server_update(
+    tmp_path, monkeypatch, own_home, kind
+):
+    """On the company server the sentence said to double-click APProcessor, or to unzip the bundle over the folder the
+    service runs from: a double-click there only opens the server's address, and the files are put in place only when
+    `server-update` sets up its new folder. In server mode it names that, on any kind of install (B-3746)."""
+    from ap_coder.core import paths
+
+    code = tmp_path / "code"
+    code.mkdir()
+    if kind == "bundle":
+        (code / "bundle_manifest.json").write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(paths, "PROJECT_DIR", code)
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(tmp_path / "data"))  # (outside own_home: named in full)
+    if kind == "forbidden":
+        monkeypatch.setenv(offline.INTERNET_ENV, "0")
+    else:
+        monkeypatch.delenv(offline.INTERNET_ENV, raising=False)
+    laptop = offline.ppocrv5_repair()
+    monkeypatch.setenv(offline.SERVER_ENV, "1")
+    said = offline.ppocrv5_repair()
+    assert said != laptop and "next server-update" in said and "python -m ap_coder server-update" in said
+    assert "double-click" not in said and "unzip" not in said and "ask IT" not in said
+    assert "ch_PP-OCRv5_mobile_det.onnx" in said and str(tmp_path / "data" / "models") in said
+
+
+def test_a_laptop_shared_with_colleagues_keeps_the_laptops_repair_of_the_second_ocr_engine(tmp_path, monkeypatch):
+    """A laptop shared with `share` serves in server mode (AP_SERVER_MODE=1, AP_SHARED=1) but is set up and updated
+    as the laptop it is, by a double-click once its share is stopped (B-3611, D-246): it has no server-update. Its
+    Settings -> Reading said the company server's sentence; it says the laptop's (B-3751)."""
+    from ap_coder.core import paths
+
+    code = tmp_path / "code"
+    code.mkdir()
+    monkeypatch.setattr(paths, "PROJECT_DIR", code)
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv(offline.INTERNET_ENV, raising=False)
+    laptop = offline.ppocrv5_repair()
+    monkeypatch.setenv(offline.SERVER_ENV, "1")
+    monkeypatch.setenv("AP_SHARED", "1")
+    said = offline.ppocrv5_repair()
+    assert said == laptop and "server-update" not in said and "double-click APProcessor" in said
+
+
+@pytest.mark.parametrize(
+    "system, under_home, shown",
+    [
+        ("win32", True, "%USERPROFILE%\\APCoder\\models"),
+        ("darwin", True, "~/APCoder/models"),
+        ("linux", True, "~/APCoder/models"),
+        ("win32", False, None),
+    ],
+)
+def test_the_second_ocr_engines_repair_names_a_folder_a_person_can_paste(tmp_path, monkeypatch, own_home, system,
+                                                                         under_home, shown):  # fmt: skip
+    """The folder to copy the second engine's files into was shown as "~\\APCoder\\models" on Windows, which neither
+    File Explorer's address bar nor cmd opens. On Windows a folder under the user's home is "%USERPROFILE%\\...",
+    which both open (still no user name in a pasted report, B-1501); one elsewhere is named in full; a Mac and Linux
+    keep "~/..." (B-3744)."""
+    from ap_coder.core import paths
+
+    home = own_home
+    folder = home / "APCoder" / "models" if under_home else tmp_path / "shared" / "models"  # (outside home)
+    monkeypatch.setattr(offline, "table_finder_dirs", lambda: [tmp_path / "code" / "models", folder])
+    monkeypatch.setattr(paths, "PROJECT_DIR", tmp_path / "code")
+    monkeypatch.delenv(offline.INTERNET_ENV, raising=False)
+    monkeypatch.setattr(sys, "platform", system)
+    said = offline.ppocrv5_repair()
+    assert f"into {shown or folder}, then" in said and str(home) not in said.replace(str(folder), "")
+    assert "~\\" not in said
+
+
+def test_the_doctor_says_a_repair_of_the_second_ocr_engine_that_works_on_this_copy(tmp_path, monkeypatch):
+    """With PP-OCRv5's files missing on a copy set up from the code alone, the doctor said "copy them from the offline
+    bundle: python scripts/fetch_models.py", which stops there with "there is no models folder". It says the repair
+    of D-430, still a warning (scans are read with the other engine; the doctor's exit code stays 0; B-3729)."""
+    from ap_coder.core import paths
+    from ap_coder.ops import doctor
+
+    v5 = (offline.ModelFile("v5_det.onnx", "https://models.invalid/v5_det.onnx", hashlib.sha256(b"det").hexdigest()),)
+    monkeypatch.setattr(offline, "ppocrv5_files", lambda: v5)
+    monkeypatch.setattr(offline, "ppocrv4_files", lambda: ())
+    monkeypatch.setattr(offline, "ppocrv5_installed", lambda: True)
+    monkeypatch.setattr(offline, "model_dir", lambda: tmp_path)
+    monkeypatch.setattr(paths, "PROJECT_DIR", tmp_path / "code")  # no bundle's models folder, manifest or wheelhouse
+    monkeypatch.delenv(offline.INTERNET_ENV, raising=False)
+    (check,) = [c for c in offline.offline_checks() if c[0] == "OCR PP-OCRv5"]
+    assert check[1] == offline.WARN and "v5_det.onnx" in check[2] and "fetch_models" not in check[2]
+    assert offline.ppocrv5_repair() in check[2] and "ask IT to allow them" in check[2]
+    found = [doctor.Check(area, status, detail) for area, status, detail in offline.offline_checks()]
+    assert doctor.exit_code(found) == 0

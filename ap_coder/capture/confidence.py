@@ -32,6 +32,7 @@ from typing import Any
 from .normalize import amounts_equal, gst_valid, luhn_ok, norm_name, normalize_value, parse_dates, qst_valid
 from .types import (
     AMOUNT_FIELDS,
+    BESIDE_ANOTHER_LABEL,
     BILL_TO_READING,
     CHECK,
     DATE_FIELDS,
@@ -51,6 +52,7 @@ from .types import (
     FieldResult,
     LineReading,
     Reading,
+    beside_another_label,
 )
 
 # How far each reader is trusted on its own (before its per-reading score). "vlm": the page reader.
@@ -537,6 +539,20 @@ def _labelled_first(groups: list[_Group]) -> None:
     groups.sort(key=_unlabelled)
 
 
+def _beside_another(g: _Group) -> bool:
+    """Read only by the chat model, printed only after a label the field's value never follows
+    (``BESIDE_ANOTHER_LABEL``)."""
+    return all(BESIDE_ANOTHER_LABEL in r.method for _, r in g.readings)
+
+
+def _under_its_label_first(groups: list[_Group]) -> None:
+    """The chat model's date printed only after a label an invoice date never follows ("Service Date", "Billing
+    Period") comes after every value a reader of the page read under an invoice-date label, however weak ("Date:",
+    "Dated", "Statement Date"); with none, it is chosen as before (``_status``: never verified). In place."""
+    if any(s != "ai" and r.method.startswith("label") for g in groups for s, r in g.readings):
+        groups.sort(key=_beside_another)
+
+
 def _whole_first_word(groups: list[_Group]) -> None:
     """One OCR engine missed the start of the name ("ipements Saint-Laurent" for "Équipements Saint-Laurent", an
     accented capital it could not see): the reading that has the whole first word goes first. The two still
@@ -629,6 +645,7 @@ def _choose_readings(by_source: dict[str, dict[str, list[Reading]]], fields: tup
             _whole_first_word(groups)
         if layout_source == "text":
             _exact_text_first(groups)
+        _under_its_label_first(groups)
         _labelled_first(groups)
         all_groups[f] = groups
         chosen[f] = groups[0] if groups and not _unlabelled(groups[0]) else None
@@ -695,6 +712,7 @@ def _field_result(fz: _Fusion, f: str) -> FieldResult:
         conf = min(conf, SINGLE_READER_CAP)
     conf = _capped(fz, f, g, conf, raw, vouched, reasons)
     status = _status(fz, f, g, conf, best, speck, reasons)
+    reasons += _beside_another_reasons(fz, f, g)
     return FieldResult(
         field=f, value=fz.values.get(f, g.value), confidence=conf, status=status, boxes=list(best.boxes),
         sources={s: str(max((r for src, r in g.readings if src == s), key=lambda r: r.score).raw) for s in sources}
@@ -703,10 +721,22 @@ def _field_result(fz: _Fusion, f: str) -> FieldResult:
     )  # fmt: skip
 
 
+def _beside_another_reasons(fz: _Fusion, f: str, chosen: _Group) -> list[str]:
+    """Where the chat model read a value it read only after a label the field's value never follows."""
+    return [f"the chat model read {g.value} beside “{beside_another_label(g.best().method)}”, "
+            + f"not an {LABELS.get(f, f).lower()} label" + (": check it" if g is chosen else "")
+            for g in fz.all_groups.get(f, []) if _beside_another(g) and not _unlabelled(g)]  # fmt: skip
+
+
 def _not_taken(fz: _Fusion, f: str) -> list[str]:
-    """What the chat model read for a field it fills only beside the field's own label, and why it is not taken."""
-    return [f"the chat model read {g.value}, " + ("printed nowhere on the page" if not g.best().boxes else
-            f"printed with no {LABELS.get(f, f)} label beside it") + NOT_TAKEN
+    """What the chat model read for a field it fills only beside the field's own label (or never beside another's),
+    and why it is not taken. Not found in a scan's text, it may be printed there, misread by OCR (B-3743)."""
+    nowhere = (
+        "printed nowhere on the page" if fz.layout_source == "text" else "not found in the text OCR read off the scan"
+    )
+    return [f"the chat model read {g.value}, "
+            + (f"printed beside “{other}” and no {LABELS.get(f, f)} label" if (other := beside_another_label(g.best().method))
+               else nowhere if not g.best().boxes else f"printed with no {LABELS.get(f, f)} label beside it") + NOT_TAKEN
             for g in fz.all_groups.get(f, []) if _unlabelled(g)]  # fmt: skip
 
 
@@ -920,6 +950,8 @@ def _status(fz: _Fusion, f: str, g: _Group, conf: float, best: Reading, speck: b
         a, b = (f"{v:,.2f}" if isinstance(v, float) else v for v in (theirs.value, mine.value))
         reasons.append(f"{AZURE_NAME} read {a}, {LOCAL_READERS[local]} read {b}")
     if f in fz.failed or f in fz.look or coding_differs or readers_differ or azure_differs or speck:
+        return CHECK
+    if _beside_another(g):
         return CHECK
     if conf >= VERIFIED_AT and best.boxes:
         return VERIFIED

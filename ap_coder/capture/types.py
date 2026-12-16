@@ -64,11 +64,25 @@ UNMEASURED = "+unmeasured"
 UNSETTLED = "-unsettled"
 # Added to the chat model's reading of a field it may fill only beside the field's own label (the PO number): printed
 # with no such label beside or above any copy, or printed nowhere, it never fills the field alone: it stays a rival,
-# said in the field's reasons (a "Ref/Order" or sales order number is no PO, B-3659).
+# said in the field's reasons (a "Ref/Order" or sales order number is no PO, B-3659). Added too to its invoice number
+# printed nowhere, or only right after a label an invoice number never follows (``BESIDE_ANOTHER_LABEL``).
 UNLABELLED = "+unlabelled"
 # How such a reading's reason ends, in the field's reasons: the field left empty is not one the invoice prints none of,
 # so it never goes through with no person (``supplier.should_auto_approve``, B-3680).
 NOT_TAKEN = ": not taken"
+# Added to the chat model's reading of an invoice number or date printed right after a label that field's value never
+# follows ("Account Number", "Billing Period": ``DISTRACTORS``) and beside none of its own, followed by that label as
+# printed (``beside_another_label``): such an invoice number is not taken (``UNLABELLED`` too); such a date comes after
+# every reading under an invoice-date label and is never verified, filling the field only when nothing else is read.
+BESIDE_ANOTHER_LABEL = "+beside:"
+
+
+def beside_another_label(method: str) -> str:
+    """The label printed before the chat model's value, one its field's value never follows (``BESIDE_ANOTHER_LABEL``);
+    "" for any other reading."""
+    return method.partition(BESIDE_ANOTHER_LABEL)[2]
+
+
 # Added to a total read on a document that takes something off before the amount to pay (a deposit or prepayment,
 # an agency's commission), and to that amount itself: whether the gross or the net is posted is AP's call, so a person
 # checks it, however well it adds up (D-47).

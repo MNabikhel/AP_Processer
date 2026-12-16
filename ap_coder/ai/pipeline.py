@@ -768,7 +768,9 @@ class InvoicePipeline:
         except OSError:
             return None
         slug = re.sub(r"[^a-z0-9._-]+", "-", model.lower()).strip("-")[:60]
-        kept = private_dir() / ".cache" / "model_reading" / f"{digest}-{slug}-v1.json"
+        # The prompt's version: a reading kept under an earlier one is asked again (v2: what the invoice number and date
+        # are not, B-3734).
+        kept = private_dir() / ".cache" / "model_reading" / f"{digest}-{slug}-v2.json"
         try:
             values = json.loads(kept.read_text(encoding="utf-8"))
             if isinstance(values, dict):

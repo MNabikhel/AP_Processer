@@ -40,8 +40,12 @@ including tax.
 - If quantity is not printed, use quantity 1 and unit_price = amount.
 - Numbers are plain decimals: no thousands separators or currency symbols. Interpret \
 French-Canadian formats correctly (1 234,56 $ -> 1234.56).
-- `invoice_date` must be YYYY-MM-DD. Resolve ambiguous dd/mm vs mm/dd ordering using the \
-other dates on the document.
+- `invoice_number` is the number the supplier gave this invoice (Invoice #, Inv No, Bill \
+number, Facture no), never the customer's account, customer or order number or a reference; \
+an empty string when none is printed.
+- `invoice_date` is the date the invoice was issued (Invoice date, Bill date, Date), never a \
+billing or service period's dates or the due date. It must be YYYY-MM-DD. Resolve ambiguous \
+dd/mm vs mm/dd ordering using the other dates on the document.
 - `currency` is the ISO 4217 code; a plain "$" on a Canadian invoice is CAD unless USD is stated.
 - `vendor_name` is the supplier issuing the invoice, NOT the bill-to customer.
 - `po_number` is the buyer's purchase order number when printed ("PO #", "Customer PO", \
