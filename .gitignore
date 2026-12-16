@@ -44,8 +44,9 @@ private/*
 # The made-up samples under data/, samples/, tests/fixtures/ and docs/ are tracked on purpose: each one is named in
 # tests/meta/data_files.txt, and a new data file anywhere fails tests/meta/test_data_files.py until it is added there.
 
-# Claude Code agent worktrees
+# Claude Code agent worktrees, and a person's own settings (the shared ones, .claude/settings.json, are tracked)
 .claude/worktrees/
+.claude/settings.local.json
 
 # Capture benchmark output (python -m ap_coder.bench run)
 bench_out/
