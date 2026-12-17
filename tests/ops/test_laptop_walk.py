@@ -295,6 +295,7 @@ def test_in_a_browser_the_new_vendor_form_shows_no_error_before_anything_is_type
     page = _review(browser, store, "Cascade")
     page.locator("[data-vendor-add] summary").click()
     name = page.locator('[data-vendor-add] [data-new="name"]')
+    wait_until(page, lambda: name.input_value() != "")  # its "toggle" fills it, after the click: not emptied before
     border = "(el) => getComputedStyle(el).borderTopColor"
     plain = page.locator("[form=inv][name=invoice_number]").evaluate(border)
     boxes = [page.locator(f'[data-vendor-add] [data-new="{k}"]') for k in ("name", "gst")]
