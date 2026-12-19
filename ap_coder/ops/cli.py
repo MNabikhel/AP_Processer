@@ -25,7 +25,6 @@ from ..ai.pipeline import (
     InvoicePipeline,
     PipelineResult,
     discover_inputs,
-    invoice_files,
     other_files,
     output_stems,
     write_outputs,
@@ -42,6 +41,7 @@ from ..core.store.folder import read_file
 from ..core.store.imports import IMPORT_LEASE_SECONDS
 from ..intake.imports import Reader, owner_id, pick_up
 from ..intake.mailbox import EMAIL_EXTENSIONS, emails_in, pickup_lock, unpack, unpack_folder, wait_for_pickup
+from ..intake.pictures import still_being_written
 from . import console, server_update, service, share
 from .doctor import FAIL, Check, exit_code, format_checks, run_checks, without_addresses
 from .offline import port_number
@@ -774,21 +774,25 @@ def new_files(folder: Path, store: Store, now: float | None = None, fresh: Colle
     """Invoice files in ``folder`` that AP Coder has not seen (failed attempts count as seen: no retry loop).
     Two identical files dropped together are one invoice: only the first is returned. ``fresh`` files were just
     written by AP Coder itself (taken out of emails): they are not "still copying"."""
-    return [Path(read[0]) for read in _new_reads(folder, store, now, fresh)]
+    return [Path(read[0]) for read in _new_reads(folder, store, now, fresh)[0]]
 
 
-def _new_reads(folder: Path, store: Store, now: float | None = None, fresh: Collection[Path] = ()) -> list[Any]:
-    """``new_files`` as ``read_file`` read them (each file read once, D-168): only those the pick-up hasn't read since
-    they changed are read at all (``intake.imports.pick_up``)."""
+def _new_reads(folder: Path, store: Store, now: float | None = None,
+               fresh: Collection[Path] = ()) -> tuple[list[Any], list[Path]]:  # fmt: skip
+    """(``new_files`` as ``read_file`` read them, the files left for the next check): each file read once (D-168),
+    only those the pick-up hasn't read since they changed (``intake.imports.pick_up``)."""
     now = time.time() if now is None else now
     if not folder.is_dir():
-        return []
+        return [], []
     just_made = {str(p.parent.resolve() / p.name) for p in fresh}
 
-    def settling(path: Path) -> bool:  # a file being copied, locked by a scanner or removed meanwhile: next check
-        return str(path) not in just_made and abs(now - path.stat().st_mtime) < SETTLE_SECONDS  # (far ahead: settled)
+    def settling(path: Path) -> bool:  # a file being copied or written (B-265), locked or removed meanwhile: next check
+        if str(path) in just_made:
+            return False
+        copying = abs(now - path.stat().st_mtime) < SETTLE_SECONDS  # (a time far ahead of the clock: settled)
+        return copying or still_being_written(path, now)
 
-    read, unreadable, _ = pick_up(store, folder, settling)
+    read, unreadable, saving = pick_up(store, folder, settling)
     if unreadable:  # (open in another program, a cloud placeholder not downloaded: the problems log, check by check)
         went_wrong(store, "watch_files", n=len(unreadable))
     else:
@@ -799,18 +803,19 @@ def _new_reads(folder: Path, store: Store, now: float | None = None, fresh: Coll
         if r[3] not in known and r[3] not in seen:
             found.append(r)
         seen.add(r[3])
-    return found
+    return found, saving
 
 
-def still_copying(folder: Path, now: float, fresh: Collection[Path] = ()) -> int:
-    """How many invoice files and saved emails in ``folder`` changed in the last ``SETTLE_SECONDS``: left for the next
-    check, as ``new_files`` and ``unpack_folder`` leave them."""
+def still_copying(folder: Path, now: float, saving: Collection[Path] = ()) -> int:
+    """How many invoice files and saved emails in ``folder`` are left for the next check: ``saving``, the invoice files
+    ``_new_reads`` left (still being copied or written), and the saved emails changed in the last ``SETTLE_SECONDS``,
+    as ``unpack_folder`` leaves them."""
     if not folder.is_dir():
         return 0
-    count = 0
-    for p in [*invoice_files(folder), *emails_in(folder)]:
+    count = len(saving)
+    for p in emails_in(folder):
         with contextlib.suppress(OSError):
-            count += p not in fresh and abs(now - p.stat().st_mtime) < SETTLE_SECONDS
+            count += abs(now - p.stat().st_mtime) < SETTLE_SECONDS
     return count
 
 
@@ -871,8 +876,8 @@ def _check(args: argparse.Namespace, store: Store, folder: Path) -> tuple[int, i
     else:
         works_again(store, "emails_locked")
     now = time.time()
-    found = _new_reads(folder, store, now=now, fresh=set(taken_out))
-    copying = still_copying(folder, now, fresh=set(taken_out))
+    found, saving = _new_reads(folder, store, now=now, fresh=set(taken_out))
+    copying = still_copying(folder, now, saving)
     if copying:  # waits for the next check, said (B-1302)
         later = "run it again in a few seconds" if args.once else "the next check picks them up"
         print(f"{time.strftime('%H:%M:%S')} {ui.plural(copying, 'file')} still being copied, skipped ({later})",

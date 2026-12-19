@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import struct
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,7 @@ ORIGINALS_FOLDER = "originals"
 CREATOR = "AP Coder image to PDF"  # in the PDF's metadata: a page that is a picture AP Coder put there
 TURNED = "AP Coder turned upright"  # a scanned PDF from elsewhere that AP Coder showed upright (its pages as they were)
 MAX_FRAMES = 200  # pages taken from one multi-page TIFF
+STILL_SAVING_SECONDS = 60  # a file changed this recently whose end is missing is still being written
 PAGE_LONG_SIDE = 11 * 72  # a picture without a believable resolution becomes a letter-sized page (points)
 MIN_DPI, MAX_DPI = 50, 1200  # a resolution outside these is not believed
 MAX_PAGE_INCHES = 17  # nor one that makes a page longer than this (a phone's "72 dpi")
@@ -133,6 +135,15 @@ def looks_incomplete(path: str | Path) -> bool:
     if end is None and kind in _DECODED_TO_TELL:  # no end marker to look for: decoded whole, every page (B-1528)
         return not _decodes(path)
     return end is not None and end not in tail
+
+
+def still_being_written(path: Path, now: float | None = None) -> bool:
+    """Changed in the last ``STILL_SAVING_SECONDS`` and its end missing (``looks_incomplete``): a scanner or a download
+    is still writing it, so every pick-up of the invoices folder leaves it for next time (B-265); one unchanged longer
+    is cut off for good and read as it is (B-266). A complete file is never held, however new. Raises OSError (gone
+    or locked)."""
+    recent = abs((time.time() if now is None else now) - path.stat().st_mtime) < STILL_SAVING_SECONDS
+    return recent and looks_incomplete(path)
 
 
 # Pictures with no end marker: whether one is whole is told by decoding it (a scanner's multi-page TIFF written page by

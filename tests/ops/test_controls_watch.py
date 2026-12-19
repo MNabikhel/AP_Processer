@@ -201,6 +201,34 @@ def test_a_file_stamped_in_the_future_is_picked_up(tmp_path):
     assert new_files(inbox, store) == [ahead]
 
 
+def test_the_watch_leaves_a_pdf_still_being_written_for_the_next_check_as_the_process_button_does(tmp_path, capsys):
+    """B-3856: a scanner paused more than 5 s between pages (the next page on the glass): the watch read the half
+    written PDF, so half an invoice was stored and the whole one read again later as a second invoice. It now waits,
+    as the Process button does (B-265), says so (B-1302), and reads a file truly cut off once it has been unchanged
+    for ``STILL_SAVING_SECONDS`` (B-266)."""
+    from ap_coder.intake.pictures import STILL_SAVING_SECONDS
+    from ap_coder.ops import cli
+    from ap_coder.web.pages.process import still_being_saved
+
+    args = _watch_args(tmp_path, "--once")
+    store = Store(tmp_path / "a.db")
+    inbox = tmp_path / "in"
+    inbox.mkdir()
+    raw = (SAMPLES / f"{SAMPLE_STEM}.pdf").read_bytes()
+    growing = inbox / "scanner output.pdf"
+    growing.write_bytes(raw[: len(raw) // 2])  # half written so far; the scanner paused 20 s
+    then = time.time() - 20
+    os.utime(growing, (then, then))
+    assert still_being_saved(growing)  # the Process button leaves it for next time
+    assert new_files(inbox, store) == []  # and so does the watch
+    assert cli.main(args) == 0
+    assert "1 file still being copied, skipped" in capsys.readouterr().err
+    assert new_files(inbox, store, now=then + STILL_SAVING_SECONDS) == [growing]  # cut off for good: read (B-266)
+    growing.write_bytes(raw)  # the scanner finished it
+    os.utime(growing, (then, then))
+    assert new_files(inbox, store) == [growing]
+
+
 def _old_email(path, *attachments):
     from email.message import EmailMessage
 
