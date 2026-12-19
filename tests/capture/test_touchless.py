@@ -35,12 +35,14 @@ from ap_coder.capture.workflow import (
     autonomy_decision,
     learn_from_approval,
     on_reopen,
+    still_touchless,
     taught_message,
 )
 from ap_coder.coding.validation import ERROR, WARNING, Issue, ValidationReport
 from ap_coder.core.config import Settings
-from ap_coder.core.store import DEFAULT_TOUCHLESS_LIMIT, Store
+from ap_coder.core.store import DEFAULT_TOUCHLESS_LIMIT, Store, load_sample_setup
 from tests import books
+from tests.webclient import add_clean, known_vendors
 
 KEY = "id:V1"
 
@@ -532,6 +534,20 @@ def test_a_line_coded_from_a_weak_match_is_never_approved_without_a_person(touch
     assert not decision["auto"] and "weak match" in decision["reason"]
 
 
+@pytest.mark.parametrize("source, reason", [("model", "Suggested by the chat model: hardware"),
+                                            ("words", "the account's name mentions paper")])  # fmt: skip
+def test_a_line_the_chat_model_or_an_accounts_name_decided_is_never_approved_without_a_person(touchless, path, source,
+                                                                                               reason):  # fmt: skip
+    """A line whose account the chat model chose (its reasoning marked "Suggested by the chat model", not the local
+    model's words) or the words of an account's name decided, as its ``decided_by`` says: a guess, so a person looks
+    at it, as at the local model's."""
+    line = {"line_number": 1, "predicted_gl_code": "6010", "reasoning_justification": reason,
+            "decided_by": {"source": source}}  # fmt: skip
+    decision = _decide(touchless, path, output={"grand_total": 1050.0, "currency": "CAD", "line_items": [line]})
+    assert not decision["auto"] and not decision["audit"]
+    assert "1 line coded by the local model or from a weak match" in decision["reason"]
+
+
 def test_a_line_coded_from_other_vendors_approvals_is_never_approved_without_a_person(touchless, path):
     """The user's choice (D-241): a line whose account other vendors' approvals decided (``decided_by`` "others",
     87.5% right in the coding bench against 98.6% for the vendor's own) goes to a person, whatever its reasoning
@@ -785,3 +801,51 @@ def test_an_order_on_hold_says_so_as_the_reason_it_goes_to_a_person(touchless, p
     assert not decision["auto"]
     assert decision["reason"] == ("always a person: its purchase order is on hold, or waiting for an approval, in JD "
                                   "Edwards")  # fmt: skip
+
+
+# --- Held for a check after processing, then approved ---------------------------------------------------------------
+
+
+def _held(store: Store) -> tuple[int, dict]:
+    """A sample invoice of a touchless vendor in the review queue, held back for a check made after processing (the
+    Azure check, the AI reviewer): as it stands, approved without a person once the check is done."""
+    load_sample_setup(store)
+    known_vendors(store)
+    invoice_id = add_clean(store)
+    output = store.get_invoice(invoice_id)["ai_output"]
+    key = store.supplier_key_for(output["vendor_name"], output.get("gst_hst_registration_number"))
+    _ready(store, key=key, name=output["vendor_name"])
+    store.set_touchless(True, "Mia")
+    store.set_touchless_limit(50_000, "Mia")  # its total, 18,017.85, within it
+    assert still_touchless(store, None, output, invoice_id=invoice_id) == output
+    return invoice_id, output
+
+
+@pytest.mark.parametrize("change", ["read again", "a person's draft", "Azure read it otherwise"])
+def test_a_held_invoice_changed_while_it_waited_is_not_approved_without_a_person(store, change):
+    """Once its check is done, a held invoice is approved without a person only as it was when it was held: not once
+    its coding was read again (the coding checked is no longer the one proposed), a person started correcting it (a
+    draft of their own), or the Azure check found a value read otherwise."""
+    invoice_id, output = _held(store)
+    if change == "read again":
+        again = json.loads(json.dumps(output))
+        again["line_items"][0]["predicted_gl_code"] = "6020"
+        assert store.replace_proposal(invoice_id, again, {"requires_review": False}, None)
+    elif change == "a person's draft":
+        assert store.save_invoice_draft(invoice_id, "Pat", {"header": {"invoice_number": "TYPED-BY-PAT"}, "lines": []})
+    else:
+        issue = {"severity": "warning", "code": "AZURE_DI_DISAGREES", "message": "Azure read the total as 18,107.85",
+                 "line_number": None}  # fmt: skip
+        assert store.update_after_check(invoice_id, None, issue, ("AZURE_DI_DISAGREES",))
+    assert still_touchless(store, None, output, invoice_id=invoice_id) is None
+
+
+def test_a_held_invoice_its_checks_now_warn_about_is_not_approved_without_a_person(store):
+    """Its checks are done again once its check is done: a warning they find now keeps it for a person, though it
+    takes nothing off its confidence. Here AP entered its bank accounts while it waited, none in Canadian dollars, so
+    its voucher would go without one."""
+    invoice_id, output = _held(store)
+    store.save_bank_accounts([{"code": "USD-OPS", "name": "US operating", "currency": "USD", "institution": "",
+                               "transit": "", "account_number": "", "gl_account": "", "is_default": True,
+                               "active": True}], "Mia")  # fmt: skip
+    assert still_touchless(store, None, output, invoice_id=invoice_id) is None
