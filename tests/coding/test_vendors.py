@@ -97,6 +97,15 @@ def test_unusual_amount_and_same_amount_different_number(tmp_path, ground_truth,
     assert "POSSIBLE_DUPLICATE_AMOUNT" not in far  # monthly fees months apart are normal
 
 
+def test_the_same_total_under_a_new_number_a_month_and_a_half_later_is_still_flagged(tmp_path, ground_truth, reference):
+    """A bill sent again under a new number often comes a month or more after the first: within 45 days of an
+    approved one of the same total it is flagged (months apart, a monthly fee, it is not: the test above)."""
+    store = Store(tmp_path / "ap.db")
+    _approved(store, _variant(ground_truth, "R-1", total=1000.0, date="2026-07-01"), tmp_path, "r1.pdf")
+    codes, report = _codes(store, _variant(ground_truth, "R-2", total=1000.0, date="2026-08-15"), reference)
+    assert codes.get("POSSIBLE_DUPLICATE_AMOUNT") == "warning" and report.requires_review
+
+
 def test_vendor_on_hold_blocks(tmp_path, ground_truth, reference):
     store = Store(tmp_path / "ap.db")
     _approved(store, _variant(ground_truth, "A-1"), tmp_path, "a.pdf")

@@ -628,6 +628,24 @@ def test_duplicates_in_the_batch_and_against_earlier_exports():
     ]  # without an AN8 the register row (another vendor name) is not the same supplier
 
 
+def test_an_earlier_export_for_another_company_holds_an_invoice_until_one_of_the_two_was_approved_over_it():
+    """D-287: the same supplier and invoice number already exported for another company may be another company's
+    bill: it goes once a person approved one of the two over the warning that said so, and is held until then. For
+    its own company it is a duplicate, whatever was approved over."""
+    settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)
+    invoice = _invoice(ON, 1, company="00210")
+    out = {"id": 9, "export_batch": 3, "vendor_name": "Northwind IT Solutions Inc.", "invoice_number": "NW-2026-0912",
+           "grand_total": 18017.85, "company": "00310"}  # fmt: skip
+    assert jde.validate([invoice], settings, AN8, {"exported": [out]}) == {1: [
+        "already exported: AP Coder #9 in batch 3, for company 00310, not 00210, and neither was approved over that: "
+        "reopen it to check its company"]}  # fmt: skip
+    for approved in (1, 9):  # this one or the one exported, approved over the warning
+        over = [{"id": approved, "codes": [jde.OTHER_INVOICE]}]
+        assert jde.validate([invoice], settings, AN8, {"exported": [out], "approved_over": over}) == {}
+        own = {"exported": [{**out, "company": "00210"}], "approved_over": over}
+        assert jde.validate([invoice], settings, AN8, own) == {1: ["already exported: AP Coder #9 in batch 3"]}
+
+
 def test_an_earlier_export_known_only_by_its_gst_number_is_a_duplicate(tmp_path):
     from ap_coder.coding.vendors import norm_tax_number
 
