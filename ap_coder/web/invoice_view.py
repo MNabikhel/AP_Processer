@@ -258,9 +258,10 @@ def _rebuilt(header: dict[str, Any], problems: list[str], draft: Draft, ai: dict
 def _settled(store: Store, inv: dict[str, Any], draft: Draft, ai: dict[str, Any]) -> dict[str, str]:
     """What the server fills in the screen's details before they are checked ({field: value}, for the screen to
     show): ``settle_header``'s, and a claim's totals once the amount of a receipt that was not in them is typed on
-    its line (``claim.totals_follow``, B-2286)."""
+    its line (``claim.totals_follow``, B-2286), and of each one typed after it while they are as filled."""
     filled = settle_header(store, draft, ai)
-    filled.update(totals_follow(draft.header, draft.lines, store.joined_files(invoice_id=inv["id"]), to_number))
+    filled.update(totals_follow(draft.header, draft.lines, store.joined_files(invoice_id=inv["id"]), to_number,
+                                draft.claim_totals))  # fmt: skip
     return filled
 
 

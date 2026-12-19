@@ -218,6 +218,37 @@ def test_a_receipts_amount_typed_on_its_line_ends_its_finding_and_the_claims_tot
     assert (page._cells("subtotal")[0][1], page._cells("grand_total")[0][1]) == ("72.00", "75.00")
 
 
+def test_the_claims_totals_take_a_second_receipt_left_out_typed_after_the_first(app, client, store, tmp_path):
+    """B-3840: two receipts whose totals could not be read, their amounts typed one check apart: the totals took the
+    first one's and stayed short of the second's (SUBTOTAL_MISMATCH) until a person typed them again."""
+    from tests.review_page import ReviewPage
+
+    parking = ["Corner Parking", "Edmonton, AB", "", "Thank you for parking with us", "Stall 14", "Paid by card"]
+    taxi = ["Blue Cab Co", "Edmonton, AB", "", "Thank you for riding with us", "Cab 22", "Paid by card"]
+    files = [receipt(tmp_path, "parking.pdf", parking), receipt(tmp_path, "taxi.pdf", taxi),
+             receipt(tmp_path, "fuel.pdf", RECEIPTS["IMG_0411"])]  # fmt: skip
+    assert upload(client, files, voucher="claim").json()["ok"] is True
+    finished(app, client)
+    (invoice,) = stored(store)
+    page = ReviewPage(client, invoice["id"])
+
+    def totals() -> tuple[str, str]:
+        return page._cells("subtotal")[0][1], page._cells("grand_total")[0][1]
+
+    assert totals() == ("60.00", "63.00")
+    for row, amount in ((0, "12.00"), (1, "25.00")):
+        for name in ("line_amount", "line_unit_price"):
+            page._cells(name)[row][1:] = [amount, amount]
+        page.check()
+    assert totals() == ("97.00", "100.00")
+    assert "SUBTOTAL_MISMATCH" not in page.findings and "CLAIM_RECEIPT_NOT_ADDED" not in page.findings
+    page._cells("subtotal")[0][1:] = ["90.00", "90.00"]  # a person's own subtotal stays theirs
+    for name in ("line_amount", "line_unit_price"):
+        page._cells(name)[1][1:] = ["30.00", "30.00"]
+    page.check()
+    assert page._cells("subtotal")[0][1] == "90.00"
+
+
 DINNER = ["Harbour Grill", "55 Queens Quay, Toronto, ON M5J 1A7", "HST No. 222333444 RT0001", "",
           "Receipt No: 6120", "Date: 2026-05-06", "", "Dinner|50.00", "", "Subtotal|50.00", "HST 13%|6.50",
           "Total|56.50"]  # fmt: skip

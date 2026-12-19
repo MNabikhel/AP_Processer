@@ -91,23 +91,31 @@ def two_areas(files: list[dict[str, Any]], joined: bool = False) -> str:
 
 
 def totals_follow(header: dict[str, str], lines: list[dict[str, Any]], files: list[dict[str, Any]],
-                  number: Any) -> dict[str, str]:  # fmt: skip
+                  number: Any, kept: dict[str, str] | None = None) -> dict[str, str]:  # fmt: skip
     """On the review screen of a claim (``files``: ``Store.joined_files``), once a person has typed the amount of a
     receipt that was not in the total (its line, named after its file): the subtotal and the total take it, in
     ``header`` (the screen's, as typed) and returned ({} when nothing changed). Only while the totals are still the
-    ones without it: totals a person typed are theirs. ``number``: reads an amount as typed (ValueError)."""
+    ones without it, or still the ones filled here last (``kept``: {"subtotal", "grand_total", "receipts": the
+    amounts of those receipts they took}, written here; {} before any): totals a person typed are theirs.
+    ``number``: reads an amount as typed (ValueError)."""
     names = [f["name"] for f in files if f.get("note")] if files and files[0]["kind"] == CLAIM else []
+    as_filled = bool(kept) and all(header.get(k) == kept.get(k) for k in ("subtotal", "grand_total"))
     try:
         amounts = [(str(row.get("description") or ""), number(str(row.get("amount") or "0"))) for row in lines]
         subtotal, tax, total = (number(str(header.get(k) or "0")) for k in ("subtotal", "tax_total", "grand_total"))
+        took = number(kept["receipts"]) if kept and as_filled else 0.0
     except ValueError:
         return {}
     typed = add_up(amount for text, amount in amounts if any(text.startswith(f"{name}:") for name in names))
     whole = add_up(amount for _, amount in amounts)
-    if nil(typed) or not within(subtotal, whole - typed, CENT) or not within(total, subtotal + tax, CENT):
+    if (nil(typed - took) or not within(subtotal - took, whole - typed, CENT)
+            or not within(total, subtotal + tax, CENT)):  # fmt: skip
         return {}
     followed = {"subtotal": f"{whole:.2f}", "grand_total": f"{half_up(whole + tax):.2f}"}
     header.update(followed)
+    if kept is not None:
+        kept.clear()
+        kept.update(followed, receipts=f"{typed:.2f}")
     return followed
 
 

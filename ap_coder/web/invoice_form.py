@@ -199,6 +199,9 @@ class Draft:
     # How the company in the Company box was decided (D-286): "picked" once a person picks one (the box's hidden
     # ``company_how``, set as it is changed), kept; else "" or AP Coder's rule, decided again at each check.
     company_how: str = ""
+    # A claim's totals as AP Coder filled them for the receipts left out typed (``claim.totals_follow``): kept here so
+    # they follow the next one while a person has not typed their own; {} before any.
+    claim_totals: dict[str, str] = field(default_factory=dict)
 
     @classmethod
     def stored(cls, start: dict[str, Any], reader_at: str = "", approved: bool = False) -> Draft:
@@ -301,13 +304,14 @@ class Draft:
                    reader_at=str(form.get("reader_at") or base.reader_at),
                    absent=absent, from_vendor=from_vendor,
                    pay_from_for=pay_from_for.strip().upper()[:3],
-                   company_how=company_how if company else "")  # fmt: skip
+                   company_how=company_how if company else "", claim_totals=dict(base.claim_totals))  # fmt: skip
 
     def to_dict(self) -> dict[str, Any]:
         return {"header": self.header, "lines": self.lines, "taxes": self.taxes, "taught": self.taught,
                 "reader_at": self.reader_at, "absent": self.absent, "from_vendor": self.from_vendor,
                 "pay_from_for": self.pay_from_for, "override": self.override,
-                "override_reason": self.override_reason, "company_how": self.company_how}  # fmt: skip
+                "override_reason": self.override_reason, "company_how": self.company_how,
+                "claim_totals": self.claim_totals}  # fmt: skip
 
 
 def parse_from_vendor(raw: Any) -> dict[str, Any]:
