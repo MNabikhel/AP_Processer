@@ -298,6 +298,51 @@ def test_a_one_tax_exemption_printed_by_a_vendor_out_of_the_province_still_needs
         assert not line_tax.tax_guessed(got[1]) and not line_tax.exemption_to_confirm(got[1])
 
 
+def test_a_cell_printed_exempt_from_one_tax_and_zero_rated_reads_as_before(reference):
+    """B-3862: a made-up Vancouver grocer: office chairs 200.00, milk 200.00 printed "E Z" (its legend: E = PST
+    exempt, Z = zero-rated), paper 100.00; GST and PST on 300.00. The milk read zero-rated and the Tax check passed;
+    B-3838 dropped the Z with the PST exemption: the milk became Exempt and, the amounts tied, milk and chairs said
+    "check it"."""
+    legend = parse_legend("Tax codes: G = GST, P = PST, E = PST exempt, Z = zero-rated")
+    lines = [_line(1, 200.0, description="Office chairs"), _line(2, 200.0, description="Milk"),
+             _line(3, 100.0, description="Paper")]  # fmt: skip
+    taxes = [_tax("GST", 0.05, 300.0), _tax("PST", 0.07, 300.0, province="BC")]
+    for cell in ("E Z", "EZ"):
+        assert read_flags(cell, legend, ["GST", "PST"]) == ([], "zero_rated"), cell
+        got = prefill(lines, taxes, ["", cell, ""], legend).lines
+        assert [tax_code_of(li) for li in got] == ["GST+PST", "ZERO", "GST+PST"], cell
+        assert not any(line_tax.tax_guessed(li) for li in got), cell
+        assert math_check(_coding(got, taxes, "BC"), reference.tax)["ok"]
+    assert read_flags("Z E", legend, ["GST", "PST"]) == ([], "exempt")  # the last letter, as it always read
+
+
+@pytest.mark.parametrize("cell, legend, charged", [
+    ("Exonéré de la TPS et de la TVQ", "", ["GST", "QST"]),
+    ("X", "Codes de taxe : X = exonéré de la TPS et de la TVQ, T = taxable", ["GST", "QST"]),
+    ("exempt from GST and the PST", "", ["GST", "PST"]),
+    ("E", "Tax codes: E = GST & PST exempt, T = taxable", ["GST", "QST"]),  # PST, said of the QST in Quebec
+])  # fmt: skip
+def test_a_line_printed_exempt_from_both_taxes_is_exempt_from_both(cell, legend, charged, reference):
+    """B-3862: a line printed exempt from the GST and the provincial tax ("exonéré de la TPS et de la TVQ", or naming
+    the PST on a Quebec invoice) read as exempt from the GST only: the amounts tied (chairs and a course 200.00 each,
+    both taxes on 300.00), the course could carry the provincial tax, and it and the chairs said "check it" on an
+    invoice whose Tax check passed with the course Exempt."""
+    province = "QC" if "QST" in charged else "BC"
+    codes = parse_legend(legend)
+    assert read_flags(cell, codes, charged) == ([], "exempt")
+    lines = [_line(1, 200.0, description="Office chairs"), _line(2, 200.0, description="Training course"),
+             _line(3, 100.0, description="Paper")]  # fmt: skip
+    rate = 0.09975 if province == "QC" else 0.07
+    taxes = [_tax("GST", 0.05, 300.0), _tax(charged[1], rate, 300.0, province=province)]
+    got = prefill(lines, taxes, ["", cell, ""], codes).lines
+    both = "+".join(charged)
+    assert [tax_code_of(li) for li in got] == [both, "EXEMPT", both]
+    assert not any(line_tax.tax_guessed(li) for li in got)
+    assert math_check(_coding(got, taxes, province), reference.tax)["ok"]
+    # exempt from the provincial tax alone, in French: still the GST from its amounts (B-3838)
+    assert read_flags("Exonéré de la TVQ", None, ["GST", "QST"]) is None
+
+
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():
     """B-2541: the "0%" at the end of "5.0%" or "13.0%" read as zero-rated, so a legend "G = GST 5.0%" gave every
     line the code ZERO; a rate of 0% or 0.0% still is zero-rated."""

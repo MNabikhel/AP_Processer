@@ -354,9 +354,12 @@ _WORDS = (
 )
 _EXEMPT_WORDS = re.compile(r"(?i)\b(?:exempt|exon[ée]r[ée]e?|non[- ]?taxable|not\s+taxable|tax[- ]?free)\b")
 # The taxes named with the exemption: "PST exempt", "GST and PST exempt", "exempt from PST", "TVQ exonérée",
-# "exonéré de la TVQ".
+# "exonéré de la TVQ", "exonéré de la TPS et de la TVQ", "exempt from GST and the PST".
 _TAX_NAME = r"(?:gst|hst|pst|rst|qst|tps|tvh|tvq|tvp)"
-_TAX_NAMED = rf"{_TAX_NAME}(?:\s*(?:/|,|&|\+|and|et)\s*{_TAX_NAME})*"
+_TAX_NAMED = (
+    rf"{_TAX_NAME}(?:\s*(?:/|,|&|\+|and|et)\s*(?:(?:from|of|de|du)\s+)?(?:(?:the|la|le)\s+)?"
+    rf"{_TAX_NAME})*"
+)
 _EXEMPT_FROM = re.compile(rf"(?i)\b({_TAX_NAMED})[\s-]*(?:exempt|exon[ée]r[ée]e?)\b"
                           rf"|\b(?:exempt|exon[ée]r[ée]e?)\s+(?:from|of|de\s+la|de|du)\s+({_TAX_NAMED})\b")  # fmt: skip
 # A rate of 0%, 0.0% or 0,0 %, not the end of another one ("5.0%", B-2541)
@@ -449,6 +452,8 @@ def _exempt_from(meaning: Meaning, charged: Sequence[str]) -> list[str]:
         return []
     named = [t for t in charged if t in meaning.taxes]
     others = [t for t in charged if t in CANADIAN_TAX_TYPES and t not in meaning.taxes]
+    if any(t in PROVINCIAL and t not in charged for t in meaning.taxes) and set(PROVINCIAL) & set(others):
+        return []  # "GST & PST exempt" on a QST invoice: the PST named is the QST, as often said in Quebec
     return named if named and others else []
 
 
@@ -492,6 +497,9 @@ def read_cell(cell: str, legend: dict[str, Meaning] | None,
     taxes: list[str] = []
     exempt: list[str] = []
     status = ""
+    # A letter with a status of its own ("Z", "E = Exempt") beside one exempt from some taxes ("E Z": PST exempt,
+    # zero-rated): the line reads as before B-3838, the last letter's status, an exemption from some taxes "exempt"
+    said_status, as_before = False, ""
     for letter in (x.upper() for x in letters):
         meaning = (legend or {}).get(letter)
         if meaning is None:
@@ -512,12 +520,16 @@ def read_cell(cell: str, legend: dict[str, Meaning] | None,
         elif isinstance(meaning, ExemptFrom):
             exempt += _exempt_from(meaning, charged_types)
             status = status if exempt else EXEMPT
+            as_before = EXEMPT
         elif meaning:
-            status = meaning
+            status = as_before = meaning
+            said_status = True
     taxes = ordered(taxes)
     exempt = [t for t in ordered(exempt) if t not in taxes]
     if taxes:
         return (taxes, ""), exempt
+    if said_status:
+        return ([], as_before), []
     if exempt:
         return None, exempt
     return ([], status), []
