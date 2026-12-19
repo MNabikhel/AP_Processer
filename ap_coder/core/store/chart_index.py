@@ -52,7 +52,7 @@ from ..chart import (
 )
 from ..keys import company_code
 from . import dialect
-from ._base import _held_connections, _in_list
+from ._base import _held_connections, _in_list, fold_text
 
 HASH_KEY = "chart_hash"  # the chart's mark of its latest change (``chart.HASH_KEY``, which imports this module)
 OFFERED = "chart offered"  # what ``IndexedPairs._offered_once`` keeps in ``learned_whole`` (``Store.keep_learned``)
@@ -491,8 +491,15 @@ class IndexedPairs:
         """The offered accounts whose account string, description or business unit's name has every word ``typed``
         ([[account string, description, business unit's name], ...], at most ``most``): a word of digits is found at
         the start of the business unit, the object or the subsidiary (or the string with its dots); another, in the
-        description or the business unit's name. ``units``: one company's business units alone (D-267)."""
-        words = [w for w in typed.replace(".", " ").upper().split() if w][:6]
+        description or the business unit's name, accents and the case of any letter aside (B-3812). ``units``: one
+        company's business units alone (D-267)."""
+        words: list[str] = []
+        for word in typed.replace(".", " ").split():
+            if any(c.isdigit() for c in word):
+                words.append(word.upper())
+            elif folded := fold_text(word).strip():  # (a lone accent mark folds to "": left out, as a space is)
+                words.append(folded)
+        words = words[:6]
         if not words:
             return []
         names = self._unit_facts()[0]
@@ -530,9 +537,9 @@ class IndexedPairs:
                 clauses.append(f"({' OR '.join(dialect.like(s) for s in starts)})")
                 params += [f"{word}%"] * len(starts)
             else:  # (of the business units searched alone, every one so named: B-2742)
-                named = sorted(bu for bu, name in names.items() if word in name.upper()
+                named = sorted(bu for bu, name in names.items() if word in fold_text(name)
                                and (searched is None or bu in searched))  # fmt: skip
-                clauses.append(f"({dialect.like('description')} OR {_in_list('bu')})")
+                clauses.append(f"({dialect.like_folded('description')} OR {_in_list('bu')})")
                 params += [f"%{word}%", json.dumps(named)]
         clauses.append(_in_list("posting_edit"))
         params.append(json.dumps(list(self.settings.postable_codes)))

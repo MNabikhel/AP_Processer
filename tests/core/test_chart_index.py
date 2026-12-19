@@ -144,6 +144,41 @@ def test_a_search_by_a_business_units_name_finds_one_companys_past_500_of_the_gr
         assert len(IndexedPairs(store, ChartSettings(pilot=("00200",))).search(typed)) == 30, typed
 
 
+def _accented(tmp_path):
+    """A business unit and two accounts named in French, with their accents."""
+    from ap_coder.core.chart import BuRow, ChartRow
+
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units([BuRow("100200", "Bureau de Québec", "00100", "JB", "")])
+    store.import_chart([ChartRow("100200", "6420", "", "Entretien électrique", 7, "", "", "00100"),
+                        ChartRow("100200", "6430", "", "Électricité", 7, "", "", "00100")])  # fmt: skip
+    return store.account_pairs()
+
+
+def test_a_search_ignores_accents_and_the_case_of_any_letter(tmp_path):
+    """B-3812: the Account box's search of a chart searched as typed compared A to Z alone without their case:
+    "electrique" or "électricité" found nothing of "Entretien électrique" or "Électricité", "quebec" nothing on the
+    business unit "Bureau de Québec", as the same box's search in the browser (a small chart) does."""
+    pairs = _accented(tmp_path)
+    assert isinstance(pairs, IndexedPairs)
+    for typed in ("electrique", "ÉLECTRIQUE", "entretien électrique"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6420"], typed
+    for typed in ("électricité", "ELECTRICITE", "Électricité"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6430"], typed
+    for typed in ("quebec", "QUÉBEC", "québec élec"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6420", "100200.6430"], typed
+    assert [row[0] for row in pairs.search("quebec 6430")] == ["100200.6430"]
+    assert pairs.search("montreal") == []
+
+
+def test_a_search_word_of_nothing_but_accent_marks_is_left_out(tmp_path):
+    """B-3812: a word of accent marks alone folds to nothing: it is left out, as a space is (B-2555), not looked for."""
+    pairs = _accented(tmp_path)
+    assert [row[0] for row in pairs.search("entretien \u0301")] == ["100200.6420"]
+    assert [row[0] for row in pairs.search("\u00a8 entretien")] == ["100200.6420"]
+    assert pairs.search("\u0301") == [] and pairs.search("\u00a8 \u0301") == []
+
+
 def test_a_business_units_report_with_its_companies_unpadded_gives_each_companys_units(tmp_path):
     """B-2743: report 2 saved through Excel reads its Co as 100, kept so; the business units of company 00100 were
     asked by the stored company as it is, so none was found and the Account box searched every company's."""
