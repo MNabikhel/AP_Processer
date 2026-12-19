@@ -278,13 +278,15 @@ def test_use_jd_edwards_tax_areas_keeps_the_settings_pages_rule_and_its_save_the
         assert saved.status_code == (200 if roles.allowed(role, need) else 403), role
 
 
-def test_approving_and_exporting_each_need_their_own_permission(setup):
+def test_approving_and_exporting_each_need_their_own_permission(tmp_path):
     """A role made on the Admin panel that reviews and codes invoices but was not given "Approve invoices" can't
     approve one (alone or in bulk), and one not given "Make export batches" can't export or download a batch: each is
     its own permission, never what coding gives. The built-in Clerk has all three, so only a role made with some of
-    them shows it; neither gives the second approval."""
-    app, _, client = setup
-    store = app.state.store
+    them shows it; neither gives the second approval. (Its own data: the roles it makes would show on the module's
+    Users page.)"""
+    store = Store(tmp_path / "ap_coder.db")
+    app = create_app(web_settings(), store, start_reader=False, server=True)
+    client = TestClient(Probe(app), base_url="http://localhost", client=("10.0.0.5", 50000), follow_redirects=False)
     approving = ("POST /review/1/approve", "POST /review/bulk-approve", "POST /review/1/undo-approve")
     exporting = ("POST /exports/create", "GET /exports/batches/1/download", "POST /exports/batches/1/download",
                  "GET /exports/batches/1/approved-pdfs.zip", "GET /exports/jde/dry-run.txt")  # fmt: skip
