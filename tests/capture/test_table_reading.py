@@ -352,6 +352,18 @@ def test_a_carried_row_with_a_quantity_of_one_in_the_pdfs_own_table_is_still_no_
     assert [(li.description, li.amount) for li in items] == [("Site visit", 640.0), ("Lab analysis", 310.0)]
 
 
+@pytest.mark.parametrize("label", ["Continued from previous pages", "Continued over", "Report du solde",
+                                   "Report à nouveau", "Reporter", "Suite au dos", "Suite des pages précédentes",
+                                   "Suites"])  # fmt: skip
+def test_a_carried_row_worded_with_more_than_a_page_in_the_pdfs_own_table_is_still_no_line(tmp_path, label):
+    """A carried row saying where its sum comes from or what it is, printing 1 and its running amount as the rate
+    too, is no line of the PDF's own table (B-3836)."""
+    pdf = _rent_invoice(tmp_path, [(label, "1", "4,250.00", "4,250.00"), ("Site visit", "1", "640.00", "640.00"),
+                                   ("Lab analysis", "1", "310.00", "310.00")])  # fmt: skip
+    items = text_table_items(pdf, build_layout(pdf))
+    assert [(li.description, li.amount) for li in items] == [("Site visit", 640.0), ("Lab analysis", 310.0)]
+
+
 # --- two readers compared row by row --------------------------------------------------------------------------------
 
 

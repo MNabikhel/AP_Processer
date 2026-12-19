@@ -54,10 +54,15 @@ _CARRIED = re.compile(r"^(a\s*reporter|report\b|reporte|carried\s*forward|brough
                       r"total\s*(?:de\s*la\s*)?page)")  # fmt: skip
 # Of the carried words, those an item's description starts with too ("Suite 210 base rent", "Report preparation",
 # "Continued monitoring", "Reported leak repair"): such a row printing its own quantity and price is a line (B-3802).
-# The word alone, or with a page ("Continued on next page", "Suite à la page suivante", "Report de la page 1"), is a
-# carried row whatever it prints: 1 x any amount makes it (B-3817). A subtotal's words are never an item's (B-2538).
-_ITEM_TOO = re.compile(r"^(?:report\b|reporte|suite|continued)"
-                       r"(?!\W*$|\W*(?:\w+\W+){0,3}?(?:page|overleaf|verso)\b)")  # fmt: skip
+# The word alone ("Reporter", "Suites" too), or with a page ("Continued on next page", "Suite à la page suivante",
+# "Report p. 1") or where its sum comes from or what it is ("Continued from previous", "Continued over", "Suite au dos",
+# "Report du solde", "Report à nouveau") is a carried row whatever it prints: 1 x any amount makes it (B-3817,
+# B-3836). A subtotal's words are never an item's (B-2538).
+_ITEM_TOO = re.compile(r"^(?:report|suite|continued)\w*\b"
+                       r"(?!\W*$|\W*(?:\w+\W+){0,3}?(?:(?:pages?|feuilles?|sheets?|folio|overleaf|verso|dos|reverse|over"
+                       r"|above|below|nouveau|solde|balance|totals?|totaux|forward|report\w*|montant|facture|invoice"
+                       r"|releve|statement)\b|(?:on|see)\W+(?:the\W+)?back\b|pg?\.?\s*\d"
+                       r"|(?:from|de|du|des)\W+(?:the\W+|la\W+|les\W+)?(?:previous|prior|precedent\w*|anterieur\w*)\b))")  # fmt: skip
 
 # A row of the supplier's account printed in the line table, as on a statement: what was owed before this invoice
 # and what was paid since. No line of the invoice (B-2270); "Late payment charge" is one.
