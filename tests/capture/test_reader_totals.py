@@ -370,6 +370,7 @@ def test_a_receipts_tax_lines_with_the_number_in_brackets_or_the_rate_first_are_
     ("Regina, SK S4P 3Y2", "GST/PST 11%", "22.00"), ("Regina, SK S4P 3Y2", "Total GST + PST", "22.00"),
     ("Regina, SK S4P 3Y2", "PST/GST", "22.00"), ("Laval, QC H7N 1A1", "TPS/TVQ", "29.95"),
     ("Laval, QC H7N 1A1", "GST/QST", "29.95"), ("Laval, QC H7N 1A1", "TVQ/TPS", "29.95"),
+    ("Regina, SK S4P 3Y2", "GST @ 5% / PST @ 6%", "22.00"), ("Regina, SK S4P 3Y2", "GST@5%+PST@6%", "22.00"),
 ])  # fmt: skip
 def test_one_amount_under_a_label_naming_two_taxes_is_the_total_tax_not_one_of_them(tmp_path, where, label, tax):
     """One amount printed for the GST and the province's tax together ("GST/PST 22.00" on 200.00 in Saskatchewan, 5% +
@@ -383,6 +384,30 @@ def test_one_amount_under_a_label_naming_two_taxes_is_the_total_tax_not_one_of_t
     f = analyze(_pdf(tmp_path / "two.pdf", cells), tables=False).fields
     assert (f["tax_total"].value, f["grand_total"].value) == (float(tax), float(total))
     assert [f[n].value for n in ("gst_amount", "pst_amount", "qst_amount", "hst_amount")] == [None] * 4
+
+
+@pytest.mark.parametrize(("where", "label", "amount", "taxes"), [
+    ("Regina, SK S4P 3Y2", "GST/PST exempt", "50.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Regina, SK S4P 3Y2", "GST & PST exempt sales", "0.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Regina, SK S4P 3Y2", "GST/PST taxable", "200.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Regina, SK S4P 3Y2", "PST/GST excl. amount", "50.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Laval, QC H7N 1A1", "TPS/TVQ exonérées", "50.00", [("TPS", "10.00"), ("TVQ", "19.95")]),
+])  # fmt: skip
+def test_sales_exempt_from_two_taxes_are_no_tax_beside_the_taxes_on_their_own_lines(
+    tmp_path, where, label, amount, taxes
+):
+    """A line "GST/PST exempt 50.00" (or "taxable", "excl.", "exonérées") above the GST and the PST each on its own
+    line is the sales those words name, not the total tax (B-3809): read as the total tax (B-3799's label), the invoice
+    read right before went to "check" with that amount as its tax."""
+    tax = sum(float(v) for _l, v in taxes)
+    cells = [(60, 40, "Prairie Fasteners Ltd."), (60, 54, f"88 Industrial Ave, {where}"), (400, 40, "INVOICE"),
+             (400, 54, "Invoice #: PF-10021"), (400, 68, "Date: 2026-04-15"), (60, 100, "GST Reg: 123456782 RT0001"),
+             (380, 244, label), (500, 244, amount), (380, 260, "Subtotal"), (500, 260, "200.00"),
+             (380, 276, taxes[0][0]), (500, 276, taxes[0][1]), (380, 292, taxes[1][0]), (500, 292, taxes[1][1]),
+             (380, 308, "Total"), (500, 308, f"{200 + tax:.2f}")]  # fmt: skip
+    f = analyze(_pdf(tmp_path / "exempt.pdf", cells), tables=False).fields
+    assert (f["tax_total"].value, f["tax_total"].status) == (round(tax, 2), "verified")
+    assert f["gst_amount"].value == 10.0
 
 
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",

@@ -340,9 +340,12 @@ _PST_OR_QST = re.compile(rf"\s*/\s*(?:{_A('qst')}|{_A('tvq')})")
 # "GST/PST 22.00", "GST & PST", "TPS/TVQ", "PST/GST": one amount for the GST and the province's tax together, not
 # either alone. It is read as the total tax, as under "Taxes (GST/PST)", for a person to split: never split at the
 # province's rates, which a part-exempt invoice would get wrong (D-437, B-3799).
-_TWO_TAX_JOIN = r"(?:\s*\(?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%\s*\)?)?(?:\s*[/&+]\s*|\s+(?:and|et)\s+)"
+# A rate between the two is allowed ("GST 5% / PST 6%", "GST @ 5% / PST @ 6%").
+_TWO_TAX_JOIN = r"(?:\s*@?\s*\(?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%\s*\)?)?(?:\s*[/&+]\s*|\s+(?:and|et)\s+)"
 _AND_PROVINCE_TAX = re.compile(_TWO_TAX_JOIN + rf"(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})")
 _AND_GST = re.compile(_TWO_TAX_JOIN + rf"(?:{_A('gst')}|{_A('tps')})")
+# "GST/PST exempt 50.00", "TPS/TVQ exonérées", "GST/PST taxable 200.00": the sales those words name, no tax at all.
+_NOT_THE_TAX = re.compile(r"[\s:.(-]*(?:exempt|exon|excl|(?:non\s*-?\s*)?taxable|zero\s*-?\s*rated|hors\s*taxes?)")
 
 # The supplier's QST or PST registration number, as printed beside its label: the province's tax it charges.
 _QST_REG = re.compile(
@@ -393,6 +396,8 @@ def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None 
                 both = _PST_OR_QST.match(text, end) if field == "pst_amount" else None
                 two = (field == "gst_amount" and _AND_PROVINCE_TAX.match(text, end)) or (
                     field in ("pst_amount", "qst_amount") and _AND_GST.match(text, end))  # fmt: skip
+                if two and _NOT_THE_TAX.match(text, two.end()):
+                    continue  # "GST/PST exempt 50.00": exempt sales, neither tax nor the two together (B-3809)
                 if two:  # "GST/PST", "TPS/TVQ": the two taxes together are the total tax
                     hits.append(_LabelHit("tax_total", line, strength, two.end(), text[st : two.end()], box_start))
                 elif field == "hst_amount" and "/" in label_text:
