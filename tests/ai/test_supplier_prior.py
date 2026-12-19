@@ -12,6 +12,7 @@ from ap_coder.ai import supplier_prior as sp
 from ap_coder.ai.offline_coder import addressed_to, code_from_capture
 from ap_coder.ai.supplier_prior import prior_for, rank, remark_shape
 from ap_coder.bench.jde_invoices import printed_name
+from ap_coder.capture.types import VERIFIED, FieldResult
 from ap_coder.core.caches import size_of
 from ap_coder.core.chart import split_account
 from tests import books
@@ -107,6 +108,41 @@ def test_two_suppliers_printed_with_the_same_26_characters_are_not_told_apart_by
     whole = prior_for(store, "Alderbrook Office Products")
     assert whole.lines == 6 and {a.account for a in whole.accounts} == {COURIER, JANITOR} and whole.sure() is None
     assert whole.note == "2 supplier numbers of the past invoice coding go by this name (2001, 2002)"
+
+
+INC_GST, LTD_GST = "123456782RT0001", "987654321RT0001"  # made up
+
+
+def _two_of_one_name(store):
+    """Two suppliers of the vendor list whose names read the same, each under a supplier number of its own (B-2161)."""
+    store.import_vendor_master([
+        {"vendor_name": "GREAT LAKES MECHANICAL INC.", "erp_id": "40212", "gst": INC_GST, "status": "active"},
+        {"vendor_name": "GREAT LAKES MECHANICAL LIMITED", "erp_id": "40219", "gst": LTD_GST, "status": "active"},
+    ], by_erp_id=True)  # fmt: skip
+
+
+def _with_gst(capture, number):
+    capture.fields["gst_hst_registration_number"] = FieldResult("gst_hst_registration_number", number, 0.99, VERIFIED)
+    return capture
+
+
+def test_a_supplier_the_vendor_list_tells_apart_by_its_number_gets_its_own_journal_lines_only(store):
+    """B-3832, B-2161: whenever the vendor list gives numbers, the number is the supplier. 40212 has coding in the
+    journal under the whole name; 40219, a second supplier the list keeps under the same name, has none. Its
+    invoice, found by its GST/HST number, is not coded from 40212's lines (D-212's whole-name twin is a vendor of its
+    own here)."""
+    reference = load_chart(store)
+    _two_of_one_name(store)
+    load_journal(store, monthly(40212, "GREAT LAKES MECHANICAL INC", JANITOR, "{month} hvac maintenance", 6))
+    limited = store.find_vendor("Great Lakes Mechanical Limited", LTD_GST)
+    assert limited["erp_id"] == "40219"
+    prior = prior_for(store, limited, always=True)
+    assert (prior.supplier_number, prior.lines) == ("", 0)  # 40219 is not in the journal: nothing of 40212's
+    capture = _with_gst(captured("Great Lakes Mechanical Limited", "Boiler repair"), LTD_GST)
+    line = code_from_capture(capture, reference, store.feedback_rows(), store).coding.line_items[0]
+    assert (line.decided_by or {}).get("source") != "supplier", line.reasoning_justification
+    inc = prior_for(store, store.find_vendor("Great Lakes Mechanical Inc.", INC_GST), always=True)
+    assert (inc.supplier_number, inc.lines, inc.found_by) == ("40212", 6, "number")  # its own, as before
 
 
 def test_a_line_approved_here_outweighs_the_journal_and_a_correction_more(store, tmp_path):

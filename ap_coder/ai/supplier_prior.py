@@ -405,13 +405,16 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     return found[:1], False, ""
 
 
-def _journal_lines(store: Any, names: _Names, name: str, number: str) -> tuple[list[dict[str, Any]], str, str]:
+def _journal_lines(store: Any, names: _Names, name: str, number: str,
+                   key: str = "") -> tuple[list[dict[str, Any]], str, str]:  # fmt: skip
     """(the supplier's coding lines in the journal, the oldest first; how it was found: "number", "name" or ""; a
     note). Under the vendor's supplier number when it has one, and under any other number the journal prints with
-    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number."""
+    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Not when
+    the vendor list keeps several suppliers in use under the name of ``key`` (the vendor's), each by its number
+    (``Store.vendors_sharing``, B-2161): the number is the supplier, its own lines only."""
     by_name, whole, note = suppliers_by_name(names, name)
     numbers = [number] if number else []
-    if whole or not number:
+    if not number or (whole and not store.vendors_sharing(key.partition(" #")[0])):
         numbers += [n for n, _ in by_name]
     read: dict[str, list[dict[str, Any]]] = {}
     for n in numbers:
@@ -652,7 +655,7 @@ def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
         names = _journal_names(store, journal)
         if not names and not always:  # every journal was taken out again
             return EMPTY
-        lines, found_by, note = _journal_lines(store, names, name, number) if names else ([], "", "")
+        lines, found_by, note = _journal_lines(store, names, name, number, key) if names else ([], "", "")
         offices = _offices(store, journal) if names else frozenset()
         latest = _kept(("latest", str(store.path)), journal, lambda: _whole(store, journal, LATEST),
                        _WHOLE) if names else ""  # fmt: skip
