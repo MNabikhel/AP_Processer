@@ -168,9 +168,10 @@ def test_with_no_date_the_month_is_taken_out_not_kept_stale():
 
 
 def test_every_month_put_back_is_one_the_shape_takes_out():
-    for word in rk._MONTH_OF:
-        assert remark_shape(f"{word} rent") == "rent", word
-        assert with_period(f"{word} rent", Period(2026, 6, 2)).lower() in ("jun rent", "june rent", "juin rent")
+    for word in rk._MONTH_OF:  # (a French short month with its full stop: alone, "AVR" is no month)
+        written = f"{word}." if rk._MONTH_OF[word][1] == "fr-short" else word
+        assert remark_shape(f"{written} rent") == "rent", word
+        assert with_period(f"{written} rent", Period(2026, 6, 2)).lower() in ("jun rent", "june rent", "juin rent")
 
 
 @pytest.mark.parametrize(
@@ -185,6 +186,10 @@ def test_every_month_put_back_is_one_the_shape_takes_out():
         ("Entretien Québec juil. 2026", (2026, 7, 3), "Entretien Québec juil. 2026"),  # its own month as written
         ("Entretien Québec fév. 2026", (2026, 1, 1), "Entretien Québec janv. 2026"),
         ("Navrant décor 2025", (2026, 2, 1), "Navrant décor 2026"),  # "avr" and "déc" inside a word: no month
+        ("KT janv.cellphone", (2026, 3, 1), "KT mars cellphone"),  # no "marscellphone" (B-3822)
+        ("Loyer janv.2026", (2026, 8, 3), "Loyer aout 2026"),
+        ("Hydro déc", (2026, 1, 1), "Hydro janv."),  # (alone, "janv" is no month: "Gen AVR replacement")
+        ("Hydro déc", (2026, 3, 1), "Hydro mars"),
     ],
 )
 def test_a_french_month_written_short_gets_this_invoices_month_written_the_same_way(written, period, now):
@@ -199,6 +204,23 @@ def test_a_french_month_written_short_is_taken_out_of_the_remarks_shape():
     assert {remark_shape(f"Loyer {month} 2026") for month in ("janv.", "févr.", "fév.", "avr.", "juil.", "juill.",
                                                                 "déc.", "AVR", "fevr")} == {"loyer"}  # fmt: skip
     assert remark_shape("Navrant décor") == "navrant decor"
+
+
+@pytest.mark.parametrize(
+    "written, now, shape",
+    [
+        ("Gen AVR replacement", "Gen AVR replacement", "gen avr replacement"),  # (a regulator, a receiver)
+        ("Boardroom AVR-X2800H Jan 2026", "Boardroom AVR-X2800H Feb 2026", "boardroom avr-x2800h"),
+        ("FEV1 service", "FEV1 service", "fev1 service"),
+        ("Fév rent", "Fév rent", "fev rent"),
+        ("JUIL ticket 4471", "JUIL ticket 4471", "juil ticket 4471"),
+    ],
+)
+def test_a_french_short_month_with_neither_its_full_stop_nor_a_year_is_no_month(written, now, shape):
+    """An "AVR" or "FEV1" in an English remark is a part's name, not April or February ("Gen FEVR replacement" on a
+    February invoice, B-3822): the remark and its shape are as before B-3810."""
+    assert with_period(written, Period(2026, 2, 1), "", 2026) == now
+    assert remark_shape(written) == remark_shape(now) == shape
 
 
 @pytest.mark.parametrize(

@@ -43,7 +43,8 @@ _EN = ("January", "February", "March", "April", "May", "June", "July", "August",
 _FR = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
        "décembre")  # fmt: skip
 # The French months written short, as the Office québécois de la langue française shortens them (its "Abréviation
-# des noms de mois": mars, mai, juin and août are too short to be), with the full stop after them left as written.
+# des noms de mois": mars, mai, juin and août are too short to be), with the full stop after them left as written. One
+# with neither its full stop nor a year after it is no month, but "déc" ("Gen AVR replacement", "FEV1": a part's name).
 _FR_SHORT = ("janv", "févr", "mars", "avr", "mai", "juin", "juill", "août", "sept", "oct", "nov", "déc")
 # A month as written (no case, no accents) -> (its number, how it is written: "long", "short", "fr" or "fr-short"),
 # and the French short forms with an accent as they are written ("déc": "dec" is December in English). The same
@@ -270,12 +271,17 @@ def with_period(remark: str, period: Period | None, invoice_number: Any = "", wr
         if found["labelled"]:
             return f"{found['label']}{number}" if number else re.sub(rf"[{_JOINS}][\s{_JOINS}]*$", " ", found["label"])
         if found["month"]:
-            dot = found["dot"] or ""
+            dot, fr_short = found["dot"] or "", _how(found["month"])[1] == "fr-short"
+            if fr_short and _fold(found["month"]) != "dec" and not (dot or found["month_year"]):
+                return found[0]  # (no full stop, no year: "AVR", "FEV1" are a part's name as likely)
             if period is None:
                 return "" if found["month_year"] else dot
             out = _month_like(found["month"], period.month, plain)
-            if _how(found["month"])[1] == "fr-short" and _FR_SHORT[period.month - 1] in _FR:
-                dot = ""  # (mars, mai, juin, août: no short form, no full stop)
+            if fr_short and _FR_SHORT[period.month - 1] in _FR:  # (mars, mai, juin, août: no short form, no full stop)
+                glued = dot and found.string[found.end("dot") : found.end("dot") + 1].isalnum()  # ("janv.2026")
+                dot = " " if glued else ""
+            elif fr_short and not (dot or found["month_year"]) and _fold(out) != "dec":
+                dot = "."  # ("déc" alone: "janv" with neither its full stop nor a year is no month)
             digits = found["month_year"]
             if not digits:
                 return out + dot
