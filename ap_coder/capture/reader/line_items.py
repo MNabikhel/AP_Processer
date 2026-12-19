@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import statistics
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -995,10 +995,16 @@ def _priced(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line
     return qty is not None and price is not None and abs(qty * price - amount) <= 0.011
 
 
+def _running_sum(amount: float, page: list[float], before: Sequence[float] = ()) -> bool:
+    """``amount`` is the sum of two or more lines read before it, of its page (``page``) or with the earlier pages'
+    (``before``): a sum carried over, whatever its words or the quantity and price it prints (B-3863)."""
+    return any(len(read) >= 2 and abs(round(sum(read), 2) - amount) <= 0.011 for read in (page, [*before, *page]))
+
+
 def _row_amounts(head_row: list[Line], cols: dict[str, Box], ordered: list[list[Line]],
-                 targets: list[float] | None) -> _RowAmounts:  # fmt: skip
+                 targets: list[float] | None, before: Sequence[float] = ()) -> _RowAmounts:  # fmt: skip
     """The amounts of the rows under the headings of one page (``ordered``, top to bottom): the amount's column for
-    the whole table (``_Columns``)."""
+    the whole table (``_Columns``). ``before``: the amounts of the lines read on the earlier pages."""
     table = _Columns(head_row, cols, ordered)
     # Each row's amount: its number in the amount's column, else (a row printed out of line, a heading with no
     # column found under it) the number nearest the column that stands under no other heading.
@@ -1017,8 +1023,15 @@ def _row_amounts(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
                 pick = _under(s, read, under)
                 picked[k] = (pick[0], s, _printed_as_money(s.text[pick[1] : pick[2]]))
                 near = off
-    aside = {k: picked.pop(k) for k in list(picked)
-             if _no_line(ordered[k], _priced(ordered[k], cols, picked[k][0], picked[k][1]))}  # fmt: skip
+    aside: dict[int, tuple[float, Line, bool]] = {}
+    above: list[float] = []  # the amounts of the rows above read as lines
+    for k in list(picked):  # top to bottom; a carried row's quantity and price looked at only for a carried row
+        amount, seg, _ = picked[k]
+        priced = _no_line(ordered[k]) and _priced(ordered[k], cols, amount, seg)
+        if _no_line(ordered[k], priced and not _running_sum(amount, above, before)):
+            aside[k] = picked.pop(k)
+        else:
+            above.append(amount)
     # Each line's tax printed as an amount (B-2106), and what the numbers say of the amount's column: for the
     # whole table, never for one row.
     taxes = {k: table.row_taxes(k, ordered[k]) for k in picked}
@@ -1054,11 +1067,13 @@ def _after_discount(qty: float | None, price: float | None, discount: float | No
 
 def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[Line]],
                  targets: list[float] | None, first: bool = True,
-                 left_out: list[LineReading] | None = None) -> tuple[list[LineReading], list[bool]]:  # fmt: skip
+                 left_out: list[LineReading] | None = None,
+                 before: Sequence[float] = ()) -> tuple[list[LineReading], list[bool]]:  # fmt: skip
     """(the line items of the rows under the headings of one page, whether each one's amount is printed as money):
     a row with an amount is a line; one without, right under a line, the rest of its description. A row of the
-    supplier's account is no line (``left_out`` gathers them); ``first``: no line was read on a page before."""
-    read = _row_amounts(head_row, cols, ordered, targets)
+    supplier's account is no line (``left_out`` gathers them); ``first``: no line was read on a page before;
+    ``before``: the amounts of the lines read on the earlier pages."""
+    read = _row_amounts(head_row, cols, ordered, targets, before)
     picked, taxes = read.picked, read.taxes
     tax_column = tax_code_column(head_row, cols)
     number_column = row_number_column(head_row, cols)
@@ -1403,7 +1418,7 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
             key = next((k for k in rows if abs(k - line.box.cy) < 0.006), line.box.cy)
             rows.setdefault(key, []).append(line)
         found_items, as_money = _lines_under(found[1], cols, [segs for _, segs in sorted(rows.items())], targets,
-                                             not items, left_out)  # fmt: skip
+                                             not items, left_out, [li.amount or 0.0 for li in items])  # fmt: skip
         items += found_items
         money += as_money
     if guessed:  # kept only when they add up

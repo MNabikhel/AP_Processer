@@ -165,6 +165,41 @@ def test_a_carried_row_worded_with_more_than_a_page_and_a_quantity_of_one_is_sti
         assert _read(words) == [lines[0], (desc, 1.0, 4250.0, 4250.0)], desc
 
 
+# Carried rows in yet other words ("Report antérieur", "Report cumul", "Suite 2/3", OCR's "Continued from Page1"):
+# no list of words is ever whole, but a carried row prints the sum of the lines read before it.
+SUMMED = ("Report antérieur", "Report du mois précédent", "Report cumul", "Report HT", "Report de la page1",
+          "Continued from Page1", "Continued from preceding", "Continued 1/2", "Continued items", "Suite 2/3",
+          "Suite T.S.V.P.")  # fmt: skip
+
+
+def _on_page(n: int, words: list[Word]) -> PageLayout:
+    words = [Word(w.text, Box(n, w.box.x0, w.box.y0, w.box.x1, w.box.y1), w.conf, w.source) for w in words]
+    return PageLayout(n, 612, 792, words, layout.group_lines(words, n))
+
+
+def test_a_carried_row_printing_the_sum_of_the_lines_read_before_it_is_no_line_whatever_its_words():
+    """A row starting with "Report", "Suite" or "Continued" whose quantity and price make its amount, the amount the
+    sum of two or more lines read before it (at its page's foot, or at the top of the next page: 1 x the sum, or the
+    hours carried at the one rate), is a carried row, not a line: its sum counted twice (B-3863). Months of rent of
+    one amount are lines still."""
+    hours = [("Field inspection", 16.0, 125.0, 2000.0), ("Drafting and review", 24.0, 125.0, 3000.0)]
+    rows = [*_row(0.24, "Field inspection", "16", "125.00", "2,000.00"),
+            *_row(0.26, "Drafting and review", "24", "125.00", "3,000.00")]  # fmt: skip
+    for label in SUMMED:
+        for qty, price in (("1", "5,000.00"), ("40", "125.00")):
+            foot = _words(*HEADINGS, *rows, *_row(0.28, label, qty, price, "5,000.00"))
+            assert _read(foot) == hours, (label, qty)
+            top = _words(*HEADINGS, *_row(0.22, label, qty, price, "5,000.00"),
+                         *_row(0.24, "Site visit", "1", "640.00", "640.00"))  # fmt: skip
+            two = DocLayout([_on_page(1, _words(*HEADINGS, *rows)), _on_page(2, top)], "text")
+            read = [(li.description, li.quantity, li.unit_price, li.amount) for li in read_line_items(two)]
+            assert read == [*hours, ("Site visit", 1.0, 640.0, 640.0)], (label, qty)
+    rent = [(f"Suite 210 base rent - {month}", 1.0, 4250.0, 4250.0) for month in ("April", "May", "June")]
+    words = _words(*HEADINGS, *(cell for i, line in enumerate(rent)
+                                for cell in _row(0.24 + 0.02 * i, line[0], "1", "4,250.00", "4,250.00")))  # fmt: skip
+    assert _read(words) == rent
+
+
 # A table whose column headings the reader doesn't know (German: "Bezeichnung", "Menge", "Einzelpreis", "Betrag"),
 # found by the table finder, with the invoice's totals inside the box found: rows read by their amount column.
 FOREIGN = [("Bezeichnung", 0.10, 0.20, 0.30), ("Menge", 0.50, 0.55, 0.30), ("Einzelpreis", 0.62, 0.72, 0.30),

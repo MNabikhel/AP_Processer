@@ -37,6 +37,7 @@ from .line_items import (  # noqa: F401
     STRAIGHTEN_FROM,
     _heading_cells,
     _on_tilted_page,
+    _running_sum,
     credit_printed_positive,
     credit_titled,
     heading_row,

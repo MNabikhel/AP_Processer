@@ -364,6 +364,30 @@ def test_a_carried_row_worded_with_more_than_a_page_in_the_pdfs_own_table_is_sti
     assert [(li.description, li.amount) for li in items] == [("Site visit", 640.0), ("Lab analysis", 310.0)]
 
 
+@pytest.mark.parametrize("label", ["Report antérieur", "Report cumul", "Continued from Page1", "Suite 2/3",
+                                   "Continued items"])  # fmt: skip
+def test_a_carried_row_printing_the_sum_of_the_lines_before_it_in_the_pdfs_own_table_is_no_line(tmp_path, label):
+    """A carried row in other words, printing 1 and the sum of the lines read before it as the rate too, at a page's
+    foot and at the top of the next, is no line of the PDF's own table nor of the invoice read whole (B-3863)."""
+    cells = [(50, 60, "Harbourfront Property Services Inc."), (400, 60, "INVOICE"), (400, 76, "Invoice No: HP-2210"),
+             (400, 92, "Invoice Date: 2026-05-04"), (50, 120, "HST Reg: 123456782 RT0001")]  # fmt: skip
+    for page, y in ((1, 160), (2, 60)):
+        cells += [(50, y, "Description", 10, page), (330, y, "Qty", 10, page), (400, y, "Rate", 10, page),
+                  (500, y, "Amount", 10, page)]  # fmt: skip
+    rows = [(1, 178, "Field inspection", "16", "125.00", "2,000.00"),
+            (1, 194, "Drafting and review", "24", "125.00", "3,000.00"), (1, 210, label, "1", "5,000.00", "5,000.00"),
+            (2, 78, label, "1", "5,000.00", "5,000.00"), (2, 94, "Site visit", "1", "640.00", "640.00")]  # fmt: skip
+    for page, y, *texts in rows:
+        cells += [(x, y, text, 10, page) for x, text in zip((50, 330, 400, 500), texts, strict=True)]
+    cells += [(380, 140, "Subtotal", 10, 2), (500, 140, "5,640.00", 10, 2), (380, 156, "HST 13%", 10, 2),
+              (500, 156, "733.20", 10, 2), (380, 172, "Total", 10, 2), (500, 172, "6,373.20", 10, 2)]  # fmt: skip
+    pdf = text_pdf(tmp_path, cells, pages=2)
+    lines = [("Field inspection", 2000.0), ("Drafting and review", 3000.0), ("Site visit", 640.0)]
+    assert [(li.description, li.amount) for li in text_table_items(pdf, build_layout(pdf))] == lines
+    r = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=False)
+    assert [(li.description, li.amount) for li in r.line_items] == lines
+
+
 # --- two readers compared row by row --------------------------------------------------------------------------------
 
 
