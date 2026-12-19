@@ -89,6 +89,25 @@ def test_the_pos_coding_goes_on_its_own_line_when_lines_number_again_from_1(clie
     assert answer["ok"] and _selected(answer["lines"]) == ["1510", "1510", "6110", "6800"]
 
 
+def test_the_pos_coding_goes_on_its_own_line_past_a_cleared_line_of_the_same_number(client, store, setup_demo_template):
+    """B-3826: a line whose description and amount the reviewer cleared is no line of the coding, yet "Use the PO's
+    coding" counted it among the rows with its number: on an invoice numbering its lines again from 1, the PO's 6800
+    for the delivery (line 2 of page 2) went on the cleared chair (line 2 of page 1) and the delivery kept 6900."""
+    fill_from(store, setup_demo_template)
+    invoice_id = next(i for i in store.list_invoices() if i["vendor_name"].startswith("Red River"))["id"]
+
+    def chair_cleared(rows):  # numbered 1, 2, 1, 2; the chair cleared, the delivery coded away from its PO line
+        for row, n in zip(rows, (1, 2, 1, 2), strict=True):
+            row["line_number"] = n
+        rows[1] = {**rows[1], "description": "", "amount": ""}
+        rows[3]["predicted_gl_code"] = "6900"
+        return rows
+
+    answer = post(client, f"/review/{invoice_id}/po-coding", form_of(store, invoice_id, chair_cleared)).json()
+    assert answer["ok"] and answer["toast"]["text"] == "Applied the PO's coding to 2 lines."
+    assert _selected(answer["lines"]) == ["1510", "1510", "6110", "6800"]  # the cleared chair's row as it was
+
+
 def test_the_po_match_shows_what_is_left_to_expense_and_over_it_still_approves(client, store, tmp_path):
     """Each PO line's left to expense (its GL account and cost center beside it) and the whole PO's: over it is said in
     amber, never as an error, and the invoice is approved as before."""
@@ -298,6 +317,22 @@ def test_a_suggested_gl_codes_a_line_just_added(client, store):
     assert answer["ok"] and _selected(answer["lines"])[-1] == gl
     coded = {**data, "line_gl": [*data["line_gl"][:-1], gl]}
     assert f'data-position="{position}"' not in check(client, invoice_id, coded)["sections"]["suggest"]
+
+
+def test_a_suggested_gl_codes_its_own_line_past_a_cleared_line_of_the_same_number(client, store):
+    """B-3826: a suggestion for the delivery (line 2 of page 2, the coding's fourth line once line 2 of page 1 is
+    cleared) went on the cleared row, which was counted among the rows with its number, and the delivery kept 6800."""
+    page_2_again = [{**li, "line_number": n} for li, n in zip(gt()["line_items"], (1, 2, 3, 1, 2), strict=True)]
+    invoice_id = add_clean(store, line_items=page_2_again)
+
+    def clear_rack_server(rows):
+        rows[1] = {**rows[1], "description": "", "amount": ""}
+        return rows
+
+    data = form_of(store, invoice_id, clear_rack_server)
+    answer = post(client, f"/review/{invoice_id}/suggestion", {**data, "position": "3", "gl": "6900"}).json()
+    assert answer["ok"] and answer["toast"]["text"] == "Line 2 coded to GL 6900."
+    assert _selected(answer["lines"])[1] != "6900" and _selected(answer["lines"])[4] == "6900"
 
 
 # --- Edits that must not outlive their invoice ----------------------------------------------------------------------

@@ -297,9 +297,11 @@ def numbered_lines(lines: pd.DataFrame) -> pd.DataFrame:
 
 def grid_row(lines: pd.DataFrame, coding: InvoiceCoding, position: int) -> Any:
     """The grid rows of the ``position``-th line of the coding: the first, second… row with its number, as it comes in
-    the coding (lines that share a number are told apart by their order). Every row with the number if unsure."""
+    the coding (lines that share a number are told apart by their order). Every row with the number if unsure.
+    A row with neither description nor amount is no line of the coding (review.coding_from_inputs): never one."""
     li = coding.line_items[position]
-    same = lines["line_number"] == li.line_number
+    cleared = lines.apply(lambda row: all(is_blank(row.get(k)) for k in ("description", "amount")), axis=1)
+    same = (lines["line_number"] == li.line_number) & ~cleared
     nth = sum(1 for x in coding.line_items[:position] if x.line_number == li.line_number)
     rows = lines.index[same]
     return [rows[nth]] if nth < len(rows) else same
@@ -330,9 +332,7 @@ def apply_rules(store: Store, coding: InvoiceCoding, draft: Draft, invoice_id: i
     changed = [n for n, (li, new) in enumerate(zip(coding.line_items, coded.line_items, strict=True))
                if code(li) != code(new)]  # fmt: skip
     frame = lines_frame(draft.lines)
-    # A row with neither description nor amount is no line of the coding (review.coding_from_inputs): no number here
-    blank = frame.apply(lambda row: all(is_blank(row.get(k)) for k in ("description", "amount")), axis=1)
-    numbered = frame.assign(line_number=pd.to_numeric(frame["line_number"], errors="coerce").where(~blank))
+    numbered = frame.assign(line_number=pd.to_numeric(frame["line_number"], errors="coerce"))
     done = []
     for n, c in zip(changed, changes, strict=True):
         at = grid_row(numbered, coding, n)
