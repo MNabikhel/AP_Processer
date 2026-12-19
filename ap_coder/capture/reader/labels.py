@@ -337,6 +337,13 @@ _QST_OR_PST = re.compile(r"\s*(?:q\.?s\.?t|t\.?v\.?q)\.?\s*/\s*(?:p\.?s\.?t|t\.?
 
 _PST_OR_QST = re.compile(rf"\s*/\s*(?:{_A('qst')}|{_A('tvq')})")
 
+# "GST/PST 22.00", "GST & PST", "TPS/TVQ", "PST/GST": one amount for the GST and the province's tax together, not
+# either alone. It is read as the total tax, as under "Taxes (GST/PST)", for a person to split: never split at the
+# province's rates, which a part-exempt invoice would get wrong (D-437, B-3799).
+_TWO_TAX_JOIN = r"(?:\s*\(?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%\s*\)?)?(?:\s*[/&+]\s*|\s+(?:and|et)\s+)"
+_AND_PROVINCE_TAX = re.compile(_TWO_TAX_JOIN + rf"(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})")
+_AND_GST = re.compile(_TWO_TAX_JOIN + rf"(?:{_A('gst')}|{_A('tps')})")
+
 # The supplier's QST or PST registration number, as printed beside its label: the province's tax it charges.
 _QST_REG = re.compile(
     r"(?<![a-z])(?:q\.?s\.?t|t\.?v\.?q)(?![a-z])[\s.:#]*(?:(?:no|n°|reg|registration)\.?[\s:#]*)?\d{10}"
@@ -384,7 +391,11 @@ def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None 
                 if _distracted(field, text[st:]):
                     continue
                 both = _PST_OR_QST.match(text, end) if field == "pst_amount" else None
-                if field == "hst_amount" and "/" in label_text:
+                two = (field == "gst_amount" and _AND_PROVINCE_TAX.match(text, end)) or (
+                    field in ("pst_amount", "qst_amount") and _AND_GST.match(text, end))  # fmt: skip
+                if two:  # "GST/PST", "TPS/TVQ": the two taxes together are the total tax
+                    hits.append(_LabelHit("tax_total", line, strength, two.end(), text[st : two.end()], box_start))
+                elif field == "hst_amount" and "/" in label_text:
                     for hit_field in _combined_tax_fields(text):
                         hits.append(_LabelHit(hit_field, line, strength, end, label_text, box_start))
                 elif both:  # "PST/QST", "TVP/TVQ": one column for whichever the province charges

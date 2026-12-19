@@ -365,6 +365,26 @@ def test_a_receipts_tax_lines_with_the_number_in_brackets_or_the_rate_first_are_
     assert (f["subtotal"].value, f["hst_amount"].value, f["grand_total"].value) == (112.99, 14.69, 127.68)
 
 
+@pytest.mark.parametrize(("where", "label", "tax"), [
+    ("Regina, SK S4P 3Y2", "GST/PST", "22.00"), ("Regina, SK S4P 3Y2", "GST & PST", "22.00"),
+    ("Regina, SK S4P 3Y2", "GST/PST 11%", "22.00"), ("Regina, SK S4P 3Y2", "Total GST + PST", "22.00"),
+    ("Regina, SK S4P 3Y2", "PST/GST", "22.00"), ("Laval, QC H7N 1A1", "TPS/TVQ", "29.95"),
+    ("Laval, QC H7N 1A1", "GST/QST", "29.95"), ("Laval, QC H7N 1A1", "TVQ/TPS", "29.95"),
+])  # fmt: skip
+def test_one_amount_under_a_label_naming_two_taxes_is_the_total_tax_not_one_of_them(tmp_path, where, label, tax):
+    """One amount printed for the GST and the province's tax together ("GST/PST 22.00" on 200.00 in Saskatchewan, 5% +
+    6%) was read as the GST alone, "likely": the GST and its input tax credit came out more than double (or, "PST/GST",
+    as the PST alone, its GST lost). It is the total tax, as under "Taxes (GST/PST)", and no one tax."""
+    total = f"{200 + float(tax):.2f}"
+    cells = [(60, 40, "Prairie Fasteners Ltd."), (60, 54, f"88 Industrial Ave, {where}"), (400, 40, "INVOICE"),
+             (400, 54, "Invoice #: PF-10021"), (400, 68, "Date: 2026-04-15"), (60, 100, "GST Reg: 123456782 RT0001"),
+             (380, 260, "Subtotal"), (500, 260, "200.00"), (380, 276, label), (500, 276, tax), (380, 292, "Total"),
+             (500, 292, total)]  # fmt: skip
+    f = analyze(_pdf(tmp_path / "two.pdf", cells), tables=False).fields
+    assert (f["tax_total"].value, f["grand_total"].value) == (float(tax), float(total))
+    assert [f[n].value for n in ("gst_amount", "pst_amount", "qst_amount", "hst_amount")] == [None] * 4
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 
