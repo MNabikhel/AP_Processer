@@ -124,6 +124,43 @@ def test_low_model_confidence_triggers_review(reference, ground_truth):
     assert report.issues == [] and report.requires_review is True
 
 
+def test_an_invoice_read_just_under_the_review_threshold_goes_to_a_person(reference, ground_truth):
+    """No finding at all: read at 0.84 against a threshold of 0.85 it is for a person, at 0.85 it is not."""
+    for confidence, held in ((0.84, True), (0.85, False)):
+        gt = dict(ground_truth, confidence_score=confidence)
+        report = validate_coding(InvoiceCoding.model_validate(gt), reference, review_threshold=0.85)
+        assert report.issues == [] and report.requires_review is held, confidence
+
+
+def _ten_lines(ground_truth, taxable):
+    """The Ontario sample as ten lines of 100.00, each marked HST, the HST 13% of ``taxable``."""
+    gt = copy.deepcopy(ground_truth)
+    item = gt["line_items"][0]
+    gt["line_items"] = [
+        {**item, "line_number": n, "quantity": 1, "unit_price": 100.0, "amount": 100.0} for n in range(1, 11)
+    ]
+    hst = round(taxable * 0.13, 2)
+    gt["tax_lines"] = [
+        {"tax_type": "HST", "province": "ON", "rate": 0.13, "taxable_amount": taxable, "tax_amount": hst}
+    ]
+    gt.update(subtotal=1000.0, tax_total=hst, grand_total=round(1000.0 + hst, 2))
+    return gt
+
+
+def test_one_line_with_no_account_or_a_tax_base_in_doubt_keeps_a_long_invoice_for_a_person(reference, ground_truth):
+    """On ten lines one thing left for a person takes the invoice's confidence only to 0.90, above the threshold of
+    0.85: a line with no account yet, or HST charged on 900.00 of the 1,000.00 of lines marked with it, still keeps
+    the invoice for a person whatever the numbers."""
+    assert validate_coding(InvoiceCoding.model_validate(_ten_lines(ground_truth, 1000.0)), reference).issues == []
+    no_account = _ten_lines(ground_truth, 1000.0)
+    no_account["line_items"][9]["predicted_gl_code"] = UNASSIGNED
+    tax_base = _ten_lines(ground_truth, 900.0)
+    for gt, code in ((no_account, "GL_UNASSIGNED"), (tax_base, "TAX_BASE_MISMATCH")):
+        report = validate_coding(InvoiceCoding.model_validate(gt), reference, review_threshold=0.85)
+        assert [(i.severity, i.code) for i in report.issues] == [("warning", code)]
+        assert report.adjusted_confidence >= 0.85 and report.requires_review is True, code
+
+
 def test_cross_check_against_prebuilt_invoice(reference, ground_truth):
     raw = {
         "modelId": "prebuilt-invoice",

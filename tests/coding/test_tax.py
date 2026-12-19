@@ -267,10 +267,31 @@ def test_a_receipt_under_the_documentary_threshold_needs_no_registration_number(
     assert {"GST_HST_NUMBER_FORMAT", "QST_NUMBER_FORMAT"} <= {c for c, _ in _findings(wrong, reference)}
 
 
+def test_a_gst_hst_number_is_needed_from_a_total_of_the_documentary_threshold_itself(reference):
+    """From $100 (Input Tax Credit Information Regulations s.3, T-35), not only over it: an Alberta bill of 95.24 +
+    GST 4.76 = 100.00 with no GST/HST number is said; one of 95.23 + 4.76 = 99.99 is not."""
+    for amount, said in ((95.24, True), (95.23, False)):
+        d = doc([line(1, amount, "5100", ["GST"])], [tl("GST", "", 0.05, amount, 4.76)], prov="AB",
+                gst_hst_registration_number="")  # fmt: skip
+        assert d["grand_total"] == round(amount + 4.76, 2)
+        assert ("GST_HST_NUMBER_MISSING" in {c for c, _ in _findings(d, reference)}) is said, amount
+
+
 def test_tax_lines_must_add_to_tax_total(reference):
     gt = _gt(QC)
     gt["tax_total"] = 300.00
     assert "TAX_LINES_TOTAL_MISMATCH" in _codes(gt, reference)
+
+
+def test_tax_lines_off_the_tax_total_keep_the_invoice_for_a_person_when_all_else_adds_up(reference):
+    """The lines are within a cent each of the subtotal, the subtotal and the tax total printed make the total and the
+    GL posting balances, but the HST line (3.90) is three cents from the tax total printed (3.87): an error, never an
+    invoice approved untouched."""
+    d = doc([line(n, 10.0, taxes=["HST"], cc="CC400") for n in (1, 2, 3)], [tl("HST", "ON", 0.13, 30.0, 3.90)],
+            subtotal=30.03, tax_total=3.87, grand_total=33.90)  # fmt: skip
+    report = validate_coding(InvoiceCoding.model_validate(d), reference)
+    assert [(i.severity, i.code) for i in report.issues] == [("error", "TAX_LINES_TOTAL_MISMATCH")]
+    assert report.requires_review is True
 
 
 def test_taxable_base_must_match_flagged_lines(reference):
