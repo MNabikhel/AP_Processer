@@ -29,6 +29,7 @@ from ap_coder.capture.types import VERIFIED, Box, CaptureResult, DocLayout, Fiel
 from ap_coder.ops import offline
 from ap_coder.ops.help import help_for
 from tests.conftest import SAMPLES
+from tests.pdfs import text_pdf
 
 STEM = "harbourview_NS_HST_HPS-2026-0347"
 PDF = SAMPLES / f"{STEM}.pdf"
@@ -288,6 +289,55 @@ def test_the_pdfs_own_table_reads_columns_and_wrapped_descriptions(tmp_path, rul
     ]
     assert {li.source for li in items} == {"text table"}
     assert text_table_items(pdf, DocLayout(doc.pages, "ocr")) == []  # a scan has no text layer to read
+
+
+# --- a row starting with a carried row's word ("Suite", "Report", "Continued") ---------------------------------------
+
+
+def _rent_invoice(where: Path, rows: list[tuple[str, ...]]) -> Path:
+    """An Ontario invoice with Description / Qty / Rate / Amount columns, its rows (description, then the cells of the
+    quantity, the rate and the amount, any left out), subtotal 5,200.00, HST 676.00, total 5,876.00."""
+    cells = [(50, 60, "Harbourfront Property Services Inc."), (50, 76, "300 Bay Street, Toronto, ON M5H 2Y2"),
+             (400, 60, "INVOICE"), (400, 76, "Invoice No: HP-2210"), (400, 92, "Invoice Date: 2026-05-04"),
+             (50, 130, "HST Reg: 123456782 RT0001"),
+             (50, 160, "Description"), (330, 160, "Qty"), (400, 160, "Rate"), (500, 160, "Amount")]  # fmt: skip
+    for i, (desc, *numbers) in enumerate(rows):
+        y = 178 + 16 * i
+        at = (330, 400, 500)[-len(numbers) :]
+        cells += [(50, y, desc), *((x, y, text) for x, text in zip(at, numbers, strict=True))]
+    cells += [(380, 260, "Subtotal"), (500, 260, "5,200.00"), (380, 276, "HST 13%"), (500, 276, "676.00"),
+              (380, 292, "Total"), (500, 292, "5,876.00")]  # fmt: skip
+    return text_pdf(where, cells)
+
+
+@pytest.mark.parametrize("desc", ["Suite 210 base rent - May", "Report preparation", "Continued groundwater monitoring",
+                                  "Suite 210 loyer de base - mai", "Report de rendez-vous"])  # fmt: skip
+def test_a_priced_line_starting_with_a_carried_word_is_a_line_in_every_reading(tmp_path, desc):
+    """A line with its own quantity and rate that make its amount is a line, whatever its first word (B-3802): read
+    so under the headings, from the PDF's own table, and on the invoice as a whole."""
+    pdf = _rent_invoice(tmp_path, [("Site visit", "1", "640.00", "640.00"), (desc, "1", "4,250.00", "4,250.00"),
+                                   ("Lab analysis", "1", "310.00", "310.00")])  # fmt: skip
+    lines = [("Site visit", 640.0), (desc, 4250.0), ("Lab analysis", 310.0)]
+    assert [(li.description, li.amount) for li in text_table_items(pdf, build_layout(pdf))] == lines
+    for tables in (False, {}):
+        r = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=tables)
+        assert [(li.description, li.amount) for li in r.line_items] == lines, tables
+    # Every row of a property's rent invoice starting with its suite: every line read, none lost.
+    charges = (("base rent - May", "4,250.00"), ("operating costs - May", "640.00"), ("parking - May", "310.00"))
+    every = [(f"Suite 210 {what}", "1", amount, amount) for what, amount in charges]
+    pdf = _rent_invoice(tmp_path / "every.pdf", every)
+    r = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables={})
+    assert [li.amount for li in r.line_items] == [4250.0, 640.0, 310.0]
+
+
+@pytest.mark.parametrize("label", ["Continued on next page", "Report", "À reporter", "Suite à la page suivante",
+                                   "Balance brought forward"])  # fmt: skip
+def test_a_carried_row_in_the_pdfs_own_table_is_still_no_line(tmp_path, label):
+    """A carried row printing only its running amount, English or French, is no line of the PDF's own table."""
+    pdf = _rent_invoice(tmp_path, [(label, "4,250.00"), ("Site visit", "1", "640.00", "640.00"),
+                                   ("Lab analysis", "1", "310.00", "310.00")])  # fmt: skip
+    items = text_table_items(pdf, build_layout(pdf))
+    assert [(li.description, li.amount) for li in items] == [("Site visit", 640.0), ("Lab analysis", 310.0)]
 
 
 # --- two readers compared row by row --------------------------------------------------------------------------------

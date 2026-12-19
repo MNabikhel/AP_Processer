@@ -47,11 +47,15 @@ _NAMED_ITEM = re.compile(r"\s+[a-z]{3,}")  # a word after a total's label: an it
 _NUMBER_CELL = re.compile(r"^[\s$€£¢()+\-–.,'%x×@#]*\d[\d\s$€£¢()+\-–.,'%x×@]*(?:[a-z]{1,3}\.?)?\s*$", re.I)
 
 # A row of a long table that sums its lines: carried from page to page ("Balance brought forward / Montant reporté",
-# "Übertrag"), or the page's own subtotal ("Page subtotal", "Sous-total de la page", "Total de la page").
+# "Übertrag"), or the page's own subtotal ("Page subtotal", "Sous-total de la page", "Total de la page"). A row
+# starting with a carried word that prints its own quantity and price is a line ("Suite 210 base rent", B-3802); one
+# named as a subtotal never is (B-2538).
+_PAGE_SUM = re.compile(
+    r"^(sub\s*-?\s*total|sous\s*-?\s*total|page\s*(?:sub\s*-?\s*)?total|total\s*(?:de\s*la\s*)?page)"
+)
 _CARRIED = re.compile(r"^(a\s*reporter|report\b|reporte|carried\s*forward|brought\s*forward|"
                       r"balance\s*(?:brought\s*|carried\s*)?forward|montant\s*report|u(?:e)?bertrag|"
-                      r"continued|suite|sub\s*-?\s*total|sous\s*-?\s*total|page\s*(?:sub\s*-?\s*)?total|"
-                      r"total\s*(?:de\s*la\s*)?page)")  # fmt: skip
+                      r"continued|suite)|" + _PAGE_SUM.pattern)  # fmt: skip
 
 # A row of the supplier's account printed in the line table, as on a statement: what was owed before this invoice
 # and what was paid since. No line of the invoice (B-2270); "Late payment charge" is one.
@@ -965,8 +969,23 @@ class _RowAmounts:
     aside: dict[int, tuple[float, Line, bool]]
 
 
-def _no_line(segs: list[Line]) -> bool:
-    return any(_CARRIED.match(p) or _ACCOUNT_ROW.match(p) for p in (plain(s.text).strip() for s in segs))
+def _no_line(segs: list[Line], priced: bool = False) -> bool:
+    """A row of the supplier's account, or a sum carried over: no line. A ``priced`` row (``_priced``) starting
+    with a carried word is a line ("Suite 210 base rent", "Report preparation"), unless named as a subtotal."""
+    words = [plain(s.text).strip() for s in segs]
+    return any((_CARRIED.match(p) and not (priced and not _PAGE_SUM.match(p))) or _ACCOUNT_ROW.match(p) for p in words)
+
+
+def _priced(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line) -> bool:
+    """The row prints its own quantity and unit price under their headings, and they make its amount: a line of the
+    invoice. A sum carried over prints the running amount alone (B-3802)."""
+    if "quantity" not in cols or "unit_price" not in cols:
+        return False
+    nums = [(s, _amounts_in(s.text)) for s in segs]
+    qty = next((f[0][0] for s, f in nums if f and abs(s.box.cx - cols["quantity"].cx) < 0.05), None)
+    price = next((f[-1][0] for s, f in nums if f and s is not amt_seg and abs(s.box.cx - cols["unit_price"].cx) < 0.07),
+                 None)  # fmt: skip
+    return qty is not None and price is not None and abs(qty * price - amount) <= 0.011
 
 
 def _row_amounts(head_row: list[Line], cols: dict[str, Box], ordered: list[list[Line]],
@@ -991,7 +1010,8 @@ def _row_amounts(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
                 pick = _under(s, read, under)
                 picked[k] = (pick[0], s, _printed_as_money(s.text[pick[1] : pick[2]]))
                 near = off
-    aside = {k: picked.pop(k) for k in list(picked) if _no_line(ordered[k])}
+    aside = {k: picked.pop(k) for k in list(picked)
+             if _no_line(ordered[k], _priced(ordered[k], cols, picked[k][0], picked[k][1]))}  # fmt: skip
     # Each line's tax printed as an amount (B-2106), and what the numbers say of the amount's column: for the
     # whole table, never for one row.
     taxes = {k: table.row_taxes(k, ordered[k]) for k in picked}
@@ -1048,7 +1068,7 @@ def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
             hanging += segs
             last = None
             continue
-        if _no_line(segs):
+        if _no_line(segs, k in picked):  # in ``picked``: a row priced as a line (``_row_amounts``)
             words = [plain(s.text).strip() for s in segs]
             carried = any(_CARRIED.match(p) for p in words)
             if k in read.aside and (not carried or (first and not items and any(_FORWARD.match(p) for p in words))):

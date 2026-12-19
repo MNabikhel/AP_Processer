@@ -166,7 +166,7 @@ def _rule_cuts(rules: list[tuple[float, float, float]], lo: float, hi: float, to
 
 
 def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], tables: list[Box]) -> list[LineReading]:
-    from .reader import _CARRIED, _LABELS, _amounts_in, plain, tax_flag_cell
+    from .reader import _CARRIED, _LABELS, _PAGE_SUM, _amounts_in, plain, tax_flag_cell
 
     header = _header(page)
     if header is None:
@@ -224,12 +224,14 @@ def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], table
         if tax_at is not None and tax_flag_cell(texts[tax_at]):
             flags, texts[tax_at] = " ".join(texts[tax_at].split()), ""
         joined = " ".join(t for t in texts if t)
-        if _CARRIED.match(plain(joined).strip()):
-            continue
+        carried = _CARRIED.match(plain(joined).strip())
+        page_sum = _PAGE_SUM.match(plain(joined).strip())
         amount_cell = texts[names.index("amount")]
         found = _amounts_in(amount_cell)
         row_box = union_all([w.box for w in row])
         y0 = min(w.box.y0 for w in row)
+        if carried and not found:
+            continue
         if not found:
             words_text = _description(texts, names, desc_at)
             near = last_y1 is not None and y0 - last_y1 <= WRAP_ROWS * text_height
@@ -246,6 +248,8 @@ def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], table
         price_text = texts[names.index("unit_price")] if "unit_price" in names else ""
         qty, price = _qty_and_price(qty_text, price_text, amount)
         ok = qty is None or price is None or abs(qty * price - amount) <= 0.011
+        if carried and (page_sum or qty is None or price is None or not ok):
+            continue  # a sum carried over; a row its own quantity and price make is a line ("Suite 210 rent", B-3802)
         items.append(LineReading(_description(texts, names, desc_at), qty, price, amount,
                                  [row_box] if row_box else [], 0.8 if ok else 0.5, source="text table",
                                  tax_flags=flags))  # fmt: skip

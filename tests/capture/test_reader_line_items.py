@@ -56,6 +56,50 @@ def test_page_subtotals_and_balances_carried_between_pages_are_no_lines():
         assert _read(words) == [("Bearing 6205-2RS", 4.0, 10.31, 41.24), ("Copy paper", 10.0, 38.65, 386.5)], label
 
 
+# A row whose description starts with a word a carried row starts with ("Suite 210 base rent", "Report preparation",
+# French "Report de rendez-vous": a postponed appointment), with its own quantity and unit price that make its amount.
+PRICED = ("Suite 210 base rent - May", "Report preparation", "Continued groundwater monitoring",
+          "Suite 210 loyer de base - mai", "Report de rendez-vous")  # fmt: skip
+
+
+def test_a_priced_line_whose_description_starts_with_a_carried_word_is_a_line():
+    """A carried row sums the lines ("Report", "Suite", "Continued" at a page's top or foot); a row with a quantity
+    and a unit price under their headings whose product is its amount is a line of the invoice, whatever its first
+    word (B-3802). Before, "Suite 210 base rent" was dropped, and a property's rent invoice had no lines at all."""
+    for desc in PRICED:
+        words = _words(*HEADINGS, *_row(0.24, "Site visit", "1", "640.00", "640.00"),
+                       *_row(0.26, desc, "1", "4,250.00", "4,250.00"),
+                       *_row(0.28, "Lab analysis", "2", "155.00", "310.00"))  # fmt: skip
+        assert _read(words) == [("Site visit", 1.0, 640.0, 640.0), (desc, 1.0, 4250.0, 4250.0),
+                                ("Lab analysis", 2.0, 155.0, 310.0)], desc  # fmt: skip
+        alone = _words(*HEADINGS, *_row(0.24, desc, "1", "4,250.00", "4,250.00"))
+        assert _read(alone) == [(desc, 1.0, 4250.0, 4250.0)], desc
+
+
+def test_a_carried_row_printing_only_a_running_amount_is_still_no_line():
+    """A carried row, English or French, at the foot of a page or the top of the next, prints its running amount
+    (in the amount's column, at times in the price's too) and no quantity that makes it: no line, as before."""
+    lines = [("Bearing 6205-2RS", 4.0, 10.31, 41.24), ("Copy paper", 10.0, 38.65, 386.5)]
+    for label in ("Continued on next page", "Continued", "Report", "À reporter", "Suite", "Suite à la page suivante",
+                  "Montant reporté de la page 1", "Sous-total de la page"):  # fmt: skip
+        cell = (label, 0.10, 0.10 + 0.008 * len(label))
+        foot = _words(*HEADINGS, *_row(0.24, "Bearing 6205-2RS", "4", "10.31", "41.24"),
+                      *_row(0.26, "Copy paper", "10", "38.65", "386.50"),
+                      (*cell, 0.28), ("427.74", 0.70, 0.748, 0.28), ("427.74", 0.852, 0.90, 0.28))  # fmt: skip
+        assert _read(foot) == lines, label
+        if "total" in label:
+            continue  # a subtotal's row above the lines ends the table: never there
+        head = _words(*HEADINGS, (*cell, 0.22), ("427.74", 0.852, 0.90, 0.22),
+                      *_row(0.24, "Bearing 6205-2RS", "4", "10.31", "41.24"),
+                      *_row(0.26, "Copy paper", "10", "38.65", "386.50"))  # fmt: skip
+        assert _read(head) == lines, label
+        # A page's number printed in the quantity's column makes no amount: still no line.
+        numbered = _words(*HEADINGS, *_row(0.24, "Bearing 6205-2RS", "4", "10.31", "41.24"),
+                          *_row(0.26, "Copy paper", "10", "38.65", "386.50"),
+                          *_row(0.28, label, "2", "427.74", "427.74"))  # fmt: skip
+        assert _read(numbered) == lines, label
+
+
 # A table whose column headings the reader doesn't know (German: "Bezeichnung", "Menge", "Einzelpreis", "Betrag"),
 # found by the table finder, with the invoice's totals inside the box found: rows read by their amount column.
 FOREIGN = [("Bezeichnung", 0.10, 0.20, 0.30), ("Menge", 0.50, 0.55, 0.30), ("Einzelpreis", 0.62, 0.72, 0.30),

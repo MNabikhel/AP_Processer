@@ -32,6 +32,7 @@ from .line_items import (  # noqa: F401
     _CARRIED,
     _CREDIT_TITLE,
     _NUMBER_CELL,
+    _PAGE_SUM,
     _THREE_PLACES,
     STRAIGHTEN_FROM,
     _heading_cells,
