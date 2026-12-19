@@ -50,6 +50,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
+from ..core.store.peek import read_only_uri
 from .fake_model import READER, FakeModel, page_key, seconds_range
 from .harness import default_workers, prepare_cases
 
@@ -902,7 +903,7 @@ class Reader:
 
     def _rows(self, sql: str, args: tuple[Any, ...] = ()) -> list[sqlite3.Row]:
         if self._conn is None:
-            self._conn = sqlite3.connect(f"{self.db.resolve().as_uri()}?mode=ro", uri=True, timeout=10,
+            self._conn = sqlite3.connect(read_only_uri(self.db.resolve(), "mode=ro"), uri=True, timeout=10,
                                          check_same_thread=False)  # fmt: skip
             self._conn.row_factory = sqlite3.Row
         try:

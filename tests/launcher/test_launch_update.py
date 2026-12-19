@@ -497,6 +497,29 @@ def test_a_database_a_newer_ap_coder_made_stops_before_anything_is_set_up(launch
     assert "nothing was changed" in out and not (data / "ap_coder.db-wal").exists()
 
 
+def test_a_database_on_a_network_path_has_its_version_read(launch, monkeypatch, tmp_path):
+    """B-2377's early read of the database's version, on a data folder on a Windows network path or a mapped drive
+    (``resolve`` makes it ``\\\\server\\share``): ``file://fileserver/...`` is refused by SQLite ("invalid uri
+    authority"), so a newer AP Coder's database read as no version and was not stopped early. It is named as
+    ``peek.read_only_uri`` names it (B-2569, B-3808): the launcher's own words, no package needed."""
+    import sqlite3
+
+    from ap_coder.core.store import peek
+
+    unc = PureWindowsPath(r"\\fileserver\home$\pat\APCoder\ap_coder.db")
+    database = SimpleNamespace(is_file=lambda: True, name="ap_coder.db", resolve=lambda: unc,
+                               with_name=lambda name: tmp_path / name)  # fmt: skip
+    opened = []
+
+    def connect(target, *args, **kwargs):
+        opened.append(str(target))
+        raise sqlite3.OperationalError("not there")
+
+    monkeypatch.setattr(launch.sqlite3, "connect", connect)
+    assert launch.recorded_schema(database) is None
+    assert opened == [peek.read_only_uri(unc, "mode=ro&immutable=1")]
+
+
 # --- A newer AP Coder than the one installed: asked first (D-231) ---------------------------------------------------
 
 

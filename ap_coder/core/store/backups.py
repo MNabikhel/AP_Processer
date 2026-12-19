@@ -36,6 +36,7 @@ from ._base import (
 from .backup_files import Retention
 from .ephemeral import without_waiting
 from .migrations import _answer_work
+from .peek import read_only_uri
 from .postings import carry_postings, saved_postings
 from .sign_in import SIGN_IN
 from .summary import SUMMARY_TRIGGERS, make_triggers
@@ -283,7 +284,7 @@ def copy_database(source: Path, dest: Path) -> Path:
     """A consistent copy of ``source`` into ``dest`` (a new file, or the database itself to put a backup back), with
     SQLite's backup: no AP Coder code opens it, so nothing is migrated."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    src = sqlite3.connect(f"{source.resolve().as_uri()}?mode=ro", uri=True)
+    src = sqlite3.connect(read_only_uri(source.resolve(), "mode=ro"), uri=True)
     try:
         target = sqlite3.connect(dest, timeout=30)
         try:
@@ -306,7 +307,7 @@ def one_file(path: Path) -> None:
 
 def accounts_in(db: Path) -> dict:
     """The user accounts and paused logins of the database file ``db`` (``users.saved_accounts``), read-only."""
-    conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+    conn = sqlite3.connect(read_only_uri(db.resolve(), "mode=ro"), uri=True, timeout=30)
     try:
         return saved_accounts(conn)
     finally:
@@ -326,7 +327,7 @@ def carry_accounts_into(db: Path, saved: dict) -> None:
 def setting_in(db: Path, key: str) -> str | None:
     """A setting of the database file ``db``, read-only: None when it has none or can't be read."""
     try:
-        conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True, timeout=30)
+        conn = sqlite3.connect(read_only_uri(db.resolve(), "mode=ro"), uri=True, timeout=30)
         try:
             row = conn.execute("SELECT value FROM settings WHERE key = ?", (key,)).fetchone()
         finally:
@@ -786,7 +787,7 @@ class BackupsMixin:
     @staticmethod
     def _check_backup_file(path: Path, name: str) -> None:
         try:
-            conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)
+            conn = sqlite3.connect(read_only_uri(path.resolve(), "mode=ro"), uri=True)
         except sqlite3.Error as exc:
             raise ValueError(f"{name} could not be opened ({exc})") from None
         try:

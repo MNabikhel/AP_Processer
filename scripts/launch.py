@@ -1457,8 +1457,13 @@ def recorded_schema(database: Path) -> int | None:
     if not database.is_file():
         return None
     how = "mode=ro" if database.with_name(database.name + "-wal").exists() else "mode=ro&immutable=1"
+    # A Windows network path (a mapped drive resolves to one) goes in the address's path, not as its authority
+    # (file:////server/share/...): SQLite refuses file://server/... (B-2569; the launcher's own copy of read_only_uri).
+    uri = database.resolve().as_uri()
+    if not uri.startswith("file:///"):
+        uri = "file:////" + uri[len("file://") :]
     try:
-        conn = sqlite3.connect(f"{database.resolve().as_uri()}?{how}", uri=True, timeout=5)
+        conn = sqlite3.connect(f"{uri}?{how}", uri=True, timeout=5)
         try:
             row = conn.execute("SELECT value FROM settings WHERE key = 'schema_version'").fetchone()
         finally:
