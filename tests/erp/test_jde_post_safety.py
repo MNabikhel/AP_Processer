@@ -13,7 +13,9 @@ import zipfile
 
 import pytest
 
+from ap_coder.core.store import Store, backup_files
 from ap_coder.erp import jde_ais, jde_post, jde_settings
+from ap_coder.ops import server_update
 from ap_coder.web.pages import exports
 from tests.erp.test_jde import ON, QC
 from tests.erp.test_jde_post import batch_of, connect, long_after_the_loss
@@ -405,6 +407,43 @@ def test_a_restore_never_forgets_a_voucher_jde_holds(tmp_path, ais):
     jde_post.retry_queue(store)
     assert statuses(store, batch) == {1: jde_post.POSTED, 2: jde_post.POSTED}
     assert len(finals(ais)) == 2  # each sent once
+
+
+def test_going_back_after_a_server_update_never_forgets_a_voucher_jde_holds(tmp_path, ais):
+    """server-update --back (and an update rolled back) puts the pre-update backup back with ``put_back``: the vouchers
+    the newer version posted stay posted, as a restore keeps them (B-3798)."""
+    store, batch = batch_of(tmp_path, ais, ON, QC)
+    jde_post.dry_run(store, batch)
+    backup = server_update.safety_copy(store.path, "before-update-9.9.9")  # both vouchers only checked
+    key_before = jde_post.installation_id(store)
+    connect(store, ais)
+    jde_post.post(store, batch)  # the newer version posts both
+    assert statuses(store, batch) == {1: jde_post.POSTED, 2: jde_post.POSTED}
+    server_update.put_back(backup, store.path)  # server-update --back
+    store = Store(store.path)
+    rows = {p["invoice_id"]: p for p in jde_post.postings(store, batch)}
+    assert rows[1]["status"] == jde_post.POSTED and rows[2]["status"] == jde_post.POSTED
+    assert all(p["verify"] and p["maybe_sent"] for p in rows.values())
+    assert set(jde_post.left_out_of_files(store, batch)) == {1, 2}  # never loaded again from the batch files
+    assert "can't be undone" in jde_post.undo_problem(store, batch)
+    assert jde_post.installation_id(store) != key_before  # new keys from here on
+    with pytest.raises(ValueError, match="Nothing in this batch is ready"):
+        jde_post.post(store, batch)
+    assert len(finals(ais)) == 2  # each sent once
+
+
+def test_going_back_keeps_the_vouchers_jde_holds_even_when_the_files_cant_all_be_put_back(tmp_path, ais, monkeypatch):
+    """The database is the backup's once copied: a failure putting the files back (said by its callers, the older
+    version started all the same) never leaves it without the vouchers posted since."""
+    store, batch = batch_of(tmp_path, ais, ON)
+    jde_post.dry_run(store, batch)
+    backup = server_update.safety_copy(store.path, "before-update-9.9.9")
+    connect(store, ais)
+    jde_post.post(store, batch)
+    monkeypatch.setattr(backup_files, "restore_files", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    with pytest.raises(OSError, match="disk full"):
+        server_update.put_back(backup, store.path)
+    assert statuses(Store(store.path), batch) == {1: jde_post.POSTED}
 
 
 def test_after_a_restore_a_checked_voucher_is_looked_up_before_it_is_sent(tmp_path, ais):

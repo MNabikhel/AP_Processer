@@ -17,7 +17,7 @@ from typing import BinaryIO
 import pytest
 
 from ap_coder.core import paths
-from ap_coder.core.store import Store, backup_files
+from ap_coder.core.store import Store, backup_files, postings
 from ap_coder.ops import cli, server_update, service
 
 GOOD = "correct horse battery"
@@ -450,6 +450,21 @@ def test_a_backup_without_the_accounts_tables_never_leaves_the_server_with_none(
     assert [u[0] for u in _accounts(server["db"])] == ["boss"]
     with sqlite3.connect(server["db"]) as conn:
         assert conn.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+
+
+def test_back_with_nothing_posted_to_jd_edwards_leaves_the_database_as_the_backup_has_it(server):
+    """D-105's postings are carried across only when there are some: with none, the database an older version opens
+    is the backup's, no table added and no installation id started."""
+    backup = Store(server["db"]).backup_now("older")
+    with sqlite3.connect(backup) as conn:  # a version before the postings ledger
+        conn.execute("DROP TABLE IF EXISTS jde_postings")
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master")}
+    server_update.put_back(backup, server["db"])
+    with sqlite3.connect(server["db"]) as conn:
+        assert {r[0] for r in conn.execute("SELECT name FROM sqlite_master")} == tables
+    assert not (server["data"] / postings.INSTALLATION_FILE).exists()
+    assert not (server["data"] / postings.LEDGER_FILE).exists()
+    assert _marker(server["db"]) == "as before the update"
 
 
 def test_a_failed_update_puts_the_backup_back_with_the_current_accounts(server):

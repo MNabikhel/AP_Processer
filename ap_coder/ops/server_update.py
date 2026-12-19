@@ -31,7 +31,8 @@ When 2 to 6 fail, nothing was stopped or changed: the old version kept serving. 
 back, the service switched back to the old folder and started again. The previous folder is kept: ``server-update
 --back`` goes back to it and puts back the pre-update backup (an older version refuses a database a newer one has
 changed). Putting a backup back keeps the user accounts and paused logins as they are, and logs everyone out
-(``put_back``, D-101); it puts back the invoice files as they were then, the ones added since moved aside (D-143).
+(``put_back``, D-101), and the vouchers posted to JD Edwards since stay posted (D-105); it puts back the invoice files
+as they were then, the ones added since moved aside (D-143).
 What it does is recorded in server.json (``folder``, ``previous_folder``, ``pre_update_backup``, ``history`` with
 the times) and in the record of installs (``~/.ap_coder/settings.json``), as the laptop updater does. Where it is
 is in ``service/update.json`` at each step: an update cut short (a power cut) is dealt with at the next
@@ -59,6 +60,7 @@ from ..core import paths
 from ..core.paths import PROJECT_DIR, private_dir
 from ..core.store.backups import CopyAhead, accounts_in, carry_accounts_into, copy_database, one_file, setting_in
 from ..core.store.ephemeral import forget_waiting
+from ..core.store.postings import carry_postings_into, postings_in
 from . import service
 from . import update_recovery as recovery
 from .offline import sha256 as file_sha256
@@ -190,14 +192,20 @@ def put_back(backup: Path, db: Path) -> FilesRestored:
     off, a password changed since, or a session (D-101). A backup older than the accounts gets their tables, so the
     server is never left with no account. Then the files of the data folder as the backup lists them (D-143; what is
     there now and was not then is moved aside): what was done with them is returned. Never while a backup or a
-    restore runs (``backup_files.exclusive``: raises ``backup_files.Busy`` with nothing changed, B-1559)."""
+    restore runs (``backup_files.exclusive``: raises ``backup_files.Busy`` with nothing changed, B-1559). The JD
+    Edwards vouchers posted since are kept, as a restore keeps them (``carry_postings_into``, D-105), once the files
+    are back (the ledger with them), and even when they could not all be put back."""
     from ..core.store import backup_files
 
     with backup_files.exclusive(db.parent):
         saved = accounts_in(db) if db.exists() else {}
+        postings = postings_in(db) if db.exists() else {}
         copy_database(backup, db)
         carry_accounts_into(db, saved)
-        return backup_files.restore_files(backup, db.parent)
+        try:
+            return backup_files.restore_files(backup, db.parent)
+        finally:
+            carry_postings_into(db, postings)
 
 
 # The lock of one load of JD Edwards' files at a time (D-399), held while the database is backed up, migrated and
