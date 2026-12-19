@@ -401,6 +401,18 @@ def test_a_tax_line_with_the_suppliers_number_and_no_amount_gives_no_tax(tmp_pat
     assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
 
 
+@pytest.mark.parametrize("row", [
+    "HST 13% 123456782RT0001", "GST/HST #123456782RT0001 13%", "TVH 13 % 123456782RT0001",
+    "TVQ 9,975 % 1234567890TQ0001",
+])  # fmt: skip
+def test_the_suppliers_number_and_the_rate_alone_take_no_figure_from_the_lines_below(tmp_path, row):
+    """B-3816: the supplier's number and the rate printed in a heading, a figure on a line under them. B-3800 read
+    such a row as a tax line, and with no amount on it looked below and took the figure as the tax."""
+    cells = [*_TAX_NUMBER_HEAD, (50, 108, row), (50, 124, "12.50"), (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "reg.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 

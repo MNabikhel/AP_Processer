@@ -238,6 +238,11 @@ def _label_box(hit: _LabelHit) -> Box:
     return union_all([w.box for w in words]) or hit.line.box
 
 
+# "TPS (824373609RT0001)  $3.82": a receipt prints the supplier's number in brackets after the tax's label, its amount
+# further right (B-329), or under it.
+_BRACKETED_REG = re.compile(r"\s*[(（\[]\s*\d{9,10}\s*(?:RT|TQ)\s*\d{4}\s*[)）\]]\s*$", re.I)
+
+
 def _registration_line(line: Line, hit: _LabelHit) -> bool:
     after = line.text[hit.end :]
     if hit.field == "other_charges":
@@ -577,12 +582,11 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if field in AMOUNT_FIELDS and _totals_heading_row(lines, line):
             out += _column_foot(field, hit, lines)
             continue
-        if (
-            field in AMOUNT_FIELDS
-            and _registration_line(line, hit)
-            and _tax_line_number(line.text[hit.end :], alone=True) is None
-        ):
+        number_row = field in AMOUNT_FIELDS and _registration_line(line, hit)
+        if number_row and _tax_line_number(rest, alone=True) is None:
             continue  # "GST/HST Reg. No.: 988130969 RT0003": the number's label, not the tax amount's
+        # "HST 13% 123456782RT0001": a tax line's amount is on its row; a figure under it is another line's (B-3800).
+        on_its_row = number_row and not _BRACKETED_REG.match(rest)
         if field == "other_charges" and not _TOTALS_BLOCK_WORD.match(hit.label_text) and _table_row(lines, line):
             continue  # "Shipping cartons 18x12x12 | 100 | 47.04 | 4,704.00": a product, not the freight
         got = None
@@ -623,7 +627,7 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if got is None and field in _RIGHTMOST:
             # "abzgl. Sondernachlass | 10% | von | 147,30 | -14,73": words and a base before the amount.
             got = _rightmost_tax(field, hit, lines, line)
-        if got is None:
+        if got is None and not on_its_row:
             lb = _label_box(hit)
             for other in _below(lines, line, lb)[:3]:
                 if _own_label(other, field):
