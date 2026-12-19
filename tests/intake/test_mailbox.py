@@ -328,3 +328,67 @@ def test_given_a_list_unpack_folder_collects_the_emails_it_could_not_open_and_re
         assert unpack_folder(tmp_path, now=later, locked=None) == without
     assert without == ["damaged.eml", mailbox.Unpacked("good.eml", "Invoice INV-1")]
     assert locked == [tmp_path / "locked.msg"]
+
+
+def _photo() -> bytes:
+    """A phone's photo of an invoice (a JPEG, about 60 KB: no logo)."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    page = Image.new("RGB", (1200, 1600), "white")
+    draw = ImageDraw.Draw(page)
+    for y in range(80, 1500, 40):
+        draw.text((80, y), f"Northgate Supply Ltd  INVOICE NG-4521  line {y}  12.50", fill="black")
+    out = io.BytesIO()
+    page.save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+def test_a_photo_named_as_a_pdf_in_an_email_goes_to_the_review_queue_as_in_the_invoices_folder(tmp_path):
+    """A photo of an invoice emailed under a ".pdf" name was left out as "named as a PDF but is not one", not saved
+    beside the email, and the email waited for a person, though the same file dropped in the folder is read as the
+    picture it is (B-260). It is kept under its real kind, so it goes to the review queue (B-3848)."""
+    photo = _photo()
+    assert len(photo) > 15_000
+    m = EmailMessage()
+    m["Subject"] = "Invoice NG-4521"
+    m["From"] = "ar@northgate.example"
+    m.set_content("Please find invoice NG-4521 attached.")
+    m.add_attachment(photo, maintype="application", subtype="pdf", filename="NG-4521.pdf")
+    (tmp_path / "Invoice NG-4521.eml").write_bytes(m.as_bytes())
+    result = unpack(tmp_path / "Invoice NG-4521.eml")
+    assert result.skipped == [] and result.held == []
+    assert [p.name for p in result.saved] == ["Invoice NG-4521 - NG-4521.jpg"]
+    assert result.saved[0].parent == tmp_path and result.saved[0].read_bytes() == photo
+    assert not result.triage.needs_person and (tmp_path / "emails" / "Invoice NG-4521.eml").exists()
+
+
+def test_each_kind_of_picture_named_as_a_pdf_is_kept_as_what_it_is_and_logos_web_pages_and_text_are_not():
+    """B-3848: a picture of each kind AP Coder reads, sent with a ".pdf" name, is kept under its own
+    extension; a small or inline one is still a logo, a scan (TIFF) never is, and a web page or text with a ".pdf"
+    name is still left out."""
+    pad = b"0" * 40_000
+    pictures = {"jpg": b"\xff\xd8\xff\xe0" + pad, "png": b"\x89PNG\r\n\x1a\n" + pad, "tif": b"II*\x00" + pad,
+                "bmp": b"BM" + pad, "gif": b"GIF89a" + pad, "webp": b"RIFF\x00\x00\x00\x00WEBPVP8 " + pad,
+                "heic": b"\x00\x00\x00\x18ftypheic" + pad}  # fmt: skip
+    m = EmailMessage()
+    m["Subject"] = "Invoices"
+    m.set_content("Attached.")
+    for kind, content in pictures.items():
+        m.add_attachment(content, maintype="application", subtype="pdf", filename=f"scan {kind}.pdf")
+    m.add_attachment(b"\x89PNG\r\n\x1a\n" + b"0" * 400, maintype="image", subtype="png", filename="logo.pdf")
+    m.add_attachment(b"\xff\xd8\xff\xe0" + pad, maintype="image", subtype="jpeg", filename="sign.pdf",
+                     cid="<sign>", disposition="inline")  # fmt: skip
+    m.add_attachment(b"II*\x00" + b"0" * 400, maintype="application", subtype="pdf", filename="fax.pdf")
+    m.add_attachment(b"<!DOCTYPE html><html><body>Sign in</body></html>", maintype="application", subtype="pdf",
+                     filename="portal.pdf")  # fmt: skip
+    m.add_attachment(b"Invoice INV-1 total 12.50", maintype="application", subtype="pdf", filename="notes.pdf")
+    mail = read_eml(m.as_bytes())
+    assert [n for n, _ in mail.found] == [f"scan {kind}.{kind}" for kind in pictures] + ["fax.tif"]
+    assert mail.skipped == [
+        "logo.pdf (a small or inline picture, e.g. a logo)",
+        "sign.pdf (a small or inline picture, e.g. a logo)",
+        "portal.pdf (named as a PDF but is not one)",
+        "notes.pdf (named as a PDF but is not one)",
+    ]
