@@ -522,7 +522,8 @@ def test_a_database_on_a_network_path_has_its_version_read(launch, monkeypatch, 
 
 def test_a_database_whose_path_cannot_be_resolved_reads_as_no_version(launch, tmp_path):
     """A network path that goes away while the launcher looks (``resolve`` raises): the early version read answers no
-    version, as it did before its address was made for a network path (B-3808, B-3811), rather than stopping the launcher."""
+    version, as it did before its address was made for a network path (B-3808, B-3811), rather than stopping the
+    launcher."""
 
     def gone():
         raise OSError(64, "The specified network name is no longer available")
