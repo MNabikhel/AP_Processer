@@ -17,8 +17,9 @@ How a running AP Coder is found:
   through its process, found as the owner of its port whose command line runs ``streamlit run`` on AP Coder's
   dashboard.
 * ``python -m ap_coder watch`` and ``read-pages`` leave ``<data folder>/.ap_coder_worker-<pid>.json`` (pid, command,
-  folder, version, started) while they run: an older one is stopped through its process (as Ctrl+C, then ended),
-  before the update deletes the .venv it runs from.
+  folder, version, build, started) while they run: an older one (or this folder's of another build, or of no build
+  said: from before B-3825) is stopped through its process (as Ctrl+C, then ended), before the update deletes the
+  .venv it runs from.
 
 A server-mode AP Coder (HTTPS, sign-in: the team's) is none of these: it is never stopped nor joined from here. The
 launcher asks for it first (``launch.team_server_instead``, ``ap_coder/ops/safety.py:team_server``, D-211).
@@ -211,7 +212,8 @@ class Worker:
     folder: str = ""
     note: Path | None = None
     legacy: bool = False  # (judged like a server)
-    build: str = ""  # the commit of the code it runs, as a dashboard's ("": not said, by an AP Coder before B-3825)
+    build: str = ""  # the commit of the code it runs, as a dashboard's ("": not said)
+    unsaid: bool = False  # its note has no build at all: written by an AP Coder from before B-3825
 
     def name(self) -> str:
         build = f" (build {self.build})" if self.build else ""
@@ -251,7 +253,8 @@ def workers(data: Path | None) -> list[Worker]:
                 pass
             continue
         found.append(Worker(pid, str(record.get("command") or ""), str(record.get("version") or ""),
-                            str(record.get("folder") or ""), note, build=str(record.get("build") or "")))  # fmt: skip
+                            str(record.get("folder") or ""), note, build=str(record.get("build") or ""),
+                            unsaid="build" not in record))  # fmt: skip
     return found
 
 
@@ -495,7 +498,10 @@ def take_over(root: Path, version: str, ports: list[int], data: Path | None,
     for worker in workers(data):  # an older watch / read-pages on the same data: stopped too (a newer one is left)
         if here_only and not same_folder(worker.folder, root):
             continue
-        if judge(worker, root, version, build) != "older":  # (this folder's of another build too, as a server's)
+        verdict = judge(worker, root, version, build)  # (this folder's of another build too, as a server's)
+        if verdict == "same" and build and worker.unsaid:  # code from before B-3825: this folder's has changed since
+            verdict = "older"
+        if verdict != "older":
             continue
         say(f"{worker.name()} is still running: stopping it, so this version takes over.")
         if stop_worker(worker):

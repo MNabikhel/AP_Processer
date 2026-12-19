@@ -158,6 +158,30 @@ def test_watch_and_read_pages_say_in_the_data_folder_that_they_run(tmp_path, mon
     assert len(seen) == 2 and list(data.glob(".ap_coder_worker-*")) == []  # removed when each stopped
 
 
+def test_a_build_that_cannot_be_told_never_stops_watch_from_running(tmp_path, monkeypatch):
+    """B-3853: the worker's note says its build since B-3825, worked out as it starts; in a checkout whose git answered
+    in words Windows' code page can't read (git refusing a folder owned by another account, its path holding an "Á",
+    for a scheduled task run as that account), working it out raised, and ``watch`` / ``read-pages`` no longer
+    started at all. A build that can't be told is left unsaid ("") and the command runs, as a note that can't be
+    written never stops it."""
+    from ap_coder.core import paths
+
+    def cannot(folder):
+        raise UnicodeDecodeError("charmap", b"\x81", 0, 1, "character maps to <undefined>")
+
+    data = paths.private_dir()
+    seen = []
+    monkeypatch.setattr(cli, "build_stamp", cannot)
+
+    def check(*args):
+        seen.extend(json.loads(p.read_text(encoding="utf-8"))["build"] for p in data.glob(".ap_coder_worker-*.json"))
+        return 0, 0
+
+    monkeypatch.setattr(cli, "watch_once", check)
+    assert cli.main(["--env-file", str(tmp_path / "none.env"), "--db", str(tmp_path / "a.db"), "watch", "--once"]) == 0
+    assert seen == [""] and list(data.glob(".ap_coder_worker-*")) == []
+
+
 def test_cli_labels_with_nothing_processed_writes_nothing(tmp_path, capsys):
     dest = tmp_path / "labels.xlsx"
     args = ["labels", "--predictions", str(tmp_path / "out"), "-o", str(dest)]

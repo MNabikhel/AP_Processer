@@ -282,31 +282,53 @@ def test_an_older_builds_read_pages_from_this_folder_is_stopped_when_a_newer_bui
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="reads the process's command line through /proc or ps")
-def test_this_builds_own_worker_and_one_that_does_not_say_its_build_are_left_running(running, tmp_path, monkeypatch):
+def test_this_builds_own_worker_is_left_running(running, tmp_path, monkeypatch):
     """This folder's own watch is never stopped by a start of the same build, however the build is told (here a folder
-    with neither a build stamp nor git: a hash of its code), and a worker from before the notes said a build is judged
-    as before (left running)."""
-    from ap_coder import __version__
+    with neither a build stamp nor git: a hash of its code)."""
     from ap_coder.core import paths
 
     data = tmp_path / "data"
     data.mkdir()
     folder = _folder(tmp_path / "AP Coder")
     own = _fake_worker(tmp_path, "watch")
-    unsaid = _fake_worker(tmp_path, "read-pages")
     try:
-        _worker_note(data, unsaid, "read-pages", folder, __version__)  # (no build: an AP Coder from before this fix)
         with _real_note(monkeypatch, data, own, "watch", folder):
             ident = paths.install_identity(folder)
             assert ident["code"]
             said: list[str] = []
             verdict = running.take_over(folder, ident["version"], [], data, say=said.append, build=ident["code"])
             assert verdict == ("clear", None) and said == []
-            assert own.poll() is None and unsaid.poll() is None
+            assert own.poll() is None
     finally:
-        for proc in (own, unsaid):
-            proc.kill()
-            proc.wait()
+        own.kill()
+        own.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="reads the process's command line through /proc or ps")
+def test_a_read_pages_from_before_workers_said_their_build_is_stopped_by_the_first_newer_build(running, tmp_path):
+    """B-3853: every release is 0.3.0 for now, so the first build unzipped over the folder after B-3825 found the
+    read-pages of the build before it judged as the same AP Coder: its note says no build at all (an AP Coder from
+    before B-3825), and was left running on the data. A note without a build, from this folder and version, is
+    older code than any start that knows its build; a start that doesn't (the installer) judges it as before."""
+    from ap_coder import __version__
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = _folder(tmp_path / "AP Coder", build="b2b2b2b")
+    before = _fake_worker(tmp_path, "read-pages")
+    try:
+        _worker_note(data, before, "read-pages", folder, __version__)  # (as running_note wrote it before B-3825)
+        said: list[str] = []
+        assert running.take_over(folder, __version__, [], data, say=said.append) == ("clear", None)
+        assert said == [] and before.poll() is None  # (no build to judge by: left, as before)
+        verdict = running.take_over(folder, __version__, [], data, say=said.append, build="b2b2b2b")
+        assert verdict == ("clear", None)
+        assert said and "read-pages" in said[0] and "Stopped it" in said[1]
+        assert before.wait(timeout=10) is not None
+        assert not list(data.glob(".ap_coder_worker-*"))
+    finally:
+        before.kill()
+        before.wait()
 
 
 def test_only_ap_coder_processes_are_ever_ended(running):

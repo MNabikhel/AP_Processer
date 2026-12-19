@@ -933,8 +933,11 @@ def running_note(command: str) -> Iterator[None]:
     invoices into the same database. The build is told as the dashboard tells it (``build_stamp``'s commit, which the
     launcher compares with its own). A note that can't be written never stops the command."""
     path: Path | None = private_dir() / WORKER_FILE.format(pid=os.getpid())
-    note = {"pid": os.getpid(), "command": command, "folder": str(PROJECT_DIR), "version": __version__,
-            "build": build_stamp(PROJECT_DIR)["commit"],
+    try:
+        build = build_stamp(PROJECT_DIR)["commit"]
+    except Exception:  # noqa: BLE001 - e.g. git's words unreadable in the code page: left unsaid, the command runs
+        build = ""
+    note = {"pid": os.getpid(), "command": command, "folder": str(PROJECT_DIR), "version": __version__, "build": build,
             "started": dt.datetime.now().isoformat(timespec="seconds")}  # fmt: skip
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
