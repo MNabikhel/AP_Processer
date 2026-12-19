@@ -821,7 +821,10 @@ def _prefill(
     keep = {k for k in keep if 0 <= k < n}
     charged = charged_types(tax_lines)
     codes, how, said = _kept_or_printed(items, printed, legend, keep, charged)
-    learned_exempt, disputed = _learned_codes(learned, keep | set(said), charged, codes, how, collects)
+    # A line printed exempt from a tax and nothing else is not given the vendor's history; one printed with its taxes
+    # too ("GE") takes the exemptions of it as a printed "G" does
+    unread = {k for k in said if codes[k] is None}
+    learned_exempt, disputed = _learned_codes(learned, keep | unread, charged, codes, how, collects)
     check: set[int] = set(disputed)
     unallocated, ambiguous = _solved_codes(items, tax_lines, charged, codes, how, check, rate_for, said)
     _write_codes(items, tax_lines, charged, codes, how, keep, learned_exempt, check, collects_now, said)
@@ -942,7 +945,8 @@ def _write_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str],
                 how: list[str], keep: set[int], learned_exempt: dict[int, list[str]], check: set[int],
                 collects_now: Callable[[str], bool], said: Mapping[int, list[str]]) -> None:  # fmt: skip
     """Each line's taxes, status and exemptions written into ``items`` (with the notes a person reads), from its
-    code and how it got it; a tax a line is printed exempt from (``said``) is exempt, neither due nor inferred."""
+    code and how it got it; a tax a line is printed exempt from (``said``) is exempt, not inferred (the PST of a
+    vendor that does not collect it still due: a person looks), and a line that carries none is Exempt."""
     n = len(items)
     canadian = [t for t in charged if t in CANADIAN_TAX_TYPES]
     pst_name = tax_name(
@@ -966,10 +970,12 @@ def _write_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str],
             if {"GST", "HST"} & set(taxes):  # GST lines beside HST lines (two provinces): neither is an exemption
                 exempt = [t for t in exempt if t not in ("GST", "HST")]
             printed_exempt = said.get(k, [])
-            if "PST" in exempt and not collects_now("PST") and "PST" not in printed_exempt:
-                exempt.remove("PST")  # out of province, or no PST number: due, not exempt
-            if not taxes and canadian and set(exempt) == set(canadian):
-                if all(collects_now(t) or t in printed_exempt for t in PROVINCIAL):
+            if "PST" in exempt and not collects_now("PST"):
+                exempt.remove("PST")  # out of province, or no PST number: due, not exempt, printed exempt or not
+            if not taxes and printed_exempt:  # printed exempt from a tax and carrying none: Exempt, as it always read
+                status, exempt = EXEMPT, []
+            elif not taxes and canadian and set(exempt) == set(canadian):
+                if all(collects_now(t) for t in PROVINCIAL):
                     status, exempt = EXEMPT, []
                 else:  # no PST/QST charged says nothing of a tax the vendor never collects: due on it (B-788)
                     check.add(k)
