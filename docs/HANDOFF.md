@@ -304,8 +304,8 @@ python -m ap_coder serve          # the dashboard on http://127.0.0.1:8501 or th
 python -m ap_coder doctor         # what is set up and what is missing
 python scripts/pilot_check.py     # reads the 10 sample invoices, compares with samples/ground_truth (no AI needed)
 python scripts/check.py           # after a change: ruff on the changed files, then their tests (a minute or two)
-python -m pytest -q               # the default test tier: all but the slow tests (about 9,000, about 15 minutes)
-python -m pytest -q -m ""         # everything (about 10,000, about 37 min; browser tests, with Playwright: 13 min more)
+python -m pytest -q               # the default test tier: all but the slow tests (about 10,000, about 15 minutes)
+python -m pytest -q -m ""         # everything (about 11,000, about 37 min; browser tests, with Playwright: 13 min more)
 ruff check ap_coder tests scripts && ruff format --check ap_coder tests scripts
 ```
 

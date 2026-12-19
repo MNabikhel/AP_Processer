@@ -520,8 +520,8 @@ tests/               offline test suite (Azure clients and LM Studio mocked)
 ```
 
 Check a change with `python scripts/check.py` (ruff on the changed files, then their tests: a minute or two).
-`pytest` runs all but the slow tests: about 9,000 tests in about 15 minutes. `pytest -m ""` runs everything, as CI does:
-about 10,000 tests in about 37 minutes, the browser tests skipping as they do without Playwright and Chromium; with them
+`pytest` runs all but the slow tests: about 10,000 tests in about 15 minutes. `pytest -m ""` runs everything, as CI does:
+about 11,000 tests in about 37 minutes, the browser tests skipping as they do without Playwright and Chromium; with them
 they run too, about 13 minutes more (CI runs them in a job of their own). Both serially on a quiet 4-core machine
 (November 2026: the sums of tests/test_times.json, which CI measures every night: `python -m tests.times pull`, D-339,
 brings them in); beside other runs on the same cores, about one and a half times that. CI splits the whole suite
