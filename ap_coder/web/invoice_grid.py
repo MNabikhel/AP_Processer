@@ -330,7 +330,9 @@ def apply_rules(store: Store, coding: InvoiceCoding, draft: Draft, invoice_id: i
     changed = [n for n, (li, new) in enumerate(zip(coding.line_items, coded.line_items, strict=True))
                if code(li) != code(new)]  # fmt: skip
     frame = lines_frame(draft.lines)
-    numbered = frame.assign(line_number=pd.to_numeric(frame["line_number"], errors="coerce"))
+    # A row with neither description nor amount is no line of the coding (review.coding_from_inputs): no number here
+    blank = frame.apply(lambda row: all(is_blank(row.get(k)) for k in ("description", "amount")), axis=1)
+    numbered = frame.assign(line_number=pd.to_numeric(frame["line_number"], errors="coerce").where(~blank))
     done = []
     for n, c in zip(changed, changes, strict=True):
         at = grid_row(numbered, coding, n)

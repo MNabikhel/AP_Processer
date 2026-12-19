@@ -204,6 +204,24 @@ def test_a_rule_codes_only_its_own_line_when_lines_number_again_from_1(client, s
     assert [(c["gl_from"], c["gl_to"]) for c in recorded] == [(ai_answer, gl)]
 
 
+def test_a_rule_codes_its_own_line_past_a_cleared_line_of_the_same_number(client, store):
+    """B-3803: a line whose description and amount the reviewer cleared is no line of the coding, yet Apply the coding
+    rules counted it among the rows with its number: on an invoice numbering its lines again from 1, a rule for the
+    delivery (line 2 of page 2) went on the cleared line 2 of page 1 and the delivery kept 6800, though the screen
+    said "Rules applied to 1 line"."""
+    page_2_again = [{**li, "line_number": n} for li, n in zip(gt()["line_items"], (1, 2, 3, 1, 2), strict=True)]
+    invoice_id = add_clean(store, line_items=page_2_again)
+    store.save_coding_rules([Rule("", "delivery", "6900")])
+
+    def clear_rack_server(rows):
+        rows[1] = {**rows[1], "description": "", "amount": ""}
+        return rows
+
+    answer = post(client, f"/review/{invoice_id}/apply-rules", form_of(store, invoice_id, clear_rack_server)).json()
+    assert answer["ok"] and answer["toast"]["text"] == "Rules applied to 1 line."
+    assert _selected(answer["lines"])[4] == "6900"
+
+
 def test_a_credit_note_is_not_shown_as_due(client, store, setup_demo_template):
     fill_from(store, setup_demo_template)
     credit = next(i for i in store.list_invoices() if (i["grand_total"] or 0) < 0)
