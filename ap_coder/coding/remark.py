@@ -42,13 +42,23 @@ _EN = ("January", "February", "March", "April", "May", "June", "July", "August",
        "November", "December")  # fmt: skip
 _FR = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
        "décembre")  # fmt: skip
-# A month as written (no case, no accents) -> (its number, how it is written: "long", "short" or "fr"). The same
+# The French months written short, as the Office québécois de la langue française shortens them (its "Abréviation
+# des noms de mois": mars, mai, juin and août are too short to be), with the full stop after them left as written.
+_FR_SHORT = ("janv", "févr", "mars", "avr", "mai", "juin", "juill", "août", "sept", "oct", "nov", "déc")
+# A month as written (no case, no accents) -> (its number, how it is written: "long", "short", "fr" or "fr-short"),
+# and the French short forms with an accent as they are written ("déc": "dec" is December in English). The same
 # words ``supplier_prior.remark_shape`` takes out of a remark.
 _MONTH_OF: dict[str, tuple[int, str]] = {
     word: (n, how)
     for n, (en, fr) in enumerate(zip(_EN, _FR, strict=True), 1)
     for word, how in ((_fold(fr), "fr"), (en.lower(), "long"), (en[:3].lower(), "short"))  # ("may": short)
 } | {"sept": (9, "short")}
+_MONTH_OF |= {
+    word: (n, "fr-short")
+    for n, short in [*enumerate(_FR_SHORT, 1), (2, "fév"), (7, "juil")]  # (two more often written: OQLF's "FÉV")
+    for word in {short, _fold(short)}
+    if word not in _MONTH_OF and _fold(word) not in {_fold(fr) for fr in _FR}  # (mars, mai, juin, août: "fr")
+}
 _MONTH = "|".join(sorted({*_MONTH_OF, *_FR}, key=len, reverse=True))
 _NOT_AFTER, _NOT_LETTER = r"(?<![^\W_])", r"(?![^\W\d_])"  # not right after a letter or digit; no letter next
 _JOINS = "_/\\-\u2010\u2011\u2013\u2014"  # what joins a label to its number besides ":.#": "INV-54001", "INV_54001"
@@ -60,7 +70,7 @@ _LABEL_END = rf"\s*(?:[:.#{_JOINS}]\s*)*(?:no\.?|n°|#)?\s*(?:[:.#{_JOINS}]\s*)*
 # ("job 2025-07A", "A-11/2025") is none of them.
 _VARYING = re.compile(
     rf"{_NOT_AFTER}(?:(?P<label>(?:invoice|inv|facture|fact|fac){_LABEL_END})(?P<labelled>\d{{5,}}[\w-]*)"
-    rf"|(?P<month>{_MONTH}){_NOT_LETTER}(?:(?P<gap>\.?\s*[/'-]?\s*)(?P<month_year>(?:20)?\d\d)(?!\d))?"
+    rf"|(?P<month>{_MONTH}){_NOT_LETTER}(?P<dot>\.)?(?:(?P<gap>\s*[/'-]?\s*)(?P<month_year>(?:20)?\d\d)(?!\d))?"
     r"|(?P<q>q)(?P<quarter>[1-4])(?![^\W_])"
     r"|(?P<date>(?:19|20)\d\d[/-]\d\d?[/-]\d\d?|\d\d?[/-]\d\d?[/-](?:19|20)\d\d)(?!\w)"
     r"|(?P<ym_year>(?:19|20)\d\d)(?P<ym_sep>[/-])(?P<ym_month>\d\d?)(?![\w/-])"
@@ -73,8 +83,8 @@ _OWN_LABEL = re.compile(rf"^(?:invoice|inv|facture|fact|fac){_LABEL_END}-?\s*(?=
 _ACCOUNT_LABEL = re.compile(rf"(?:acct|account|a/c|compte|cust|customer|client|contract|contrat){_LABEL_END}$", re.I)
 # A month an invoice line names: any month with a year after it ("Apr 30, 2026", "mai 2026", "Mar/26"), or a month
 # written in full that is no other word ("may" and "mai" are).
-_ALONE = "|".join(sorted({w for w in (*_MONTH_OF, *_FR) if _MONTH_OF[_fold(w)][1] != "short" and w != "mai"},
-                         key=len, reverse=True))  # fmt: skip
+_ALONE = "|".join(sorted({w for w in (*_MONTH_OF, *_FR) if _MONTH_OF[_fold(w)][1] not in ("short", "fr-short")
+                          and w != "mai"}, key=len, reverse=True))  # fmt: skip
 _LINE_MONTH = re.compile(
     rf"{_NOT_AFTER}(?:(?P<dated>{_MONTH}){_NOT_LETTER}\.?(?:[\s\d,./–-]{{0,12}}?(?<!\d)(?P<y4>20\d\d)|\s*[/'-]\s*"
     rf"(?P<y2>\d\d))(?!\d)|(?P<alone>{_ALONE}){_NOT_LETTER})",
@@ -210,9 +220,20 @@ def _cased(word: str, like: str) -> str:
     )
 
 
+def _how(written: str) -> tuple[int, str]:
+    """(the month's number, how it is written) of a month as written: ``_MONTH_OF``'s, "déc" with its accent French."""
+    return _MONTH_OF.get(written.lower()) or _MONTH_OF[_fold(written)]
+
+
 def _month_like(written: str, month: int, plain: bool) -> str:
-    """Month ``month`` as ``written`` writes its own: in full, in three letters or in French, in its case."""
-    how = _MONTH_OF[_fold(written)][1]
+    """Month ``month`` as ``written`` writes its own: in full, in three letters, in French, or in French written short
+    (its own month as written: "juil." stays), in its case."""
+    number, how = _how(written)
+    if how == "fr-short":
+        if number == month:
+            return written
+        name = _FR_SHORT[month - 1]
+        return _cased(_fold(name) if plain and name != "déc" else name, written)
     name = _EN[month - 1] if how == "long" else _EN[month - 1][:3] if how == "short" else _FR[month - 1]
     return _cased(_fold(name) if plain else name, written)
 
@@ -249,18 +270,21 @@ def with_period(remark: str, period: Period | None, invoice_number: Any = "", wr
         if found["labelled"]:
             return f"{found['label']}{number}" if number else re.sub(rf"[{_JOINS}][\s{_JOINS}]*$", " ", found["label"])
         if found["month"]:
+            dot = found["dot"] or ""
             if period is None:
-                return ""
+                return "" if found["month_year"] else dot
             out = _month_like(found["month"], period.month, plain)
+            if _how(found["month"])[1] == "fr-short" and _FR_SHORT[period.month - 1] in _FR:
+                dot = ""  # (mars, mai, juin, août: no short form, no full stop)
             digits = found["month_year"]
             if not digits:
-                return out
+                return out + dot
             year = (
                 a_year(digits)
                 if len(digits) == 4
                 else bool(found["gap"].strip(" .")) or (written is not None and a_year(f"20{digits}"))
             )
-            return out + found["gap"] + (str(period.year)[-len(digits) :] if year else digits)
+            return out + dot + found["gap"] + (str(period.year)[-len(digits) :] if year else digits)
         if found["quarter"]:
             return f"{found['q']}{period.quarter}" if period else ""
         if found["date"]:

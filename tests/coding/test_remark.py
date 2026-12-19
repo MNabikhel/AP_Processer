@@ -174,6 +174,51 @@ def test_every_month_put_back_is_one_the_shape_takes_out():
 
 
 @pytest.mark.parametrize(
+    "written, period, now",
+    [
+        ("Hydro déc. 2025", (2026, 2, 1), "Hydro févr. 2026"),  # the Office québécois de la langue française's forms
+        ("Loyer janv. 2026", (2026, 2, 1), "Loyer fevr. 2026"),  # no accent in the remark: none put back
+        ("Loyer janv. 2026", (2026, 3, 1), "Loyer mars 2026"),  # mars, mai, juin and août have no short form
+        ("Loyer janv 2026", (2026, 4, 2), "Loyer avr 2026"),  # no full stop: none put back
+        ("Loyer avr. 2026", (2026, 12, 4), "Loyer déc. 2026"),  # (not "dec.": that is December in English)
+        ("LOYER JANV. 2026", (2026, 7, 3), "LOYER JUILL. 2026"),
+        ("Entretien Québec juil. 2026", (2026, 7, 3), "Entretien Québec juil. 2026"),  # its own month as written
+        ("Entretien Québec fév. 2026", (2026, 1, 1), "Entretien Québec janv. 2026"),
+        ("Navrant décor 2025", (2026, 2, 1), "Navrant décor 2026"),  # "avr" and "déc" inside a word: no month
+    ],
+)
+def test_a_french_month_written_short_gets_this_invoices_month_written_the_same_way(written, period, now):
+    """Not the old month with this invoice's year ("Hydro déc. 2026" on a February 2026 invoice, B-3810)."""
+    assert with_period(written, Period(*period), "", 2025 if "2025" in written else 2026) == now
+    assert remark_shape(written) == remark_shape(now)
+    longer = with_period("Entretien ménager Qc janv. 2026", Period(2026, 7, 3), "", 2026)
+    assert (longer, fit(longer)) == ("Entretien ménager Qc juill. 2026", ("Entretien ménager Qc juill.", True))
+
+
+def test_a_french_month_written_short_is_taken_out_of_the_remarks_shape():
+    assert {remark_shape(f"Loyer {month} 2026") for month in ("janv.", "févr.", "fév.", "avr.", "juil.", "juill.",
+                                                                "déc.", "AVR", "fevr")} == {"loyer"}  # fmt: skip
+    assert remark_shape("Navrant décor") == "navrant decor"
+
+
+@pytest.mark.parametrize(
+    "description, period",
+    [
+        ("Période: déc. 2025", (2025, 12, 4)),
+        ("Loyer janv. 2025", (2025, 1, 1)),
+        ("Électricité févr. 2026", (2026, 2, 1)),
+        ("Location avr 2026", (2026, 4, 2)),
+        ("Entretien juill. 2025", (2025, 7, 3)),
+        ("Entretien avr. livraison", (2026, 1, 1)),  # a short month with no year, as in English: the invoice date's
+        ("Navrant décor 2025", (2026, 1, 1)),
+    ],
+)
+def test_a_line_naming_a_french_month_written_short_is_for_that_month(description, period):
+    invoice = {"invoice_date": "2026-01-10", "line_items": [line(description)]}
+    assert period_of(invoice["line_items"][0], invoice) == period
+
+
+@pytest.mark.parametrize(
     "description, others, date, period",
     [
         ("Janitorial service", [], "2026-05-20", (2026, 5, 2)),  # the invoice date

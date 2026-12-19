@@ -88,7 +88,8 @@ UNIT_NUMBER_DIGITS = 5  # a business unit's number printed on a line, leading ze
 
 _MONTHS = (
     "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|"
-    "aug|sept|sep|oct|nov|dec|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre"
+    "aug|sept|sep|oct|nov|dec|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre|"
+    "janv|fevr|fev|avr|juill|juil"  # (French written short: ``remark._FR_SHORT``)
 )
 _PERIOD = re.compile(
     rf"(?<![a-z0-9])(?:(?:{_MONTHS})(?![a-z])\.?(?:\s*[/'-]?\s*(?:20)?\d\d(?!\d))?|q[1-4](?![a-z0-9])|"
