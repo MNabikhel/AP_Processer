@@ -370,8 +370,8 @@ def test_each_kind_of_picture_named_as_a_pdf_is_kept_as_what_it_is_and_logos_web
     name is still left out."""
     pad = b"0" * 40_000
     pictures = {"jpg": b"\xff\xd8\xff\xe0" + pad, "png": b"\x89PNG\r\n\x1a\n" + pad, "tif": b"II*\x00" + pad,
-                "bmp": b"BM" + pad, "gif": b"GIF89a" + pad, "webp": b"RIFF\x00\x00\x00\x00WEBPVP8 " + pad,
-                "heic": b"\x00\x00\x00\x18ftypheic" + pad}  # fmt: skip
+                "bmp": b"BM" + bytes(12) + (40).to_bytes(4, "little") + pad, "gif": b"GIF89a" + pad,
+                "webp": b"RIFF\x00\x00\x00\x00WEBPVP8 " + pad, "heic": b"\x00\x00\x00\x18ftypheic" + pad}  # fmt: skip
     m = EmailMessage()
     m["Subject"] = "Invoices"
     m.set_content("Attached.")
@@ -392,3 +392,26 @@ def test_each_kind_of_picture_named_as_a_pdf_is_kept_as_what_it_is_and_logos_web
         "portal.pdf (named as a PDF but is not one)",
         "notes.pdf (named as a PDF but is not one)",
     ]
+
+
+def test_text_named_as_a_pdf_that_starts_with_bm_is_still_left_out_for_a_person_not_taken_for_a_bmp_logo():
+    """B-3848 kept a picture named as a PDF by its first bytes; a BMP's are only "BM", which starts many a text
+    ("BM-77 remittance"), so a short text named .pdf was left out as a logo with no person told, a long one saved as a
+    picture no reader opens. Only a BMP with its own header after "BM" is a picture (B-3858)."""
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGB", (300, 400), "white").save(out, "BMP")
+    m = EmailMessage()
+    m["Subject"] = "Invoice INV-77"
+    m.set_content("Attached.")
+    m.add_attachment(b"%PDF-1.4 invoice", maintype="application", subtype="pdf", filename="INV-77.pdf")
+    m.add_attachment(b"BM-77 remittance: invoice INV-77", maintype="application", subtype="pdf", filename="note.pdf")
+    m.add_attachment(b"BM shipment 78: INV-78 " * 1000, maintype="application", subtype="pdf", filename="78.pdf")
+    m.add_attachment(out.getvalue(), maintype="application", subtype="pdf", filename="scan.pdf")
+    mail = read_eml(m.as_bytes())
+    assert [n for n, _ in mail.found] == ["INV-77.pdf", "scan.bmp"]
+    assert mail.skipped == ["note.pdf (named as a PDF but is not one)", "78.pdf (named as a PDF but is not one)"]
+    assert mail.left_out == mail.skipped  # the email waits for a person, as before B-3848

@@ -194,8 +194,8 @@ def _keep(mail: Mail, name: str, content_type: str, content: bytes, inline: bool
         mail.skipped.append(f"{label} {_not_read(name, content_type, content)}")
         return
     if suffix == ".pdf" and not content.lstrip()[:1024].startswith(b"%PDF") and b"%PDF" not in content[:1024]:
-        suffix = kind_of_head(content[:1024])  # a picture named as a PDF (a phone's photo): kept as what it is (B-3848)
-        if suffix not in IMAGE_EXTENSIONS:
+        suffix = _picture_kind(content)  # a picture named as a PDF (a phone's photo): kept as what it is (B-3848)
+        if not suffix:
             mail.skipped.append(f"{label} (named as a PDF but is not one)")
             return
     # A TIFF is a scan or a fax, never a logo: a page in black and white is often under MIN_IMAGE_BYTES.
@@ -207,6 +207,19 @@ def _keep(mail: Mail, name: str, content_type: str, content: bytes, inline: bool
     if Path(safe).suffix.lower() != suffix:  # keep a type the invoices folder picks up
         safe = f"{safe if Path(safe).suffix.lower() not in DOCUMENT_EXTENSIONS else Path(safe).stem}{suffix}"
     mail.found.append((safe, content))
+
+
+# The sizes of a BMP's own header after its "BM" (Pillow's BmpImagePlugin reads these, no other)
+_BMP_HEADERS = {12, 40, 52, 56, 64, 108, 124}
+
+
+def _picture_kind(content: bytes) -> str:
+    """The extension of the picture ``content`` is, whatever its name says, else "". "BM" alone starts many a text
+    ("BM-77 remittance"): a BMP is one only with its own header after it (B-3858)."""
+    kind = kind_of_head(content[:1024])
+    if kind == ".bmp" and int.from_bytes(content[14:18], "little") not in _BMP_HEADERS:
+        return ""
+    return kind if kind in IMAGE_EXTENSIONS else ""
 
 
 def _not_read(name: str, content_type: str, content: bytes = b"") -> str:
