@@ -8,6 +8,7 @@ import pytest
 
 from ap_coder.coding.terms import Terms, describe, parse_terms, payment, payment_findings, terms_key
 from ap_coder.core.store import Store
+from ap_coder.erp.jde_voucher import sent_due
 from tests.conftest import SAMPLE_STEM, SAMPLES
 
 
@@ -159,6 +160,26 @@ def test_2_10_eom_counts_the_discount_and_the_net_from_month_end(terms):
     p = payment({"payment_terms": terms, "invoice_date": "2026-09-15", "grand_total": 113.0, "subtotal": 100.0})
     assert p.source == "terms" and p.discount_amount == 2.0
     assert p.discount_by == dt.date(2026, 10, 10) and p.due == dt.date(2026, 10, 30)
+
+
+@pytest.mark.parametrize(
+    "terms, discount_by, due, key",
+    [
+        ("Net 30 E.O.M.", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("Net 30 E.O.M", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("30 days E.O.M.", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("2/10 Net 30 E.O.M.", dt.date(2026, 4, 10), dt.date(2026, 4, 30), "2/10 EOM Net 30"),
+    ],
+)
+def test_eom_written_with_full_stops_counts_from_the_end_of_the_month(terms, discount_by, due, key):
+    """B-3813: end of month with full stops, as Azure or the chat model copies it, a person types it or the supplier
+    list has it, is "EOM": 30 days after March 31, never after the invoice date (the due date sent as VLDDJ, J-65)."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0, "subtotal": 1000.0}
+    p = payment(coding)
+    assert (p.discount_by, p.due, terms_key(terms)) == (discount_by, due, key)
+    assert sent_due(coding) == due
+    none_printed = {"invoice_date": "2026-03-10", "payment_terms": "", "grand_total": 1130.0}
+    assert payment(none_printed, vendor_terms=terms).due == due
 
 
 @pytest.mark.parametrize(

@@ -44,7 +44,8 @@ _RECEIPT = re.compile(
     r"\bcod\b|immediate(ly)?|due now",
     re.IGNORECASE,
 )
-_EOM = re.compile(r"\b(eom|end of (the )?month|fin de mois)\b", re.I)
+# End of month: "EOM", "E.O.M." with its full stops, "end of (the) month", "fin de mois".
+_EOM = re.compile(r"\b(eom|e\.\s?o\.\s?m|end of (the )?month|fin de mois)\b", re.I)
 # A discount: 2/10 net 30, 2/10 EOM net 30, 2/10 EOM, 1.5/15 n60 (a net part or EOM is required, and the rate
 # must look like a discount, so "Due 10/15 net 45" stays a date), 2% 10 net 30, 2% discount if paid within 10 days,
 # "Net 30, 2% 10" (the word "days" may be left out), 2/10/N30 (B-1461), 2/10 or net 30 (B-1485).
