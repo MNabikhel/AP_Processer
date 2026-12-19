@@ -30,7 +30,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from ..core.safe import csv_row
-from ..core.schema import COMPANY_TAX, FROM_VENDOR_LIST, InvoiceCoding
+from ..core.schema import COMPANY_TAX, FROM_VENDOR_LIST, PLACE_OF_SUPPLY, InvoiceCoding
 from ..core.store import APPROVED, PARKED, PENDING, REVIEW, Store
 from ..core.store.summary import broken, computed
 from .money import half_up, nil, times
@@ -611,7 +611,9 @@ def self_assessed_base(doc: dict[str, Any], items: list[dict[str, Any]], tax_typ
 def untaxed_tip_lines(doc: dict[str, Any], items: list[dict[str, Any]], tax_type: str) -> frozenset[int]:
     """The positions among ``items`` of the tips that bear no ``tax_type`` where the invoice is supplied
     (``tax.untaxed_tips``, T-30), the meals accounts its GL distribution halved the tax of taken as meals (none: by
-    its words alone)."""
+    its words alone). Where it is supplied: its ship-to, else the place of supply stored with it (our province or a
+    site's, D-61), else its vendor's, as the Tax check and the voucher (``jde_voucher._place_of_supply``) have it,
+    whatever the settings are now (D-110)."""
     from .tax import _TIP, IMPOSED_TIPS_TAXED, untaxed_tips
 
     lines = [li for li in items if isinstance(li, dict)]
@@ -628,7 +630,8 @@ def untaxed_tip_lines(doc: dict[str, Any], items: list[dict[str, Any]], tax_type
         return frozenset()
     meals = {str(e.get("gl_code") or "").strip() for e in doc.get("gl_distribution") or []
              if isinstance(e, dict) and e.get("meals_tax")}  # fmt: skip
-    return untaxed_tips(coding, tax_type, supply_province(doc), meals)
+    stored = {**doc, "ship_to_province": doc.get("ship_to_province") or doc.get(PLACE_OF_SUPPLY) or ""}
+    return untaxed_tips(coding, tax_type, supply_province(stored), meals)
 
 
 def self_assessment_csv(items: list[SelfAssessment], start: dt.date, end: dt.date) -> bytes:

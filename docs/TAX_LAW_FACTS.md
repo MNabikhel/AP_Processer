@@ -388,8 +388,10 @@ advice: a company's tax team has the last word.
     QST's base and is said as not charged (`IMPOSED_TIPS_TAXED`, B-3252); in BC and Manitoba a gratuity the bill taxes
     with the GST owes no PST either when it says tip or gratuity and is a whole 10 to 25% of the rest of its bill
     (`imposed_gratuities`: a taxed line that only says thank you stays in the base, B-3336), on the checks, the
-    report and a code B voucher (`untaxed_tips`, `erp/jde_voucher.py` `pst_owed`, B-3334). Not yet: Saskatchewan's
-    tips are still counted, as before; an imposed gratuity in Quebec whose words don't say so is taken as a tip.
+    report and a code B voucher (`untaxed_tips`, `erp/jde_voucher.py` `pst_owed`, B-3334). Where a tip is supplied is
+    the same on all of them: its ship-to, else the place of supply stored with the invoice (D-61), else the vendor's
+    province (B-3805, D-438). Not yet: Saskatchewan's tips are still counted, as before; an imposed gratuity in Quebec
+    whose words don't say so is taken as a tip.
 - **T-34** · confirmed · A supply bears no GST/HST when it is exempt (GST/HST does not apply: e.g. most services of
   financial institutions, music lessons, legal aid), zero-rated (taxable at 0%: e.g. basic groceries, prescription
   drugs), or made by a small supplier, one whose taxable supplies stay within $30,000 over four consecutive calendar

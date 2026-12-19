@@ -436,3 +436,63 @@ def test_a_line_the_bill_taxes_that_only_thanks_or_is_no_share_of_the_bill_still
                      if f.code == "PROVINCIAL_TAX_NOT_CHARGED"]  # fmt: skip
             assert len(found) == 1 and "(550.00)" in found[0], (prov, desc, found)
             assert jde_voucher.pst_owed(coded(final)["final_output"]) == jde_voucher.ALL_OWED, (prov, desc)
+
+
+def test_a_tip_owes_no_pst_where_the_invoice_is_supplied_when_no_ship_to_is_printed(tmp_path):
+    """B-3805 (T-30, D-61, D-438): with no ship-to printed, an invoice is supplied in our province (Settings, stored
+    with it as its place of supply), and the Tax check leaves a tip out of BC's PST there; but the Self-assessment
+    report's base took the place of supply as the vendor's province, so a BC company's tip on a bill from a vendor
+    whose province was not read (or an Alberta one) was counted as owing BC PST, and a code B voucher was held
+    (B-3191) only because of it. The tip now bears none on the report, the voucher and the keying sheet, as on the Tax
+    check. A voucher whose PST is owed on more than its taxable amount for a line that owes it is still held, and a
+    tip where the invoice is supplied in Saskatchewan is still counted (its word unconfirmed)."""
+    from ap_coder.coding.taxmath import math_check
+    from ap_coder.erp import jde_voucher
+    from tests.erp.test_jde_gl_mode import doc, line, tl
+    from tests.erp.test_jde_tax_posting import company, held, keyed, prototype
+
+    store = Store(tmp_path / "t.db")
+    load_sample_setup(store)
+    store.set_setting("our_province", "BC")
+
+    def approved(number: str, lines: list, taxes: list, supplier: str, ship_to: str = "", **kw) -> dict:
+        bill = doc(lines, taxes, prov=supplier, ship_to_province=ship_to, invoice_number=number,
+                   invoice_date="2026-05-12", **kw)  # fmt: skip
+        output, _ = finalise_coding(InvoiceCoding.model_validate(bill), store.reference_data(), Settings(), store=store)
+        invoice_id = store.add_invoice(tmp_path / f"{number}.pdf", output, {})
+        store.approve_invoice(invoice_id, output, "Jane")
+        return {"id": 1, "final_output": output}
+
+    # A Vancouver dinner, the restaurant's province not read: food 60.00 (no PST), wine 40.00 with its PST, tip 15.00
+    dinner = approved("D-1", [line(1, 60.0, "6510", ["GST"], exempt=["PST"], desc="Dinner - food"),
+                              line(2, 40.0, "6510", ["GST", "PST"], desc="Wine"), line(3, 15.0, "6510", desc="Tip")],
+                      [tl("GST", "", 0.05, 100.0, 5.0), tl("PST", "BC", 0.10, 40.0, 4.0)], "",
+                      vendor_name="Harbourside Bistro")["final_output"]  # fmt: skip
+    assert dinner["place_of_supply"] == "BC"
+    coding = InvoiceCoding.model_validate({k: v for k, v in dinner.items() if k != "gl_distribution"})
+    assert not [r for r in math_check(coding, store.reference_data().tax)["rows"] if r["kind"] == "selfassess"]
+    assert taxreturn.self_assessment_facts(dinner)["base"]["PST"] == 0.0
+    # An Alberta supplier, no ship-to printed: AV rental 860.00 with its GST, its crew's gratuity 129.00 (15%)
+    rental = approved("R-1", [line(1, 860.0, "6010", ["GST"], desc="AV equipment rental, 2 days"),
+                              line(2, 129.0, "6010", desc="Gratuity, AV crew")],
+                      [tl("GST", "", 0.05, 860.0, 43.0)], "AB", vendor_name="Foothills Staging Ltd")  # fmt: skip
+    assert rental["final_output"]["place_of_supply"] == "BC"
+    js = company()
+    assert held(rental, js) == []
+    v = jde_voucher._prepare(rental, js, "10023")
+    assert (v.province, v.atxa, v.accrued) == ("BC", 86000, 6020)
+    assert [e.get("accrued", 0) for e in v.entries if e.get("kind") == "expense"] == [6020, 0]  # (none on the tip)
+    assert any("BC PST on 860.00" in n for n in keyed(rental, prototype()).notes)
+    # With a pallet deposit 60.00 without the GST that owes the PST (gratuity 138.00): still held on 920.00 (B-3191)
+    deposit = approved("R-2", [line(1, 860.0, "6010", ["GST"], desc="AV equipment rental, 2 days"),
+                               line(2, 60.0, "6020", ["PST"], exempt=["GST"], desc="Pallet deposit"),
+                               line(3, 138.0, "6010", desc="Gratuity, AV crew")],
+                       [tl("GST", "", 0.05, 860.0, 43.0)], "AB", vendor_name="Foothills Staging Ltd")  # fmt: skip
+    (why,) = held(deposit, js)
+    assert "920.00" in why and "860.00" in why and "by hand" in why, why
+    # Delivered to Regina (printed): Saskatchewan's PST still counts the tip, as before
+    approved("R-3", [line(1, 860.0, "6010", ["GST"], desc="AV equipment rental, 2 days"),
+                     line(2, 129.0, "6010", desc="Gratuity, AV crew")],
+             [tl("GST", "", 0.05, 860.0, 43.0)], "AB", "SK", vendor_name="Foothills Staging Ltd")  # fmt: skip
+    listed = [(s.invoice_number, s.province, s.tax_type, s.base) for s in taxreturn.self_assessment(store, *YEAR)]
+    assert listed == [("R-1", "BC", "PST", 860.0), ("R-2", "BC", "PST", 920.0), ("R-3", "SK", "PST", 989.0)]

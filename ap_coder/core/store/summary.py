@@ -56,9 +56,10 @@ from .rules import RULES_SCHEMA, rule_rows
 
 # What the summary works out, by version: a change to it (a new column, a report's facts read differently, the
 # vendor-matching or invoice-number rules) changes this, and every database builds its summary again once.
-SUMMARY_RULES = "8"  # 2: the review queue's facts (D-155); 3: the tax claimed as posted (D-238); 4: q_others (D-241);
+SUMMARY_RULES = "9"  # 2: the review queue's facts (D-155); 3: the tax claimed as posted (D-238); 4: q_others (D-241);
 # 5: demo read as JSON (B-2556); 6: a US company's invoices on no Canadian tax report (B-2872); 7: the queue's Pay from
-# by the vendor an invoice is filed under (B-2970); 8: a tip that bears no tax out of the self-assessed base (B-3246)
+# by the vendor an invoice is filed under (B-2970); 8: a tip that bears no tax out of the self-assessed base (B-3246);
+# 9: that tip judged where the invoice is supplied as stored with it (B-3805)
 
 # The columns of ``invoices`` the summary keeps as they are, with their declared types (so they compare and sort as
 # the columns of ``invoices`` do).
