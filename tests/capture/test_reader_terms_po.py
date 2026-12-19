@@ -72,6 +72,8 @@ _TABLE = [
         ("Payable sur réception", "Due on receipt"),
         ("Net 30 - 1.5% per month on overdue accounts", "Net 30"),
         ("Net 30 jours, relevé émis à la fin du mois", "Net 30"),  # a statement's date, not the terms (B-3815)
+        ("Conditions : Fin du mois suivant", None),  # the end of the next month, never the invoice's (B-3843)
+        ("Conditions : 30 jours fin du mois suivant", "Net 30"),  # (as before B-3815)
         ("Visa", None),
     ],
 )

@@ -205,6 +205,24 @@ def test_french_fin_du_mois_with_the_days_counts_from_the_end_of_the_month(terms
 
 
 @pytest.mark.parametrize(
+    "terms",
+    [
+        "Fin du mois suivant",
+        "Net fin du mois suivant",
+        "fin du mois prochain",
+        "Fin du mois qui suit",
+        "Fin du mois le 10",
+    ],
+)
+def test_fin_du_mois_of_a_later_month_or_day_is_never_the_end_of_the_invoices_month(terms):
+    """B-3843: B-3815 read "Fin du mois suivant" (the end of the next month) as the end of the invoice's own month:
+    an invoice of 10 March fell due 31 March, sent as VLDDJ, a month early. Such terms stay not understood, as before
+    it: no due date is sent and JD Edwards takes the supplier's own terms."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0}
+    assert (terms_key(terms), payment(coding).source, sent_due(coding)) == ("", "default", None)
+
+
+@pytest.mark.parametrize(
     "text, invoice_date, due",
     [
         ("Net 1 month", "2026-09-10", dt.date(2026, 10, 10)),

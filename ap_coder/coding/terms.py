@@ -47,10 +47,12 @@ _RECEIPT = re.compile(
 )
 # End of month: "EOM", "E.O.M." with its full stops (its last one too, so "E.O.M. 30" reads as "EOM 30"), "end of
 # (the) month", "fin de mois"; "fin du mois" only alone or after the days or "net" ("Net 30 jours fin du mois"):
-# "relevé émis à la fin du mois" is when a statement is sent.
+# "relevé émis à la fin du mois" is when a statement is sent. Nor "fin du mois suivant" (the next month's end) or
+# "fin du mois le 10": never the end of the invoice's own month.
+_FIN_DU_MOIS_LATER = r"(?!\s*(?:suivant|prochain|qui\s*suit|d\W?apr[eè]s|le\s*\d))"
 _EOM = re.compile(
     r"\b(?:e\.\s?o\.\s?m\b\.?|(?:eom|end of (the )?month|fin de mois|"
-    r"(?:\A|(?<=\d )|(?<=jours )|(?<=jour )|(?<=net ))fin du mois)\b)",
+    r"(?:\A|(?<=\d )|(?<=jours )|(?<=jour )|(?<=net ))fin du mois" + _FIN_DU_MOIS_LATER + r")\b)",
     re.I,
 )
 # A discount: 2/10 net 30, 2/10 EOM net 30, 2/10 EOM, 1.5/15 n60 (a net part or EOM is required, and the rate
