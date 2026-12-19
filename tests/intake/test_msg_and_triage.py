@@ -121,6 +121,27 @@ def test_a_signed_or_encrypted_msg_that_cannot_be_opened_waits_for_a_person_sayi
     assert any("signed or encrypted" in r and "added by hand" in r for r in result.triage.reasons)
 
 
+def test_an_attachment_typed_multipart_signed_that_is_not_a_signed_email_is_kept_as_a_file_is(tmp_path):
+    # Only bytes that are a signed email themselves (their own Content-Type multipart/signed, with a boundary) are
+    # opened as one: a PDF so typed is still the invoice, and anything else so typed still waits for a person, never
+    # read as an email with nothing attached (B-3831).
+    def msg(*attachments):
+        return build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example",
+                                 body="See attached.", attachments=list(attachments)))  # fmt: skip
+
+    pdf = read_msg_mail(msg(Attachment("INV-4471.pdf", INVOICE, "multipart/signed")))
+    assert [n for n, _ in pdf.found] == ["INV-4471.pdf"] and pdf.left_out == []
+    headerless = _signed_invoice_email().split(b"\n\n", 1)[1]  # the signed email without its own headers
+    for name, data in [("SMIME.p7m", headerless), ("SMIME.txt", b"\x00\x01 not an email"), ("", b"")]:
+        mail = read_msg_mail(msg(Attachment(name, data, "multipart/signed")))
+        assert mail.found == [] and mail.left_out == [f"{name or 'an unnamed attachment'} {SMIME}"], name
+    (tmp_path / "Invoice INV-4471.msg").write_bytes(msg(Attachment("SMIME.p7m", headerless, "multipart/signed")))
+    result = unpack(tmp_path / "Invoice INV-4471.msg")
+    assert (tmp_path / "emails" / PERSON_FOLDER / "Invoice INV-4471.msg").exists()
+    assert not any("has none attached" in r for r in result.triage.reasons), result.triage.reasons
+    assert any("signed or encrypted" in r and "added by hand" in r for r in result.triage.reasons)
+
+
 def test_a_large_attachment_outside_the_mini_stream(tmp_path):
     big = INVOICE + b"%" + b"x" * 200_000  # read through the file's own sectors, not the mini stream
     assert (

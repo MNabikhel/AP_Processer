@@ -31,6 +31,7 @@ import base64
 import binascii
 import email
 import email.errors
+import email.parser
 import email.policy
 import hashlib
 import json
@@ -215,7 +216,8 @@ def _not_read(name: str, content_type: str, content: bytes = b"") -> str:
     ext = Path(name).suffix.lower()
     if content_type in _TNEF_TYPES or name.lower() == "winmail.dat":
         return OUTLOOK_FORMATTING
-    if content_type in _PKCS7_TYPES or ext == ".p7m":  # not MIME: nothing in it can be read without opening it
+    # Not MIME (nothing in it can be read without opening it), or typed as a signed email but not one (a .msg's).
+    if content_type in _PKCS7_TYPES or content_type == "multipart/signed" or ext == ".p7m":
         return SMIME
     plain = ext in _NO_INVOICE_SUFFIXES or (not ext and content_type in _NO_INVOICE_TYPES)
     if plain and not _may_be_invoice(name, content_type, content):
@@ -243,6 +245,17 @@ def _email_kind(name: str, content_type: str) -> str:
     if suffix == ".msg" or content_type in ("application/vnd.ms-outlook", "application/x-msg"):
         return ".msg"
     return ".eml" if suffix == ".eml" or content_type == "message/rfc822" else ""
+
+
+def _signed_email(content_type: str, content: bytes) -> bool:
+    """A signed email classic Outlook keeps as one attachment: typed multipart/signed, its bytes the whole signed
+    email, their own Content-Type multipart/signed with a boundary ([MS-OXOSMIME] 2.1.3.1). Anything else so typed (a
+    PDF, the email's parts without its headers) is kept as a file is, never read as an email with nothing in it
+    (B-3831)."""
+    if content_type != "multipart/signed":
+        return False
+    head = email.parser.BytesHeaderParser().parsebytes(content[:65_536])
+    return head.get_content_type() == "multipart/signed" and bool(head.get_boundary())
 
 
 def _open_attached(mail: Mail, name: str, kind: str, content: bytes, depth: int, opened: _Opened) -> None:
@@ -301,7 +314,7 @@ def read_msg_mail(raw: bytes, depth: int = 0, opened: _Opened | None = None) -> 
     for a in msg.attachments:
         # A signed email from classic Outlook: one attachment, the whole multipart/signed email, its MIME type saying so
         # whatever its name ([MS-OXOSMIME] 2.1.3.1); read as the same email saved as .eml is (the signature skipped).
-        kind = ".eml" if a.content_type == "multipart/signed" else _email_kind(a.name, a.content_type)
+        kind = ".eml" if _signed_email(a.content_type, a.data) else _email_kind(a.name, a.content_type)
         if kind:
             _open_attached(mail, a.name, kind, a.data, depth, opened)
         else:
