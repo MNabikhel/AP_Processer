@@ -530,9 +530,9 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
         cleaned = _PERCENT.sub(lambda m: " " * len(m.group(0)), rest_)
         cleaned = _FX_RATE.sub(lambda m: " " * len(m.group(0)), cleaned)  # "(1 USD = 1.235 CAD)": a rate, no amount
         for _d, da, db, _amb in parse_dates(cleaned):
-            if re.search(
-                r"[a-z]{3}", plain(cleaned[da:db])
-            ):  # "AMOUNT DUE ON April 1, 2022": the date's year is no amount
+            # "AMOUNT DUE ON April 1, 2022": the date's year is no amount; on the supplier's number's row, no date's
+            # figures are ("HST 13% (123456782RT0001) 15.04.2026", B-3828)
+            if number_free is not None or re.search(r"[a-z]{3}", plain(cleaned[da:db])):
                 cleaned = cleaned[:da] + " " * (db - da) + cleaned[db:]
         if taxed:
             # "GST/HST Reg. No. 123456789RT0001" is a registration number, not an amount.
