@@ -142,6 +142,39 @@ def test_an_attachment_typed_multipart_signed_that_is_not_a_signed_email_is_kept
     assert any("signed or encrypted" in r and "added by hand" in r for r in result.triage.reasons)
 
 
+def test_a_signed_attachment_whose_header_cannot_be_read_does_not_make_the_msg_unreadable(tmp_path):
+    # Its own Content-Type names a boundary in a character set Python cannot decode it from ("idna", "undefined"):
+    # the attachment waits for a person, and the invoice beside it is still read, as before B-3823 (B-3846).
+    for charset in ("idna", "undefined"):
+        odd = f"Content-Type: multipart/signed; boundary*={charset}''abc\r\n\r\nmade up".encode()
+        signed = Attachment("SMIME.p7m", odd, "multipart/signed")
+        msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                                attachments=[Attachment("INV-4471.pdf", INVOICE), signed]))  # fmt: skip
+        mail = read_msg_mail(msg)
+        assert [n for n, _ in mail.found] == ["INV-4471.pdf"] and mail.left_out == [f"SMIME.p7m {SMIME}"], charset
+        (tmp_path / f"{charset}.msg").write_bytes(msg)
+        result = unpack(tmp_path / f"{charset}.msg")
+        assert not result.error and [p.name for p in result.saved] == [f"{charset} - INV-4471.pdf"], result.error
+
+
+def test_a_signed_msg_whose_signed_email_is_cut_off_waits_for_a_person_as_the_same_eml_does(tmp_path):
+    # The attachment is the whole signed email: its end missing is the email's own, so the part of the invoice it holds
+    # is not queued as if whole (B-2976), as the same email saved as .eml is not (B-3846).
+    entity = _signed_invoice_email()
+    entity = entity[: entity.index(b"smime.p7s")]  # cut before the signature, after the invoice
+    eml = b"Subject: Invoice INV-4471\r\nFrom: ar@northwind.example\r\nMIME-Version: 1.0\r\n" + entity
+    msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                            attachments=[Attachment("SMIME.p7m", entity, "multipart/signed")]))  # fmt: skip
+    assert read_eml(eml).cut_off and read_msg_mail(msg).cut_off
+    (tmp_path / "a.eml").write_bytes(eml)
+    (tmp_path / "a.msg").write_bytes(msg)
+    as_eml, as_msg = unpack(tmp_path / "a.eml"), unpack(tmp_path / "a.msg")
+    assert as_msg.triage.left_out == as_eml.triage.left_out != []
+    assert as_msg.triage.kind == as_eml.triage.kind
+    person = tmp_path / "emails" / PERSON_FOLDER
+    assert (person / "a.msg").exists() and (person / "a.eml").exists()
+
+
 def test_a_large_attachment_outside_the_mini_stream(tmp_path):
     big = INVOICE + b"%" + b"x" * 200_000  # read through the file's own sectors, not the mini stream
     assert (

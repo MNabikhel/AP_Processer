@@ -255,28 +255,33 @@ def _signed_email(content_type: str, content: bytes) -> bool:
     if content_type != "multipart/signed":
         return False
     head = email.parser.BytesHeaderParser().parsebytes(content[:65_536])
-    return head.get_content_type() == "multipart/signed" and bool(head.get_boundary())
+    try:
+        return head.get_content_type() == "multipart/signed" and bool(head.get_boundary())
+    except Exception:  # noqa: BLE001 - a boundary in a character set Python can't decode ("idna"): not opened (B-3846)
+        return False
 
 
-def _open_attached(mail: Mail, name: str, kind: str, content: bytes, depth: int, opened: _Opened) -> None:
+def _open_attached(mail: Mail, name: str, kind: str, content: bytes, depth: int, opened: _Opened) -> Mail | None:
     """Add the email attached to ``mail`` as a file (``kind`` .eml or .msg) as a forwarded email is: no deeper
-    than ``MAX_FORWARD_DEPTH``, and all of them together no larger than one email may be."""
+    than ``MAX_FORWARD_DEPTH``, and all of them together no larger than one email may be. The email read (None: not
+    opened)."""
     label = name or f"an attached email{kind}"
     if depth >= MAX_FORWARD_DEPTH:
         mail.skipped.append(f"emails forwarded more than {MAX_FORWARD_DEPTH} levels deep (not opened)")
-        return
+        return None
     opened.bytes += len(content)
     opened.lines += content.count(b"\n--")
     if opened.bytes > MAX_EMAIL_BYTES or opened.lines > MAX_BOUNDARY_LINES:
         mail.skipped.append(f"{label} (not opened: the emails attached to this one are too large together)")
-        return
+        return None
     try:
         inner = (read_msg_mail if kind == ".msg" else read_eml)(content, depth + 1, opened)
     except Exception as exc:  # noqa: BLE001 - one damaged attached email: the rest of this one is still read
         why = str(exc) if isinstance(exc, UnreadableEmail) else f"it is damaged ({type(exc).__name__})"
         mail.skipped.append(f"{label} (an attached email that could not be read: {why})")
-        return
+        return None
     mail.add(inner)
+    return inner
 
 
 def _in_base64(part: EmailMessage) -> bool:
@@ -314,9 +319,12 @@ def read_msg_mail(raw: bytes, depth: int = 0, opened: _Opened | None = None) -> 
     for a in msg.attachments:
         # A signed email from classic Outlook: one attachment, the whole multipart/signed email, its MIME type saying so
         # whatever its name ([MS-OXOSMIME] 2.1.3.1); read as the same email saved as .eml is (the signature skipped).
-        kind = ".eml" if _signed_email(a.content_type, a.data) else _email_kind(a.name, a.content_type)
+        signed = _signed_email(a.content_type, a.data)
+        kind = ".eml" if signed else _email_kind(a.name, a.content_type)
         if kind:
-            _open_attached(mail, a.name, kind, a.data, depth, opened)
+            inner = _open_attached(mail, a.name, kind, a.data, depth, opened)
+            # That attachment is this email itself: its end missing is this email's, as in the same .eml (B-3846).
+            mail.cut_off |= signed and inner is not None and inner.cut_off
         else:
             _keep(mail, a.name, a.content_type, a.data, inline=a.inline)
     return mail
