@@ -96,10 +96,13 @@ def totals_follow(header: dict[str, str], lines: list[dict[str, Any]], files: li
     receipt that was not in the total (its line, named after its file): the subtotal and the total take it, in
     ``header`` (the screen's, as typed) and returned ({} when nothing changed). Only while the totals are still the
     ones without it, or still the ones filled here last (``kept``: {"subtotal", "grand_total", "receipts": the
-    amounts of those receipts they took}, written here; {} before any): totals a person typed are theirs.
+    amounts of those receipts they took}, written here; {} before any, and again once they are changed): totals a
+    person typed are theirs.
     ``number``: reads an amount as typed (ValueError)."""
     names = [f["name"] for f in files if f.get("note")] if files and files[0]["kind"] == CLAIM else []
     as_filled = bool(kept) and all(header.get(k) == kept.get(k) for k in ("subtotal", "grand_total"))
+    if kept and not as_filled:  # changed since: theirs from now on, even typed back to the ones filled (as D-65)
+        kept.clear()
     try:
         amounts = [(str(row.get("description") or ""), number(str(row.get("amount") or "0"))) for row in lines]
         subtotal, tax, total = (number(str(header.get(k) or "0")) for k in ("subtotal", "tax_total", "grand_total"))

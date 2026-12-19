@@ -207,6 +207,30 @@ def test_the_claims_totals_take_each_receipt_left_out_as_its_amount_is_typed_nev
     assert totals_follow(header, lines, files, float, kept) == {} and header["subtotal"] == "72.00"
 
 
+def test_totals_a_person_typed_after_a_fill_stay_theirs_when_typed_back_to_the_filled_ones(reference):
+    """B-3847: once a person typed their own totals over the ones filled, typing the filled ones back (their own now)
+    made the totals follow the next receipt left out typed: what the person typed was overwritten."""
+    from ap_coder.coding.claim import totals_follow
+
+    receipts = [Receipt("parking.pdf", None, "its total could not be read"),
+                Receipt("taxi.pdf", None, "its total could not be read"), Receipt("fuel.pdf", FUEL)]  # fmt: skip
+    claim, notes = claim_coding(receipts, reference.tax)
+    files = [{"kind": "claim", "name": r.name, "first_page": n, "pages": 1, "note": note}
+             for n, (r, note) in enumerate(zip(receipts, notes, strict=True), start=1)]  # fmt: skip
+    header = {"subtotal": "60.00", "tax_total": "3.00", "grand_total": "63.00"}
+    lines = [{"description": li.description, "amount": f"{li.amount:.2f}"} for li in claim.line_items]
+    kept: dict[str, str] = {}
+    lines[0]["amount"] = "12.00"
+    assert totals_follow(header, lines, files, float, kept) == {"subtotal": "72.00", "grand_total": "75.00"}
+    header.update(subtotal="80.00", grand_total="83.00")  # the person's own, checked
+    assert totals_follow(header, lines, files, float, kept) == {}
+    header.update(subtotal="72.00", grand_total="75.00")  # their own again, the same as the ones filled
+    assert totals_follow(header, lines, files, float, kept) == {}
+    lines[1]["amount"] = "25.00"
+    assert totals_follow(header, lines, files, float, kept) == {}
+    assert (header["subtotal"], header["grand_total"]) == ("72.00", "75.00")
+
+
 def test_receipts_of_two_tax_areas_are_told_to_be_one_voucher_a_tax_area_with_which_files_are_of_which(reference):
     """B-2288: JD Edwards' finding spelled out two pay items to key by hand, and nothing said what to do with a
     claim."""
