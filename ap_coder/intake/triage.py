@@ -18,12 +18,14 @@ document that says nothing (a photo, a scan without text) goes to the queue, whe
 
 from __future__ import annotations
 
+import codecs
 import re
 import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from ..capture.normalize import CREDIT_TITLES
+from ..core import csvio
 
 INVOICE, CREDIT, STATEMENT, REMINDER, BANK_CHANGE, NOT_FOR_AP = (
     "invoice",
@@ -404,7 +406,14 @@ def sheet_text(name: str, content: bytes, rows: int = 15) -> str:
     """The first rows of a CSV or Excel attachment, as text ("" when it cannot be read)."""
     try:
         if name.lower().endswith(".csv"):
-            return content[:8000].decode("utf-8-sig", "replace")
+            head = content[:8000]
+            for encoding in csvio.ENCODINGS:  # (as an imported CSV is read: ``csvio.read_csv_rows``)
+                try:
+                    # (a character cut at the 8,000th byte is left off, no reason to try another)
+                    return codecs.getincrementaldecoder(encoding)().decode(head, final=len(head) == len(content))
+                except UnicodeDecodeError:
+                    continue
+            return head.decode("utf-8-sig", "replace")
         import io
 
         import openpyxl

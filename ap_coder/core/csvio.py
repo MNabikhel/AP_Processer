@@ -10,6 +10,7 @@ from pathlib import Path
 from . import parsing
 
 _DELIMITERS = ",;\t|"
+ENCODINGS = ("utf-8-sig", "cp1252")  # a CSV saved as UTF-8 (with or without BOM), else Windows-1252 (Excel on Windows)
 
 
 _SNIFF_LINES = 20
@@ -49,7 +50,7 @@ def _dialect(sample: str) -> type[csv.Dialect]:
 def read_csv_rows(path: str | Path) -> list[dict[str, str]]:
     """Rows of a CSV saved as UTF-8 (with or without BOM), falling back to Windows-1252."""
     path = Path(path)
-    for encoding in ("utf-8-sig", "cp1252"):
+    for encoding in ENCODINGS:
         try:
             text = path.read_text(encoding=encoding)
         except UnicodeDecodeError:
