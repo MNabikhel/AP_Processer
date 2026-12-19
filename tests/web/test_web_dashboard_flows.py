@@ -13,6 +13,8 @@ import zipfile
 from email.message import EmailMessage
 from types import SimpleNamespace
 
+import pytest
+
 from ap_coder.coding.rules import Rule
 from ap_coder.core.store import APPROVED, PENDING, REJECTED, load_sample_purchase_orders
 from ap_coder.web.core import invoice_dir
@@ -177,6 +179,29 @@ def test_a_rule_added_after_processing_is_applied_and_taught_as_the_reviewers_ch
     assert next(li for li in lines if li["line_number"] == 5)["predicted_gl_code"] == "6900"
     line5 = next(r for r in store.feedback_rows() if r["line_number"] == 5)
     assert (line5["suggested_gl"], line5["outcome"]) == ("6800", "corrected")  # the AI's own answer was 6800
+
+
+@pytest.mark.parametrize(
+    ("words", "gl", "coded", "ai_answer"),
+    [
+        ("delivery", "6900", ["6010", "1500", "6020", "6110", "6900"], "6800"),  # line 2 of page 2
+        ("rack server", "1600", ["6010", "1600", "6020", "6110", "6800"], "1500"),  # line 2 of page 1
+    ],
+)
+def test_a_rule_codes_only_its_own_line_when_lines_number_again_from_1(client, store, words, gl, coded, ai_answer):
+    """B-3796: Apply the coding rules put a rule's GL account on every grid row with its line's number, so on an invoice
+    numbering its lines again from 1 (page 2) the rack server (line 2 of page 1) was recoded with the delivery (line 2
+    of page 2), and the AI's answer recorded for the rule's line could be the other line's. Each change is now on its
+    own row, with its own line's AI answer."""
+    page_2_again = [{**li, "line_number": n} for li, n in zip(gt()["line_items"], (1, 2, 3, 1, 2), strict=True)]
+    invoice_id = add_clean(store, line_items=page_2_again)
+    store.save_coding_rules([Rule("", words, gl)])
+    answer = post(client, f"/review/{invoice_id}/apply-rules", form_of(store, invoice_id)).json()
+    assert (
+        answer["ok"] and _selected(answer["lines"]) == coded and answer["toast"]["text"] == "Rules applied to 1 line."
+    )
+    recorded = store.get_invoice(invoice_id)["meta"]["rules_applied"]
+    assert [(c["gl_from"], c["gl_to"]) for c in recorded] == [(ai_answer, gl)]
 
 
 def test_a_credit_note_is_not_shown_as_due(client, store, setup_demo_template):

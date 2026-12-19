@@ -12,6 +12,7 @@ The form's names and ``Draft`` are ``invoice_form.py``'s; the routes, ``pages/in
 
 from __future__ import annotations
 
+from operator import attrgetter
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
@@ -323,24 +324,30 @@ def apply_rules(store: Store, coding: InvoiceCoding, draft: Draft, invoice_id: i
                 ai: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:  # fmt: skip
     """Code the lines a fixed coding rule would code differently; records the rule's change for the AI's own lines,
     so its accuracy is measured on its own answer there. Returns the new rows and how many lines changed."""
-    _, changes = rules.apply(coding, store.coding_rules())
+    coded, changes = rules.apply(coding, store.coding_rules())
+    # The lines a rule changed, one a change in order: each coded on its own grid row, never every row of its number
+    code = attrgetter("predicted_gl_code", "predicted_cost_center")
+    changed = [n for n, (li, new) in enumerate(zip(coding.line_items, coded.line_items, strict=True))
+               if code(li) != code(new)]  # fmt: skip
     frame = lines_frame(draft.lines)
-    numbers = pd.to_numeric(frame["line_number"], errors="coerce")
+    numbered = frame.assign(line_number=pd.to_numeric(frame["line_number"], errors="coerce"))
     done = []
-    for c in changes:
-        at = numbers == c["line_number"]
-        if not at.any():  # a line just added (not numbered yet): left for the reviewer to code
+    for n, c in zip(changed, changes, strict=True):
+        at = grid_row(numbered, coding, n)
+        if frame.loc[at].empty:  # a line just added (not numbered yet): left for the reviewer to code
             continue
         frame.loc[at, "predicted_gl_code"] = c["gl_to"]
         frame.loc[at, "predicted_cost_center"] = c["cc_to"]
-        done.append(c)
-    ai_lines = {li.get("line_number"): li for li in ai.get("line_items") or []}
-    store.add_rules_applied(invoice_id, [
-        {**c, "gl_from": ai_lines[c["line_number"]].get("predicted_gl_code", ""),
-         "cc_from": ai_lines[c["line_number"]].get("predicted_cost_center", "")}
-        for c in done
-        if c["line_number"] in ai_lines
-    ])  # fmt: skip
+        done.append((n, c))
+    ai_lines = ai.get("line_items") or []
+    record = []
+    for n, c in done:  # the AI's own answer for the line: the same one of the lines with its number
+        same = [li for li in ai_lines if li.get("line_number") == c["line_number"]]
+        nth = sum(1 for li in coding.line_items[:n] if li.line_number == c["line_number"])
+        if nth < len(same):
+            record.append({**c, "gl_from": same[nth].get("predicted_gl_code", ""),
+                           "cc_from": same[nth].get("predicted_cost_center", "")})  # fmt: skip
+    store.add_rules_applied(invoice_id, record)
     return lines_records(frame), len(done)
 
 
