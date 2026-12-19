@@ -404,7 +404,9 @@ advice: a company's tax team has the last word.
     beginning with E and where no PST or QST is due, it is information, and its lines are marked Exempt as it is read
     (`ai/pipeline.py` `_exempt_by_supplier`, D-410); in BC, Saskatchewan, Manitoba and Quebec nothing changes, and
     a line marked so as it was read goes back to "No tax charged" at the next check once the invoice is supplied
-    there (`_exempt_marks_that_stand`, B-3670).
+    there (`_exempt_marks_that_stand`, B-3670). A tax legend or cell that marks a line exempt from one tax only
+    ("E = PST exempt") makes it exempt from that tax alone, the others it carries worked out from its amounts
+    (`coding/line_tax.py` `_exempt_from`, B-3838).
 
 ## Place of supply
 

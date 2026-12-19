@@ -353,6 +353,12 @@ _WORDS = (
     (re.compile(r"(?i)\b(?:qst|tvq)\b"), "QST"),
 )
 _EXEMPT_WORDS = re.compile(r"(?i)\b(?:exempt|exon[ée]r[ée]e?|non[- ]?taxable|not\s+taxable|tax[- ]?free)\b")
+# The taxes named with the exemption: "PST exempt", "GST and PST exempt", "exempt from PST", "TVQ exonérée",
+# "exonéré de la TVQ".
+_TAX_NAME = r"(?:gst|hst|pst|rst|qst|tps|tvh|tvq|tvp)"
+_TAX_NAMED = rf"{_TAX_NAME}(?:\s*(?:/|,|&|\+|and|et)\s*{_TAX_NAME})*"
+_EXEMPT_FROM = re.compile(rf"(?i)\b({_TAX_NAMED})[\s-]*(?:exempt|exon[ée]r[ée]e?)\b"
+                          rf"|\b(?:exempt|exon[ée]r[ée]e?)\s+(?:from|of|de\s+la|de|du)\s+({_TAX_NAMED})\b")  # fmt: skip
 # A rate of 0%, 0.0% or 0,0 %, not the end of another one ("5.0%", B-2541)
 _ZERO_WORDS = re.compile(r"(?i)\bzero[- ]?rated?\b|\bdétaxée?\b|\bdetaxee?\b|(?<!\w)(?<!\d[.,])0(?:[.,]0+)?\s*%")
 _OUT_WORDS = re.compile(r"(?i)\bout\s+of\s+scope\b|\bnot\s+applicable\b|\bhors\s+champ\b")
@@ -360,13 +366,26 @@ _TAXABLE_WORDS = re.compile(r"(?i)^(?:taxable|tax(?:ed)?|yes|oui|y|t|\*+)$")
 # Letters many invoices use without printing what they mean: only read when the tax they stand for is charged.
 COMMON_LETTERS = {"G": ("GST",), "H": ("HST",), "P": ("PST",), "R": ("PST",), "Q": ("QST",), "E": EXEMPT,
                   "Z": ZERO_RATED, "N": "", "*": TAXABLE, "T": TAXABLE, "Y": TAXABLE}  # fmt: skip
-Meaning = tuple[str, ...] | str  # tax types, a status ("exempt"...), "" for no tax, or TAXABLE
+
+
+@dataclass(frozen=True)
+class ExemptFrom:
+    """What a legend entry or a cell says of a line exempt from some taxes only ("E = PST exempt"): the taxes it
+    names. Which of the others the line carries, its amounts say (``_exempt_from``)."""
+
+    taxes: tuple[str, ...]
+
+
+# tax types, a status ("exempt"...), "" for no tax, TAXABLE, or exempt from some taxes only
+Meaning = tuple[str, ...] | str | ExemptFrom
 
 
 def _meaning(text: str) -> Meaning | None:
-    """What a legend entry's words, or a cell's own words, say: tax types, a status or taxable."""
+    """What a legend entry's words, or a cell's own words, say: tax types, a status, exempt from some taxes only
+    (``ExemptFrom``) or taxable."""
     if _EXEMPT_WORDS.search(text):
-        return EXEMPT
+        named = " ".join(m.group(1) or m.group(2) for m in _EXEMPT_FROM.finditer(text))
+        return ExemptFrom(tuple(t for rx, t in _WORDS if rx.search(named))) if named else EXEMPT
     if _ZERO_WORDS.search(text):
         return ZERO_RATED
     if _OUT_WORDS.search(text):
@@ -422,57 +441,86 @@ def _federal(taxes: Iterable[str], charged: Sequence[str]) -> list[str] | None:
     return [t for t in taxes if t not in ("GST", "HST")] + federal if len(federal) == 1 else None
 
 
+def _exempt_from(meaning: Meaning, charged: Sequence[str]) -> list[str]:
+    """The taxes a line exempt from some taxes only (``ExemptFrom``: "PST exempt") is exempt from, where the invoice
+    charges them and another Canadian tax; [] where it charges only those or none of them: the line is exempt from
+    every tax ("exempt"), as such a line always read."""
+    if not isinstance(meaning, ExemptFrom):
+        return []
+    named = [t for t in charged if t in meaning.taxes]
+    others = [t for t in charged if t in CANADIAN_TAX_TYPES and t not in meaning.taxes]
+    return named if named and others else []
+
+
 def read_flags(cell: str, legend: dict[str, Meaning] | None, charged: Iterable[str]) -> tuple[list[str], str] | None:
     """(taxes, status) a line's printed tax cell says ("G R", "GP", "H", "E", "*", "exempt", "GST/PST"); None when it
     can't be read for sure (an unknown letter, a letter whose tax isn't charged and no legend says what it means,
-    "GST/HST" where the invoice charges both or neither: ``_federal``)."""
+    "GST/HST" where the invoice charges both or neither: ``_federal``; exempt from one tax only: ``read_cell``)."""
+    return read_cell(cell, legend, charged)[0]
+
+
+def read_cell(cell: str, legend: dict[str, Meaning] | None,
+              charged: Iterable[str]) -> tuple[tuple[list[str], str] | None, list[str]]:  # fmt: skip
+    """``read_flags``'s reading, and the taxes the cell says the line is exempt from while the invoice charges it
+    others ("PST exempt" on a GST and PST invoice, ``_exempt_from``): that alone said, the reading is None, the
+    line's amounts say which of the others it carries."""
     text = " ".join(str(cell or "").split())
     if not text:
-        return None
+        return None, []
     charged_types = ordered(charged)
     if re.fullmatch(r"(?i)n\s*/\s*t|n\.?t\.?|non|no|n/a|-+|—", text):
-        return [], EXEMPT if text.lower().replace(" ", "") in ("n/t", "nt", "n.t.", "n.t") else ""
+        return ([], EXEMPT if text.lower().replace(" ", "") in ("n/t", "nt", "n.t.", "n.t") else ""), []
     words = _meaning(text)
     if words is not None and len(text) > 2:  # a word or a tax's name ("Exempt", "GST/PST", "HST ON")
         if words == TAXABLE:
-            return (charged_types, "") if charged_types else None
+            return ((charged_types, "") if charged_types else None), []
         if isinstance(words, tuple):
             taxes = _federal(words, charged_types)
-            return (ordered(taxes), "") if taxes is not None else None
-        return [], words
+            return ((ordered(taxes), "") if taxes is not None else None), []
+        if isinstance(words, ExemptFrom):
+            exempt = _exempt_from(words, charged_types)
+            return (None, exempt) if exempt else (([], EXEMPT), [])
+        return ([], words), []
     if _TAXABLE_WORDS.match(text):
         legend_says = (legend or {}).get(text.upper()[:1])
         if legend_says is None or legend_says == TAXABLE:
-            return (charged_types, "") if charged_types else None
+            return ((charged_types, "") if charged_types else None), []
     tokens = _CELL_TOKEN.findall(text)
     if not tokens or len("".join(tokens)) > 4 or re.search(r"\d", text):
-        return None
+        return None, []
     letters = [c for tok in tokens for c in (tok if tok != "*" else "*")]
     taxes: list[str] = []
+    exempt: list[str] = []
     status = ""
     for letter in (x.upper() for x in letters):
         meaning = (legend or {}).get(letter)
         if meaning is None:
             meaning = COMMON_LETTERS.get(letter)
             if legend and isinstance(meaning, tuple):
-                return None  # the invoice explains its tax letters, and not this one: a misread
+                return None, []  # the invoice explains its tax letters, and not this one: a misread
             if meaning is None:
-                return None
+                return None, []
             if isinstance(meaning, tuple) and not set(meaning) & set(charged_types):
-                return None  # "P" on an invoice that charges no PST: not sure what it means
+                return None, []  # "P" on an invoice that charges no PST: not sure what it means
         if meaning == TAXABLE:
             taxes += charged_types
         elif isinstance(meaning, tuple):
             federal = _federal(meaning, charged_types)
             if federal is None:
-                return None
+                return None, []
             taxes += federal
+        elif isinstance(meaning, ExemptFrom):
+            exempt += _exempt_from(meaning, charged_types)
+            status = status if exempt else EXEMPT
         elif meaning:
             status = meaning
     taxes = ordered(taxes)
+    exempt = [t for t in ordered(exempt) if t not in taxes]
     if taxes:
-        return taxes, ""
-    return [], status
+        return (taxes, ""), exempt
+    if exempt:
+        return None, exempt
+    return ([], status), []
 
 
 # --- Which lines make the tax charged add up -----------------------------------------------------------------------
@@ -772,31 +820,35 @@ def _prefill(
     printed = list(printed or [""] * n) + [""] * max(0, n - len(printed or []))
     keep = {k for k in keep if 0 <= k < n}
     charged = charged_types(tax_lines)
-    codes, how = _kept_or_printed(items, printed, legend, keep, charged)
-    learned_exempt, disputed = _learned_codes(learned, keep, charged, codes, how, collects)
+    codes, how, said = _kept_or_printed(items, printed, legend, keep, charged)
+    learned_exempt, disputed = _learned_codes(learned, keep | set(said), charged, codes, how, collects)
     check: set[int] = set(disputed)
-    unallocated, ambiguous = _solved_codes(items, tax_lines, charged, codes, how, check, rate_for)
-    _write_codes(items, tax_lines, charged, codes, how, keep, learned_exempt, check, collects_now)
+    unallocated, ambiguous = _solved_codes(items, tax_lines, charged, codes, how, check, rate_for, said)
+    _write_codes(items, tax_lines, charged, codes, how, keep, learned_exempt, check, collects_now, said)
     return Prefill(items, how, check, unallocated, ambiguous)
 
 
 def _kept_or_printed(items: list[Any], printed: list[str], legend: dict[str, Meaning] | None, keep: set[int],
-                     charged: list[str]) -> tuple[_Codes, list[str]]:  # fmt: skip
+                     charged: list[str]) -> tuple[_Codes, list[str], dict[int, list[str]]]:  # fmt: skip
     """``_prefill``'s 1 and 2: each line's code kept (a clerk's choice) or printed beside it, and how it got it
-    ("kept", "printed"; None and "" for the others)."""
+    ("kept", "printed"; None and "" for the others); and the taxes a line is printed exempt from while it may carry
+    others ("PST exempt": ``read_cell``), by position."""
     n = len(items)
     how = [""] * n
     codes: list[tuple[list[str], str] | None] = [None] * n
+    said: dict[int, list[str]] = {}
     for k in range(n):
         if k in keep:
             codes[k] = (ordered(_get(items[k], "taxes_applied") or []), str(_get(items[k], "tax_status") or ""))
             how[k] = "kept"
             continue
         cell = printed[k] or codes_in_description(str(_get(items[k], "description") or ""), legend or {})
-        read = read_flags(cell, legend, charged) if cell else None
+        read, exempt = read_cell(cell, legend, charged) if cell else (None, [])
         if read is not None:
             codes[k], how[k] = read, "printed"
-    return codes, how
+        if exempt:
+            said[k] = exempt
+    return codes, how, said
 
 
 def _learned_codes(learned: Sequence[str] | None, keep: set[int], charged: list[str], codes: _Codes, how: list[str],
@@ -832,13 +884,14 @@ def _learned_codes(learned: Sequence[str] | None, keep: set[int], charged: list[
 
 def _solved_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str], codes: _Codes,
                  how: list[str], check: set[int], rate_for: Callable[[str, str], float | None] | None,
-                 ) -> tuple[set[str], set[int]]:  # fmt: skip
+                 said: Mapping[int, list[str]]) -> tuple[set[str], set[int]]:  # fmt: skip
     """``_prefill``'s 4: the lines left, given the taxes that make each tax charged add up (``codes``, ``how``
-    and the lines to ``check`` filled in); the taxes no set of them could carry, and the lines the amounts could
-    not decide between."""
+    and the lines to ``check`` filled in), a line printed exempt from a tax (``said``) never among those that carry
+    it; the taxes no set of them could carry, and the lines the amounts could not decide between."""
     n = len(items)
     amounts = [float(_get(li, "amount") or 0) for li in items]
-    descriptions = [str(_get(li, "description") or "") for li in items]
+    # A line printed exempt from a tax reads as untaxed, as one that says "exempt" in its description (LIKELY_UNTAXED)
+    descriptions = [str(_get(li, "description") or "") + (" exempt" if k in said else "") for k, li in enumerate(items)]
     free = [k for k in range(n) if codes[k] is None]
     assigned: dict[int, set[str]] = {k: set() for k in free}
     solved_any = False
@@ -858,25 +911,26 @@ def _solved_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str]
         base = sum(_tax_base(t, rate if len(taxes) == 1 else float(_get(t, "rate") or 0)) for t in taxes)
         if not rate and tax:
             base = sum(float(_get(t, "taxable_amount") or 0) for t in taxes)
+        pool = [k for k in free if tax_type not in said.get(k, ())]
         carried = sum(amounts[k] for k in range(n) if codes[k] is not None and tax_type in codes[k][0])
         target = half_up(base - carried)
-        if not free:
+        if not pool:
             if abs(target) * 100 > solver_cents(n, rate or 0.05):
                 unallocated.add(tax_type)
             continue
-        solved = solve([amounts[k] for k in free], target, rate or 0.05, [descriptions[k] for k in free])
+        solved = solve([amounts[k] for k in pool], target, rate or 0.05, [descriptions[k] for k in pool])
         if solved.kind == "none":
             unallocated.add(tax_type)
         elif solved.kind in ("several", "unsure"):
-            ambiguous |= {free[j] for j in solved.doubt}
+            ambiguous |= {pool[j] for j in solved.doubt}
         for j in solved.lines:
-            assigned[free[j]].add(tax_type)
-        check |= {free[j] for j in solved.doubt}
+            assigned[pool[j]].add(tax_type)
+        check |= {pool[j] for j in solved.doubt}
         # A taxable amount printed that says otherwise (the subtotal, while the tax is on less): the lines left out
         # are what the vendor's figures disagree on, to check (B-707).
         printed_taxable = sum(float(_get(t, "taxable_amount") or 0) for t in taxes)
-        if printed_taxable and abs(printed_taxable - base) > solver_cents(len(free), rate or 0.05) / 100:
-            check |= {free[j] for j in range(len(free)) if j not in solved.lines}
+        if printed_taxable and abs(printed_taxable - base) > solver_cents(len(pool), rate or 0.05) / 100:
+            check |= {pool[j] for j in range(len(pool)) if j not in solved.lines}
         solved_any = solved_any or solved.kind in ("unique", "several")
     for k in free:
         codes[k] = (ordered(assigned[k]), "")
@@ -886,9 +940,9 @@ def _solved_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str]
 
 def _write_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str], codes: _Codes,
                 how: list[str], keep: set[int], learned_exempt: dict[int, list[str]], check: set[int],
-                collects_now: Callable[[str], bool]) -> None:  # fmt: skip
+                collects_now: Callable[[str], bool], said: Mapping[int, list[str]]) -> None:  # fmt: skip
     """Each line's taxes, status and exemptions written into ``items`` (with the notes a person reads), from its
-    code and how it got it."""
+    code and how it got it; a tax a line is printed exempt from (``said``) is exempt, neither due nor inferred."""
     n = len(items)
     canadian = [t for t in charged if t in CANADIAN_TAX_TYPES]
     pst_name = tax_name(
@@ -911,15 +965,18 @@ def _write_codes(items: list[Any], tax_lines: Sequence[Any], charged: list[str],
             exempt = [t for t in canadian if t not in taxes]
             if {"GST", "HST"} & set(taxes):  # GST lines beside HST lines (two provinces): neither is an exemption
                 exempt = [t for t in exempt if t not in ("GST", "HST")]
-            if "PST" in exempt and not collects_now("PST"):  # out of province, or no PST number: due, not exempt
-                exempt.remove("PST")
+            printed_exempt = said.get(k, [])
+            if "PST" in exempt and not collects_now("PST") and "PST" not in printed_exempt:
+                exempt.remove("PST")  # out of province, or no PST number: due, not exempt
             if not taxes and canadian and set(exempt) == set(canadian):
-                if all(collects_now(t) for t in PROVINCIAL):
+                if all(collects_now(t) or t in printed_exempt for t in PROVINCIAL):
                     status, exempt = EXEMPT, []
                 else:  # no PST/QST charged says nothing of a tax the vendor never collects: due on it (B-788)
                     check.add(k)
             # A PST exemption inferred, not printed: a person confirms it (exempt, or missed and to self-assess).
-            if "PST" in canadian and "PST" not in taxes and collects_now("PST") and how[k] != "printed":
+            # (Nor where a line printed exempt from a tax carries none: exempt, as the vendor printed it.)
+            inferred = "PST" in canadian and "PST" not in (*taxes, *printed_exempt) and how[k] != "printed"
+            if inferred and collects_now("PST") and not (printed_exempt and status == EXEMPT):
                 items[k] = _with_note(items[k], inferred_note(pst_name))
         update = {"taxes_applied": taxes, "tax_status": status, "tax_exempt": exempt}
         if isinstance(items[k], dict):

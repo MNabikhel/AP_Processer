@@ -240,6 +240,40 @@ def test_a_gst_hst_legend_or_cell_is_the_federal_tax_the_invoice_charges(referen
     assert [tax_code_of(li) for li in got] == ["GST", "HST"]
 
 
+@pytest.mark.parametrize("legend", [
+    "Tax codes: G = GST, P = PST, E = PST exempt",
+    "Tax codes: E - PST exempt; T - taxable",
+    "Codes: E = GST only (PST exempt)",
+    "Tax codes: E = exempt from PST, G = GST",
+])  # fmt: skip
+def test_a_line_printed_exempt_from_one_tax_only_carries_the_others(legend, reference):
+    """B-3838: a made-up Vancouver supplier with a PST number: office chairs 400.00 and consulting services 600.00
+    marked "E", its legend saying the E lines are exempt from the PST only. GST 5% on 1,000.00, PST 7% on 400.00: the
+    consulting carries the GST and is exempt from the PST (GST~PST). It was coded exempt from every tax, so the Tax
+    check said a GST difference on an invoice that adds up."""
+    lines = [_line(1, 400.0, description="Office chairs"), _line(2, 600.0, description="Consulting services")]
+    taxes = [_tax("GST", 0.05, 1000.0), _tax("PST", 0.07, 400.0, province="BC")]
+    got = prefill(lines, taxes, ["", "E"], parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == ["GST+PST", "GST~PST"]
+    assert math_check(_coding(got, taxes, "BC"), reference.tax)["ok"]
+    # printed, so neither an exemption inferred to confirm nor one learned; approved, it is remembered as GST~PST
+    assert not line_tax.exemption_to_confirm(got[1]) and not line_tax.tax_learned(got[1])
+    assert line_tax.approved_code(got[1]) == "GST~PST"
+    # the PST exemption printed stands where the vendor's PST is otherwise taken as due (out of the province)
+    away = prefill(lines, taxes, ["", "E"], parse_legend(legend), vendor_collects={"PST": False}).lines
+    assert [tax_code_of(li) for li in away] == ["GST+PST", "GST~PST"]
+    # a line the GST is not charged on either: exempt from both, as it always read
+    gst_on_chairs = [_tax("GST", 0.05, 400.0), taxes[1]]
+    got = prefill(lines, gst_on_chairs, ["", "E"], parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == ["GST+PST", "EXEMPT"]
+    assert not line_tax.tax_guessed(got[1]) and not line_tax.exemption_to_confirm(got[1])
+    assert math_check(_coding(got, gst_on_chairs, "BC"), reference.tax)["ok"]
+    # the only tax it names is the only one charged, or it names none charged: exempt from every tax, as before
+    assert read_flags("E", parse_legend(legend), ["PST"]) == ([], "exempt")
+    assert read_flags("E", parse_legend(legend), ["HST"]) == ([], "exempt")
+    assert read_flags("Exempt", None, ["GST", "PST"]) == ([], "exempt")
+
+
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():
     """B-2541: the "0%" at the end of "5.0%" or "13.0%" read as zero-rated, so a legend "G = GST 5.0%" gave every
     line the code ZERO; a rate of 0% or 0.0% still is zero-rated."""
