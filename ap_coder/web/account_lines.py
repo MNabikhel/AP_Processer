@@ -252,7 +252,8 @@ def ledger_view(reference: ReferenceData, row: dict[str, Any], coded: dict[str, 
         return NO_LEDGER
     line = coded if coded is not None else row
     units = line.get("units")
-    shown = "" if units in (None, "") else f"{float(units):g}" if _numeric(units) else str(units)
+    # every figure (as the page posts what it shows): 1234.567 litres, not 1234.57 (B-3857)
+    shown = "" if units in (None, "") else f"{float(units):.15g}" if _numeric(units) else str(units)
     return {"needs": needs, "subledger": str(line.get("subledger") or ""),
             "subledger_type": str(line.get("subledger_type") or ""), "units": shown,
             "note": _sentence(issue.message) if issue is not None else ""}  # fmt: skip

@@ -875,3 +875,24 @@ def test_the_right_panel_names_its_invoice_and_lines_sections(
     store = copy_database(demo_template, tmp_path / "plain" / "ap_coder.db")
     plain = client_for(store).get(f"/review/{store.list_invoices()[0]['id']}").text
     assert "inv-card-head" not in plain and "Invoice details" in plain and "Line items" in plain
+
+
+def test_units_are_shown_and_approved_as_they_are_whole_or_split(chart_company, chart_company_client):
+    """B-3857: the Units box showed a line's units to 6 significant figures, and the page posts what it shows: a fuel
+    meter's 1,234.567 litres typed on an account taking units (posting edit code U) were approved as 1,234.57, and
+    split half and half (B-3851) as 617.285 twice, not 617.2835: JD Edwards (VNU) got 1,234.57."""
+    store = chart_company.store
+    page = _page(chart_company, chart_company_client, "one_line")
+    account = page.lines[0].account
+    _posting_edit(store, account, "U")
+    page.check()
+    answer = chart_company_client.post(f"/review/{page.id}/check", data={**page.form, "line_units": ["1234.567"]},
+                                       headers=PAGE)  # fmt: skip
+    assert answer.status_code == 200 and answer.json()["lines"][0]["ledger"]["units"] == "1234.567"
+    page.open()
+    assert page.form["line_units"] == ["1234.567"]
+    page.split(1, {account: 50.0, f"{account} ": 50.0})  # (the same account twice: the box ignores the space)
+    assert page.form["line_units"] == ["617.2835", "617.2835"]
+    assert page.approve()["ok"]
+    stored = store.get_invoice(page.id)["final_output"]["line_items"]
+    assert [li["units"] for li in stored] == [617.2835, 617.2835]
