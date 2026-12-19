@@ -53,6 +53,13 @@ def test_a_currency_none_of_the_accounts_is_in_is_a_warning_and_holds_nothing():
     assert banks.blocking("", [], "GBP") == "" and banks.findings("", "GBP", []) == []  # none entered: nothing
 
 
+def test_an_invoice_paid_from_a_closed_or_made_up_account_is_stopped():
+    """What approval, bulk approval and the queue's Ready ask (B-683, B-685): only an account in use pays."""
+    assert banks.blocking("CAD-PAY", ACCOUNTS, "CAD") == ""
+    assert "EUR-OLD is not one of your bank accounts in use" in banks.blocking("EUR-OLD", ACCOUNTS, "EUR")  # closed
+    assert "BOGUS is not one of your bank accounts in use" in banks.blocking("BOGUS", ACCOUNTS, "CAD")
+
+
 def test_the_account_as_typed_in_jd_edwards():
     accounts = {"CAD-OP": {"name": "Operating", "gl_account": "100.1110"}, "100.1112": {"name": "Payroll"}}
     assert banks.keyed("CAD-OP", accounts) == ("100.1110", "Operating")  # its cash GL account
