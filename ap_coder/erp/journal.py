@@ -504,9 +504,9 @@ def year_first_said(unread: Sequence[str]) -> str:
     return (f"{plural(len(unread), 'G/L date')} with a two-digit year may be written year first and were left "
             f"unread ({unread[0]}: {ways}): read with the year last they would be further apart than read year "
             "first, one of them years ahead, and nothing in the file tells which. Export the G/L lines with "
-            "four-digit years (a Date Format of DME, MDE or EMD in the user's profile in JD Edwards) and load them "
-            "again, taking out what was loaded of them before first (the Learning page, or a pull with --mode "
-            "replace), or they are counted twice.")  # fmt: skip
+            "four-digit years (a Date Format of DME, MDE or EMD in the user's profile in JD Edwards), forget what "
+            "was loaded of them before (or pull with --mode replace) and load them again, or they are counted "
+            "twice.")  # fmt: skip
 
 
 def gl_date_order(texts: Iterable[str]) -> tuple[bool, str]:
