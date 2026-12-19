@@ -429,6 +429,31 @@ def test_a_date_or_a_phone_beside_the_suppliers_number_and_the_rate_is_no_tax(tm
     assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
 
 
+@pytest.mark.parametrize("row", [
+    [(50, 108, "GST/HST 13% 123456782RT0001"), (300, 108, "$1,234.56")],
+    [(50, 108, "TPS/TVH 5 % (123456782RT0001)"), (520, 108, "1,234.56")],
+    [(50, 740, "HST 13% 123456782RT0001 $1,234.56")],
+    [(200, 276, "HST 13% (123456782RT0001) 350.00")],
+])  # fmt: skip
+def test_money_beside_the_suppliers_number_and_the_rate_that_is_no_tax_at_that_rate_is_no_tax(tmp_path, row):
+    """B-3864: B-3800 read a row printing the supplier's number and the rate as a tax line and took any money on it,
+    or level with it to its right, as the tax: an amount due in the heading or a figure in the footer became the HST of
+    an invoice with none, where main read no tax from such a row. Its tax is the rate of an amount printed on the
+    page."""
+    cells = [*_TAX_NUMBER_HEAD, *row, (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "money.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
+def test_the_base_beside_the_suppliers_number_and_the_rate_is_not_its_tax(tmp_path):
+    """B-3864: the amount taxed printed on the row of the supplier's number and the rate, the tax in the amount
+    column: the amount taxed is no tax (main read no tax from the row; B-3800 read the 200.00)."""
+    cells = [*_TAX_NUMBER_HEAD, (200, 276, "HST 13% (123456782RT0001) 200.00"), (500, 276, "26.00"),
+             (380, 308, "Total"), (500, 308, "226.00")]  # fmt: skip
+    got = read_fields(build_layout(_pdf(tmp_path / "base.pdf", cells)))
+    assert 200.0 not in [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]]
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 

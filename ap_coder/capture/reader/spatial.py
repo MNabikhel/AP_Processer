@@ -34,6 +34,7 @@ from .labels import (
     _LabelHit,
 )
 from .values import (
+    _RATE,
     _amounts_in,
     _boxes,
     _label_hits,
@@ -259,6 +260,25 @@ def _no_tax_figure(lines: list[Line], got: Reading) -> bool:
             if at >= 0 and any(da <= at < db for _d, da, db, _amb in parse_dates(line.text)):
                 return True
     return False
+
+
+def _at_its_rate(got: Reading, rest: str, lines: list[Line]) -> bool:
+    """``got``, read on the row of the supplier's number, is its tax: the rate printed after the label (``rest``,
+    "13%") of an amount printed on the page, to the cent and with its sign (26.00 is 13% of 200.00, -26.00 of -200.00).
+    Money that is no tax ("Amount due $1,234.56" level with the number in the heading, the amount taxed printed before
+    the tax, a phone number after "HST 13.00%") is not (B-3864)."""
+    m = re.search(_RATE, rest)
+    if m is None or not got.boxes or not isinstance(got.value, (int, float)):
+        return False
+    rate = float(re.sub(r"[^\d.,]", "", m.group(0)).replace(",", ".")) / 100
+    page = got.boxes[0].page
+    return any(
+        value and abs(got.value - rate * value) < 0.006
+        for other in lines
+        if other.box.page == page
+        for value, a, b in _amounts_in(other.text)
+        if looks_like_money(other.text[a:b])
+    )
 
 
 def _registration_line(line: Line, hit: _LabelHit) -> bool:
@@ -590,6 +610,9 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if field in _TAX_OR_TOTAL and len(re.findall(r"[a-z]{3,}", note)) >= 3 and not looks_like_money(rest):
             continue  # "VAT 0% - export of goods outside the EU": a note about the tax, no amount of it
         inline = _value_reading(field, line, hit.end, 0.95 * hit.strength, "label-inline")
+        if inline and field in _TAX_OR_TOTAL and (find_gst_numbers(rest) or find_qst_numbers(rest)):
+            # "HST 13% (123456782RT0001) 200.00 | 26.00": beside the supplier's number only its tax (B-3864)
+            inline = inline if _at_its_rate(inline, rest, lines) else None
         if inline:
             out.append(inline)
             continue
@@ -646,8 +669,8 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
             # "abzgl. Sondernachlass | 10% | von | 147,30 | -14,73": words and a base before the amount.
             got = _rightmost_tax(field, hit, lines, line)
         if on_its_row:  # "HST 13% (123456782RT0001) | 15.04.2026": only money on the number's row is its tax (B-3828)
-            out[n:] = [r for r in out[n:] if not _no_tax_figure(lines, r)]
-            got = None if got is None or _no_tax_figure(lines, got) else got
+            out[n:] = [r for r in out[n:] if not _no_tax_figure(lines, r) and _at_its_rate(r, rest, lines)]
+            got = None if got is None or _no_tax_figure(lines, got) or not _at_its_rate(got, rest, lines) else got
         if got is None and not on_its_row:
             lb = _label_box(hit)
             for other in _below(lines, line, lb)[:3]:
