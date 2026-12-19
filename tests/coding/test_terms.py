@@ -169,6 +169,9 @@ def test_2_10_eom_counts_the_discount_and_the_net_from_month_end(terms):
         ("Net 30 E.O.M", None, dt.date(2026, 4, 30), "Net 30 EOM"),
         ("30 days E.O.M.", None, dt.date(2026, 4, 30), "Net 30 EOM"),
         ("2/10 Net 30 E.O.M.", dt.date(2026, 4, 10), dt.date(2026, 4, 30), "2/10 EOM Net 30"),
+        # the days after it, as "EOM 30" (B-674): never due at the end of March (B-3827)
+        ("E.O.M. 30", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("E.O.M.30", None, dt.date(2026, 4, 30), "Net 30 EOM"),
     ],
 )
 def test_eom_written_with_full_stops_counts_from_the_end_of_the_month(terms, discount_by, due, key):

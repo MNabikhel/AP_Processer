@@ -45,11 +45,12 @@ _RECEIPT = re.compile(
     r"\bcod\b|immediate(ly)?|due now",
     re.IGNORECASE,
 )
-# End of month: "EOM", "E.O.M." with its full stops, "end of (the) month", "fin de mois"; "fin du mois" only alone or
-# after the days or "net" ("Net 30 jours fin du mois"): "relevé émis à la fin du mois" is when a statement is sent.
+# End of month: "EOM", "E.O.M." with its full stops (its last one too, so "E.O.M. 30" reads as "EOM 30"), "end of
+# (the) month", "fin de mois"; "fin du mois" only alone or after the days or "net" ("Net 30 jours fin du mois"):
+# "relevé émis à la fin du mois" is when a statement is sent.
 _EOM = re.compile(
-    r"\b(eom|e\.\s?o\.\s?m|end of (the )?month|fin de mois|"
-    r"(?:\A|(?<=\d )|(?<=jours )|(?<=jour )|(?<=net ))fin du mois)\b",
+    r"\b(?:e\.\s?o\.\s?m\b\.?|(?:eom|end of (the )?month|fin de mois|"
+    r"(?:\A|(?<=\d )|(?<=jours )|(?<=jour )|(?<=net ))fin du mois)\b)",
     re.I,
 )
 # A discount: 2/10 net 30, 2/10 EOM net 30, 2/10 EOM, 1.5/15 n60 (a net part or EOM is required, and the rate
