@@ -16,7 +16,8 @@ Signature logos and other small inline pictures are left out: an image reference
 text (a Content-ID) or smaller than ``MIN_IMAGE_BYTES`` is not an invoice, nor is Exchange's ATT00001.htm, a calendar
 invite or Outlook's winmail.dat next to the invoice. Any other attachment left out (a zip, a Word file, one that
 cannot be read) makes the email wait for a person, with the reason (``Mail.left_out``). An email attached as a file
-(.eml, .msg) is opened like a forwarded one.
+(.eml, .msg) is opened like a forwarded one, as is a signed email saved from classic Outlook (S/MIME). One
+encrypted, or signed in one piece (smime.p7m), cannot be opened: it waits for a person, saying so.
 
 An email that cannot be read (damaged, far too large, or emails forwarded inside each other hundreds of
 times) moves to ``emails/could not read`` with the reason, so it never stops the other files. One still being copied
@@ -56,6 +57,7 @@ MAX_PARTS = 500  # attachments and text parts read from one email
 MAX_BOUNDARY_LINES = 5_000  # lines starting "--" (each part has one): an email with more is not parsed at all
 LOGO = "(a small or inline picture, e.g. a logo)"
 SIGNATURE = "(a digital signature or contact card)"
+SMIME = "(a signed or encrypted email, S/MIME, that AP Coder cannot open)"
 NO_INVOICE = "(the email's own text or a calendar invite)"
 CUT_OFF = "the end of the email (missing: it was cut off, or still being copied, when it was read)"
 OUTLOOK_FORMATTING = "(Outlook's formatting, winmail.dat)"  # it holds the attachments when nothing else came
@@ -64,6 +66,7 @@ _NO_INVOICE_SUFFIXES = {".txt", ".htm", ".html", ".ics"}
 _FOOTER = re.compile(r"att\d+", re.IGNORECASE)  # Exchange's ATT00001.htm / .txt: the email's text after an attachment
 _INVOICE_NUMBER = re.compile(r"(?<![a-z])inv[\s_#.-]*\d", re.IGNORECASE)  # a name such as "INV-4471", "inv_4471"
 _TNEF_TYPES = {"application/ms-tnef", "application/vnd.ms-tnef"}
+_PKCS7_TYPES = {"application/pkcs7-mime", "application/x-pkcs7-mime"}  # an email signed in one piece, or encrypted
 _SIGNATURE_TYPES = {"application/pkcs7-signature", "application/x-pkcs7-signature", "application/pgp-signature",
                     "application/pgp-keys", "text/vcard", "text/x-vcard"}  # fmt: skip
 _SIGNATURE_SUFFIXES = {".p7s", ".asc", ".sig", ".vcf"}
@@ -212,6 +215,8 @@ def _not_read(name: str, content_type: str, content: bytes = b"") -> str:
     ext = Path(name).suffix.lower()
     if content_type in _TNEF_TYPES or name.lower() == "winmail.dat":
         return OUTLOOK_FORMATTING
+    if content_type in _PKCS7_TYPES or ext == ".p7m":  # not MIME: nothing in it can be read without opening it
+        return SMIME
     plain = ext in _NO_INVOICE_SUFFIXES or (not ext and content_type in _NO_INVOICE_TYPES)
     if plain and not _may_be_invoice(name, content_type, content):
         return NO_INVOICE
@@ -294,7 +299,9 @@ def read_msg_mail(raw: bytes, depth: int = 0, opened: _Opened | None = None) -> 
         raise UnreadableEmail(str(exc)) from None
     mail = Mail(msg.subject, msg.sender, msg.body, skipped=list(msg.skipped))
     for a in msg.attachments:
-        kind = _email_kind(a.name, a.content_type)
+        # A signed email from classic Outlook: one attachment, the whole multipart/signed email, its MIME type saying so
+        # whatever its name ([MS-OXOSMIME] 2.1.3.1); read as the same email saved as .eml is (the signature skipped).
+        kind = ".eml" if a.content_type == "multipart/signed" else _email_kind(a.name, a.content_type)
         if kind:
             _open_attached(mail, a.name, kind, a.data, depth, opened)
         else:
