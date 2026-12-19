@@ -122,6 +122,28 @@ def test_exists_for_this_voucher_is_posted(tmp_path, ais):
     assert row["status"] == jde_post.POSTED and row["document"] == "77777"
 
 
+@pytest.mark.parametrize("other", ["invoice number", "gross"])
+def test_exists_for_the_same_suppliers_other_invoice_or_a_gross_a_cent_off_is_failed(tmp_path, ais, other):
+    """JD Edwards' record under the key is this voucher only when the supplier, the invoice number and the gross all
+    match: another invoice of the same supplier and gross, or the same invoice a cent off, is another voucher, never
+    taken as posted."""
+    store, batch = batch_of(tmp_path, ais)
+    jde_post.dry_run(store, batch)
+    final = store.get_invoice(1)["final_output"]
+    number, gross = final["invoice_number"], final["grand_total"]
+    if other == "invoice number":
+        number = "OTHER-1"
+    else:
+        gross = round(gross + 0.01, 2)
+    _plant(ais, store, batch, an8="4001", invoice_number=number, gross=gross)
+    result = jde_post.post(store, batch)
+    row = jde_post.postings(store, batch)[0]
+    assert result["posted"] == 0 and row["status"] == jde_post.FAILED and row["maybe_sent"] == 1
+    assert "not this invoice" in row["error"] and row["document"] == ""
+    assert "jde_voucher" not in (store.get_invoice(1)["meta"] or {})
+    assert jde_post.undo_problem(store, batch)  # locked for a person
+
+
 def test_a_dry_run_never_counts_exists_as_a_pass(tmp_path, ais):
     store, batch = batch_of(tmp_path, ais)
     jde_post.dry_run(store, batch)
@@ -232,6 +254,36 @@ def test_a_status_lookup_that_cant_be_read_is_not_taken_as_not_found(tmp_path, a
     assert statuses(store, batch)[1] == jde_post.UNKNOWN and len(finals(ais)) == 1
 
 
+def test_a_status_lookup_that_cant_be_read_long_after_the_loss_never_sends_it_again(tmp_path, ais, monkeypatch):
+    """Long after a lost answer JD Edwards' "not there" is believed (``resend_minutes``): an answer to the lookup that
+    says neither yes nor no is not a "not there", so the voucher JD Edwards made is never sent a second time."""
+    store, batch = lost_answer(tmp_path, ais)
+    long_after_the_loss(store)
+    out = ais._out
+    monkeypatch.setattr(ais, "_out", lambda key, row: {} if key == "voucher_status" else out(key, row))
+    jde_post.retry_queue(store)
+    row = jde_post.postings(store, batch)[0]
+    assert row["status"] == jde_post.UNKNOWN and row["maybe_sent"] == 1 and len(finals(ais)) == 1
+    assert len(ais.orchestration_calls("voucher_status")) == 1 and jde_post.undo_problem(store, batch)
+
+
+def test_jde_holding_the_key_without_a_voucher_number_is_not_posted_until_it_gives_one(tmp_path, ais):
+    """A lookup finds JD Edwards holds a voucher under the key but gives no voucher number: it is being checked, not
+    posted (nothing for the finance hub, month end or a person to find in JD Edwards), and never sent again; once JD
+    Edwards gives the number it is posted with it."""
+    store, batch = lost_answer(tmp_path, ais)
+    key = jde_post.postings(store, batch)[0]["idem_key"]
+    document = ais.by_key[key].pop("document")
+    jde_post.retry_queue(store)
+    row = jde_post.postings(store, batch)[0]
+    assert row["status"] == jde_post.UNKNOWN and row["maybe_sent"] == 1 and "no voucher number" in row["error"]
+    assert "jde_voucher" not in (store.get_invoice(1)["meta"] or {}) and len(finals(ais)) == 1
+    ais.by_key[key]["document"] = document
+    jde_post.retry_queue(store)
+    row = jde_post.postings(store, batch)[0]
+    assert row["status"] == jde_post.POSTED and row["document"] == document and len(finals(ais)) == 1
+
+
 # --- A5: no retry of a voucher on 502 / 504 -------------------------------------------------------------------------
 
 
@@ -289,6 +341,24 @@ def test_a_voucher_left_sending_by_a_stop_is_looked_up_never_resent(tmp_path, ai
     assert row["status"] == jde_post.POSTED and row["document"] == "10001" and len(finals(ais)) == 1
 
 
+def test_a_voucher_left_sending_jde_has_not_made_yet_is_not_sent_again_while_it_may_be(tmp_path, ais):
+    """A voucher left *sending* by a stop is the queue's once it is no longer someone's live send, and is looked up:
+    JD Edwards' "not there" is believed only after the longest the send could take and the resend wait (D-182), as
+    the first send may still be running in JD Edwards; sent again before that, the voucher could be made twice."""
+    store, batch = batch_of(tmp_path, ais)
+    jde_post.dry_run(store, batch)
+    began = (dt.datetime.now() - dt.timedelta(seconds=jde_post._live_seconds(store) + 5)).isoformat(timespec="seconds")
+    with store._conn() as conn:  # AP Coder stopped while sending; JD Edwards has not made the voucher yet
+        conn.execute("UPDATE jde_postings SET status = 'sending', maybe_sent = 1, approved_at = ?, sending_at = ?",
+                     (began, began))  # fmt: skip
+    assert len(jde_post.waiting(store)) == 1
+    jde_post.retry_queue(store)
+    row = jde_post.postings(store, batch)[0]
+    assert finals(ais) == [] and len(ais.orchestration_calls("voucher_status")) == 1
+    assert row["status"] == jde_post.SENDING and row["maybe_sent"] == 1 and row["next_try"]
+    assert jde_post.undo_problem(store, batch)
+
+
 def test_an_undo_while_the_queue_runs_never_posts_the_undone_batch(tmp_path, ais, monkeypatch):
     store, batch = batch_of(tmp_path, ais, ON, QC)
     jde_post.dry_run(store, batch)
@@ -320,6 +390,16 @@ def test_an_undo_is_refused_while_a_voucher_is_being_sent(tmp_path, ais):
         jde_post.undo_batch(store, batch)
     assert store.batch_invoice_ids(batch) == [1]  # still exported
     assert jde_post._claim(store, row, 1) is None  # claimed once only
+
+
+def test_a_voucher_whose_answer_was_lost_is_never_claimed_for_sending(tmp_path, ais):
+    """A voucher JD Edwards may hold (its answer lost) is never claimed for sending, even as it now is: only a lookup
+    by its key saying JD Edwards has none makes it sendable again."""
+    store, batch = lost_answer(tmp_path, ais)
+    row = jde_post.postings(store, batch)[0]
+    assert row["status"] == jde_post.UNKNOWN and row["maybe_sent"] == 1
+    assert jde_post._claim(store, row, int(row["attempts"]) + 1) is None
+    assert jde_post.postings(store, batch)[0] == row and len(finals(ais)) == 1
 
 
 def test_no_row_is_made_again_for_an_undone_batch(tmp_path, ais):
