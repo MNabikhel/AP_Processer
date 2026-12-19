@@ -109,6 +109,21 @@ def test_the_two_lists_meet_on_the_supplier_number_whichever_comes_first(tmp_pat
     assert seen[0] == seen[1]
 
 
+def test_a_hold_ap_put_on_a_supplier_is_kept_when_the_vendor_information_list_is_loaded(store, truth, listed):
+    """The vendor information list says nothing of holds: loaded after the supplier master, it never lifts a hold AP
+    put on a supplier, whose voucher is still held."""
+    from ap_coder.coding.vendors import voucher_hold
+
+    _load_master(store, truth)
+    vendor = next(v for v in store.master_vendors() if v["status"] == "active" and not v["erp_hold"])
+    store.save_vendor(vendor["vendor_key"], vendor["display_name"], "on_hold", notes="bank details being confirmed",
+                      actor="AP")  # fmt: skip
+    _load_info(store, listed)
+    kept = store.get_vendor(vendor["vendor_key"])
+    assert (kept["status"], kept["notes"]) == ("on_hold", "bank details being confirmed")
+    assert "on hold in AP Coder's vendor list" in voucher_hold(store, vendor["vendor_key"], vendor["erp_id"])
+
+
 def test_loading_the_list_again_changes_nothing_and_a_word_is_never_a_number(store, truth, listed):
     first = _load_info(store, listed)
     assert first["added"] == len(listed["rows"]) and first["updated"] == 0
