@@ -349,11 +349,14 @@ _AND_GST = re.compile(_TWO_TAX_JOIN + _GST_NAME)
 # Only with its amount next (or nothing more): its rate (not 0%), a word naming the amount, the value. Followed by
 # other words it is read as before B-3799 (B-3829): "GST 5% / PST exempt 10.00" or "GST 5% / PST 0%" is the GST, "GST &
 # PST incl. 222.00", "GST/PST exempt 50.00" or "GST/PST Rebate 5.00" beside the GST and the PST on their own lines no
-# total tax.
+# total tax. Dots, a line or the currency may stand between it and its amount ("GST/PST ........ 22.00", "GST/PST (CAD)
+# 22.00": B-3860).
+_LEADER = r"[\s.:=|_\-–—]*"
 _TWO_TAX_AMOUNT_NEXT = re.compile(
     r"(?:\s*[(@]?\s*(?!0+(?:[.,]0+)?\s*%)\d{1,2}(?:[.,]\d{1,3})?\s*%(?:\s*[+&/]\s*\d{1,2}(?:[.,]\d{1,3})?\s*%)?\s*\)?)?"
-    r"(?:\s*(?:amount|amt|total|taxe?s?|montant|charged|payable|collected|due|percues?)(?![a-z])\.?)?"
-    r"\s*[:=|]?\s*(?:$|\$|\(?\s*-?\s*\$?\s*\d(?![\d.,]*\s*%))"
+    r"(?:\s*(?:amount|amt|total|taxe?s?|montant|charged|payable|collected|due|percues?)(?![a-z])\.?){0,2}"
+    rf"{_LEADER}(?:(?:\(\s*cad\s*\)|cad(?![a-z])|ca?\$(?=\s*-?\s*\d)){_LEADER})?"
+    r"(?:$|\$|\(?\s*-?\s*\$?\s*\d(?![\d.,]*\s*%))"
 )
 # A label naming the GST and the province's tax together, dotted or not ("T.P.S./T.V.Q."), anywhere on the page.
 _TWO_TAX_LABEL = re.compile(
