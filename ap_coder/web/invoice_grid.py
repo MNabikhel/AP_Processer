@@ -373,14 +373,15 @@ def fill_lines(draft: Draft, gl: str, cc: str) -> tuple[list[dict[str, Any]], in
     return lines_records(frame), counts[0], counts[1]
 
 
-def usual_cost_center(store: Store, reference: ReferenceData, vendor_name: str) -> str:
+def usual_cost_center(store: Store, reference: ReferenceData, vendor_name: str, gst_number: Any = None) -> str:
     """The one cost center every past decision on this vendor's lines used (still in the list), else "": offered
-    for its lines without one. Two cost centers, or a line without one, and there is no usual one."""
+    for its lines without one. Two cost centers, or a line without one, and there is no usual one. ``gst_number``:
+    the invoice's, which says which of several suppliers that share the name it is (``supplier_prior.prior_for``)."""
     if not uses_cost_centers(reference) or not (vendor_name or "").strip():
         return ""
     used = store.vendor_lessons(vendor_name).cost_centers
     if not used:  # nothing approved here yet: the one business unit the supplier's lines went to last year (D-212)
-        used = frozenset(u.business_unit for u in prior_for(store, vendor_name).accounts)
+        used = frozenset(u.business_unit for u in prior_for(store, vendor_name, gst_number=gst_number).accounts)
     only = next(iter(used)) if len(used) == 1 else ""
     if reference.pairs is not None and only not in reference.pairs.business_units():
         return ""  # a business unit since closed, or one no account is offered on

@@ -181,25 +181,25 @@ def account_search(store: Store, reference: ReferenceData, company: str = "") ->
     return len(reference.pairs) > LIST_MOST or bool(company and companies.several(store))
 
 
-def account_seed(store: Store, reference: ReferenceData, vendor_name: str,
-                 company: str = "") -> dict[str, Any] | None:  # fmt: skip
+def account_seed(store: Store, reference: ReferenceData, vendor_name: str, company: str = "",
+                 gst_number: Any = None) -> dict[str, Any] | None:  # fmt: skip
     """What the page holds of the account list (``#account-seed``; the list itself is fetched, as the vendor list
     is): its address and count, the business unit a line goes to when nothing says otherwise, and the accounts this
     supplier's lines went to last year, the most used first (the supplier's prior, which the suggestions keep: no
-    query of its own). None without a chart."""
+    query of its own; ``gst_number``: the invoice's). None without a chart."""
     if not account_lines.in_use(reference):
         return None
     if account_search(store, reference, company):  # (searched as typed: the list is never sent whole, D-267)
         return {"url": "", "search": f"/review/accounts.json?company={company_code(company)}&q=",
                 "unit": f"/review/accounts.json?company={company_code(company)}&unit=",
                 "count": len(reference.pairs), "home": reference.pairs.settings.home_business_unit,
-                "supplier": account_lines.supplier_accounts(store, reference, vendor_name)}  # fmt: skip
+                "supplier": account_lines.supplier_accounts(store, reference, vendor_name, gst_number)}  # fmt: skip
     kept = account_list(store, reference)
     if kept is None:
         return None
     return {"url": f"/review/accounts.json?v={kept.version}", "count": kept.count,
             "home": reference.pairs.settings.home_business_unit,
-            "supplier": account_lines.supplier_accounts(store, reference, vendor_name)}  # fmt: skip
+            "supplier": account_lines.supplier_accounts(store, reference, vendor_name, gst_number)}  # fmt: skip
 
 
 @router.get("/review/accounts.json")

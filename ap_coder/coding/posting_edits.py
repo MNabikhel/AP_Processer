@@ -94,7 +94,8 @@ def fill(coding: Any, store: Any, reference: ReferenceData, invoice_id: int | No
     from ..ai.supplier_prior import prior_for
 
     on_po = _po_ledgers(coding, store, invoice_id) if ledgerless else {}
-    prior = prior_for(store, coding.vendor_name, always=True) if hasattr(store, "prior_stamp") else None
+    prior = (prior_for(store, coding.vendor_name, always=True, gst_number=coding.gst_hst_registration_number)
+             if hasattr(store, "prior_stamp") else None)  # fmt: skip
     for li in ledgerless:
         use = prior.use(join_account(li.predicted_cost_center, li.predicted_gl_code)) if prior else None
         li.subledger, li.subledger_type = on_po.get(li.line_number) or (

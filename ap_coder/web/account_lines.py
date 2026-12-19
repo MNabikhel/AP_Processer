@@ -109,16 +109,18 @@ def bar_words(lines: Any, reference: ReferenceData | None) -> str:
 SUPPLIER_MOST = 8  # of a supplier's past accounts, offered first in an Account box's list
 
 
-def supplier_accounts(store: Any, reference: ReferenceData, vendor_name: str) -> list[list[Any]]:
+def supplier_accounts(store: Any, reference: ReferenceData, vendor_name: str,
+                      gst_number: Any = None) -> list[list[Any]]:  # fmt: skip
     """The accounts this supplier's lines went to before (the journal) and since, the most used first, each [the account
     string, its lines, its name, its business unit's name]: only those the chart still offers, ``SUPPLIER_MOST`` at
-    most. From the supplier's prior (``supplier_prior.prior_for``, kept in this process): asked once a page or a
-    check, never per key typed."""
+    most. From the supplier's prior (``supplier_prior.prior_for``, kept in this process; ``gst_number``: the
+    invoice's, which says which of several suppliers that share the name it is): asked once a page or a check, never
+    per key typed."""
     if not in_use(reference) or not (vendor_name or "").strip():
         return []
     pairs = reference.pairs
     assert pairs is not None
-    used = prior_for(store, vendor_name, always=True).accounts
+    used = prior_for(store, vendor_name, always=True, gst_number=gst_number).accounts
     return [
         [use.account, use.lines, pairs.description(use.business_unit, use.code), pairs.name_of(use.business_unit)]
         for use in used
