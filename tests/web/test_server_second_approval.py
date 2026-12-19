@@ -43,6 +43,17 @@ def test_another_account_with_the_same_name_may_give_it(waiting):
     assert store.get_invoice(invoice_id)["status"] == "approved"
 
 
+def test_an_invoice_waiting_for_its_second_approval_is_not_exported_until_another_account_gives_it(waiting):
+    store, invoice_id = waiting
+    assert store.unexported_approved() == []
+    with pytest.raises(ValueError, match="can be exported"):
+        store.create_export_batch([invoice_id], "csv", actor="Ann Lee")
+    assert store.get_invoice(invoice_id)["export_batch"] is None and store.export_batches() == []
+    store.final_approve(invoice_id, "Bo Chan", login="user:2", shown=store.latest_approval_id(invoice_id))
+    batch = store.create_export_batch([invoice_id], "csv", actor="Ann Lee")
+    assert store.batch_invoice_ids(batch) == [invoice_id]
+
+
 def test_without_accounts_the_names_and_logins_are_compared_as_before():
     assert account_of("user:12") == 12 and account_of("network 10.0.0.5") is None and account_of("") is None
     assert same_approver("Ann", "jsmith", "ann", "other")

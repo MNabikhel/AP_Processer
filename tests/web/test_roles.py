@@ -276,3 +276,28 @@ def test_use_jd_edwards_tax_areas_keeps_the_settings_pages_rule_and_its_save_the
         assert shown.status_code == (200 if roles.allowed(role, roles.RULES[("GET", "/settings/{tab}")]) else 403)
         saved = client.post("/settings/jde/tax-map", headers={**PAGE, **cookie})
         assert saved.status_code == (200 if roles.allowed(role, need) else 403), role
+
+
+def test_approving_and_exporting_each_need_their_own_permission(setup):
+    """A role made on the Admin panel that reviews and codes invoices but was not given "Approve invoices" can't
+    approve one (alone or in bulk), and one not given "Make export batches" can't export or download a batch: each is
+    its own permission, never what coding gives. The built-in Clerk has all three, so only a role made with some of
+    them shows it; neither gives the second approval."""
+    app, _, client = setup
+    store = app.state.store
+    approving = ("POST /review/1/approve", "POST /review/bulk-approve", "POST /review/1/undo-approve")
+    exporting = ("POST /exports/create", "GET /exports/batches/1/download", "POST /exports/batches/1/download",
+                 "GET /exports/batches/1/approved-pdfs.zip", "GET /exports/jde/dry-run.txt")  # fmt: skip
+    made = {"Codes only": ["view", "import", "code"], "Codes and approves": ["view", "code", "approve"],
+            "Codes and exports": ["view", "code", "export"]}  # fmt: skip
+    wrong = []
+    for name, permissions in made.items():
+        uid = store.add_user(f"the.{name.split()[-1]}", GOOD, role=store.add_role(name, permissions), must_change=False)
+        enrol(store, uid)
+        headers = {**PAGE, "Accept": "text/html", "Cookie": f"{SESSION_COOKIE}={store.start_session(uid)}"}
+        for route in (*approving, *exporting, "POST /review/1/final-approve"):
+            may = (route in approving and "approve" in permissions) or (route in exporting and "export" in permissions)
+            method, _, url = route.partition(" ")
+            if client.request(method, url, headers=headers).status_code != (200 if may else 403):
+                wrong.append(f"{name}: {route}")
+    assert wrong == []
