@@ -183,6 +183,25 @@ def test_eom_written_with_full_stops_counts_from_the_end_of_the_month(terms, dis
 
 
 @pytest.mark.parametrize(
+    "terms, due",
+    [
+        ("Net 30 jours fin du mois", dt.date(2026, 4, 30)),
+        ("30 jours fin du mois", dt.date(2026, 4, 30)),
+        ("Net 30 fin du mois", dt.date(2026, 4, 30)),
+        ("Fin du mois", dt.date(2026, 3, 31)),
+        # a month's end said of something else: when a statement is sent or interest charged, not the terms
+        ("Net 30 jours, relevé émis à la fin du mois", dt.date(2026, 4, 9)),
+        ("Net 30 jours, intérêts de 2% par mois à la fin du mois sur les comptes en retard", dt.date(2026, 4, 9)),
+    ],
+)
+def test_french_fin_du_mois_with_the_days_counts_from_the_end_of_the_month(terms, due):
+    """B-3815: "fin du mois" is "fin de mois" with its article: "Net 30 jours fin du mois" is 30 days after March 31,
+    never after the invoice date (the due date sent as VLDDJ, J-65)."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0}
+    assert (payment(coding).due, sent_due(coding)) == (due, due)
+
+
+@pytest.mark.parametrize(
     "text, invoice_date, due",
     [
         ("Net 1 month", "2026-09-10", dt.date(2026, 10, 10)),
