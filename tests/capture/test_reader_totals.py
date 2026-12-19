@@ -365,6 +365,42 @@ def test_a_receipts_tax_lines_with_the_number_in_brackets_or_the_rate_first_are_
     assert (f["subtotal"].value, f["hst_amount"].value, f["grand_total"].value) == (112.99, 14.69, 127.68)
 
 
+_TAX_NUMBER_HEAD = [
+    (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"), (400, 60, "INVOICE"),
+    (400, 76, "Invoice #: LP-3301"), (400, 92, "Date: 2026-04-15"), (50, 160, "Description"), (500, 160, "Amount"),
+    (50, 178, "Business cards"), (500, 178, "200.00"), (380, 260, "Subtotal"), (500, 260, "200.00"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("row", [
+    [(250, 276, "HST 13% (123456782RT0001)"), (500, 276, "26.00")],
+    [(250, 276, "HST #123456782RT0001 13%"), (500, 276, "26.00")],
+    [(250, 276, "HST (123456782RT0001) @ 13%"), (500, 276, "26.00")],
+    [(250, 276, "HST 13% (123456782RT0001) $26.00")],
+    [(250, 276, "TVH 13 % (123456782RT0001)"), (500, 276, "26.00")],
+    [(250, 276, "TVH 13 % (123456782 RT0001)  26.00 $")],
+])  # fmt: skip
+def test_a_tax_line_with_the_suppliers_number_and_the_rate_gives_its_amount(tmp_path, row):
+    """B-3800: B-329 read "TPS (123456782RT0001)  $3.82"; the same line with the rate printed too, before or after the
+    number, or with a "#", lost its amount: no HST, and the totals did not add up."""
+    cells = [*_TAX_NUMBER_HEAD, *row, (380, 308, "Total"), (500, 308, "226.00")]
+    f = analyze(_pdf(tmp_path / "tax.pdf", cells), tables=False).fields
+    assert (f["hst_amount"].value, f["grand_total"].value) == (26.0, 226.0)
+
+
+@pytest.mark.parametrize("row", [
+    "GST/HST Reg. No. 123456782RT0001", "GST/HST # 123456782 RT0001", "HST 13% (123456782RT0001)",
+    "HST #123456782RT0001 13%", "TPS/TVH no d'inscription : 123456782 RT0001", "No de TPS/TVH : 123456782RT0001",
+    "TVH 13 % (123456782RT0001)", "TVQ (1234567890TQ0001)",
+])  # fmt: skip
+def test_a_tax_line_with_the_suppliers_number_and_no_amount_gives_no_tax(tmp_path, row):
+    """B-3800, B-329's other half: the supplier's number on a tax's line with no amount printed is no amount, and its
+    digits never become the tax."""
+    cells = [*_TAX_NUMBER_HEAD, (250, 276, row), (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "reg.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 
