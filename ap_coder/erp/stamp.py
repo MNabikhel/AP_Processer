@@ -18,7 +18,7 @@ from ..ai.extraction import DOCUMENT_EXTENSIONS
 from ..capture.layout import HEIF_EXTENSIONS, PDF_LOCK
 from ..coding.tax import TaxTreatment
 from ..core.store import APPROVED
-from .exports import distribution
+from .exports import distribution, due_date
 
 GREEN, INK, MUTED, LINE = (0.07, 0.55, 0.33), (0.08, 0.13, 0.2), (0.36, 0.39, 0.45), (0.85, 0.88, 0.92)
 FONT, BOLD, FALLBACK = "helv", "hebo", "fallback"
@@ -112,8 +112,9 @@ def _stamp(page: Any, inv: dict[str, Any]) -> None:
 
 
 def _coding_pages(
-    doc: Any, inv: dict[str, Any], gl_names: dict[str, str], tax_treatments: dict[str, TaxTreatment] | None = None
-) -> None:
+    doc: Any, inv: dict[str, Any], gl_names: dict[str, str], tax_treatments: dict[str, TaxTreatment] | None = None,
+    supplier_first: bool = False,
+) -> None:  # fmt: skip
     final = inv.get("final_output") or {}
     currency = final.get("currency") or ""
     page = doc.new_page(width=PAGE_W, height=PAGE_H)
@@ -131,7 +132,7 @@ def _coding_pages(
     y += 22
     facts = [
         ("Invoice date", final.get("invoice_date") or "-"),
-        ("Due date", final.get("due_date") or inv.get("due_date") or "-"),
+        ("Due date", due_date(inv, supplier_first) or "-"),  # as exported
         ("PO", final.get("po_number") or "-"), ("Terms", final.get("payment_terms") or "-"),
         ("Total", f"{float(final.get('grand_total') or 0):,.2f} {currency}"),
         ("Approved", f"{inv.get('reviewer') or ''} {_when(inv.get('reviewed_at'))}"),
@@ -187,10 +188,12 @@ def can_stamp(inv: dict[str, Any] | None) -> bool:
 
 
 def stamped_pdf(
-    inv: dict[str, Any], gl_names: dict[str, str] | None = None, tax_treatments: dict[str, TaxTreatment] | None = None
-) -> bytes:
+    inv: dict[str, Any], gl_names: dict[str, str] | None = None, tax_treatments: dict[str, TaxTreatment] | None = None,
+    supplier_first: bool = False,
+) -> bytes:  # fmt: skip
     """The approved invoice ``inv`` (a ``Store.get_invoice`` row) as a stamped PDF with its coding page
-    (``tax_treatments``: ``Store.tax_treatments()``, for an invoice approved with no stored posting lines).
+    (``tax_treatments``: ``Store.tax_treatments()``, for an invoice approved with no stored posting lines;
+    ``supplier_first``: ``Store.due_from_supplier()``, for its due date as exported, ``exports.due_date``).
 
     Raises ``ValueError`` when the invoice is not fully approved (see ``can_stamp``).
     """
@@ -202,7 +205,7 @@ def stamped_pdf(
         try:
             if doc.page_count:
                 _stamp(doc[0], inv)
-            _coding_pages(doc, inv, gl_names, tax_treatments)
+            _coding_pages(doc, inv, gl_names, tax_treatments, supplier_first)
             if any(FALLBACK in f[4] for page in doc for f in page.get_fonts()):
                 doc.subset_fonts()  # only the characters used: keeps the file small
             return doc.tobytes(garbage=3, deflate=True)
@@ -219,7 +222,7 @@ def file_name(inv: dict[str, Any]) -> str:
 
 def batch_zip(
     invoices: list[dict[str, Any]], gl_names: dict[str, str] | None = None,
-    tax_treatments: dict[str, TaxTreatment] | None = None,
+    tax_treatments: dict[str, TaxTreatment] | None = None, supplier_first: bool = False,
 ) -> bytes:  # fmt: skip
     """The stamped PDFs of ``invoices`` in one ZIP. Invoices not fully approved are left out (see ``can_stamp``)."""
     out = io.BytesIO()
@@ -230,5 +233,5 @@ def batch_zip(
             if name.casefold() in names:  # Windows: "ACME" and "Acme" are the same file
                 name = name.replace(" - approved.pdf", f" (#{inv['id']}) - approved.pdf")
             names.add(name.casefold())
-            z.writestr(name, stamped_pdf(inv, gl_names, tax_treatments))
+            z.writestr(name, stamped_pdf(inv, gl_names, tax_treatments, supplier_first))
     return out.getvalue()

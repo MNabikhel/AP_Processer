@@ -20,7 +20,7 @@ The xlsx workbook is opened by people, so its formula-looking text is stored as 
 
 Entry points: ``build`` (one batch's file in a format), ``distribution`` (an approved invoice's posting lines,
 as stored or built again), ``line_rows`` / ``invoice_rows`` and ``entry_lines`` (the invoice line behind a
-posting line, which the JD Edwards files use too).
+posting line, which the JD Edwards files use too); ``due_date`` (an invoice's, as exported).
 """
 
 from __future__ import annotations
@@ -106,6 +106,16 @@ def pay_from(final: dict[str, Any], bank_accounts: dict[str, dict[str, Any]] | N
     return {"pay_from": str(account.get("name") or code), "pay_from_gl": str(account.get("gl_account") or "")}
 
 
+def due_date(inv: dict[str, Any], supplier_first: bool = False) -> str:
+    """An approved invoice's due date as exported: printed, else worked out from the terms / vendor master / default
+    when it was approved; ``supplier_first``: the due date comes from the supplier's own terms
+    (``Store.due_from_supplier``, D-406), the one kept at approval first. "" when none."""
+    final = inv.get("final_output") or {}
+    if supplier_first:
+        return inv.get("due_date") or final.get("due_date") or ""
+    return final.get("due_date") or inv.get("due_date") or ""
+
+
 def invoice_rows(
     invoices: list[dict[str, Any]], batch: int | str = "", vendor_ids: dict[str, str] | None = None,
     bank_accounts: dict[str, dict[str, Any]] | None = None, supplier_first: bool = False,
@@ -126,13 +136,7 @@ def invoice_rows(
                 "vendor_id": _vendor_id(final, vendor_ids),
                 # the ship-to printed, else the place of supply worked out when it was coded (pipeline)
                 "ship_to_province": final.get("ship_to_province") or final.get(PLACE_OF_SUPPLY) or "",
-                # printed, else worked out from the terms / vendor master / default when it was approved
-                "due_date": (
-                    inv.get("due_date") or final.get("due_date")
-                    if supplier_first
-                    else final.get("due_date") or inv.get("due_date")
-                )
-                or "",
+                "due_date": due_date(inv, supplier_first),
                 "reviewer": inv.get("reviewer"),
                 "reviewed_at": (inv.get("reviewed_at") or "").replace("T", " "),
                 "second_reviewer": inv.get("second_reviewer") or "",

@@ -113,3 +113,40 @@ def test_long_and_non_latin_text_fits(tmp_path):
     (text,) = _text(pdf)
     assert "北京公司 Ωmega — Ltd" in text and "W" * 80 not in text and "..." in text
     assert len(pdf) < 200_000  # the fallback font is embedded as a subset only
+
+
+def test_the_coding_page_shows_the_due_date_kept_and_exported_with_it_from_the_suppliers_terms(tmp_path):
+    """B-3841: with the due date from the supplier's own terms (D-406), the coding page printed the invoice's own due
+    date, a month before the one AP Coder keeps and exports (``exports.invoice_rows``)."""
+    from ap_coder.erp.exports import invoice_rows
+    from tests.webclient import PAGE, client_for, follow
+
+    store = Store(tmp_path / "s.db")
+    store.set_setting("due_date_from", "supplier")
+    supplier = {"vendor_name": "Northern Gravel Ltd.", "erp_id": "51001", "gst": "", "terms": "Net 60",
+                "default_gl": "", "status": "active", "status_given": False}  # fmt: skip
+    store.import_vendor_master([supplier])
+    doc = {"vendor_name": "Northern Gravel Ltd.", "invoice_number": "G-1001", "invoice_date": "2026-03-02",
+           "payment_terms": "Net 30", "due_date": "2026-04-01", "currency": "CAD", "subtotal": 100.0,
+           "tax_total": 5.0, "grand_total": 105.0, "confidence_score": 0.9,
+           "tax_lines": [{"tax_type": "GST", "province": "", "rate": 0.05, "taxable_amount": 100.0, "tax_amount": 5.0}],
+           "line_items": [{"line_number": 1, "description": "Gravel", "quantity": 1, "unit_price": 100.0,
+                           "amount": 100.0, "predicted_gl_code": "5410", "taxes_applied": ["GST"]}]}  # fmt: skip
+    pdf = tmp_path / "g.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    invoice_id = store.add_invoice(pdf, doc, {})
+    store.approve_invoice(invoice_id, doc, "Jordan Lee")
+    inv = store.get_invoice(invoice_id)
+    assert inv["due_date"] == "2026-05-01"  # the supplier's Net 60, kept at approval
+    assert invoice_rows([inv], supplier_first=True)[0]["due_date"] == "2026-05-01"  # and exported
+    client = client_for(store)
+    one = client.get(f"/review/{invoice_id}/approved.pdf").content
+    follow(client, client.post("/exports/create", data={"fmt": "xlsx", "ids": [invoice_id]}, headers=PAGE))
+    batch = store.export_batches()[0]["id"]
+    with zipfile.ZipFile(io.BytesIO(client.get(f"/exports/batches/{batch}/approved-pdfs.zip").content)) as z:
+        (name,) = z.namelist()
+        zipped = z.read(name)
+    for stamped in (one, zipped):
+        assert "Due date\n2026-05-01\n" in _text(stamped)[-1]
+    # With the due date from the invoice (the default), the date it prints, as before
+    assert "Due date\n2026-04-01\n" in _text(stamp.stamped_pdf(inv))[-1]
