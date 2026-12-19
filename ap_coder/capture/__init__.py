@@ -16,6 +16,7 @@ reader, the vendor master as a check), ``types``. Touchless: ``supplier`` (each 
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import logging
 import math
@@ -442,7 +443,7 @@ def _choose_lines(layout: DocLayout, fields: dict[str, FieldResult], own: list[L
     if not vlm or not targets or not _adds_up(vlm, targets):
         return own
     if not _adds_up(own, targets):
-        return _boxed_rows(layout, vlm)
+        return _boxed_rows(layout, _taxes_that_add_up(vlm, fields))
     same = len(own) == len(vlm) and all(
         a.amount is not None and b.amount is not None and abs(a.amount - b.amount) <= 0.005
         for a, b in zip(own, vlm, strict=True)
@@ -453,6 +454,28 @@ def _choose_lines(layout: DocLayout, fields: dict[str, FieldResult], own: list[L
                             taxes_read=a.taxes_read)
                 for a, b in zip(own, vlm, strict=True)]  # fmt: skip
     return own
+
+
+def _taxes_that_add_up(items: list[LineReading], fields: dict[str, FieldResult]) -> list[LineReading]:
+    """``items`` with only the tax columns (``LineReading.taxes_read``) whose amounts read add up to the invoice's
+    own amount of a tax the column can name: a column that doesn't was misread somewhere, and an amount read sets a
+    line's tax code (``bridge.printed_taxes``)."""
+    from .bridge import TAX_FIELD
+
+    charged = {}
+    for tax, name in TAX_FIELD.items():
+        fr = fields.get(name)
+        if fr is not None and fr.status != MISSING and isinstance(fr.value, (int, float)):
+            charged[tax] = abs(float(fr.value))
+    kept = set()
+    for column in {name for li in items for name in li.taxes_read or {}}:
+        read = abs(round(sum(li.taxes_read[column] for li in items
+                             if li.taxes_read and li.taxes_read.get(column) is not None), 2))  # fmt: skip
+        names = {"GST": ("GST", "HST"), "HST": ("HST", "GST"), "TAX": tuple(charged)}.get(column, (column,))
+        if any(abs(read - charged[tax]) <= 0.011 for tax in names if tax in charged):
+            kept.add(column)
+    return [dataclasses.replace(li, taxes_read={k: v for k, v in li.taxes_read.items() if k in kept} or None)
+            if li.taxes_read else li for li in items]  # fmt: skip
 
 
 def _to_subtotal(items: list[LineReading], targets: list[float]) -> list[LineReading]:
@@ -616,7 +639,8 @@ def _boxed_rows(layout: DocLayout, items: list[LineReading]) -> list[LineReading
             boxes = [union_all([ln.box for ln in page.lines if _same_row(ln.box, spot)] if page else []) or spot]
             after = (spot.page, max(first.cy, spot.cy) + 0.006)
         out.append(LineReading(li.description, li.quantity, li.unit_price, li.amount, boxes, li.score, "vlm",
-                               list(li.agreed), li.tax_flags))  # fmt: skip
+                               list(li.agreed), li.tax_flags, taxes_read=li.taxes_read,
+                               quantity_from=li.quantity_from))  # fmt: skip
     return out
 
 
