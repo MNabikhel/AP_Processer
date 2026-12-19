@@ -371,9 +371,7 @@ def _meaning(text: str) -> Meaning | None:
         return ZERO_RATED
     if _OUT_WORDS.search(text):
         return OUT_OF_SCOPE
-    types = tuple(t for rx, t in _WORDS if rx.search(text))
-    if re.search(r"(?i)\bgst\s*/\s*hst\b", text):
-        types = tuple(t for t in types if t != "GST") or ("HST",)
+    types = tuple(t for rx, t in _WORDS if rx.search(text))  # "GST/HST": both, the one charged (``_federal``)
     if types:
         return types
     if re.search(r"(?i)\btaxable\b", text):
@@ -413,9 +411,21 @@ def codes_in_description(description: str, legend: dict[str, Meaning]) -> str:
     return m.group(1) if letters and all(x.upper() in legend for x in letters) else ""
 
 
+def _federal(taxes: Iterable[str], charged: Sequence[str]) -> list[str] | None:
+    """``taxes`` where they name the GST and the HST together ("GST/HST", "TPS/TVH": the federal tax, whichever
+    applies where the invoice is supplied, T-38) with the one the invoice charges; None when it charges both (lines
+    for two provinces) or neither: the line's amounts say which."""
+    taxes = list(taxes)
+    if not {"GST", "HST"} <= set(taxes):
+        return taxes
+    federal = [t for t in ("GST", "HST") if t in charged]
+    return [t for t in taxes if t not in ("GST", "HST")] + federal if len(federal) == 1 else None
+
+
 def read_flags(cell: str, legend: dict[str, Meaning] | None, charged: Iterable[str]) -> tuple[list[str], str] | None:
     """(taxes, status) a line's printed tax cell says ("G R", "GP", "H", "E", "*", "exempt", "GST/PST"); None when it
-    can't be read for sure (an unknown letter, a letter whose tax isn't charged and no legend says what it means)."""
+    can't be read for sure (an unknown letter, a letter whose tax isn't charged and no legend says what it means,
+    "GST/HST" where the invoice charges both or neither: ``_federal``)."""
     text = " ".join(str(cell or "").split())
     if not text:
         return None
@@ -427,7 +437,8 @@ def read_flags(cell: str, legend: dict[str, Meaning] | None, charged: Iterable[s
         if words == TAXABLE:
             return (charged_types, "") if charged_types else None
         if isinstance(words, tuple):
-            return ordered(words), ""
+            taxes = _federal(words, charged_types)
+            return (ordered(taxes), "") if taxes is not None else None
         return [], words
     if _TAXABLE_WORDS.match(text):
         legend_says = (legend or {}).get(text.upper()[:1])
@@ -452,7 +463,10 @@ def read_flags(cell: str, legend: dict[str, Meaning] | None, charged: Iterable[s
         if meaning == TAXABLE:
             taxes += charged_types
         elif isinstance(meaning, tuple):
-            taxes += list(meaning)
+            federal = _federal(meaning, charged_types)
+            if federal is None:
+                return None
+            taxes += federal
         elif meaning:
             status = meaning
     taxes = ordered(taxes)

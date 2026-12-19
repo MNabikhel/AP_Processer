@@ -23,6 +23,7 @@ from ap_coder.coding.line_tax import (
     tax_code_of,
 )
 from ap_coder.coding.tax import build_gl_distribution, check_taxes
+from ap_coder.coding.taxmath import math_check
 from ap_coder.coding.validation import validate_coding
 from ap_coder.core.schema import InvoiceCoding, LineItem, TaxLine, build_json_schema
 from tests.conftest import SAMPLES
@@ -176,7 +177,7 @@ def test_the_legend_an_invoice_prints():
     assert parse_legend("E - Exempt; Z - Zero-rated; T = taxable item") == {"E": "exempt", "Z": "zero_rated",
                                                                             "T": "TAXABLE"}  # fmt: skip
     assert parse_legend("H: HST 13%, P: PST") == {"H": ("HST",), "P": ("PST",)}
-    assert parse_legend("Tax code: * = GST/HST applicable") == {"*": ("HST",)}
+    assert parse_legend("Tax code: * = GST/HST applicable") == {"*": ("GST", "HST")}  # the one charged: read_flags
     # Not a legend: words that only look like one
     assert parse_legend("PO: 1234\nRe: your order of May 4\nUnit 9 - 45 Main St") == {}
 
@@ -209,6 +210,34 @@ def test_the_legend_an_invoice_prints():
 def test_a_printed_tax_cell(cell, legend, charged, read):
     codes = parse_legend("Tax codes: G = GST 5%, R = Manitoba RST 7%") if legend == "MB" else None
     assert read_flags(cell, codes, charged) == read
+
+
+def test_a_gst_hst_legend_or_cell_is_the_federal_tax_the_invoice_charges(reference):
+    """B-3835: "GST/HST" names the federal tax, whichever applies where the invoice is supplied (T-38): the GST in
+    Alberta, BC or Quebec, the HST in Ontario. A made-up Alberta office supplier prints "* = GST/HST applicable",
+    paper and toner starred, a gift card not, GST 5% on 300.00: the starred lines were coded HST, the gift card given
+    the GST, and the Tax check said two differences on an invoice that adds up."""
+    lines = [_line(1, 200.0, description="Copy paper, 10 cases"), _line(2, 100.0, description="Toner cartridge"),
+             _line(3, 50.0, description="Gift card")]  # fmt: skip
+    legend = parse_legend("Tax code: * = GST/HST applicable")
+    gst = [_tax("GST", 0.05, 300.0)]
+    got = prefill(lines, gst, ["*", "*", ""], legend).lines
+    assert [tax_code_of(li) for li in got] == ["GST", "GST", "EXEMPT"]
+    assert math_check(_coding(got, gst, "AB"), reference.tax)["ok"]
+    hst = [_tax("HST", 0.13, 300.0, province="ON")]  # the same legend in Ontario: the HST, as always
+    got = prefill(lines, hst, ["*", "*", ""], legend).lines
+    assert [tax_code_of(li) for li in got] == ["HST", "HST", "EXEMPT"]
+    assert math_check(_coding(got, hst, "ON"), reference.tax)["ok"]
+    cells = [("GST/HST", ["GST"], ["GST"]), ("GST/HST", ["GST", "PST"], ["GST"]), ("TPS/TVH", ["GST", "QST"], ["GST"]),
+             ("GST/HST", ["HST"], ["HST"]), ("TPS/TVH", ["HST"], ["HST"]),
+             ("GST/HST + PST", ["GST", "PST"], ["GST", "PST"])]  # fmt: skip
+    for cell, charged, read in cells:
+        assert read_flags(cell, None, charged) == (read, ""), cell
+    # An invoice that charges both (lines for two provinces) or neither: "GST/HST" does not say which, the amounts do
+    assert read_flags("GST/HST", None, ["GST", "HST"]) is None and read_flags("TPS/TVH", None, ["PST"]) is None
+    two = [_tax("GST", 0.05, 1000.0), _tax("HST", 0.13, 500.0, province="ON")]
+    got = prefill([_line(1, 1000.0), _line(2, 500.0)], two, ["GST/HST", "GST/HST"]).lines
+    assert [tax_code_of(li) for li in got] == ["GST", "HST"]
 
 
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():
