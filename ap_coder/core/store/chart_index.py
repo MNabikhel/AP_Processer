@@ -114,6 +114,7 @@ class IndexedPairs:
         self._units: tuple[dict[str, str], set[str], dict[str, str], dict[str, str], set[str]] | None = None
         self._offered: tuple[frozenset[str], tuple[str, ...]] | None = None
         self._of_company: dict[str, frozenset[str]] | None = None
+        self._folded: dict[str, str] | None = None  # (each business unit's name folded: ``_folded_names``)
         self._searched: tuple[frozenset[str], frozenset[str]] | None = None
         self._tally: Counter[str] | None = None
         self._held: frozenset[str] = frozenset()  # (the reasons that hold an account back: ``held_for``)
@@ -194,6 +195,13 @@ class IndexedPairs:
             skipped = {bu: word for bu, name in names.items() if (word := skip_word(name, self.settings.skip_words))}
             self._units = (names, closed, companies, skipped, listed)
         return self._units
+
+    def _folded_names(self) -> dict[str, str]:
+        """{business unit: its name folded by ``fold_text``}, the Account box's search compares the words typed with:
+        folded once, not again for each word of each keystroke (a name with an accent takes 20 times ``upper``)."""
+        if self._folded is None:
+            self._folded = {bu: fold_text(name) for bu, name in self._unit_facts()[0].items()}
+        return self._folded
 
     def _unit_held(self, bu: str, company: str) -> bool:
         """Whether nothing on business unit ``bu`` is offered, whatever the account (its own ``company`` given): it is
@@ -538,7 +546,7 @@ class IndexedPairs:
                 clauses.append(f"({' OR '.join(dialect.like(s) for s in starts)})")
                 params += [f"{word}%"] * len(starts)
             else:  # (of the business units searched alone, every one so named: B-2742)
-                named = sorted(bu for bu, name in names.items() if word in fold_text(name)
+                named = sorted(bu for bu, name in self._folded_names().items() if word in name
                                and (searched is None or bu in searched))  # fmt: skip
                 clauses.append(f"({dialect.like_folded('description')} OR {_in_list('bu')})")
                 params += [f"%{word}%", json.dumps(named)]

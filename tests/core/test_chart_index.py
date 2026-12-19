@@ -196,6 +196,35 @@ def test_a_search_word_that_folds_to_digits_is_still_looked_for_in_the_descripti
     assert [row[0] for row in pairs.search("6440 \u00bd")] == ["100200.6440"]
 
 
+def test_a_search_folds_the_business_units_names_once_not_for_each_word_typed(tmp_path, monkeypatch):
+    """B-3850: past B-3812 each word typed folded every business unit's name again (``fold_text``), at each
+    keystroke: on a made-up chart of 30,000 business units named in French, six words took 1.3 s (0.16 s before
+    B-3812). The names are folded once, kept with the rest read once of the business units."""
+    from ap_coder.core.chart import BuRow, ChartRow
+    from ap_coder.core.store import chart_index
+
+    store = Store(tmp_path / "ap.db")
+    units = [BuRow(f"{100200 + i}", f"Chantier L\u00e9vis {i}", "00100", "JB", "") for i in range(40)]
+    store.import_business_units(units)
+    store.import_chart([ChartRow(u.code, "6420", "", "Entretien \u00e9lectrique", 7, "", "", "00100") for u in units])
+    pairs = store.account_pairs()
+    assert isinstance(pairs, IndexedPairs)
+    names = {u.name for u in units}
+    folded: list[str] = []
+
+    def counted(value):
+        if value in names:
+            folded.append(value)
+        return real(value)
+
+    real = chart_index.fold_text
+    monkeypatch.setattr(chart_index, "fold_text", counted)
+    for typed in ("chantier levis electrique", "l\u00e9vis 1002 entretien", "levis"):
+        assert pairs.search(typed, most=1000), typed
+    assert [row[0] for row in pairs.search("levis 100212 entretien")] == ["100212.6420"]
+    assert len(folded) <= len(names), f"{len(folded)} names folded for {len(names)} business units"
+
+
 def test_a_business_units_report_with_its_companies_unpadded_gives_each_companys_units(tmp_path):
     """B-2743: report 2 saved through Excel reads its Co as 100, kept so; the business units of company 00100 were
     asked by the stored company as it is, so none was found and the Account box searched every company's."""
