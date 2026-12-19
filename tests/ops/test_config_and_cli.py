@@ -147,7 +147,8 @@ def test_watch_and_read_pages_say_in_the_data_folder_that_they_run(tmp_path, mon
         found = [json.loads(p.read_text(encoding="utf-8")) for p in data.glob(".ap_coder_worker-*.json")]
         seen.append(found)
         assert found == [{"pid": os.getpid(), "command": command, "folder": str(paths.PROJECT_DIR),
-                          "version": ap_coder.__version__, "started": found[0]["started"]}]  # fmt: skip
+                          "version": ap_coder.__version__, "build": paths.build_stamp(paths.PROJECT_DIR)["commit"],
+                          "started": found[0]["started"]}]  # fmt: skip
 
     monkeypatch.setattr(cli, "watch_once", lambda *args: note("watch") or (0, 0))
     assert cli.main(["--env-file", str(tmp_path / "none.env"), "--db", str(tmp_path / "a.db"), "watch", "--once"]) == 0

@@ -4,6 +4,7 @@ versions never run on one database."""
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import subprocess
@@ -221,6 +222,91 @@ def test_a_worker_note_whose_process_is_gone_is_passed_over(running, tmp_path):
     (tmp_path / f".ap_coder_worker-{gone['pid']}.json").write_text(json.dumps(gone), encoding="utf-8")
     assert running.take_over(tmp_path, "0.2.0", [], tmp_path, say=lambda m: None) == ("clear", None)
     assert running.workers(tmp_path) == []
+
+
+def _folder(path: Path, build: str = "") -> Path:
+    """An AP Coder folder of this version; ``build``: its build stamp (a GitHub ZIP or a bundle), "" for none."""
+    from ap_coder import __version__
+
+    (path / "ap_coder").mkdir(parents=True)
+    (path / "scripts").mkdir()
+    (path / "pyproject.toml").write_text(f'[project]\nname = "ap-coder"\nversion = "{__version__}"\n', "utf-8")
+    if build:
+        (path / "ap_coder" / "BUILD").write_text(f"{build} 2026-11-10T10:00:00+00:00\n", encoding="utf-8")
+    return path
+
+
+@contextlib.contextmanager
+def _real_note(monkeypatch, data: Path, proc: subprocess.Popen, command: str, folder: Path):
+    """The note the real ``watch`` / ``read-pages`` of ``folder`` leaves in ``data`` (cli.running_note) for ``proc``."""
+    from ap_coder.ops import cli
+
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(data))
+    with monkeypatch.context() as m:
+        m.setattr(cli, "PROJECT_DIR", folder)
+        m.setattr(cli.os, "getpid", lambda: proc.pid)
+        note = cli.running_note(command)
+        note.__enter__()
+    try:
+        yield
+    finally:
+        note.__exit__(None, None, None)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="reads the process's command line through /proc or ps")
+def test_an_older_builds_read_pages_from_this_folder_is_stopped_when_a_newer_build_is_unzipped_over_it(
+    running, tmp_path, monkeypatch
+):
+    """B-3825: a newer build of the same version unzipped over the folder (every release is 0.3.0 for now): the older
+    build's read-pages kept running on the data, as the update was about to change its code underneath it, though an
+    older build's dashboard of this folder is stopped (B-542). The worker's note says its build, and it is judged by
+    it."""
+    from ap_coder.core import paths
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = _folder(tmp_path / "AP Coder", build="a1a1a1a")
+    proc = _fake_worker(tmp_path, "read-pages")
+    try:
+        with _real_note(monkeypatch, data, proc, "read-pages", folder):
+            (folder / "ap_coder" / "BUILD").write_text("b2b2b2b 2026-11-20T11:00:00+00:00\n", encoding="utf-8")
+            ident = paths.install_identity(folder)
+            said: list[str] = []
+            verdict = running.take_over(folder, ident["version"], [], data, say=said.append, build=ident["code"])
+            assert verdict == ("clear", None)
+            assert said and "(build a1a1a1a)" in said[0] and "read-pages" in said[0] and "Stopped it" in said[1]
+            assert proc.wait(timeout=10) is not None
+    finally:
+        proc.kill()
+        proc.wait()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="reads the process's command line through /proc or ps")
+def test_this_builds_own_worker_and_one_that_does_not_say_its_build_are_left_running(running, tmp_path, monkeypatch):
+    """This folder's own watch is never stopped by a start of the same build, however the build is told (here a folder
+    with neither a build stamp nor git: a hash of its code), and a worker from before the notes said a build is judged
+    as before (left running)."""
+    from ap_coder import __version__
+    from ap_coder.core import paths
+
+    data = tmp_path / "data"
+    data.mkdir()
+    folder = _folder(tmp_path / "AP Coder")
+    own = _fake_worker(tmp_path, "watch")
+    unsaid = _fake_worker(tmp_path, "read-pages")
+    try:
+        _worker_note(data, unsaid, "read-pages", folder, __version__)  # (no build: an AP Coder from before this fix)
+        with _real_note(monkeypatch, data, own, "watch", folder):
+            ident = paths.install_identity(folder)
+            assert ident["code"]
+            said: list[str] = []
+            verdict = running.take_over(folder, ident["version"], [], data, say=said.append, build=ident["code"])
+            assert verdict == ("clear", None) and said == []
+            assert own.poll() is None and unsaid.poll() is None
+    finally:
+        for proc in (own, unsaid):
+            proc.kill()
+            proc.wait()
 
 
 def test_only_ap_coder_processes_are_ever_ended(running):

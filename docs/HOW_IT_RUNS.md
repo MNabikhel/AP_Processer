@@ -262,8 +262,9 @@ this folder's last, every install's last, 8501, and the one in `<data>/.ap_coder
   through its process (`streamlit run …ap_coder…dashboard.py`); its folder (from the command line) is remembered for
   the clean-up.
 * **`watch` / `read-pages`** (`scripts/running.py:workers`): each leaves `<data>/.ap_coder_worker-<pid>.json` (pid,
-  command, folder, version) while it runs (`ap_coder/ops/cli.py:running_note`). An older one, or one from another
-  folder, is stopped (`stop_worker`: as Ctrl+C, then ended; only a process whose command line is AP Coder's
+  command, folder, version, build) while it runs (`ap_coder/ops/cli.py:running_note`). An older one, one from another
+  folder, or this folder's of another build (a newer ZIP of the same version unzipped over it, as a dashboard's; a
+  note without a build, by an AP Coder from before, is judged by its version and folder only) is stopped (`stop_worker`: as Ctrl+C, then ended; only a process whose command line is AP Coder's
   `watch` / `read-pages`) before the clean-up deletes the `.venv` it runs from: it would otherwise mark every new
   invoice failed. A note whose process is gone is removed.
 * Can't be stopped: "close the old AP Coder window", waiting up to a minute, then the start stops (`blocked`).
@@ -639,7 +640,7 @@ can corrupt an open SQLite database).
 | `backups/from-<folder>-<date>/` | an older install's data when the data folder had its own | `upgrade.adopt_legacy` |
 | `.env` | settings (Azure for developers, LM Studio address, reviewer…) | installer, Settings page, `adopt_legacy`, `envfile.retire` |
 | `.ap_coder_server.json` | the running server: pid, port, folder, version, token, user (the computer account) | `web/server.write_server_file` |
-| `.ap_coder_worker-<pid>.json` | a running `watch` or `read-pages`: pid, command, folder, version | `ops/cli.running_note` |
+| `.ap_coder_worker-<pid>.json` | a running `watch` or `read-pages`: pid, command, folder, version, build | `ops/cli.running_note` |
 | `.ap_coder_pickup.lock` | one pick-up of new invoices at a time: a `watch` check, a dashboard import or `ap_coder process` (the operating system's lock) | `mailbox.pickup_lock` |
 | `.ap_coder_share_stop` | mark (empty): `share --stop` asked the shared laptop's server to stop, so its window does not record it in the problems log as stopped by itself; taken away by that window once its server ends (only a mark newer than that server's start counts) | `ops/share.stop` (made), `share.serve` (`_stop_asked`: read and taken away) |
 | `.cache/extraction/`, `.cache/page_reader/` | text read from each file, OvisOCR2's readings (by SHA-256) | capture, `page_reader` |

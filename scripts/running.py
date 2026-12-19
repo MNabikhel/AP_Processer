@@ -211,10 +211,12 @@ class Worker:
     folder: str = ""
     note: Path | None = None
     legacy: bool = False  # (judged like a server)
+    build: str = ""  # the commit of the code it runs, as a dashboard's ("": not said, by an AP Coder before B-3825)
 
     def name(self) -> str:
+        build = f" (build {self.build})" if self.build else ""
         where = f" from {self.folder}" if self.folder else ""
-        return (f"AP Coder {self.version or 'of an unknown version'}{where} (python -m ap_coder {self.command}, "
+        return (f"AP Coder {self.version or 'of an unknown version'}{build}{where} (python -m ap_coder {self.command}, "
                 f"process {self.pid})")  # fmt: skip
 
 
@@ -230,8 +232,9 @@ def worker_running(pid: int) -> bool:
 
 def workers(data: Path | None) -> list[Worker]:
     """The ``watch`` and ``read-pages`` commands running on the data folder ``data``, from the notes they leave there
-    (``<data>/.ap_coder_worker-<pid>.json``: pid, command, folder, version; ``ap_coder/ops/cli.py:running_note``).
-    A note whose process is gone (ended by force, or the computer restarted) is removed."""
+    (``<data>/.ap_coder_worker-<pid>.json``: pid, command, folder, version, build;
+    ``ap_coder/ops/cli.py:running_note``). A note whose process is gone (ended by force, or the computer restarted)
+    is removed."""
     if data is None:
         return []
     found = []
@@ -248,7 +251,7 @@ def workers(data: Path | None) -> list[Worker]:
                 pass
             continue
         found.append(Worker(pid, str(record.get("command") or ""), str(record.get("version") or ""),
-                            str(record.get("folder") or ""), note))  # fmt: skip
+                            str(record.get("folder") or ""), note, build=str(record.get("build") or "")))  # fmt: skip
     return found
 
 
@@ -492,7 +495,7 @@ def take_over(root: Path, version: str, ports: list[int], data: Path | None,
     for worker in workers(data):  # an older watch / read-pages on the same data: stopped too (a newer one is left)
         if here_only and not same_folder(worker.folder, root):
             continue
-        if judge(worker, root, version) != "older":
+        if judge(worker, root, version, build) != "older":  # (this folder's of another build too, as a server's)
             continue
         say(f"{worker.name()} is still running: stopping it, so this version takes over.")
         if stop_worker(worker):
