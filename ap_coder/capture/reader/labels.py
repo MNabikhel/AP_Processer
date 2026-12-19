@@ -342,10 +342,19 @@ _PST_OR_QST = re.compile(rf"\s*/\s*(?:{_A('qst')}|{_A('tvq')})")
 # province's rates, which a part-exempt invoice would get wrong (D-437, B-3799).
 # A rate between the two is allowed ("GST 5% / PST 6%", "GST @ 5% / PST @ 6%").
 _TWO_TAX_JOIN = r"(?:\s*@?\s*\(?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%\s*\)?)?(?:\s*[/&+]\s*|\s+(?:and|et)\s+)"
-_AND_PROVINCE_TAX = re.compile(_TWO_TAX_JOIN + rf"(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})")
-_AND_GST = re.compile(_TWO_TAX_JOIN + rf"(?:{_A('gst')}|{_A('tps')})")
-# "GST/PST exempt 50.00", "TPS/TVQ exonérées", "GST/PST taxable 200.00": the sales those words name, no tax at all.
-_NOT_THE_TAX = re.compile(r"[\s:.(-]*(?:exempt|exon|excl|(?:non\s*-?\s*)?taxable|zero\s*-?\s*rated|hors\s*taxes?)")
+_GST_NAME = rf"(?:{_A('gst')}|{_A('tps')})"
+_PROVINCE_TAX_NAME = rf"(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})"
+_AND_PROVINCE_TAX = re.compile(_TWO_TAX_JOIN + _PROVINCE_TAX_NAME)
+_AND_GST = re.compile(_TWO_TAX_JOIN + _GST_NAME)
+# Only with its amount next (or nothing more): its rate (not 0%), a word naming the amount, the value. Followed by
+# other words it is read as before B-3799 (B-3829): "GST 5% / PST exempt 10.00" or "GST 5% / PST 0%" is the GST, "GST &
+# PST incl. 222.00", "GST/PST exempt 50.00" or "GST/PST Rebate 5.00" beside the GST and the PST on their own lines no
+# total tax.
+_TWO_TAX_AMOUNT_NEXT = re.compile(
+    r"(?:\s*[(@]?\s*(?!0+(?:[.,]0+)?\s*%)\d{1,2}(?:[.,]\d{1,3})?\s*%(?:\s*[+&/]\s*\d{1,2}(?:[.,]\d{1,3})?\s*%)?\s*\)?)?"
+    r"(?:\s*(?:amount|amt|total|taxe?s?|montant|charged|payable|collected|due|percues?)(?![a-z])\.?)?"
+    r"\s*[:=|]?\s*(?:$|\$|\(?\s*-?\s*\$?\s*\d(?![\d.,]*\s*%))"
+)
 
 # The supplier's QST or PST registration number, as printed beside its label: the province's tax it charges.
 _QST_REG = re.compile(
@@ -396,8 +405,8 @@ def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None 
                 both = _PST_OR_QST.match(text, end) if field == "pst_amount" else None
                 two = (field == "gst_amount" and _AND_PROVINCE_TAX.match(text, end)) or (
                     field in ("pst_amount", "qst_amount") and _AND_GST.match(text, end))  # fmt: skip
-                if two and _NOT_THE_TAX.match(text, two.end()):
-                    continue  # "GST/PST exempt 50.00": exempt sales, neither tax nor the two together (B-3809)
+                if two and not _TWO_TAX_AMOUNT_NEXT.match(text, two.end()):
+                    two = None  # "GST 5% / PST exempt", "GST & PST incl.": read as before (B-3809, B-3829)
                 if two:  # "GST/PST", "TPS/TVQ": the two taxes together are the total tax
                     hits.append(_LabelHit("tax_total", line, strength, two.end(), text[st : two.end()], box_start))
                 elif field == "hst_amount" and "/" in label_text:

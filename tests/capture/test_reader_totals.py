@@ -410,6 +410,33 @@ def test_sales_exempt_from_two_taxes_are_no_tax_beside_the_taxes_on_their_own_li
     assert f["gst_amount"].value == 10.0
 
 
+@pytest.mark.parametrize(("where", "label", "amount", "taxes"), [
+    ("Regina, SK S4P 3Y2", "GST 5% / PST exempt", "10.00", []), ("Regina, SK S4P 3Y2", "GST / PST Exempt", "10.00", []),
+    ("Laval, QC H7N 1A1", "TPS 5% / TVQ exonérée", "10.00", []), ("Regina, SK S4P 3Y2", "GST 5% / PST 0%", "10.00", []),
+    ("Regina, SK S4P 3Y2", "GST & PST incl.", "222.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Regina, SK S4P 3Y2", "GST/PST Rebate", "5.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Regina, SK S4P 3Y2", "GST/PST base", "200.00", [("GST 5%", "10.00"), ("PST 6%", "12.00")]),
+    ("Laval, QC H7N 1A1", "TPS et TVQ incluses", "229.95", [("TPS", "10.00"), ("TVQ", "19.95")]),
+])  # fmt: skip
+def test_a_label_naming_two_taxes_followed_by_other_words_is_read_as_before(tmp_path, where, label, amount, taxes):
+    """A label naming two taxes is the total tax's only when its amount follows it (B-3799). Followed by other words it
+    is read as before: "GST 5% / PST exempt 10.00" is the GST, the PST exempt (it was read as no tax at all, the
+    invoice sent to "check"); "GST & PST incl. 222.00" or "GST/PST Rebate 5.00" beside the GST and the PST each on its
+    own line is no total tax (it was the invoice's total tax, the invoice sent to "check"; B-3829)."""
+    tax = sum(float(v) for _l, v in taxes) or float(amount)
+    cells = [(60, 40, "Prairie Fasteners Ltd."), (60, 54, f"88 Industrial Ave, {where}"), (400, 40, "INVOICE"),
+             (400, 54, "Invoice #: PF-10021"), (400, 68, "Date: 2026-04-15"), (60, 100, "GST Reg: 123456782 RT0001"),
+             (380, 260, "Subtotal"), (500, 260, "200.00")]  # fmt: skip
+    y = 276
+    for label_, value in [*taxes, (label, amount)]:
+        cells += [(380, y, label_), (500, y, value)]
+        y += 16
+    cells += [(380, y, "Total"), (500, y, f"{200 + tax:.2f}")]
+    f = analyze(_pdf(tmp_path / "words.pdf", cells), tables=False).fields
+    assert (f["tax_total"].value, f["tax_total"].status) == (round(tax, 2), "verified")
+    assert (f["gst_amount"].value, f["gst_amount"].status) == (10.0, "verified")
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 
