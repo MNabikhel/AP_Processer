@@ -228,6 +228,23 @@ def test_a_half_percent_discount_is_half_a_percent(text, pct, amount):
     assert (p.terms.discount_pct, p.discount_amount) == (pct, amount)
 
 
+@pytest.mark.parametrize(
+    "text, pct, amount, key",
+    [
+        ("1 1/2% 10 days net 30", 1.5, 150.0, "1.5/10 Net 30"),  # one and a half, never half a percent
+        ("1-1/2% 10 net 30", 1.5, 150.0, "1.5/10 Net 30"),
+        ("1½% 10 net 30", 1.5, 150.0, "1.5/10 Net 30"),
+        ("Net 30, 2 1/2% 10", 2.5, 250.0, "2.5/10 Net 30"),
+        ("Net 30 1/2% 10", 0.5, 50.0, "0.5/10 Net 30"),  # the net days before a fraction are not its whole number
+        ("Net 5 1/2% 10", 0.5, 50.0, "0.5/10 Net 5"),
+    ],
+)
+def test_a_whole_number_and_a_fraction_of_a_percent_is_one_rate(text, pct, amount, key):
+    """B-3819: "1 1/2% 10 days net 30" is a 1.5% discount (150.00 on 10,000.00), never 0.5% with the 1 left over."""
+    p = payment({"invoice_date": "2026-09-10", "payment_terms": text, "grand_total": 10000, "subtotal": 10000})
+    assert (p.terms.discount_pct, p.discount_amount, terms_key(text)) == (pct, amount, key)
+
+
 def test_interest_words_of_another_rate_do_not_veto_the_discount():
     """S2-T5: with no punctuation between them, the interest words of the late-payment rate that follows belong to
     that rate, not to the discount before it."""

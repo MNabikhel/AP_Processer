@@ -55,6 +55,8 @@ _TABLE = [
         ("2% discount if paid within 10 days", "2% 10 days"),
         ("Net 45, 1% 15 days", "1% 15 Net 45"),
         ("2/10 EOM", "2% 10 Net 30 EOM"),
+        ("1 1/2% 10 net 30", "1.5% 10 Net 30"),  # one and a half percent, never 0.5% (B-3819)
+        ("Terms: 1½% 10 net 30", "1.5% 10 Net 30"),  # nor 2%
         # As before.
         ("Net 30", "Net 30"),
         ("NET 30", "Net 30"),

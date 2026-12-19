@@ -21,6 +21,7 @@ import datetime as dt
 import functools
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -76,8 +77,12 @@ _DISCOUNT = [
         re.I,
     ),
 ]
-# A fraction of a percent: "1/2% 10 net 30" is a 0.5% discount (never 2%).
-_FRACTION_PCT = re.compile(r"(?<![\d/.,])(\d)\s*/\s*(\d)\s*%")
+# A fraction of a percent: "1/2% 10 net 30" is a 0.5% discount (never 2%); with a whole number before it, "1 1/2%"
+# or "1-1/2%", 1.5% (never 0.5%), unless that number is the net days ("Net 5 1/2% 10").
+_FRACTION_PCT = re.compile(r"(?<![\d/.,])(?:(\d)(?:\s+|\s*-\s*))?(\d)\s*/\s*(\d)\s*%")
+_NET_BEFORE = re.compile(r"\bn(?:et)?\s*[:/\-–]?\s*$", re.I)
+# A fraction printed as one sign before a percent ("1½%").
+_FRACTION_SIGN = re.compile(r"[\u00bc-\u00be\u2150-\u215e](?=\s*%)")
 # A rate charged on late payment, not a discount: "1.5% 1 month interest", "2% 30 days past due".
 _INTEREST = re.compile(
     r"interest|int[ée]r[êe]ts?|per\s+month|par\s+mois|monthly|\blate\b|overdue|past\s+due|retard|arrears|penalt|"
@@ -103,6 +108,20 @@ def _discount_clause(text: str, start: int, end: int) -> str:
     after = _CLAUSE_END.search(text, end)
     first, last = before[-1] if before else 0, after.start() if after else len(text)
     return text[first : end if "%" in text[end:last] else last]
+
+
+def fractions_written_out(text: str) -> str:
+    """``text`` with a fraction sign before a percent written out: "1½%" is "1 1/2%" (``_FRACTION_PCT``)."""
+    return _FRACTION_SIGN.sub(lambda m: " " + unicodedata.normalize("NFKC", m.group()).replace("\u2044", "/"), text)
+
+
+def _fraction_pct(m: re.Match[str]) -> str:
+    whole, num, den = m.group(1), int(m.group(2)), int(m.group(3))
+    if not den:
+        return m.group(0)
+    if whole and _NET_BEFORE.search(m.string, 0, m.start()):  # "Net 5 1/2% 10": the net days, then the rate
+        return m.string[m.start() : m.start(2)] + f"{num / den:g}%"
+    return f"{int(whole or 0) + num / den:g}%"
 
 
 def _eom(text: str) -> bool:
@@ -285,9 +304,7 @@ def _read_terms(text: str) -> Terms:
     eom = _eom(text)
     # "30 fin de mois", "end of month 30": read as "30 EOM" and "EOM 30" (B-674, D-62).
     text = _EOM.sub("EOM", text)
-    text = _FRACTION_PCT.sub(
-        lambda m: f"{int(m.group(1)) / int(m.group(2)):g}%" if int(m.group(2)) else m.group(0), text
-    )
+    text = _FRACTION_PCT.sub(_fraction_pct, fractions_written_out(text))
     text = _IN_WEEKS.sub(lambda m: f"{int(m.group(1)) * 7} days", text)
     text = _NET_THEN_SLASH.sub(r"\2 \1,", text)  # the net still ends its clause ("Net 1 month, 2/10 interest ...")
     if prox_discount := _prox_discount(text):
