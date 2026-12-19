@@ -220,14 +220,30 @@ def find_currency(text: str) -> str | None:
     return found[0] if found else None
 
 
-def _in_payment_note(s: str, m: re.Match[str]) -> bool:
-    """Whether the sentence ``m`` is in is a note on how the supplier may be paid ("Payments in US dollars
-    accepted"). The sentence, not the line: "All prices in Canadian dollars. Payments in USD accepted." states CAD."""
+def _around(s: str, m: re.Match[str]) -> tuple[str, str]:
+    """The words of the sentence ``m`` is in, before it and after it: the sentence, not the line."""
     start = s.rfind("\n", 0, m.start()) + 1
     end = s.find("\n", m.end())
     before = re.split(r"[.;!?]\s", s[start : m.start()])[-1]
     after = re.split(r"[.;!?](?:\s|$)", s[m.end() : end if end >= 0 else len(s)])[0]
+    return before, after
+
+
+def _in_payment_note(s: str, m: re.Match[str]) -> bool:
+    """Whether the sentence ``m`` is in is a note on how the supplier may be paid ("Payments in US dollars
+    accepted"). The sentence, not the line: "All prices in Canadian dollars. Payments in USD accepted." states CAD."""
+    before, after = _around(s, m)
     return bool(_PAYMENT_NOTE.search(before + m.group(0) + after))
+
+
+def _for_reference(s: str, m: re.Match[str]) -> bool:
+    """Whether the statement ``m`` gives an amount in that currency for reference only ("Amount in USD (for reference
+    only): 98.21", "Montant en USD à titre indicatif"): said in its own clause, with no other currency named first.
+    "All amounts in USD, CAD figures for reference only" still states US dollars."""
+    before, after = _around(s, m)
+    if _FOR_REFERENCE.search(before) and not re.search(_CODE, before):
+        return True
+    return any(not re.search(_CODE, after[: r.start()]) for r in _FOR_REFERENCE.finditer(after))
 
 
 def _codes_in_order(text: str) -> list[str]:
@@ -244,11 +260,16 @@ def currency_evidence(text: str) -> tuple[str, float] | None:
     invoice's amounts. Several codes and nothing to tell which the invoice is billed in ("1 USD = 1.37 CAD" in a note):
     the first printed is given, but not as sure."""
     s = text.upper()
-    stated = {m.group(1) or m.group(2) for m in _CURRENCY_STATEMENT.finditer(s) if not _in_payment_note(s, m)}
+    # A statement in a note giving an amount for reference only ("Amount in USD (for reference only)") is none either.
+    stated = {
+        m.group(1) or m.group(2)
+        for m in _CURRENCY_STATEMENT.finditer(s)
+        if not _in_payment_note(s, m) and not _for_reference(s, m)
+    }
     stated |= {
         "CAD" if m.group("cad") or m.group("cad2") else "USD"
         for m in _WORDS_STATEMENT.finditer(s)
-        if not _in_payment_note(s, m)
+        if not _in_payment_note(s, m) and not _for_reference(s, m)
     }
     if len(stated) == 1:
         return stated.pop(), 0.8

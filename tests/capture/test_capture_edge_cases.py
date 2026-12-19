@@ -872,6 +872,44 @@ def test_a_total_in_another_currency_for_reference_never_makes_it_that_currency(
     assert currency_evidence("Total 131.25 CAD\nTotal in USD: 98.21 (for reference only)") == ("CAD", 0.8)
 
 
+@pytest.mark.parametrize("note", ["Amount in USD (for reference only): 98.21",
+                                  "Amounts in USD for information only: 98.21",
+                                  "Montant en USD à titre indicatif : 98,21",
+                                  "Amount in US dollars (for reference only): 98.21"])  # fmt: skip
+def test_an_amount_in_another_currency_for_reference_is_no_statement_of_the_invoices_currency(note):
+    """B-3801: B-2630's rule held only for a total so labelled: the same note worded "Amount in USD (for reference
+    only)" or "Montant en USD à titre indicatif" read as a statement of the invoice's currency, US dollars, likely,
+    before the code on the invoice's own total ("Total 131.25 CAD") was looked at."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    found = currency_evidence(f"Northwind Supply Ltd.\nSubtotal 125.00\nGST 6.25\nTotal 131.25 CAD\n{note}")
+    assert found == ("CAD", 0.8), (note, found)
+
+
+def test_a_statement_stands_beside_figures_in_another_currency_for_reference():
+    """Only the clause that names the code is a note for reference: a statement beside it still settles the currency."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    assert currency_evidence("Total 131.25\nAll amounts in USD. CAD figures for reference only") == ("USD", 0.8)
+    assert currency_evidence("Total 131.25\nAll amounts in USD, CAD figures for reference only") == ("USD", 0.8)
+    assert currency_evidence("Total 131.25\nMontants en USD. Les montants en CAD à titre indicatif") == ("USD", 0.8)
+
+
+def test_a_cad_invoice_with_its_usd_amount_for_reference_reads_cad(tmp_path):
+    pdf = _pdf(tmp_path, [
+        (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"),
+        (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"), (400, 92, "Date: 2026-04-15"),
+        (50, 110, "GST/HST: 123456782RT0001"),
+        (50, 160, "Description"), (330, 160, "Qty"), (400, 160, "Unit Price"), (500, 160, "Amount"),
+        (50, 178, "Business cards"), (330, 178, "2"), (400, 178, "500.00"), (500, 178, "1,000.00"),
+        (380, 260, "Subtotal"), (500, 260, "1,000.00"), (380, 276, "HST 13%"), (500, 276, "130.00"),
+        (380, 292, "Total CAD"), (500, 292, "1,130.00"),
+        (250, 320, "Amount in USD (for reference only): 824.82"),
+    ])  # fmt: skip
+    f = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=False).fields
+    assert (f["currency"].value, f["grand_total"].value) == ("CAD", 1130.0)
+
+
 _CEDAR = [(50, 60, "Cedar Ridge Aggregates Ltd."), (50, 75, "41 Quarry Rd, Kamloops, BC V2C 1A4"),
           (380, 60, "Invoice #: CR-30417"), (380, 75, "Invoice Date: 2026-05-12"),
           (380, 320, "Subtotal"), (500, 320, "240.00"), (380, 335, "GST 5%"), (500, 335, "12.00"),
