@@ -232,6 +232,9 @@ class Journal:
     ledgers: tuple[tuple[str, int], ...] = ()
     titles_totals: tuple[int, int] = (0, 0)
     left_out: int = 0  # (the account ledger as a table) its rows neither a line kept nor a void's (B-3486)
+    # its G/L dates (of the table, the pull's) left unread as they may be written year first (``year_first_said``,
+    # B-3797), for ``jde import`` to say: its chunks' notes nobody reads
+    year_first: tuple[str, ...] = ()
 
     @property
     def undated(self) -> tuple[int, ...]:
@@ -491,7 +494,7 @@ def _year_first(texts: Iterable[str]) -> tuple[str, ...]:
     return tuple(text for text, day in first.items() if {iso for iso, _ in date_candidates(text)} - {day})
 
 
-def _year_first_said(unread: Sequence[str]) -> str:
+def year_first_said(unread: Sequence[str]) -> str:
     """What is said of the G/L dates ``unread`` (``_year_first``), "" when there are none."""
     if not unread:
         return ""
@@ -515,7 +518,7 @@ def gl_date_order(texts: Iterable[str]) -> tuple[bool, str]:
     every = list(dict.fromkeys(texts))
     unread = _year_first(every)
     day_first, said = _date_order(t for t in every if t not in unread)
-    return day_first, " ".join(note for note in (said, _year_first_said(unread)) if note)
+    return day_first, " ".join(note for note in (said, year_first_said(unread)) if note)
 
 
 def _date_order(texts: Iterable[str]) -> tuple[bool, str]:
@@ -567,7 +570,8 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
     drafts: list[_Draft] = []
     texts = [_cell(row, pos["gl_date"]) for row in rows[start:] if SEPARATOR in _cell(row, pos["account"])]
     day_first, seen.dates = gl_date_order(texts)
-    unread = frozenset(_year_first(texts))
+    year_first = _year_first(texts)
+    unread = frozenset(year_first)
     for n, row in enumerate(rows[start:], start=start + 1):
         if SEPARATOR not in _cell(row, pos["account"]):
             _not_data(row, pos, seen)
@@ -592,7 +596,12 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
     vouchers = tuple(_voucher(draft, intercompany, retainage) for draft in drafts if draft.lines)
     totals = _totals(vouchers, seen)
     return Journal(
-        vouchers, tuple(_notes(vouchers, totals, seen)), totals, day_first, unreadable=tuple(seen.unreadable)
+        vouchers,
+        tuple(_notes(vouchers, totals, seen)),
+        totals,
+        day_first,
+        unreadable=tuple(seen.unreadable),
+        year_first=year_first,
     )
 
 
@@ -630,7 +639,7 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
     dated = [[account, _cell(row, where["gl_date"])] for account, row in zip(accounts, data, strict=True)]
     texts = [date for account, date in dated if SEPARATOR in account] if gl_dates is None else gl_dates
     year_first = _year_first(texts)
-    day_first, seen.dates = (given, _year_first_said(year_first)) if given is not None else gl_date_order(texts)
+    day_first, seen.dates = (given, year_first_said(year_first)) if given is not None else gl_date_order(texts)
     unread = frozenset(year_first)
     marked: dict[tuple[str, str, str], str] = {}
     for row in data:
@@ -697,7 +706,8 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
                    unnumbered=seen.unnumbered, unreadable=tuple(seen.unreadable),
                    reversing=tuple(sorted(seen.reversing)), reversing_rows=seen.reversing_rows,
                    ledgers=tuple(sorted(seen.ledgers.items())),
-                   titles_totals=(seen.titles, seen.total_rows), left_out=seen.left_out)  # fmt: skip
+                   titles_totals=(seen.titles, seen.total_rows), left_out=seen.left_out,
+                   year_first=year_first)  # fmt: skip
 
 
 def row_key(header: Sequence[Any]) -> Callable[[Sequence[Any]], tuple[str, ...] | None] | None:

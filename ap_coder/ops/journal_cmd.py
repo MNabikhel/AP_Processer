@@ -43,7 +43,8 @@ READY, DIFFERS, SAME_FILE, REFUSED, DONE = "ready", "differs", "same_file", "ref
 # are totals: nothing kept, no voucher to refuse it for; its rows said by the pull's load, ``jde import``)
 NOTHING_KEPT = "nothing_kept"
 # (what a load gives its caller's ``result`` of what the reader left out, for it to say, and the rows of the vouchers
-# it kept with no G/L date: B-3390, B-3325, B-3485, B-3486, B-3501)
+# it kept with no G/L date: B-3390, B-3325, B-3485, B-3486, B-3501; and its G/L dates left unread as they may be
+# written year first: B-3797)
 LEFT = (
     "automatic",
     "repeated",
@@ -56,6 +57,7 @@ LEFT = (
     "titles_totals",
     "left_out",
     "undated",
+    "year_first",
 )
 NAMES = {"trade": "trade payable", "intercompany": "intercompany payable", "retainage": "retainage payable",
          "tax": "tax"}  # fmt: skip
