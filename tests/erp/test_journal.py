@@ -588,6 +588,26 @@ def test_a_journal_printed_with_two_digit_years_reads_its_dates(dates, read_as):
     assert any("two ways" in note for note in found.notes) is ("03/04/26" in dates)
 
 
+def test_g_l_dates_that_may_be_written_year_first_with_two_digit_years_are_left_unread_and_said():
+    """A user profile's Date Format YMD writes 5 March 2026 as 26/03/05 (J-73). Read day first (26 is after the 12th)
+    it was 26 March 2005, 26/03/20 26 March 2020 and 26/04/30 26 April 2030: G/L dates 25 years apart, none right, and
+    the latest coding taken from the wrong voucher. Nothing in such a file tells the year first from the day first, so
+    those dates are left unread, and said, in the printed journal, the table, a chunk of a pull and the pull's dates
+    (B-3797)."""
+    dates = ("26/03/05", "26/03/20", "26/04/30")
+    table = flat(*(gl(5001 + n, f"{MAIN}.7410", 100.0, date=date) for n, date in enumerate(dates)))
+    for found in (
+        _dated(*dates),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=()),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=(), gl_dates=dates, day_first=True),
+    ):
+        assert [v.gl_date for v in found.vouchers] == ["", "", ""]
+        assert any("may be written year first" in note and "26/03/05: 5 March 2026 or 26 March 2005" in note
+                   for note in found.notes)  # fmt: skip
+        assert any("3 vouchers with no G/L date that could be read" in note for note in found.notes)
+    assert jr.read_gl_dates(dates) == dict.fromkeys(dates, ("", ""))
+
+
 def test_no_note_on_the_order_when_no_date_reads_two_ways(journal):
     """B-2543: nor when the file says it prints month first, as AP Coder always read a journal: 3/7/2025 reads one
     way only beside 11/30/2025, and an ordinary journal is not given a note of it."""
