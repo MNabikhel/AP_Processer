@@ -63,6 +63,10 @@ def test_a_remark_is_fitted_to_30_characters_at_a_word_end_and_says_when_it_was_
         ("Entretien ménager du bureau de Montréal pour février 2026", "Entretien ménager février"),
         ("Delivery of the parcels to your office, waybill 7781234567", "Delivery parcels office"),
         ("Overnight envelope to the north office", "Overnight envelope north"),
+        ("Location mensuelle équipement de chantier lourd janv. 2026", "Location mensuelle janv."),  # (a month again)
+        ("Entretien ménager des bureaux du siège social avr 2026", "Entretien ménager bureaux avr."),
+        ("Loyer janv. 2026 pour les bureaux du siège social de Montréal", "Loyer janv. 2026 bureaux"),  # (once)
+        ("Spirometer FEV1 2026 calibration service and annual maintenance visit", "Spirometer FEV1 2026"),  # no "FEV"
         ("", ""),
     ],
 )
@@ -190,6 +194,8 @@ def test_every_month_put_back_is_one_the_shape_takes_out():
         ("Loyer janv.2026", (2026, 8, 3), "Loyer aout 2026"),
         ("Hydro déc", (2026, 1, 1), "Hydro janv."),  # (alone, "janv" is no month: "Gen AVR replacement")
         ("Hydro déc", (2026, 3, 1), "Hydro mars"),
+        ("Hydro déc2025", (2026, 1, 1), "Hydro janv.2026"),  # ("janv2026", "janv 30": no month the next time)
+        ("Hydro déc 30", (2026, 1, 1), "Hydro janv. 30"),
     ],
 )
 def test_a_french_month_written_short_gets_this_invoices_month_written_the_same_way(written, period, now):
@@ -214,6 +220,7 @@ def test_a_french_month_written_short_is_taken_out_of_the_remarks_shape():
         ("FEV1 service", "FEV1 service", "fev1 service"),
         ("Fév rent", "Fév rent", "fev rent"),
         ("JUIL ticket 4471", "JUIL ticket 4471", "juil ticket 4471"),
+        ("AVR25 unit", "AVR25 unit", "avr25 unit"),  # (glued to its digits)
     ],
 )
 def test_a_french_short_month_with_neither_its_full_stop_nor_a_year_is_no_month(written, now, shape):
@@ -221,6 +228,31 @@ def test_a_french_short_month_with_neither_its_full_stop_nor_a_year_is_no_month(
     February invoice, B-3822): the remark and its shape are as before B-3810."""
     assert with_period(written, Period(2026, 2, 1), "", 2026) == now
     assert remark_shape(written) == remark_shape(now) == shape
+
+
+@pytest.mark.parametrize(
+    "written, now, description, month",
+    [
+        ("Gen AVR 30 kVA", "Gen AVR 30 kVA", "Gen AVR 30 kVA", 7),  # 30: no year
+        ("AVR 2000 regulator", "AVR 2000 regulator", "AVR 2000 regulator", 7),  # 2000: no year of the remark's
+        ("Denon AVR-2012 receiver", "Denon AVR-2012 receiver", "Denon AVR-2012 receiver", 7),
+        ("AVR25 unit", "AVR25 unit", "AVR25 unit", 7),  # glued to its digits: a part's name, as "FEV1" is
+        ("FEV1 2026 kit", "FEV1 2026 kit", "FEV1 2026 kit", 7),
+        ("Lot janv-12", "Lot janv-12", "Lot janv-12", 7),  # (2012)
+        ("AVR 10/2026 units", "AVR 02/2026 units", "AVR 10/2026 units", 7),  # (10/2026 read as before)
+        ("AVR 1/2026 units", "AVR 2/2026 units", "AVR 1/2026 units", 7),  # (1/2026: a month as a number, as before)
+        ("Loyer avr 2026", "Loyer fevr 2026", "Location avr 2026", 4),  # a year: a month
+        ("Loyer avr-26", "Loyer fevr-26", "Location avr-26", 4),
+        ("Loyer avr. 30", "Loyer fevr. 30", "Loyer du 1er avr. au 30 avr. 2026", 4),  # its full stop: a month
+    ],
+)
+def test_a_french_short_month_without_its_full_stop_is_one_only_before_a_year(written, now, description, month):
+    """A year after a French month written short without its full stop is one of the remark's (and of the invoice's
+    for a line), after a space or / ' -: not 2000 or 30, nor digits glued to it ("Gen AVR 30 kVA" on a February
+    invoice was "Gen FEVR 30 kVA", and a line "FEV1 2026 kit" on a July invoice was read as February, B-3845)."""
+    assert with_period(written, Period(2026, 2, 1), "", 2026) == now
+    invoice = {"invoice_date": "2026-07-15", "line_items": [line(description)]}
+    assert period_of(invoice["line_items"][0], invoice) == Period(2026, month, (month - 1) // 3 + 1)
 
 
 @pytest.mark.parametrize(

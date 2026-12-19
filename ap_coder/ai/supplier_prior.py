@@ -90,10 +90,11 @@ _MONTHS = (
     "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|"
     "aug|sept|sep|oct|nov|dec|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre"
 )
-_FR_SHORT = "janv|fevr|fev|avr|juill|juil"  # French written short (``remark._FR_SHORT``): with its full stop or a year
+# French written short (``remark._FR_SHORT``): with its full stop, or a year after a space or / ' - ("AVR25": a part)
+_FR_SHORT = "janv|fevr|fev|avr|juill|juil"
 _YEAR = r"\s*[/'-]?\s*(?:20)?\d\d(?!\d)"
 _PERIOD = re.compile(
-    rf"(?<![a-z0-9])(?:(?:{_MONTHS})(?![a-z])\.?(?:{_YEAR})?|(?:{_FR_SHORT})(?![a-z])(?:\.(?:{_YEAR})?|{_YEAR})|"
+    rf"(?<![a-z0-9])(?:(?:{_MONTHS})(?![a-z])\.?(?:{_YEAR})?|(?:{_FR_SHORT})(?![a-z])(?:\.(?:{_YEAR})?|(?=[\s/'-]){_YEAR})|"
     r"q[1-4](?![a-z0-9])|(?:19|20)\d\d(?!\d)|\d{5,})"
 )
 
