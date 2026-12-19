@@ -378,11 +378,21 @@ def _after_title(text: str) -> str:
     return text
 
 
+def _import_names(cells: Sequence[str]) -> int:
+    """The most columns of any one import (``import_specs.SPECS``) these cells name by a name it reads, not by a word
+    in them (``HeaderCheck.guessed``: "Accounts receivable" is no column's name)."""
+    checks = [import_specs.check(report, cells) for report in import_specs.SPECS.values()]
+    return max(len(found.found) - len(found.guessed) for found in checks)
+
+
 def _header_below_title(df: pd.DataFrame) -> pd.DataFrame:
     """The sheet with its column names where they are (B-1513): when the first row is a report's title (one cell,
     the others blank: "Unnamed: 1"...), the first row below it that names more columns, none of them a number. A
     title with its print date beside it (two cells, the second with a date: "Printed 2026-12-01", B-3854) is one too,
-    the first row filled under it the names or none (on a list of two columns: naming both, no digit in either)."""
+    the first row filled under it the names or none (on a list of two columns: naming both, no digit in either), and
+    only when it names more of an import's columns than that row does: column names "Vendor Name | Reviewed
+    2026-01-01" keep their first line of words ("Acme Ltd | Yes"), a supplier's line under a title is left for the
+    page's reader (``_named_row``)."""
     columns = [str(c) for c in df.columns]
     heads = [c for c in columns if c.strip() and not c.startswith("Unnamed:")]
     named = len(heads)
@@ -394,7 +404,12 @@ def _header_below_title(df: pd.DataFrame) -> pd.DataFrame:
         cells = ["" if pd.isna(v) else str(v).strip() for v in df.iloc[i].tolist()]
         filled = [c for c in cells if c]
         more = len(filled) > named or (len(filled) == len(columns) and not any(ch.isdigit() for ch in "".join(filled)))
-        if len(filled) >= 2 and more and not any(_NUMBER_LIKE.fullmatch(c) for c in filled):
+        if (
+            len(filled) >= 2
+            and more
+            and not any(_NUMBER_LIKE.fullmatch(c) for c in filled)
+            and (not dated or _import_names(filled) > _import_names(heads))
+        ):
             names: list[str] = []
             for j, cell in enumerate(cells):
                 name = cell or f"Unnamed: {j}"

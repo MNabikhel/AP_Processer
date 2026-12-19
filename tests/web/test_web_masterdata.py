@@ -1303,6 +1303,41 @@ def test_gl_accounts_under_a_dated_report_title_are_imported_as_the_page_guesses
     assert accounts == {"6010": "Opex", "1500": "Capex"}
 
 
+WORDS_UNDER_A_DATED_NAME = {
+    2: [["Vendor Name", "Reviewed 2026-01-01"], ["Acme Ltd", "Yes"], ["Beta Inc", "No"]],
+    3: [["Account", "", "As of 2026-12-31"], ["Cash", "Bank", "Nil"], ["Rent", "Office", "Nil"]],
+}
+
+
+@pytest.mark.parametrize("width", [2, 3])
+@pytest.mark.parametrize("name", ["list.xlsx", "list.csv"])
+def test_column_names_one_of_them_dated_keep_their_first_line_of_words(name, width):
+    """B-3859: a sheet whose own column names are two, the second with a date ("Reviewed 2026-01-01"),
+    over lines of words only, lost its first line (a vendor) to the column names."""
+    from ap_coder.web.files import read_sheet
+
+    rows = WORDS_UNDER_A_DATED_NAME[width]
+    content = xlsx(rows) if name.endswith(".xlsx") else "\n".join(",".join(r) for r in rows).encode()
+    df, _ = read_sheet(name, content)
+    assert list(df.columns) == [c or f"Unnamed: {j}" for j, c in enumerate(rows[0])]
+    assert df.values.tolist() == rows[1:]
+
+
+@pytest.mark.parametrize(("key", "names"), [("statements", ["Invoice", "Reference", "Memo"]),
+                                            ("purchase_orders", ["PO", "Item", "Notes"])])  # fmt: skip
+def test_a_line_of_words_under_a_dated_title_leaves_the_page_s_columns_found(key, names):
+    """B-3859: under a report's title and print date, the supplier's line ("Fabrikam Canada | Accounts
+    receivable | Toronto") was taken for the column names, and the statement's or order list's own were lost."""
+    from ap_coder.erp.import_specs import SPECS
+    from ap_coder.web.files import read_sheet
+
+    rows = [["Supplier report", "", "Printed 2026-12-01"], ["Fabrikam Canada", "Accounts receivable", "Toronto"], names,
+            ["A-1", "Paper", "Open"]]  # fmt: skip
+    df, _ = read_sheet("report.xlsx", xlsx(rows), specs=[SPECS[key]])
+    assert list(df.columns) == names
+    assert df.values.tolist() == [["A-1", "Paper", "Open"]]
+
+
 def test_a_sheet_whose_first_row_is_its_column_names_is_read_as_before():
     from ap_coder.web.files import read_sheet
 
