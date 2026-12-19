@@ -460,14 +460,21 @@ def _told(texts: Iterable[str]) -> bool:
 _TWO_DIGIT_YEAR = re.compile(r"(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2})")
 
 
+def _today() -> dt.date:
+    """Today: what a G/L date read year first or with the year last is weighed against (``_year_first``)."""
+    return dt.date.today()
+
+
 def _year_first(texts: Iterable[str]) -> tuple[str, ...]:
     """The G/L dates of ``texts`` (a file's or a pull's) left unread as they may be written year first: a user
     profile's Date Format YMD writes 5 March 2026 as 26/03/05, which reads day first too, as 26 March 2005 (J-73).
-    Nothing in a file tells one from the other but how far apart its dates are, so they are left unread when every
-    date with a two-digit year reads year first and, read with the year last, they would be further apart than read
-    year first (26/03/05, 26/03/20 and 26/04/30: 2005 to 2030, or all in 2026); each date only if it reads as another
-    day the other way (26/03/26 does not). A journal printed day or month first, its dates fewer years apart than
-    days, reads as before (B-2580, B-3797)."""
+    Nothing in a file tells one from the other but how far apart its dates are and when, so they are left unread when
+    every date with a two-digit year reads year first and, read with the year last, they would be further apart than
+    read year first (26/03/05, 26/03/20 and 26/04/30: 2005 to 2030, or all in 2026), one of them in a year after next
+    (2030, read in 2026) and none read year first (B-3806); each date only if it reads as another day the other way
+    (26/03/26 does not). A journal printed day or month first, its dates fewer years apart than days or none of them
+    in a year after next (every voucher on the month's last day, five years: 2028 to 2031 read year first), reads as
+    before (B-2580, B-3797, B-3806)."""
     found = {}
     for text in dict.fromkeys(texts):
         if m := _TWO_DIGIT_YEAR.fullmatch(text.strip()):
@@ -478,6 +485,8 @@ def _year_first(texts: Iterable[str]) -> tuple[str, ...]:
         return ()
     years, last = [a for a, _, _ in found.values()], [c for _, _, c in found.values()]
     if not found or max(years) - min(years) >= max(last) - min(last):
+        return ()
+    if not 2000 + max(years) <= _today().year + 1 < 2000 + max(last):  # (no G/L date is in a year after next)
         return ()
     return tuple(text for text, day in first.items() if {iso for iso, _ in date_candidates(text)} - {day})
 
@@ -491,8 +500,10 @@ def _year_first_said(unread: Sequence[str]) -> str:
     ways = " or ".join(dict.fromkeys(f"{d.day} {calendar.month_name[d.month]} {d.year}" for d in days))
     return (f"{plural(len(unread), 'G/L date')} with a two-digit year may be written year first and were left "
             f"unread ({unread[0]}: {ways}): read with the year last they would be further apart than read year "
-            "first, and nothing in the file tells which. Export the G/L lines with four-digit years (a Date Format "
-            "of DME, MDE or EMD in the user's profile in JD Edwards) and load them again.")  # fmt: skip
+            "first, one of them years ahead, and nothing in the file tells which. Export the G/L lines with "
+            "four-digit years (a Date Format of DME, MDE or EMD in the user's profile in JD Edwards) and load them "
+            "again, taking out what was loaded of them before first (the Learning page, or a pull with --mode "
+            "replace), or they are counted twice.")  # fmt: skip
 
 
 def gl_date_order(texts: Iterable[str]) -> tuple[bool, str]:

@@ -3,8 +3,10 @@
 The journals are written here, in the report's own layout, with invented values: a made-up company, accounts,
 suppliers and amounts."""
 
+import calendar
 import csv
 import dataclasses
+import datetime as dt
 import io
 import json
 from decimal import Decimal
@@ -588,12 +590,13 @@ def test_a_journal_printed_with_two_digit_years_reads_its_dates(dates, read_as):
     assert any("two ways" in note for note in found.notes) is ("03/04/26" in dates)
 
 
-def test_g_l_dates_that_may_be_written_year_first_with_two_digit_years_are_left_unread_and_said():
+def test_g_l_dates_that_may_be_written_year_first_with_two_digit_years_are_left_unread_and_said(monkeypatch):
     """A user profile's Date Format YMD writes 5 March 2026 as 26/03/05 (J-73). Read day first (26 is after the 12th)
     it was 26 March 2005, 26/03/20 26 March 2020 and 26/04/30 26 April 2030: G/L dates 25 years apart, none right, and
     the latest coding taken from the wrong voucher. Nothing in such a file tells the year first from the day first, so
     those dates are left unread, and said, in the printed journal, the table, a chunk of a pull and the pull's dates
-    (B-3797)."""
+    (B-3797), when read with the year last one would be in a year after next (2030, read in 2026: B-3806)."""
+    monkeypatch.setattr(jr, "_today", lambda: dt.date(2026, 12, 19))
     dates = ("26/03/05", "26/03/20", "26/04/30")
     table = flat(*(gl(5001 + n, f"{MAIN}.7410", 100.0, date=date) for n, date in enumerate(dates)))
     for found in (
@@ -605,7 +608,39 @@ def test_g_l_dates_that_may_be_written_year_first_with_two_digit_years_are_left_
         assert any("may be written year first" in note and "26/03/05: 5 March 2026 or 26 March 2005" in note
                    for note in found.notes)  # fmt: skip
         assert any("3 vouchers with no G/L date that could be read" in note for note in found.notes)
+        assert any("may be written year first" in note and "counted twice" in note for note in found.notes)
     assert jr.read_gl_dates(dates) == dict.fromkeys(dates, ("", ""))
+
+
+MONTH_ENDS = tuple(
+    f"{calendar.monthrange(y, m)[1]:02}/{m:02}/{y % 100:02}" for y in range(2021, 2026) for m in range(1, 13)
+)
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        MONTH_ENDS,  # every voucher on its month's last day, five years: read year first 2028 to 2031
+        tuple(f"15/{m:02}/{y % 100:02}" for y in (2025, 2026) for m in range(1, 13)),  # every voucher on the 15th
+        ("20/12/25", "20/01/26"),  # a pull of the rows changed since, over the new year
+    ],
+)
+def test_g_l_dates_printed_day_first_with_two_digit_years_that_could_be_year_first_read_as_before(monkeypatch, dates):
+    """B-3806: G/L dates printed day first with two-digit years whose days vary less than their years (every voucher
+    on the month's last day, or on the 15th) read year first too, and were left unread by B-3797: every G/L date of a
+    journal that read right gone, and a pull of vouchers kept with their dates stored again, counted twice. A date
+    is left unread only when read with the year last one would be in a year after next: no G/L date is."""
+    monkeypatch.setattr(jr, "_today", lambda: dt.date(2026, 12, 19))
+    right = [dt.datetime.strptime(date, "%d/%m/%y").date().isoformat() for date in dates]
+    table = flat(*(gl(5001 + n, f"{MAIN}.7410", 100.0, date=date) for n, date in enumerate(dates)))
+    for found in (
+        _dated(*dates),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=()),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=(), gl_dates=dates, day_first=True),
+    ):
+        assert [v.gl_date for v in found.vouchers] == right
+        assert not any("year first" in note for note in found.notes)
+    assert [jr.read_gl_dates(dates)[date][0] for date in dates] == right
 
 
 def test_no_note_on_the_order_when_no_date_reads_two_ways(journal):
