@@ -295,16 +295,23 @@ def numbered_lines(lines: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def grid_row(lines: pd.DataFrame, coding: InvoiceCoding, position: int) -> Any:
-    """The grid rows of the ``position``-th line of the coding: the first, second… row with its number, as it comes in
+def grid_rows(lines: pd.DataFrame, coding: InvoiceCoding) -> list[list[Any]]:
+    """The grid rows of each line of the coding, in its order: the first, second… row with its number, as it comes in
     the coding (lines that share a number are told apart by their order). Every row with the number if unsure.
-    A row with neither description nor amount is no line of the coding (review.coding_from_inputs): never one."""
-    li = coding.line_items[position]
-    cleared = lines.apply(lambda row: all(is_blank(row.get(k)) for k in ("description", "amount")), axis=1)
-    same = (lines["line_number"] == li.line_number) & ~cleared
-    nth = sum(1 for x in coding.line_items[:position] if x.line_number == li.line_number)
-    rows = lines.index[same]
-    return [rows[nth]] if nth < len(rows) else same
+    A row with neither description nor amount is no line of the coding (review.coding_from_inputs): never one.
+    Each row is read once, however many lines are looked up (B-3839)."""
+    cleared = [all(is_blank(row.get(k)) for k in ("description", "amount")) for row in lines.to_dict("records")]
+    numbered: dict[Any, list[Any]] = {}
+    for index, number, gone in zip(lines.index, lines["line_number"], cleared, strict=True):
+        if not gone and pd.notna(number):
+            numbered.setdefault(number, []).append(index)
+    seen: dict[int, int] = {}
+    out = []
+    for li in coding.line_items:
+        rows, nth = numbered.get(li.line_number, []), seen.get(li.line_number, 0)
+        seen[li.line_number] = nth + 1
+        out.append([rows[nth]] if nth < len(rows) else list(rows))
+    return out
 
 
 def split(draft: Draft, number: int, parts: list[tuple[str, str, float]], has_cc: bool,
@@ -334,8 +341,9 @@ def apply_rules(store: Store, coding: InvoiceCoding, draft: Draft, invoice_id: i
     frame = lines_frame(draft.lines)
     numbered = frame.assign(line_number=pd.to_numeric(frame["line_number"], errors="coerce"))
     done = []
+    rows = grid_rows(numbered, coding)
     for n, c in zip(changed, changes, strict=True):
-        at = grid_row(numbered, coding, n)
+        at = rows[n]
         if frame.loc[at].empty:  # a line just added (not numbered yet): left for the reviewer to code
             continue
         frame.loc[at, "predicted_gl_code"] = c["gl_to"]
@@ -359,8 +367,9 @@ def po_coding(store: Store, coding: InvoiceCoding, draft: Draft, invoice_id: int
     # The match's lines, one a line in order: each coded on its own grid row, never every row of its number (B-2923)
     differs = [(n, m) for n, m in enumerate(match.lines) if "coding" in m.problems] if match is not None else []
     frame = numbered_lines(lines_frame(draft.lines))
+    rows = grid_rows(frame, coding)
     for n, m in differs:
-        at = grid_row(frame, coding, n)
+        at = rows[n]
         if m.po_gl:
             frame.loc[at, "predicted_gl_code"] = m.po_gl
         if m.po_cc:
@@ -405,7 +414,7 @@ def use_suggestion(reference: ReferenceData, coding: InvoiceCoding, draft: Draft
         raise ValueError("that line is no longer on the invoice")
     li = coding.line_items[position]
     frame = numbered_lines(lines_frame(draft.lines))
-    at = grid_row(frame, coding, position)
+    at = grid_rows(frame, coding)[position]
     frame.loc[at, "predicted_gl_code"] = gl
     takes_unit = reference.pairs is not None or li.predicted_cost_center in ("", UNASSIGNED)
     if cc and takes_unit and reference.cost_centers is not None:

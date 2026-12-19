@@ -335,6 +335,37 @@ def test_a_suggested_gl_codes_its_own_line_past_a_cleared_line_of_the_same_numbe
     assert _selected(answer["lines"])[1] != "6900" and _selected(answer["lines"])[4] == "6900"
 
 
+def test_a_line_actions_rows_are_found_reading_each_row_once_however_many_lines_it_codes(monkeypatch):
+    """B-3839: B-3826 had each line an action codes look at every row of the grid again to leave out the cleared ones,
+    so Apply the coding rules and "Use the PO's coding" grew with the square of the lines: a 1,000-line invoice whose
+    every line a rule or its PO codes took 8 s on a busy machine where it took 0.14 s. Each row is read once now."""
+    from ap_coder.coding import review
+    from ap_coder.core.schema import InvoiceCoding
+    from ap_coder.web import invoice_grid
+    from ap_coder.web.invoice_form import Draft
+
+    rows = [{"line_number": n % 50 + 1, "description": f"Part {n}", "quantity": 1, "unit_price": 10.0, "amount": 10.0,
+             "predicted_gl_code": "6010", "predicted_cost_center": ""} for n in range(600)]  # fmt: skip
+    rows[7] = {**rows[7], "description": "", "amount": None}  # a line cleared on the screen: no line of the coding
+    coding = InvoiceCoding.model_validate({
+        "vendor_name": "Vendor", "invoice_number": "1", "invoice_date": "2026-10-05", "currency": "CAD",
+        "subtotal": 5990.0, "tax_total": 0.0, "grand_total": 5990.0, "confidence_score": 1.0,
+        "line_items": [r for r in rows if r["description"]]})  # fmt: skip
+    read = []
+    monkeypatch.setattr(invoice_grid, "is_blank", lambda value: read.append(value) or review.is_blank(value))
+    store = SimpleNamespace(coding_rules=lambda: [Rule("", "part", "6900")], add_rules_applied=lambda *_: None)
+    lines, n = invoice_grid.apply_rules(store, coding, Draft({}, rows, []), 1, {})
+    assert n == 599 and [r["predicted_gl_code"] for r in lines] == ["6010" if i == 7 else "6900" for i in range(600)]
+    assert len(read) <= 2 * len(rows), len(read)
+
+    differs = SimpleNamespace(lines=[SimpleNamespace(problems=["coding"], po_gl="6900", po_cc="") for _ in range(599)])
+    monkeypatch.setattr(invoice_grid, "match_invoice", lambda *_: differs)
+    read.clear()
+    lines, n = invoice_grid.po_coding(store, coding, Draft({}, rows, []), 1)
+    assert n == 599 and [r["predicted_gl_code"] for r in lines] == ["6010" if i == 7 else "6900" for i in range(600)]
+    assert len(read) <= 2 * len(rows), len(read)
+
+
 # --- Edits that must not outlive their invoice ----------------------------------------------------------------------
 
 
