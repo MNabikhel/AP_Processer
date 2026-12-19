@@ -533,6 +533,39 @@ def test_a_database_whose_path_cannot_be_resolved_reads_as_no_version(launch, tm
     assert launch.recorded_schema(database) is None
 
 
+@pytest.mark.parametrize("path", [
+    Path("/srv/AP Coder/a#b ?c %20 100% Montréal/ap_coder.db"),  # a local path: its address as before (B-3808)
+    PureWindowsPath(r"C:\Users\pat\AP Coder\Québec #2\ap_coder.db"),
+    PureWindowsPath(r"\\fileserver\home$\pat\APCoder\ap_coder.db"),  # a mapped drive resolves to one
+    PureWindowsPath(r"\\10.0.0.5\partagé\Fournisseurs (2026)\ap_coder.db"),
+    PureWindowsPath(r"\\localhost\c$\APCoder\ap_coder.db"),
+    PureWindowsPath(r"\\?\UNC\fileserver\share\ap_coder.db"),
+    PureWindowsPath(r"\\?\C:\APCoder\ap_coder.db"),
+])  # fmt: skip
+@pytest.mark.parametrize("wal", [False, True])
+def test_the_launchers_address_is_the_one_peek_makes(launch, monkeypatch, tmp_path, path, wal):
+    """The launcher's own copy of ``peek.read_only_uri`` (it runs before the packages are there, B-3808) names every
+    database as that function does, local or on a network path, with or without a ``-wal`` file beside it: a change to
+    one is made to the other."""
+    import sqlite3
+
+    from ap_coder.core.store import peek
+
+    if wal:
+        (tmp_path / "ap_coder.db-wal").write_bytes(b"")
+    database = SimpleNamespace(is_file=lambda: True, name="ap_coder.db", resolve=lambda: path,
+                               with_name=lambda name: tmp_path / name)  # fmt: skip
+    opened = []
+
+    def connect(target, *args, **kwargs):
+        opened.append(str(target))
+        raise sqlite3.OperationalError("not there")
+
+    monkeypatch.setattr(launch.sqlite3, "connect", connect)
+    assert launch.recorded_schema(database) is None
+    assert opened == [peek.read_only_uri(path, "mode=ro" if wal else "mode=ro&immutable=1")]
+
+
 # --- A newer AP Coder than the one installed: asked first (D-231) ---------------------------------------------------
 
 
