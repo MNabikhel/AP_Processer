@@ -493,12 +493,13 @@ class IndexedPairs:
         the start of the business unit, the object or the subsidiary (or the string with its dots); another, in the
         description or the business unit's name, accents and the case of any letter aside (B-3812). ``units``: one
         company's business units alone (D-267)."""
-        words: list[str] = []
+        # (each word, and whether it has a digit: told as typed, "\u00bd" folding to "1\u20442", B-3821)
+        words: list[tuple[str, bool]] = []
         for word in typed.replace(".", " ").split():
             if any(c.isdigit() for c in word):
-                words.append(word.upper())
+                words.append((word.upper(), True))
             elif folded := fold_text(word).strip():  # (a lone accent mark folds to "": left out, as a space is)
-                words.append(folded)
+                words.append((folded, False))
         words = words[:6]
         if not words:
             return []
@@ -530,8 +531,8 @@ class IndexedPairs:
             if company is not None:
                 clauses.append(company[0])
                 params += company[1]
-        for word in words:
-            if any(c.isdigit() for c in word):
+        for word, digits in words:
+            if digits:
                 # (the last two: typed without its dots, "14509309")
                 starts = ("bu", "object", "subsidiary", "object || subsidiary", "bu || object || subsidiary")
                 clauses.append(f"({' OR '.join(dialect.like(s) for s in starts)})")

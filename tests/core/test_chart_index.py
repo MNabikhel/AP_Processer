@@ -179,6 +179,23 @@ def test_a_search_word_of_nothing_but_accent_marks_is_left_out(tmp_path):
     assert pairs.search("\u0301") == [] and pairs.search("\u00a8 \u0301") == []
 
 
+def test_a_search_word_that_folds_to_digits_is_still_looked_for_in_the_description(tmp_path):
+    """B-3821: past B-3812 a word was taken for an account's code by its folded letters, "\u00bd" folding to "1\u20442":
+    "\u00bd" was looked for at the start of the business unit, object and subsidiary and found nothing of "Tuyau
+    \u00bd pouce", which it found before."""
+    from ap_coder.core.chart import BuRow, ChartRow
+
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units([BuRow("100200", "Bureau de Qu\u00e9bec", "00100", "JB", "")])
+    store.import_chart([ChartRow("100200", "6440", "", "Tuyau \u00bd pouce", 7, "", "", "00100"),
+                        ChartRow("100200", "6450", "", "Tuyau 1 pouce", 7, "", "", "00100")])  # fmt: skip
+    pairs = store.account_pairs()
+    assert isinstance(pairs, IndexedPairs)
+    for typed in ("\u00bd", "tuyau \u00bd", "\u00bd POUCE", "quebec \u00bd"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6440"], typed
+    assert [row[0] for row in pairs.search("6440 \u00bd")] == ["100200.6440"]
+
+
 def test_a_business_units_report_with_its_companies_unpadded_gives_each_companys_units(tmp_path):
     """B-2743: report 2 saved through Excel reads its Co as 100, kept so; the business units of company 00100 were
     asked by the stored company as it is, so none was found and the Account box searched every company's."""
