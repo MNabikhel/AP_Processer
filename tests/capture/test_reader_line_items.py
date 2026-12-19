@@ -100,6 +100,34 @@ def test_a_carried_row_printing_only_a_running_amount_is_still_no_line():
         assert _read(numbered) == lines, label
 
 
+# Carried rows, English and French, that print a quantity of 1 (a page's number in the quantity's column) and their
+# running amount in the price's column too: 1 x the amount makes the amount, as a priced line's do.
+ONE_PAGE = ("Balance brought forward", "Carried forward", "Brought forward", "Montant reporté", "À reporter",
+            "Übertrag", "Report", "Suite", "Continued", "Continued:", "Continued from page 1", "Continued on next page",
+            "Continued from previous page", "Suite à la page suivante", "Suite de la page 1", "Report de la page 1",
+            "Report page 1", "Reporté")  # fmt: skip
+
+
+def test_a_carried_row_with_a_quantity_of_one_is_still_no_line():
+    """A quantity of 1 makes any amount: only a row starting with a word an item starts with too ("Suite 210 base
+    rent", "Report preparation", "Reported leak repair") is a priced line (B-3802); a carried row's own words alone,
+    or with a page's, are no line, at a page's foot or top (B-3817)."""
+    lines = [("Bearing 6205-2RS", 4.0, 10.31, 41.24), ("Copy paper", 10.0, 38.65, 386.5)]
+    for label in ONE_PAGE:
+        foot = _words(*HEADINGS, *_row(0.24, "Bearing 6205-2RS", "4", "10.31", "41.24"),
+                      *_row(0.26, "Copy paper", "10", "38.65", "386.50"),
+                      *_row(0.28, label, "1", "427.74", "427.74"))  # fmt: skip
+        assert _read(foot) == lines, label
+        head = _words(*HEADINGS, *_row(0.22, label, "1", "1,234.56", "1,234.56"),
+                      *_row(0.24, "Bearing 6205-2RS", "4", "10.31", "41.24"),
+                      *_row(0.26, "Copy paper", "10", "38.65", "386.50"))  # fmt: skip
+        assert _read(head) == lines, label
+    for desc in ("Reported leak repair", "Suite 210", "Continued - May"):
+        words = _words(*HEADINGS, *_row(0.24, "Bearing 6205-2RS", "4", "10.31", "41.24"),
+                       *_row(0.26, desc, "1", "4,250.00", "4,250.00"))  # fmt: skip
+        assert _read(words) == [lines[0], (desc, 1.0, 4250.0, 4250.0)], desc
+
+
 # A table whose column headings the reader doesn't know (German: "Bezeichnung", "Menge", "Einzelpreis", "Betrag"),
 # found by the table finder, with the invoice's totals inside the box found: rows read by their amount column.
 FOREIGN = [("Bezeichnung", 0.10, 0.20, 0.30), ("Menge", 0.50, 0.55, 0.30), ("Einzelpreis", 0.62, 0.72, 0.30),

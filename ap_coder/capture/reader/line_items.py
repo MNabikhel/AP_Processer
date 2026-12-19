@@ -47,15 +47,17 @@ _NAMED_ITEM = re.compile(r"\s+[a-z]{3,}")  # a word after a total's label: an it
 _NUMBER_CELL = re.compile(r"^[\s$€£¢()+\-–.,'%x×@#]*\d[\d\s$€£¢()+\-–.,'%x×@]*(?:[a-z]{1,3}\.?)?\s*$", re.I)
 
 # A row of a long table that sums its lines: carried from page to page ("Balance brought forward / Montant reporté",
-# "Übertrag"), or the page's own subtotal ("Page subtotal", "Sous-total de la page", "Total de la page"). A row
-# starting with a carried word that prints its own quantity and price is a line ("Suite 210 base rent", B-3802); one
-# named as a subtotal never is (B-2538).
-_PAGE_SUM = re.compile(
-    r"^(sub\s*-?\s*total|sous\s*-?\s*total|page\s*(?:sub\s*-?\s*)?total|total\s*(?:de\s*la\s*)?page)"
-)
+# "Übertrag"), or the page's own subtotal ("Page subtotal", "Sous-total de la page", "Total de la page").
 _CARRIED = re.compile(r"^(a\s*reporter|report\b|reporte|carried\s*forward|brought\s*forward|"
                       r"balance\s*(?:brought\s*|carried\s*)?forward|montant\s*report|u(?:e)?bertrag|"
-                      r"continued|suite)|" + _PAGE_SUM.pattern)  # fmt: skip
+                      r"continued|suite|sub\s*-?\s*total|sous\s*-?\s*total|page\s*(?:sub\s*-?\s*)?total|"
+                      r"total\s*(?:de\s*la\s*)?page)")  # fmt: skip
+# Of the carried words, those an item's description starts with too ("Suite 210 base rent", "Report preparation",
+# "Continued monitoring", "Reported leak repair"): such a row printing its own quantity and price is a line (B-3802).
+# The word alone, or with a page ("Continued on next page", "Suite à la page suivante", "Report de la page 1"), is a
+# carried row whatever it prints: 1 x any amount makes it (B-3817). A subtotal's words are never an item's (B-2538).
+_ITEM_TOO = re.compile(r"^(?:report\b|reporte|suite|continued)"
+                       r"(?!\W*$|\W*(?:\w+\W+){0,3}?(?:page|overleaf|verso)\b)")  # fmt: skip
 
 # A row of the supplier's account printed in the line table, as on a statement: what was owed before this invoice
 # and what was paid since. No line of the invoice (B-2270); "Late payment charge" is one.
@@ -971,9 +973,9 @@ class _RowAmounts:
 
 def _no_line(segs: list[Line], priced: bool = False) -> bool:
     """A row of the supplier's account, or a sum carried over: no line. A ``priced`` row (``_priced``) starting
-    with a carried word is a line ("Suite 210 base rent", "Report preparation"), unless named as a subtotal."""
+    with a word an item starts with too (``_ITEM_TOO``: "Suite 210 base rent", "Report preparation") is a line."""
     words = [plain(s.text).strip() for s in segs]
-    return any((_CARRIED.match(p) and not (priced and not _PAGE_SUM.match(p))) or _ACCOUNT_ROW.match(p) for p in words)
+    return any((_CARRIED.match(p) and not (priced and _ITEM_TOO.match(p))) or _ACCOUNT_ROW.match(p) for p in words)
 
 
 def _priced(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line) -> bool:
