@@ -148,6 +148,31 @@ def test_a_supplier_the_vendor_list_tells_apart_by_its_number_gets_its_own_journ
     assert (inc.supplier_number, inc.lines, inc.found_by) == ("40212", 6, "number")  # its own, as before
 
 
+def test_two_suppliers_of_one_name_and_one_gst_hst_number_still_count_together(store):
+    """B-3865: two supplier numbers in use under one name with the same GST/HST number (one business set up
+    twice) are not told apart by the invoice: ``find_vendor`` gives the first by its number in silence. Their lines
+    are still counted together, as before, so the invoice of either is never coded alone from the first one's lines
+    (it reads "Ltd.", the second one's name)."""
+    reference = load_chart(store)
+    store.import_vendor_master([
+        {"vendor_name": "NORTHSTAR SIGNS INC", "erp_id": "80001", "gst": INC_GST, "status": "active"},
+        {"vendor_name": "Northstar Signs Ltd.", "erp_id": "80002", "gst": INC_GST, "status": "active"},
+    ], by_erp_id=True)  # fmt: skip
+    load_journal(store, [*monthly(80001, "NORTHSTAR SIGNS INC", JANITOR, "{month} signs", 6),
+                         *monthly(80002, "NORTHSTAR SIGNS", CARPET, "{month} signs", 6)])  # fmt: skip
+    found = store.find_vendor("Northstar Signs Ltd.", INC_GST)
+    assert found["erp_id"] == "80001"  # (the first, nothing on the invoice says which)
+    assert prior_for(store, found, always=True).lines == 12
+    capture = _with_gst(captured("Northstar Signs Ltd.", "Sign repair"), INC_GST)
+    line = code_from_capture(capture, reference, store.feedback_rows(), store).coding.line_items[0]
+    assert (line.decided_by or {}).get("source") != "supplier", line.reasoning_justification
+    other = store.import_vendor_master([
+        {"vendor_name": "Northstar Signs Ltd.", "erp_id": "80002", "gst": LTD_GST, "status": "active"},
+    ], by_erp_id=True)  # fmt: skip
+    assert other  # a GST/HST number of its own: the second supplier is told apart, its lines its own
+    assert prior_for(store, store.find_vendor("Northstar Signs Inc", INC_GST), always=True).lines == 6
+
+
 def _two_of_one_name_each_in_the_journal(store):
     """The journal prints each of the two under its address book name, with its branch: no name of it reads as the
     vendor's, so each is found by its number alone."""

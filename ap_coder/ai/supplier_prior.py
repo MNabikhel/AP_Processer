@@ -57,6 +57,7 @@ from typing import Any
 from ..core import paths
 from ..core.caches import MB, Bounded
 from ..core.chart import clean, code_of, join_account, split_code
+from ..core.keys import same_tax_number
 from ..core.memory import ACCEPTED, CODED, CORRECTED, _fold, _normalise, vendor_key
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import decided
@@ -413,17 +414,31 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     return found[:1], False, ""
 
 
+def _told_apart(store: Any, key: str, number: str) -> frozenset[str]:
+    """The supplier numbers (``supplier_key``) the vendor list keeps as other suppliers in use under the name of
+    ``key`` besides ``number`` (``Store.vendors_sharing``, B-2161), each with a GST/HST number other than the one of
+    ``number``'s vendor, or none: told apart from it, never counted with it by name (B-3832). Two numbers of one
+    GST/HST number (one business set up twice) are not: nothing on an invoice says which, and ``find_vendor`` gives
+    the first in silence, so their lines are counted together, as before (B-3865)."""
+    shared = store.vendors_sharing(key.partition(" #")[0]) if key else []
+    own = supplier_key(number)
+    gst = next((v.get("expected_gst") for v in shared if supplier_key(v["erp_id"]) == own), None)
+    others = [v for v in shared if supplier_key(v["erp_id"]) != own]
+    return frozenset(supplier_key(v["erp_id"]) for v in others if not same_tax_number(v.get("expected_gst"), gst))
+
+
 def _journal_lines(store: Any, names: _Names, name: str, number: str,
                    key: str = "") -> tuple[list[dict[str, Any]], str, str]:  # fmt: skip
     """(the supplier's coding lines in the journal, the oldest first; how it was found: "number", "name" or ""; a
     note). Under the vendor's supplier number when it has one, and under any other number the journal prints with
-    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Not when
-    the vendor list keeps several suppliers in use under the name of ``key`` (the vendor's), each by its number
-    (``Store.vendors_sharing``, B-2161): the number is the supplier, its own lines only."""
+    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Never a
+    number the vendor list keeps as another supplier in use under the name of ``key`` (the vendor's) with a GST/HST
+    number other than the vendor's (``_told_apart``, B-2161): the number is the supplier, its own lines only."""
     by_name, whole, note = suppliers_by_name(names, name)
     numbers = [number] if number else []
-    if not number or (whole and not store.vendors_sharing(key.partition(" #")[0])):
-        numbers += [n for n, _ in by_name]
+    if whole or not number:
+        others = _told_apart(store, key, number) if number and by_name else frozenset()
+        numbers += [n for n, _ in by_name if supplier_key(n) not in others]
     read: dict[str, list[dict[str, Any]]] = {}
     for n in numbers:
         if supplier_key(n) not in read:
