@@ -895,6 +895,22 @@ def test_a_statement_stands_beside_figures_in_another_currency_for_reference():
     assert currency_evidence("Total 131.25\nMontants en USD. Les montants en CAD à titre indicatif") == ("USD", 0.8)
 
 
+@pytest.mark.parametrize("statement", ["All amounts in USD, Canadian equivalent for reference only",
+                                       "All amounts in USD (Canadian dollar figures for reference only)",
+                                       "Prices in USD - Canadian amounts for information only",
+                                       "Canadian figures for reference only, all amounts in USD",
+                                       "Montants en USD, équivalent en dollars canadiens à titre indicatif",
+                                       ])  # fmt: skip
+def test_a_statement_stands_beside_figures_in_another_currency_named_in_words(statement):
+    """B-3814: the other currency of the figures given for reference may be named in words ("Canadian equivalent"),
+    not by its code: the statement beside them still settles the currency, and the reference total's code ("Total CAD
+    134.55") does not make the invoice Canadian."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    found = currency_evidence(f"{statement}\nSubtotal 90.00\nTotal 98.21\nTotal CAD 134.55")
+    assert found == ("USD", 0.8), (statement, found)
+
+
 def test_a_cad_invoice_with_its_usd_amount_for_reference_reads_cad(tmp_path):
     pdf = _pdf(tmp_path, [
         (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"),

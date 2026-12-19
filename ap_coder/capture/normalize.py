@@ -236,14 +236,28 @@ def _in_payment_note(s: str, m: re.Match[str]) -> bool:
     return bool(_PAYMENT_NOTE.search(before + m.group(0) + after))
 
 
-def _for_reference(s: str, m: re.Match[str]) -> bool:
-    """Whether the statement ``m`` gives an amount in that currency for reference only ("Amount in USD (for reference
-    only): 98.21", "Montant en USD à titre indicatif"): said in its own clause, with no other currency named first.
-    "All amounts in USD, CAD figures for reference only" still states US dollars."""
+# A currency named by its code or in words ("Canadian equivalent", "en dollars canadiens", "US$"), for telling whose
+# figures a note given for reference is about.
+_NAMED_CURRENCY = re.compile(
+    _CODE + r"|(?P<cad>CANADIAN|CANADIENS?|\bCDN\b|\bCA?\$)"
+    r"|(?P<usd>AMERICAN|AM[EÉ]RICAINS?|\bU\.?S\.?\s*(?:DOLLARS?|FUNDS)|\bUS\$|\$\s?US\b)"
+)  # fmt: skip
+
+
+def _names_another_currency(text: str, code: str) -> bool:
+    """Whether ``text`` names a currency other than ``code``, by its code or in words."""
+    return any((n.group(1) or ("CAD" if n.group("cad") else "USD")) != code for n in _NAMED_CURRENCY.finditer(text))
+
+
+def _for_reference(s: str, m: re.Match[str], code: str) -> bool:
+    """Whether the statement ``m`` of ``code`` gives an amount in that currency for reference only ("Amount in USD
+    (for reference only): 98.21", "Montant en USD à titre indicatif"): said in its own clause, with no other currency
+    named first, by its code or in words. "All amounts in USD, CAD figures for reference only" and "All amounts in
+    USD, Canadian equivalent for reference only" still state US dollars."""
     before, after = _around(s, m)
-    if _FOR_REFERENCE.search(before) and not re.search(_CODE, before):
+    if _FOR_REFERENCE.search(before) and not _names_another_currency(before, code):
         return True
-    return any(not re.search(_CODE, after[: r.start()]) for r in _FOR_REFERENCE.finditer(after))
+    return any(not _names_another_currency(after[: r.start()], code) for r in _FOR_REFERENCE.finditer(after))
 
 
 def _codes_in_order(text: str) -> list[str]:
@@ -262,14 +276,15 @@ def currency_evidence(text: str) -> tuple[str, float] | None:
     s = text.upper()
     # A statement in a note giving an amount for reference only ("Amount in USD (for reference only)") is none either.
     stated = {
-        m.group(1) or m.group(2)
+        code
         for m in _CURRENCY_STATEMENT.finditer(s)
-        if not _in_payment_note(s, m) and not _for_reference(s, m)
+        if not _in_payment_note(s, m) and not _for_reference(s, m, code := m.group(1) or m.group(2))
     }
     stated |= {
-        "CAD" if m.group("cad") or m.group("cad2") else "USD"
+        code
         for m in _WORDS_STATEMENT.finditer(s)
-        if not _in_payment_note(s, m) and not _for_reference(s, m)
+        if not _in_payment_note(s, m)
+        and not _for_reference(s, m, code := "CAD" if m.group("cad") or m.group("cad2") else "USD")
     }
     if len(stated) == 1:
         return stated.pop(), 0.8
