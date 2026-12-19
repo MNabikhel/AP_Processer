@@ -1266,6 +1266,43 @@ def test_gl_accounts_under_a_report_title_are_guessed_and_imported(client, store
     assert sorted(a["code"] for a in store.list_accounts("gl_accounts")) == ["1500", "6010"]
 
 
+DATED = [
+    ["Chart of accounts export - Fabrikam Canada", "", "Printed 2026-12-01"],
+    [],
+    ["Object Account", "Account Description", "Account Type"],
+    ["6010", "IT Hardware", "Opex"],
+    ["1500", "Computer Equipment", "Capex"],
+]
+
+
+@pytest.mark.parametrize("width", [3, 2])
+@pytest.mark.parametrize("name", ["coa.xlsx", "coa.csv"])
+def test_a_report_title_with_its_print_date_above_the_column_names_is_skipped(name, width):
+    """B-3854: a report's title with its print date beside it, on a list of two or three columns, was taken for the
+    column names, as a title alone was before B-1513."""
+    from ap_coder.web.files import read_sheet
+
+    rows = [[c for c in r if c][:2] for r in DATED] if width == 2 else DATED  # (two: the title and the date only)
+    content = xlsx(rows) if name.endswith(".xlsx") else "\n".join(",".join(r) for r in rows).encode()
+    df, _ = read_sheet(name, content)
+    assert list(df.columns) == DATED[2][:width]
+    assert df.values.tolist() == [r[:width] for r in DATED[3:]]
+
+
+def test_gl_accounts_under_a_dated_report_title_are_imported_as_the_page_guesses(client, store):
+    """B-3854: the page guessed the title for the code; Import added the header row as a GL account ("Object
+    Account") and dropped every account's category."""
+    page = upload(client, "/accounts/gl_accounts/upload", "coa.xlsx", xlsx(DATED))
+    data = {"file": page.url.params["file"]}
+    for field in ("code", "description", "category"):  # the choices the page filled in, as the person imports them
+        block = re.search(rf'name="col_{field}".*?</select>', page.text, re.S).group(0)
+        chosen = re.search(r'<option value="([^"]*)" selected>', block)
+        data[f"col_{field}"] = chosen.group(1) if chosen else ""
+    follow(client, client.post("/accounts/gl_accounts/import", data=data, headers=PAGE))
+    accounts = {a["code"]: a["category"] for a in store.list_accounts("gl_accounts")}
+    assert accounts == {"6010": "Opex", "1500": "Capex"}
+
+
 def test_a_sheet_whose_first_row_is_its_column_names_is_read_as_before():
     from ap_coder.web.files import read_sheet
 

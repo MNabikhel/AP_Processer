@@ -365,6 +365,7 @@ def _encodings(content: bytes) -> tuple[str, ...]:
 _SEPARATORS = (",", ";", "\t", "|")
 _NUMBER_LIKE = re.compile(r"[-+(]?[\d.,\s$€£%)]+")
 _TITLE_LINES = 10  # a report's title and blank lines above its column names: never more than this
+_DATE_LIKE = re.compile(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")  # a print date beside a report's title
 
 
 def _after_title(text: str) -> str:
@@ -379,16 +380,21 @@ def _after_title(text: str) -> str:
 
 def _header_below_title(df: pd.DataFrame) -> pd.DataFrame:
     """The sheet with its column names where they are (B-1513): when the first row is a report's title (one cell,
-    the others blank: "Unnamed: 1"...), the first row below it that names more columns, none of them a number."""
+    the others blank: "Unnamed: 1"...), the first row below it that names more columns, none of them a number. A
+    title with its print date beside it (two cells, the second with a date: "Printed 2026-12-01", B-3854) is one too,
+    the first row filled under it the names or none (on a list of two columns: naming both, no digit in either)."""
     columns = [str(c) for c in df.columns]
-    blank = sum(1 for c in columns if c.startswith("Unnamed:") or not c.strip())
-    if len(columns) < 2 or blank * 2 < len(columns):
+    heads = [c for c in columns if c.strip() and not c.startswith("Unnamed:")]
+    named = len(heads)
+    alone = (len(columns) - named) * 2 >= len(columns)
+    dated = not alone and named == 2 and _DATE_LIKE.search(heads[1]) is not None
+    if len(columns) < 2 or not (alone or dated):
         return df
-    named = len(columns) - blank
     for i in range(min(_TITLE_LINES, len(df))):
         cells = ["" if pd.isna(v) else str(v).strip() for v in df.iloc[i].tolist()]
         filled = [c for c in cells if c]
-        if len(filled) >= 2 and len(filled) > named and not any(_NUMBER_LIKE.fullmatch(c) for c in filled):
+        more = len(filled) > named or (len(filled) == len(columns) and not any(ch.isdigit() for ch in "".join(filled)))
+        if len(filled) >= 2 and more and not any(_NUMBER_LIKE.fullmatch(c) for c in filled):
             names: list[str] = []
             for j, cell in enumerate(cells):
                 name = cell or f"Unnamed: {j}"
@@ -398,6 +404,8 @@ def _header_below_title(df: pd.DataFrame) -> pd.DataFrame:
             out = df.iloc[i + 1 :].reset_index(drop=True)
             out.columns = names
             return out
+        if filled and dated:  # (never a line of data further down)
+            return df
     return df
 
 
