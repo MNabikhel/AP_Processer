@@ -946,6 +946,34 @@ def test_an_amount_for_reference_with_its_currency_printed_on_it_is_no_statement
     assert found == ("CAD", 0.8), (note, found)
 
 
+@pytest.mark.parametrize("statement", ["All amounts in USD | For reference: PO 4471",
+                                       "Currency: USD - For information call 716-555-0100",
+                                       "Devise : USD - pour information : 514-555-0100",
+                                       "Pour information : 514-555-0100 | Devise : USD",
+                                       "All amounts in USD, for reference only: CAD 134.55",
+                                       "Prices in USD (for information: 1 USD = 1.37 CAD)",
+                                       "All amounts in USD\fFor reference only",
+                                       ])  # fmt: skip
+def test_a_statement_beside_words_for_reference_about_something_else_still_counts(statement):
+    """B-3861: B-3834 looked only at the words between a statement and the words giving something for reference, not
+    at what those words give: a reference number, a phone number or the other currency's figures ("For reference:
+    PO 4471", "for reference only: CAD 134.55"), or the first line of the next page. With the reference total "Total
+    CAD 134.55" a US-dollar invoice read Canadian, likely. Only its amount may follow, and a page ends the sentence."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    found = currency_evidence(f"Subtotal 90.00\nTotal 98.21\n{statement}\nTotal CAD 134.55")
+    assert found == ("USD", 0.8), (statement, found)
+
+
+def test_a_note_for_reference_in_brackets_ends_at_its_bracket():
+    """B-3861: what the words in brackets give for reference ends at the bracket, so words after it ("Thank you") do
+    not make the note a statement of the invoice's currency."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    text = "Subtotal 1,000.00\nHST 130.00\nTotal CAD 1,130.00\nAmount in USD: 824.82 (for reference only) Thank you"
+    assert currency_evidence(text) == ("CAD", 0.8)
+
+
 def test_a_cad_invoice_with_its_usd_amount_for_reference_reads_cad(tmp_path):
     pdf = _pdf(tmp_path, [
         (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"),

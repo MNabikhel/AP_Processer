@@ -253,13 +253,18 @@ def _names_another_currency(text: str, code: str) -> bool:
 # USD - converted amounts for reference only") or another matter ("please quote the invoice number for reference").
 _WORD = re.compile(r"[^\W\d_]")
 _REFERENCE_WORDS = re.compile(_FOR_REFERENCE.pattern + r"|\bONLY\b|\bSEULEMENT\b")
+# An amount with its cents ("824.82", "1,370.00", "1 370,00"): other figures are no amount ("PO 4471", "514-555-0100").
+_AMOUNT = re.compile(r"(?<!\d)\d{1,3}(?:[, ]\d{3})*[.,]\d{2}(?!\d)|(?<!\d)\d+[.,]\d{2}(?!\d)")
 
 
 def _only_its_amount(between: str, code: str) -> bool:
     """Whether ``between`` holds only an amount, punctuation, the words giving it for reference or ``code``'s own name
-    ("US$ 824.82"): no other words, no other currency."""
-    between = _REFERENCE_WORDS.sub(" ", between)
-    return not _names_another_currency(between, code) and not _WORD.search(_NAMED_CURRENCY.sub(" ", between))
+    ("US$ 824.82"): no other words or figures, no other currency."""
+    between = _AMOUNT.sub(" ", _REFERENCE_WORDS.sub(" ", between))
+    if _names_another_currency(between, code):
+        return False
+    rest = _NAMED_CURRENCY.sub(" ", between)
+    return not _WORD.search(rest) and not re.search(r"\d", rest)
 
 
 def _for_reference(s: str, m: re.Match[str], code: str) -> bool:
@@ -268,11 +273,22 @@ def _for_reference(s: str, m: re.Match[str], code: str) -> bool:
     only its amount or punctuation between, no other words and no other currency, by its code or in words. "All
     amounts in USD, CAD figures for reference only", "All amounts in USD, Canadian equivalent for reference only",
     "Currency: USD - converted amounts for reference only" and "For information: amounts in USD" (no amount) still
-    state US dollars."""
+    state US dollars. What those words give must be only its amount too: "All amounts in USD | For reference: PO
+    4471", "Currency: USD - for information call 716-555-0100" and "All amounts in USD, for reference only: CAD
+    134.55" state US dollars; and a page ends the sentence, a bracket the words in it ("824.82 (for reference only)
+    Thank you")."""
     before, after = _around(s, m)
-    if _FOR_REFERENCE.search(before) and re.search(r"\d", before + after) and _only_its_amount(before, code):
+    before, after = before.rsplit("\f", 1)[-1], after.split("\f", 1)[0]
+    if (_FOR_REFERENCE.search(before) and not re.search(r"\d", before) and _AMOUNT.search(after)
+            and _only_its_amount(before, code) and _only_its_amount(after, code)):  # fmt: skip
         return True
-    return any(_only_its_amount(after[: r.start()], code) for r in _FOR_REFERENCE.finditer(after))
+    for r in _FOR_REFERENCE.finditer(after):
+        between, given = after[: r.start()], after[r.end() :]
+        if between.rstrip().endswith("("):
+            given = given.split(")", 1)[0]
+        if _only_its_amount(between, code) and _only_its_amount(given, code):
+            return True
+    return False
 
 
 def _codes_in_order(text: str) -> list[str]:
