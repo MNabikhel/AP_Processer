@@ -402,18 +402,27 @@ def sheet_unzips_too_big(content: bytes) -> bool:
     return max(sizes, default=0) > MAX_SHEET_PART_BYTES or sum(sizes) > MAX_SHEET_BYTES
 
 
+def _read_as_windows_1252(error: UnicodeError) -> tuple[str, int]:
+    """The bytes UTF-8 can't read, read as Windows-1252 (``csvio.ENCODINGS``' second); undefined there: U+FFFD."""
+    if not isinstance(error, UnicodeDecodeError):
+        raise error
+    return error.object[error.start : error.end].decode(csvio.ENCODINGS[1], "replace"), error.end
+
+
+_AS_WINDOWS_1252 = "ap_coder.as_windows_1252"
+codecs.register_error(_AS_WINDOWS_1252, _read_as_windows_1252)
+
+
 def sheet_text(name: str, content: bytes, rows: int = 15) -> str:
     """The first rows of a CSV or Excel attachment, as text ("" when it cannot be read)."""
     try:
         if name.lower().endswith(".csv"):
             head = content[:8000]
-            for encoding in csvio.ENCODINGS:  # (as an imported CSV is read: ``csvio.read_csv_rows``)
-                try:
-                    # (a character cut at the 8,000th byte is left off, no reason to try another)
-                    return codecs.getincrementaldecoder(encoding)().decode(head, final=len(head) == len(content))
-                except UnicodeDecodeError:
-                    continue
-            return head.decode("utf-8-sig", "replace")
+            # UTF-8, else Windows-1252 (as an imported CSV is read: ``csvio.ENCODINGS``), byte by byte: a UTF-8 file
+            # with one Windows-1252 name pasted in keeps its UTF-8 words (B-3837); a character cut at the 8,000th
+            # byte is left off, not read as Windows-1252
+            decoder = codecs.getincrementaldecoder(csvio.ENCODINGS[0])(errors=_AS_WINDOWS_1252)
+            return decoder.decode(head, final=len(head) == len(content))
         import io
 
         import openpyxl

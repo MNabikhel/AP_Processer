@@ -348,6 +348,20 @@ def test_a_french_statement_csv_saved_by_excel_on_windows_is_a_statement():
     assert triage.sheet_text("soa.csv", "Relevé de compte\n".encode()) == "Relevé de compte\n"
 
 
+def test_a_utf8_csv_with_one_windows_1252_byte_keeps_its_utf8_words():
+    """A UTF-8 export with one Windows-1252 name pasted in is not read all as Windows-1252: its UTF-8 words still say
+    it is a statement, or asks to change bank details, as before B-3824 (B-3837)."""
+    pasted = "Montréal\n".encode("cp1252")
+    statement = "Relevé de compte;;\nFacture;Date;Solde\nF-1001;2026-01-05;114,98\n".encode() + pasted
+    t = _kind("Northgate inc. - janvier", "Voir la pièce jointe.", ("Northgate_2026-01.csv", statement))
+    assert t.kind == triage.STATEMENT
+    bank = "Fournisseur;Note\nNorthgate;Nouvelles coordonnées bancaires ci-jointes\n".encode() + pasted
+    t = _kind("Northgate inc.", "Voir la pièce jointe.", ("Northgate.csv", bank))
+    assert t.possible_fraud and t.kind == triage.BANK_CHANGE
+    # each byte UTF-8 can't read is read as Windows-1252; one Windows-1252 leaves undefined is left unread, as before
+    assert triage.sheet_text("n.csv", "é;".encode() + "è\n".encode("cp1252") + b"\x81") == "é;è\n\ufffd"
+
+
 def test_a_spreadsheet_that_unzips_to_far_more_is_not_opened(monkeypatch):
     """A small .xlsx can hold hundreds of MB of XML that openpyxl reads in full: its sizes are checked first."""
     import io
