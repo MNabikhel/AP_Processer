@@ -249,15 +249,30 @@ def _names_another_currency(text: str, code: str) -> bool:
     return any((n.group(1) or ("CAD" if n.group("cad") else "USD")) != code for n in _NAMED_CURRENCY.finditer(text))
 
 
+# A word between a statement and the words giving something for reference: they are about other figures ("Currency:
+# USD - converted amounts for reference only") or another matter ("please quote the invoice number for reference").
+_WORD = re.compile(r"[^\W\d_]")
+_REFERENCE_WORDS = re.compile(_FOR_REFERENCE.pattern + r"|\bONLY\b|\bSEULEMENT\b")
+
+
+def _only_its_amount(between: str, code: str) -> bool:
+    """Whether ``between`` holds only an amount, punctuation, the words giving it for reference or ``code``'s own name
+    ("US$ 824.82"): no other words, no other currency."""
+    between = _REFERENCE_WORDS.sub(" ", between)
+    return not _names_another_currency(between, code) and not _WORD.search(_NAMED_CURRENCY.sub(" ", between))
+
+
 def _for_reference(s: str, m: re.Match[str], code: str) -> bool:
     """Whether the statement ``m`` of ``code`` gives an amount in that currency for reference only ("Amount in USD
-    (for reference only): 98.21", "Montant en USD à titre indicatif"): said in its own clause, with no other currency
-    named first, by its code or in words. "All amounts in USD, CAD figures for reference only" and "All amounts in
-    USD, Canadian equivalent for reference only" still state US dollars."""
+    (for reference only): 98.21", "Montant en USD à titre indicatif", "For reference only - amount in USD 98.21"):
+    only its amount or punctuation between, no other words and no other currency, by its code or in words. "All
+    amounts in USD, CAD figures for reference only", "All amounts in USD, Canadian equivalent for reference only",
+    "Currency: USD - converted amounts for reference only" and "For information: amounts in USD" (no amount) still
+    state US dollars."""
     before, after = _around(s, m)
-    if _FOR_REFERENCE.search(before) and not _names_another_currency(before, code):
+    if _FOR_REFERENCE.search(before) and re.search(r"\d", before + after) and _only_its_amount(before, code):
         return True
-    return any(not _names_another_currency(after[: r.start()], code) for r in _FOR_REFERENCE.finditer(after))
+    return any(_only_its_amount(after[: r.start()], code) for r in _FOR_REFERENCE.finditer(after))
 
 
 def _codes_in_order(text: str) -> list[str]:

@@ -911,6 +911,41 @@ def test_a_statement_stands_beside_figures_in_another_currency_named_in_words(st
     assert found == ("USD", 0.8), (statement, found)
 
 
+@pytest.mark.parametrize("statement", ["Currency: USD - converted amounts for reference only",
+                                       "Currency: USD (converted totals for information only)",
+                                       "Devise : USD - montants convertis à titre indicatif",
+                                       "All amounts in USD - please quote the invoice number for reference",
+                                       "For information: all amounts in USD",
+                                       "Pour information : tous les montants sont en USD",
+                                       "For information: amounts in USD",
+                                       ])  # fmt: skip
+def test_a_statement_with_other_words_given_for_reference_still_counts(statement):
+    """B-3834: B-3801 skipped a statement whenever its sentence also gave something for reference, no other
+    currency named, though those words were about other figures ("converted amounts") or nothing to do with the
+    currency: with the reference total "Total CAD 134.55" a US-dollar invoice read Canadian, likely. Only an amount,
+    punctuation or the words given for reference may stand between the statement and those words."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    found = currency_evidence(f"{statement}\nSubtotal 90.00\nTotal 98.21\nTotal CAD 134.55")
+    assert found == ("USD", 0.8), (statement, found)
+
+
+@pytest.mark.parametrize("note", ["Amount in USD: US$ 824.82 (for reference only)",
+                                  "Montant en USD : 824,82 $ US (pour information)",
+                                  "Amount in USD: 824.82 USD (for reference only)",
+                                  "For reference only - amount in USD 824.82",
+                                  "(For reference only) Amount in USD: 824.82",
+                                  "À titre indicatif seulement : montant en USD 824,82"])  # fmt: skip
+def test_an_amount_for_reference_with_its_currency_printed_on_it_is_no_statement(note):
+    """B-3834: the amount given for reference may carry its own currency ("US$ 824.82") or the words giving it for
+    reference may come first: still only that amount between the statement and those words, so the note does not
+    make the invoice US dollars."""
+    from ap_coder.capture.normalize import currency_evidence
+
+    found = currency_evidence(f"Northwind Supply Ltd.\nSubtotal 1,000.00\nHST 130.00\nTotal CAD 1,130.00\n{note}")
+    assert found == ("CAD", 0.8), (note, found)
+
+
 def test_a_cad_invoice_with_its_usd_amount_for_reference_reads_cad(tmp_path):
     pdf = _pdf(tmp_path, [
         (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"),
