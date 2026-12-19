@@ -4,6 +4,7 @@ the settings), and the dry run (exactly what a batch would load, and why anythin
 from __future__ import annotations
 
 import io
+import random
 import re
 from pathlib import Path
 
@@ -95,6 +96,45 @@ def test_the_drop_down_answer_and_a_mapping_row_round_trip():
     s = jde_worksheet.read(data, jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)).settings
     assert s.amount_mode == jde_settings.AMOUNT_TAX and s.line_numbering == jde_settings.MATCH_HEADER
     assert [jde_accounts.ani(m) for m in s.gl_map] == ["100.6010.01"]
+
+
+def test_a_gl_listed_twice_in_the_mapping_shows_and_keeps_the_row_ap_coder_sends():
+    """A mapping that lists GL 6010 twice (business unit 100, and lower down 200): AP Coder sends the first row
+    (``account_for``). The worksheet shows that row, and loading it back with only the user ID answered changes no
+    account; a row the JDE team does change replaces the one sent, and is said (B-3849)."""
+    js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX)
+    js.gl_map = [jde_settings.GlMap("6010", "", "100", "6010"), jde_settings.GlMap(" 6010", "", "200", "6010")]
+    assert jde_accounts.ani(jde_accounts.account_for("6010", "", js)) == "100.6010"
+    wb = _sheet(js, accounts=[{"code": "6010", "description": "Computers"}])
+    shown = [[c.value or "" for c in row] for row in wb["Account mapping"].iter_rows(min_row=2)]
+    assert [row[:5] for row in shown] == [["6010", "", "Computers", "100", "6010"]]  # one row: the one sent
+    result = jde_worksheet.read(_answer(wb, user="APUSER01"), js)
+    assert result.settings.user == "APUSER01" and len(result.changes) == 1  # the user ID alone
+    assert jde_accounts.ani(jde_accounts.account_for("6010", "", result.settings)) == "100.6010"
+    wb["Account mapping"]["D2"] = "300"
+    changed = jde_worksheet.read(_answer(wb), js)
+    assert jde_accounts.ani(jde_accounts.account_for("6010", "", changed.settings)) == "300.6010"
+    assert changed.changes[1:] == ["Account 6010 → 300.6010"]  # (the user ID is still answered)
+
+
+def test_a_worksheet_whose_account_mapping_is_left_as_it_came_sends_every_account_as_before():
+    """Made-up mappings, some GL codes and cost centres listed more than once in other letter case and spacing: the
+    worksheet read back untouched says nothing changed and ``account_for`` gives the same account for each."""
+    rng = random.Random(1863)
+    for _ in range(40):
+        js = jde_settings.JdeSettings()
+        keys = [(rng.choice(["6010", "6100", "7200.01", "ab12"]), rng.choice(["", "", "ops", "Shop 2"]))
+                for _ in range(rng.randint(1, 8))]  # fmt: skip
+        js.gl_map = [
+            jde_settings.GlMap(rng.choice([gl, gl.upper(), f" {gl} "]), rng.choice([cc, cc.upper(), f"{cc} "]),
+                               rng.choice(["100", "200", "", "Ops"]), rng.choice(["6010", "", "7200"]),
+                               rng.choice(["", "01"]), rng.choice(["", "12345"]), rng.choice(["", "A"]))
+            for gl, cc in keys
+        ]  # fmt: skip
+        result = jde_worksheet.read(_answer(_sheet(js, accounts=[{"code": "6010", "description": "Computers"}])), js)
+        assert result.changes == [], js.gl_map
+        for gl, cc in keys + [("6010", ""), ("ab12", "OPS")]:
+            assert jde_accounts.account_for(gl, cc, result.settings) == jde_accounts.account_for(gl, cc, js), js.gl_map
 
 
 def test_the_worksheet_holds_no_formula_from_a_document():

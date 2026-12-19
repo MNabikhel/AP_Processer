@@ -28,6 +28,7 @@ from ..core.memory import vendor_key
 from ..core.safe import neutralise_sheet
 from ..intake import triage
 from . import jde_accounts, jde_settings, jde_voucher
+from .jde_formats import _norm
 
 TEXT, BOOL, CHOICE, LIST, EXTRAS, INFO = "text", "bool", "choice", "list", "extras", "info"
 
@@ -751,11 +752,14 @@ def build(settings: jde_settings.JdeSettings, gl_accounts: list[dict[str, Any]],
 
     acc = wb.create_sheet("Account mapping")
     acc.append(["GL code", "Cost centre", "Description", "BU", "Object", "Subsidiary", "Subledger", "Subledger type"])
-    mapped = {(m.gl_code, m.cost_center): m for m in settings.gl_map}
-    rows = {(m.gl_code, m.cost_center): "" for m in settings.gl_map}
-    rows.update({(str(a.get("code") or ""), ""): str(a.get("description") or "") for a in gl_accounts if a.get("code")})
-    for (gl, cc), desc in sorted(rows.items()):
-        m = mapped.get((gl, cc)) or jde_settings.GlMap(gl, cc)
+    sent = jde_accounts._gl_index(settings)  # a GL code and cost centre listed twice: the row sent, the first (B-3849)
+    rows = {_key(m): [m.gl_code, m.cost_center, ""] for m in reversed(settings.gl_map)}  # one each, as first written
+    for a in gl_accounts:
+        if a.get("code"):
+            gl = str(a["code"])
+            rows.setdefault(_key(jde_settings.GlMap(gl)), [gl, "", ""])[2] = str(a.get("description") or "")
+    for gl, cc, desc in sorted(rows.values()):
+        m = sent.get(_key(jde_settings.GlMap(gl, cc))) or jde_settings.GlMap(gl, cc)
         acc.append([gl, cc, desc, m.bu, m.obj, m.sub, m.sbl, m.sblt])
     table(acc, [12, 12, 40, 12, 10, 12, 12, 14], (4, 5, 6, 7, 8), (1, 2))
 
@@ -778,6 +782,16 @@ class Result:
     settings: jde_settings.JdeSettings
     changes: list[str] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+
+
+def _key(m: jde_settings.GlMap) -> tuple[str, str]:
+    """A mapping row's GL code and cost centre as AP Coder looks them up (``jde_accounts._gl_index``)."""
+    return _norm(m.gl_code), _norm(m.cost_center)
+
+
+def _account(m: jde_settings.GlMap) -> tuple[str, ...]:
+    """The account a mapping row gives, as ``jde_accounts.account_for`` reads it (its spaces around a value aside)."""
+    return tuple(v.strip() for v in (m.bu, m.obj, m.sub, m.sbl, m.sblt))
 
 
 def _rows(wb: Any, name: str) -> list[dict[str, str]]:
@@ -895,15 +909,23 @@ def read(content: bytes, settings: jde_settings.JdeSettings) -> Result:
         r for r in _rows(wb, "Account mapping") if any(r.get(k) for k in ("BU", "Object", "Subsidiary", "Subledger"))
     ]
     if filled:
-        new_map = jde_accounts.gl_map_from_records(filled)
-        by_key = {(m.gl_code, m.cost_center): m for m in s.gl_map}
-        for m in new_map:
-            if by_key.get((m.gl_code, m.cost_center)) != m:
-                by_key[(m.gl_code, m.cost_center)] = m
-                out.changes.append(
-                    f"Account {m.gl_code}{' / ' + m.cost_center if m.cost_center else ''} → {jde_accounts.ani(m)}"
-                )
-        s.gl_map = list(by_key.values())
+        gl_map = list(s.gl_map)
+        first: dict[tuple[str, str], int] = {}  # the row sent of each GL code and cost centre: the first (B-3849)
+        for i, m in enumerate(gl_map):
+            first.setdefault(_key(m), i)
+        for m in jde_accounts.gl_map_from_records(filled):
+            i = first.get(_key(m))
+            if i is not None and _account(gl_map[i]) == _account(m):  # left as it came: the row sent is kept
+                continue
+            if i is None:
+                first[_key(m)] = len(gl_map)
+                gl_map.append(m)
+            else:
+                gl_map[i] = m  # in place of the row sent; a later row listed for it stays unused, as before
+            out.changes.append(
+                f"Account {m.gl_code}{' / ' + m.cost_center if m.cost_center else ''} → {jde_accounts.ani(m)}"
+            )
+        s.gl_map = gl_map
     for row in _rows(wb, "Suppliers"):
         name, an8 = row.get("Vendor", ""), row.get("Your AN8", "")
         if not (name and an8):
