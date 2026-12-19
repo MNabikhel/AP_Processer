@@ -355,6 +355,10 @@ _TWO_TAX_AMOUNT_NEXT = re.compile(
     r"(?:\s*(?:amount|amt|total|taxe?s?|montant|charged|payable|collected|due|percues?)(?![a-z])\.?)?"
     r"\s*[:=|]?\s*(?:$|\$|\(?\s*-?\s*\$?\s*\d(?![\d.,]*\s*%))"
 )
+# A label naming the GST and the province's tax together, dotted or not ("T.P.S./T.V.Q."), anywhere on the page.
+_TWO_TAX_LABEL = re.compile(
+    rf"(?<![a-z])(?:{_GST_NAME}{_TWO_TAX_JOIN}{_PROVINCE_TAX_NAME}|{_PROVINCE_TAX_NAME}{_TWO_TAX_JOIN}{_GST_NAME})"
+)
 
 # The supplier's QST or PST registration number, as printed beside its label: the province's tax it charges.
 _QST_REG = re.compile(

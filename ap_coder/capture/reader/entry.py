@@ -45,6 +45,7 @@ from .labels import (
     _PST_REG,
     _QST_OR_PST,
     _QST_REG,
+    _TWO_TAX_LABEL,
     _UNMEASURED_LABEL,
     _LabelHit,
 )
@@ -557,8 +558,8 @@ def _tax_named_by_page(cands: dict[str, list[Reading]], text: str) -> None:
     if not sub.value or not tax.value:
         return
     named = set(_TAX_WORDS.findall(text))
-    if named & {"pst", "qst", "rst", "tvq", "tvp"}:
-        return  # a provincial tax may be in it too
+    if named & {"pst", "qst", "rst", "tvq", "tvp"} or _TWO_TAX_LABEL.search(text):
+        return  # a provincial tax may be in it too ("T.P.S./T.V.Q.": the two taxes together, B-3799, B-3830)
     rate = tax.value / sub.value
     if named & {"hst", "tvh"} and any(abs(rate - r) <= 0.0005 for r in _RATES["hst_amount"]):
         field = "hst_amount"

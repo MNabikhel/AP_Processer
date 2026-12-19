@@ -437,6 +437,19 @@ def test_a_label_naming_two_taxes_followed_by_other_words_is_read_as_before(tmp_
     assert (f["gst_amount"].value, f["gst_amount"].status) == (10.0, "verified")
 
 
+def test_a_dotted_two_tax_label_is_not_made_the_hst_by_the_hst_named_on_the_page(tmp_path):
+    """One amount under "T.P.S./T.V.Q." (29.95 on 200.00 in Quebec) is the GST and the QST together (B-3799), but the
+    page's "GST/HST Reg" named the HST and no provincial tax (its dotted name was not seen), and 14.975% is within the
+    HST's 15%: the total tax was read as the HST, its input tax credit 29.95, not 10.00 (B-3830)."""
+    cells = [(60, 40, "Prairie Fasteners Ltd."), (60, 54, "88 Industrial Ave, Laval, QC H7N 1A1"), (400, 40, "INVOICE"),
+             (400, 54, "Invoice #: PF-10021"), (400, 68, "Date: 2026-04-15"),
+             (60, 100, "GST/HST Reg: 123456782 RT0001"), (380, 260, "Subtotal"), (500, 260, "200.00"),
+             (380, 276, "T.P.S./T.V.Q."), (500, 276, "29.95"), (380, 292, "Total"), (500, 292, "229.95")]  # fmt: skip
+    f = analyze(_pdf(tmp_path / "dotted.pdf", cells), tables=False).fields
+    assert f["tax_total"].value == 29.95
+    assert [f[n].value for n in ("gst_amount", "hst_amount", "pst_amount", "qst_amount")] == [None] * 4
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 
