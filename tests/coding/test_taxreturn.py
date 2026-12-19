@@ -496,3 +496,43 @@ def test_a_tip_owes_no_pst_where_the_invoice_is_supplied_when_no_ship_to_is_prin
              [tl("GST", "", 0.05, 860.0, 43.0)], "AB", "SK", vendor_name="Foothills Staging Ltd")  # fmt: skip
     listed = [(s.invoice_number, s.province, s.tax_type, s.base) for s in taxreturn.self_assessment(store, *YEAR)]
     assert listed == [("R-1", "BC", "PST", 860.0), ("R-2", "BC", "PST", 920.0), ("R-3", "SK", "PST", 989.0)]
+
+
+def test_a_tip_is_judged_where_the_invoice_is_supplied_not_where_its_vendor_is(tmp_path):
+    """B-3805 (D-438), the other way round: with no ship-to printed, a tip is judged in the place of supply stored with
+    the invoice, never in its vendor's province. Our province Saskatchewan and a BC vendor: the tip still counts in
+    Saskatchewan's base (T-30: its word unconfirmed) on the report and the voucher as on the Tax check, and a code B
+    voucher, whose taxable amount leaves the tip out, is held (B-3191). Our province BC and an Alberta vendor: a
+    gratuity the bill taxes with the GST bears no BC PST (B-3334), so code B would accrue PST on it: held."""
+    from ap_coder.coding.taxmath import math_check
+    from tests.erp.test_jde_gl_mode import doc, line, tl
+    from tests.erp.test_jde_tax_posting import company, held
+
+    def approved(store: Store, number: str, lines: list, taxes: list, supplier: str) -> dict:
+        bill = doc(lines, taxes, prov=supplier, ship_to_province="", invoice_number=number, invoice_date="2026-05-12",
+                   vendor_name="Foothills Staging Ltd")  # fmt: skip
+        output, _ = finalise_coding(InvoiceCoding.model_validate(bill), store.reference_data(), Settings(), store=store)
+        store.approve_invoice(store.add_invoice(tmp_path / f"{number}.pdf", output, {}), output, "Jane")
+        return {"id": 1, "final_output": output}
+
+    def self_assessed(store: Store, invoice: dict) -> list:
+        final = invoice["final_output"]
+        coding = InvoiceCoding.model_validate({k: v for k, v in final.items() if k != "gl_distribution"})
+        return [r["base"] for r in math_check(coding, store.reference_data().tax)["rows"] if r["kind"] == "selfassess"]
+
+    rental = line(1, 860.0, "6010", ["GST"], desc="AV equipment rental, 2 days")
+    js = company()
+    for ours, supplier, tip, taxes, base in (
+        ("SK", "BC", line(2, 129.0, "6010", desc="Gratuity, AV crew"), [tl("GST", "", 0.05, 860.0, 43.0)], 989.0),
+        ("BC", "AB", line(2, 129.0, "6010", ["GST"], desc="Gratuity 15%"), [tl("GST", "", 0.05, 989.0, 49.45)], 860.0),
+    ):
+        store = Store(tmp_path / f"{ours}.db")
+        load_sample_setup(store)
+        store.set_setting("our_province", ours)
+        invoice = approved(store, f"R-{ours}", [rental, tip], taxes, supplier)
+        assert invoice["final_output"]["place_of_supply"] == ours
+        assert self_assessed(store, invoice) == [f"{base:,.2f}"], ours
+        listed = [(s.province, s.tax_type, s.base) for s in taxreturn.self_assessment(store, *YEAR)]
+        assert listed == [(ours, "PST", base)], ours
+        (why,) = held(invoice, js)
+        assert "989.00" in why and "860.00" in why and "by hand" in why, (ours, why)
