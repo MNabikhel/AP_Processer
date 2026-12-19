@@ -33,6 +33,7 @@ from .labels import (
     _hits_at,
     _LabelHit,
 )
+from .totals import _RATES
 from .values import (
     _RATE,
     _amounts_in,
@@ -264,13 +265,14 @@ def _no_tax_figure(lines: list[Line], got: Reading) -> bool:
 
 def _at_its_rate(got: Reading, rest: str, lines: list[Line]) -> bool:
     """``got``, read on the row of the supplier's number, is its tax: the rate printed after the label (``rest``,
-    "13%") of an amount printed on the page, to the cent and with its sign (26.00 is 13% of 200.00, -26.00 of -200.00).
-    Money that is no tax ("Amount due $1,234.56" level with the number in the heading, the amount taxed printed before
-    the tax, a phone number after "HST 13.00%") is not (B-3864)."""
+    "13%"; none printed, "TPS (123456782RT0001) 3.82": one of its tax's rates) of an amount printed on the page, to the
+    cent and with its sign (26.00 is 13% of 200.00, -26.00 of -200.00). Money that is no tax ("Amount due $1,234.56"
+    level with the number in the heading, the amount taxed printed before the tax, a phone number after "HST 13.00%")
+    is not (B-3864)."""
     m = re.search(_RATE, rest)
-    if m is None or not got.boxes or not isinstance(got.value, (int, float)):
+    rates = [float(re.sub(r"[^\d.,]", "", m.group(0)).replace(",", ".")) / 100] if m else _RATES.get(got.field, ())
+    if not rates or not got.boxes or not isinstance(got.value, (int, float)):
         return False
-    rate = float(re.sub(r"[^\d.,]", "", m.group(0)).replace(",", ".")) / 100
     page = got.boxes[0].page
     return any(
         value and abs(got.value - rate * value) < 0.006
@@ -278,6 +280,7 @@ def _at_its_rate(got: Reading, rest: str, lines: list[Line]) -> bool:
         if other.box.page == page
         for value, a, b in _amounts_in(other.text)
         if looks_like_money(other.text[a:b])
+        for rate in rates
     )
 
 

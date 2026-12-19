@@ -454,6 +454,15 @@ def test_the_base_beside_the_suppliers_number_and_the_rate_is_not_its_tax(tmp_pa
     assert 200.0 not in [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]]
 
 
+@pytest.mark.parametrize("row", ["HST (123456782RT0001) 26.00", "TVH (123456782 RT0001)  26,00 $"])
+def test_the_suppliers_number_in_brackets_and_the_tax_on_one_line_keep_the_tax(tmp_path, row):
+    """B-3864 keeps B-3800's reading of B-329's form with the tax on its line: no rate printed, the tax is one of the
+    HST's rates (13%) of the subtotal printed."""
+    cells = [*_TAX_NUMBER_HEAD, (250, 276, row), (380, 308, "Total"), (500, 308, "226.00")]
+    f = analyze(_pdf(tmp_path / "tax.pdf", cells), tables=False).fields
+    assert (f["hst_amount"].value, f["grand_total"].value) == (26.0, 226.0)
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 
