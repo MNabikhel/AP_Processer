@@ -465,6 +465,11 @@ def made_from_picture(doc: Any) -> bool:
         return False
 
 
+# The ways PyMuPDF stores a picture without loss: compressed, or one of only black and white as a fax is (PyMuPDF
+# 2.3 on, B-3794). Its pixels decode to the very image ``extract_image`` gives, its Decode array and BlackIs1 applied.
+_LOSSLESS = {("name", "/FlateDecode"), ("name", "/CCITTFaxDecode")}
+
+
 def _stored_pixels(doc: Any, xref: int) -> Any | None:
     """A picture stored losslessly (as ``image_to_pdf`` stores a PNG: grey or colour, no transparency), straight from
     its pixels: the same image ``extract_image`` gives, without making a PNG of it and reading that back (about a
@@ -472,7 +477,7 @@ def _stored_pixels(doc: Any, xref: int) -> Any | None:
     import pymupdf
     from PIL import Image
 
-    if doc.xref_get_key(xref, "Filter") != ("name", "/FlateDecode") or doc.xref_get_key(xref, "SMask")[0] != "null":
+    if doc.xref_get_key(xref, "Filter") not in _LOSSLESS or doc.xref_get_key(xref, "SMask")[0] != "null":
         return None
     pix = pymupdf.Pixmap(doc, xref)
     if pix.alpha or pix.n not in (1, 3) or pix.colorspace is None or pix.colorspace.n != pix.n:
