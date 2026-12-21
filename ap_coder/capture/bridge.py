@@ -116,6 +116,8 @@ def review_issues(capture: CaptureResult, assumed_currency: str | None = None, *
             out.append((WARNING, "VENDOR_PICKED_BY_ADDRESS", str(c["detail"])))  # (every build holds it, B-3698)
         if c.get("code") == "VENDOR_BY_TRADE_NAME" and c.get("detail"):  # by a trade name, no number to confirm it
             out.append((WARNING, "VENDOR_BY_TRADE_NAME", str(c["detail"])))
+        if c.get("code") == "CURRENCY_OF_TOTAL" and (assumed_currency or c.get("currency")) == c.get("currency"):
+            out.append((WARNING, "CURRENCY_TO_CONFIRM", str(c.get("detail") or "")))  # till a person changes it
     if unsure:
         names = ", ".join(LABELS.get(f.field, f.field) for f in unsure)
         out.append((INFO, "CAPTURE_CHECK_FIELDS", f"check on the page: {names} (highlighted in amber)"))

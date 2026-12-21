@@ -1400,6 +1400,13 @@ CHECKS: dict[str, CheckHelp] = {
         "Find the invoice's date (on the page, in the email it came with, or from the vendor) and put it in before "
         "approving.",
     ),
+    "CURRENCY_TO_CONFIRM": CheckHelp(
+        READING, "Currency to confirm",
+        "The page's own amounts contradict the currency read: its total is printed with another currency's code, or it "
+        "gives an amount in the currency read that is not the invoice's total (a US-dollar amount for reference on a "
+        "Canadian invoice). The currency is left as read. A warning: never approved without a person, nor in bulk.",
+        "Look at the total on the page, and set the currency it is billed in.",
+    ),
     "CURRENCY_NOT_FOUND": CheckHelp(
         READING, "Currency not printed",
         "The invoice shows no currency the reader could read (no code such as CAD or USD, no € or £ sign), so "
