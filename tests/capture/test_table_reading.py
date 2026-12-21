@@ -374,6 +374,17 @@ def test_a_row_starting_with_a_carried_word_the_figures_do_not_prove_stays_out(t
         assert ([amount for _, amount in lines], said) == (want, []), pages
 
 
+@pytest.mark.parametrize("label", ["Report du solde précédent", "Report de solde", "Report antérieur",
+                                   "Report du mois précédent", "Report solde impayé", "Report facture HP-2104",
+                                   "Continued arrears"])  # fmt: skip
+def test_an_earlier_balance_carried_into_the_invoice_is_never_a_line_the_subtotal_proves(tmp_path, label):
+    """B-3889: "Report du solde précédent | 1 | 200.00 | 200.00" is what an earlier invoice still owes. The subtotal
+    holds it, so the lines add up only with it: it was read as a line of this invoice, to be paid twice, where the lines
+    left short kept the invoice from being approved."""
+    lines, said = _lines_said(_pages(tmp_path, [VISIT, LAB, (label, 1, 200.0, 200.0)], subtotal=1150.0))
+    assert (lines, said) == ([("Site visit", 640.0), ("Lab analysis", 310.0)], [])
+
+
 def test_a_line_starting_with_a_carried_word_is_compared_with_the_page_readers_reading_of_it(tmp_path):
     """OvisOCR2 leaves the row out as the page's reading does: both are read again with it, and compared again."""
     pdf = _pages(tmp_path, [VISIT, ("Report preparation", 34, 125.0, 4250.0), LAB], subtotal=5200.0)

@@ -597,7 +597,8 @@ def _carried_lines(layout: DocLayout, page_text: list[str], fields: dict[str, Fi
     warning = {"code": CARRIED_LINE_CHECK, "ok": True, "fields": [], "severity": "warning",
                "detail": f"read as {a_line}, though a sum carried from another page starts with the same word: "
                          f"{words}{more}. The lines add up to the invoice ({total:,.2f}) only with {them}; check that "
-                         f"the page bills {them} and that no page is missing"}  # fmt: skip
+                         f"the page bills {them}, that no page is missing and that no earlier invoice's balance is "
+                         "among the lines"}  # fmt: skip
     same = agree(lines, vlm)
     if same:
         mark_agreed(chosen, "words" if chosen[0].source == "vlm" else "vlm")
