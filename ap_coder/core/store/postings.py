@@ -200,6 +200,33 @@ def carry_postings(conn: Any, db_path: str | Path, saved: dict[str, dict[str, An
     return {"merged": merged, "skipped": skipped}
 
 
+def postings_in(db: Path) -> dict[str, dict[str, Any]]:
+    """The rows of the database file ``db`` (``saved_postings``), before a backup is put over it with no ``Store``
+    opened (``server_update.put_back``)."""
+    conn = sqlite3.connect(db, timeout=30)
+    conn.row_factory = sqlite3.Row
+    try:
+        with conn:
+            return saved_postings(conn)
+    finally:
+        conn.close()
+
+
+def carry_postings_into(db: Path, saved: dict[str, dict[str, Any]]) -> None:
+    """``saved`` (``postings_in``) and the ledger merged into the database file ``db``, a backup just put back
+    (``carry_postings``, a new installation id with it), in one transaction. When neither holds a row, nothing: the
+    database stays as the backup has it."""
+    if not saved and not read_ledger(db):
+        return
+    conn = sqlite3.connect(db, timeout=30)
+    conn.row_factory = sqlite3.Row
+    try:
+        with conn:
+            carry_postings(conn, db, saved)
+    finally:
+        conn.close()
+
+
 # --- The table's reads and writes ---------------------------------------------------------------------------------
 
 
