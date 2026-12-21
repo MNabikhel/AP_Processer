@@ -65,6 +65,7 @@ SMIME = "(a signed or encrypted email, S/MIME, that AP Coder cannot open)"
 SIGNED_NOTHING = "(a signed email, S/MIME, in which AP Coder found no invoice)"
 NO_INVOICE = "(the email's own text or a calendar invite)"
 CUT_OFF = "the end of the email (missing: it was cut off, or still being copied, when it was read)"
+ATTACHED_CUT_OFF = "(an attached email whose end is missing: what it held there was not read)"
 OUTLOOK_FORMATTING = "(Outlook's formatting, winmail.dat)"  # it holds the attachments when nothing else came
 _NO_INVOICE_TYPES = {"text/plain", "text/html", "text/calendar", "application/ics"}
 _NO_INVOICE_SUFFIXES = {".txt", ".htm", ".html", ".ics"}
@@ -302,6 +303,8 @@ def _open_attached(mail: Mail, name: str, kind: str, content: bytes, depth: int,
         mail.skipped.append(f"{label} (an attached email that could not be read: {why})")
         return None
     mail.add(inner)
+    if kind == ".msg" and inner.cut_off:  # (its signed email's end: this email's own is there, B-3884)
+        mail.skipped.append(f"{label} {ATTACHED_CUT_OFF}")
     return inner
 
 
