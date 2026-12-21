@@ -568,9 +568,9 @@ def _carried_lines(layout: DocLayout, page_text: list[str], fields: dict[str, Fi
                    ) -> tuple[list[LineReading], list[dict[str, Any]], dict[str, Any] | None]:  # fmt: skip
     """The lines with the rows no reading keeps because they start as a sum carried from page to page does ("Suite 210
     base rent", "Report preparation"), when the invoice's own figures prove they are lines; else none: the lines stay
-    as they were (``read``). Never when those add up to the subtotal (or the total less the taxes). The
-    proof: each row's own quantity and price make its amount, with them the lines add up, and none can be a sum of the
-    lines above it (``_may_carry``: 1 x any sum makes that sum, and a sum carried from lines not read adds up too).
+    as they were (``read``). Never when those add up to the subtotal (or the total less the taxes). The proof:
+    each row's own quantity and price make its amount, with them the lines add up, and none can be a sum of the lines
+    above it (``_may_carry``: 1 x any sum makes that sum, and a sum carried from lines not read adds up too).
     With no line read at all, the lines adding up is enough: the invoice would be one line for its whole subtotal,
     and nothing would say so. With them a warning that names the rows, always, and how the page reader's reading
     compares (``agreement_check``)."""
@@ -831,6 +831,17 @@ def _held_back_total(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
         fr.reasons.append(TAKEN_OFF_REASON)
 
 
+def _coarse_scan(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
+    """Every field of a scan coarser than ``COARSE_DPI`` marked for a person to check."""
+    coarse = min((page.dpi for page in layout.pages if page.dpi), default=0.0)
+    if layout.source != "text" and 0 < coarse < COARSE_DPI:
+        for fr in fields.values():
+            if fr.status not in (CHECK, MISSING):
+                fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
+                fr.reasons.append(f"scanned at about {coarse:.0f} dpi, coarser than the scans its reading was measured "
+                                  "on (150 dpi and up): a person checks it")  # fmt: skip
+
+
 def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values: dict[str, Any] | None = None,
             template: Any = None, vendor: dict[str, Any] | None = None, ocr: str | bool = "auto",
             cross_read: bool = False, layout: DocLayout | None = None, second_read: bool = True,
@@ -921,13 +932,7 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
     if "vlm" in sources and layout.source == "text":
         checks.append(text_layer_check(layout, page_text or [], fields, sources["rules"]))
     _mark_doubtful_vendor(layout, fields, checks, template)
-    coarse = min((page.dpi for page in layout.pages if page.dpi), default=0.0)
-    if layout.source != "text" and 0 < coarse < COARSE_DPI:
-        for fr in fields.values():
-            if fr.status not in (CHECK, MISSING):
-                fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
-                fr.reasons.append(f"scanned at about {coarse:.0f} dpi, coarser than the scans its reading was measured "
-                                  "on (150 dpi and up): a person checks it")  # fmt: skip
+    _coarse_scan(layout, fields)
     credit = credit_titled(layout)
     if credit:
         # A credit's amounts are negative: one read positive agrees with the other readings in size, not in sign (a
