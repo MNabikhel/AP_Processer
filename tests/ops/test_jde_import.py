@@ -4941,13 +4941,12 @@ def test_vouchers_with_no_g_l_date_that_could_be_read_are_said_once_for_the_tabl
     ], said
 
 
-def test_g_l_dates_left_unread_as_they_may_be_written_year_first_are_said_by_jde_import(tmp_path, monkeypatch):
-    """G/L lines exported with a Date Format of YMD (26/03/05: 5 March 2026, J-73) are left unread (B-3797), and the
-    reader says why and to export four-digit years, taking out what was loaded before or it is counted twice
-    (B-3806). `jde import`, the pull's way in, said only "3 vouchers with no G/L date that could be read": a pull
-    of the rows changed since, read with the year last as before, then kept the same documents a second time. It
-    says the reader's note once for the table, of a pull in parts and chunks and of a printed journal; a pull
-    printed day first says nothing of it (B-3844)."""
+def test_g_l_dates_that_may_be_written_year_first_are_said_by_jde_import(tmp_path, monkeypatch):
+    """G/L lines exported with a Date Format of YMD (26/03/05: 5 March 2026, J-73) read with the year last, and the
+    reader says so and how to export four-digit years (B-3797). `jde import`, the pull's way in, says it once for the
+    table, of a pull in parts and chunks and of a printed journal; a pull printed day first says nothing of it
+    (B-3844). A later pull of some of the same rows, whose own dates do not look written year first, keeps no
+    document twice (B-3882)."""
     from ap_coder.erp import journal
 
     monkeypatch.setattr(journal, "_today", lambda: dt.date(2026, 12, 19))
@@ -4962,6 +4961,14 @@ def test_g_l_dates_left_unread_as_they_may_be_written_year_first_are_said_by_jde
     assert code == 0 and len(year_first) == 1, warnings
     assert "26/03/05: 5 March 2026 or 26 March 2005" in year_first[0] and "four-digit years" in year_first[0]
     assert "counted twice" in year_first[0]
+    since = _gl_rows(8904, 1)
+    for row in since:
+        row[3] = "26/12/18"
+    code, out = _cli(str(_gl_parts(tmp_path / "since", [rows[:2] + since])), "--only", "journal", "--json",
+                     db=tmp_path / "ymd.db")  # fmt: skip
+    with contextlib.closing(sqlite3.connect(tmp_path / "ymd.db")) as conn:
+        kept = conn.execute("SELECT gl_date FROM journal_vouchers WHERE counted = 1 ORDER BY gl_date").fetchall()
+    assert code == 0 and kept == [("2005-03-26",), ("2018-12-26",), ("2020-03-26",), ("2030-04-26",)]
     (tmp_path / "printed").mkdir()
     (tmp_path / "printed" / "R09321_00001.csv").write_text(
         "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,10/02/2026,08:15:00\r\n"

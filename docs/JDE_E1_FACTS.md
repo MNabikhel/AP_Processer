@@ -534,10 +534,10 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
     files page's Dates, `jde import --dates`), else as before (`ops/jde_dates.py`, B-3273); the Exports page's voucher
     list and the Learning page's past coding follow it too, and a load says where the order came from: a pull that
     showed it, or a person's choice and where it was made. G/L dates with a two-digit year that read year first and
-    would be further apart read with the year last, one of them in a year after next, are left unread, said, with how
-    to export four-digit years (`erp/journal.py` `_year_first`, B-3797, B-3806). Not yet: a file whose dates are as
-    far apart either way (one day's pull), or none of them in a year after next read with the year last (a month of
-    days 1 to 27; from 2030, any), is read with the year last, as before.
+    would be further apart read with the year last, one of them in a year after next, are read with the year last and
+    said, with how to export four-digit years (`erp/journal.py` `_year_first`, B-3797, B-3882). Not yet: a file whose
+    dates are as far apart either way (one day's pull), or none of them in a year after next read with the year last
+    (a month of days 1 to 27; from 2030, any), is read so with nothing said.
 
 ## The G/L (F0911): voids, reversals and ledgers
 

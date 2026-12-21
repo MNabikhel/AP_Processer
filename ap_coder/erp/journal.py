@@ -232,8 +232,8 @@ class Journal:
     ledgers: tuple[tuple[str, int], ...] = ()
     titles_totals: tuple[int, int] = (0, 0)
     left_out: int = 0  # (the account ledger as a table) its rows neither a line kept nor a void's (B-3486)
-    # its G/L dates (of the table, the pull's) left unread as they may be written year first (``year_first_said``,
-    # B-3797), for ``jde import`` to say: its chunks' notes nobody reads
+    # its G/L dates (of the table, the pull's) that may be written year first, read with the year last
+    # (``year_first_said``, B-3797, B-3882), for ``jde import`` to say: its chunks' notes nobody reads
     year_first: tuple[str, ...] = ()
 
     @property
@@ -440,14 +440,10 @@ def read_gl_dates(texts: Iterable[str], given: bool | None = None) -> dict[str, 
     it is the other way round when it reads two ways, no order is given and no date of the pull tells it, else "")}:
     what ``jde import`` takes a date read the other way round by (B-3229, B-3341)."""
     dates = list(dict.fromkeys(texts))
-    unread = frozenset(_year_first(dates))
     day_first = gl_date_order(dates)[0] if given is None else given
-    known = given is not None or _told(t for t in dates if t not in unread)  # (the order given or kept: B-3341)
+    known = given is not None or _told(dates)  # (the order given or kept: no date is read the other way, B-3341)
     read = {}
     for text in dates:
-        if text in unread:
-            read[text] = ("", "")
-            continue
         day = _gl_date(text, day_first=day_first)
         other = None if known or _gl_date(text) is not None else _gl_date(text, day_first=not day_first)
         read[text] = (day.isoformat() if day else "", other.isoformat() if other and other != day else "")
@@ -469,15 +465,15 @@ def _today() -> dt.date:
 
 
 def _year_first(texts: Iterable[str]) -> tuple[str, ...]:
-    """The G/L dates of ``texts`` (a file's or a pull's) left unread as they may be written year first: a user
-    profile's Date Format YMD writes 5 March 2026 as 26/03/05, which reads day first too, as 26 March 2005 (J-73).
-    Nothing in a file tells one from the other but how far apart its dates are and when, so they are left unread when
-    every date with a two-digit year reads year first and, read with the year last, they would be further apart than
-    read year first (26/03/05, 26/03/20 and 26/04/30: 2005 to 2030, or all in 2026), one of them in a year after next
-    (2030, read in 2026) and none read year first (B-3806); each date only if it reads as another day the other way
-    (26/03/26 does not). A journal printed day or month first, its dates fewer years apart than days or none of them
-    in a year after next (every voucher on the month's last day, five years: 2028 to 2031 read year first), reads as
-    before (B-2580, B-3797, B-3806)."""
+    """The G/L dates of ``texts`` (a file's or a pull's) that may be written year first: a user profile's Date Format
+    YMD writes 5 March 2026 as 26/03/05, which reads day first too, as 26 March 2005 (J-73). Nothing in a file tells
+    one from the other but how far apart its dates are and when: every date with a two-digit year reads year first
+    and, read with the year last, they would be further apart than read year first (26/03/05, 26/03/20 and 26/04/30:
+    2005 to 2030, or all in 2026), one of them in a year after next (2030, read in 2026) and none read year first
+    (B-3797, B-3806); each date only if it reads as another day the other way (26/03/26 does not). They are read with
+    the year last all the same, as ever, and said: a journal printed day or month first with one date typed years
+    ahead looks the same, and a voucher read with no date by one pull and with one by the next is kept twice
+    (B-3882)."""
     found = {}
     for text in dict.fromkeys(texts):
         if m := _TWO_DIGIT_YEAR.fullmatch(text.strip()):
@@ -494,16 +490,16 @@ def _year_first(texts: Iterable[str]) -> tuple[str, ...]:
     return tuple(text for text, day in first.items() if {iso for iso, _ in date_candidates(text)} - {day})
 
 
-def year_first_said(unread: Sequence[str]) -> str:
-    """What is said of the G/L dates ``unread`` (``_year_first``), "" when there are none."""
-    if not unread:
+def year_first_said(maybe: Sequence[str]) -> str:
+    """What is said of the G/L dates ``maybe`` written year first (``_year_first``), "" when there are none."""
+    if not maybe:
         return ""
-    a, b, c = (int(n) for n in re.split(r"[-/. ]", unread[0].strip()))
-    days = [dt.date(2000 + a, b, c), *(dt.date.fromisoformat(iso) for iso, _ in date_candidates(unread[0]))]
+    a, b, c = (int(n) for n in re.split(r"[-/. ]", maybe[0].strip()))
+    days = [dt.date(2000 + a, b, c), *(dt.date.fromisoformat(iso) for iso, _ in date_candidates(maybe[0]))]
     ways = " or ".join(dict.fromkeys(f"{d.day} {calendar.month_name[d.month]} {d.year}" for d in days))
-    return (f"{plural(len(unread), 'G/L date')} with a two-digit year may be written year first and were left "
-            f"unread ({unread[0]}: {ways}): read with the year last they would be further apart than read year "
-            "first, one of them years ahead, and nothing in the file tells which. Export the G/L lines with "
+    return (f"{plural(len(maybe), 'G/L date')} with a two-digit year may be written year first ({maybe[0]}: {ways}). "
+            "They were read with the year last, which puts one of them years ahead: nothing in the file tells which "
+            "is right. If the year is last, check the date years ahead. If it is first, export the G/L lines with "
             "four-digit years (a Date Format of DME, MDE or EMD in the user's profile in JD Edwards), forget what "
             "was loaded of them before (or pull with --mode replace) and load them again, or they are counted "
             "twice.")  # fmt: skip
@@ -513,16 +509,14 @@ def gl_date_order(texts: Iterable[str]) -> tuple[bool, str]:
     """How a file (or a pull of several, ``jde import``: B-3187) prints its G/L dates ``texts``, from those that read
     one way only (25/03/2026: day first), month first when none tells (or they mix); and, when a date reads two ways,
     the note that says how it was read and why (a wrong guess can be seen); no note when the file says it prints month
-    first, as journals always read. Dates that may be written year first are left out of it, and said
-    (``_year_first``)."""
+    first, as journals always read. Dates that may be written year first are said too (``_year_first``)."""
     every = list(dict.fromkeys(texts))
-    unread = _year_first(every)
-    day_first, said = _date_order(t for t in every if t not in unread)
-    return day_first, " ".join(note for note in (said, year_first_said(unread)) if note)
+    day_first, said = _date_order(every)
+    return day_first, " ".join(note for note in (said, year_first_said(_year_first(every))) if note)
 
 
 def _date_order(texts: Iterable[str]) -> tuple[bool, str]:
-    """``gl_date_order`` of G/L dates ``texts`` none of which may be written year first."""
+    """``gl_date_order`` with nothing said of dates that may be written year first."""
     dates = dict.fromkeys(texts)
     told: dict[bool | None, str] = {}
     for text in dates:
@@ -570,15 +564,13 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
     drafts: list[_Draft] = []
     texts = [_cell(row, pos["gl_date"]) for row in rows[start:] if SEPARATOR in _cell(row, pos["account"])]
     day_first, seen.dates = gl_date_order(texts)
-    year_first = _year_first(texts)
-    unread = frozenset(year_first)
     for n, row in enumerate(rows[start:], start=start + 1):
         if SEPARATOR not in _cell(row, pos["account"]):
             _not_data(row, pos, seen)
             continue
         doc_type, company, gl_date = (_cell(row, pos[name]) for name in _HEAD)
         if doc_type:
-            date = None if gl_date in unread else _gl_date(gl_date, day_first=day_first)
+            date = _gl_date(gl_date, day_first=day_first)
             drafts.append(_Draft(n, doc_type, company, date.isoformat() if date else ""))
         read = _line(n, row, pos, kinds)
         if read is None or not drafts or not doc_type and (company or gl_date):
@@ -601,7 +593,7 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
         totals,
         day_first,
         unreadable=tuple(seen.unreadable),
-        year_first=year_first,
+        year_first=_year_first(texts),
     )
 
 
@@ -640,7 +632,6 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
     texts = [date for account, date in dated if SEPARATOR in account] if gl_dates is None else gl_dates
     year_first = _year_first(texts)
     day_first, seen.dates = (given, year_first_said(year_first)) if given is not None else gl_date_order(texts)
-    unread = frozenset(year_first)
     marked: dict[tuple[str, str, str], str] = {}
     for row in data:
         code = _cell(row, where["reverse_void"]).upper()
@@ -674,8 +665,7 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
             seen.left_out += marked[key] != VOIDED  # (a void's rows take its voucher out of the learning: B-3107)
             seen.reversing_rows += marked[key] != VOIDED
             continue
-        text = _cell(row, where["gl_date"])
-        date = None if text in unread else _gl_date(text, day_first=day_first)
+        date = _gl_date(_cell(row, where["gl_date"]), day_first=day_first)
         day = date.isoformat() if date else ""
         draft = drafts.get((*key, day))  # (a G/L document is of one G/L date: F0911's key, J-29, B-3182)
         if draft is None:
@@ -698,8 +688,7 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
             draft.lines.sort(key=_line_order)
     vouchers = tuple(_voucher(draft, intercompany, retainage, flat=True) for draft in drafts.values())
     totals = _totals(vouchers, seen)
-    told = gl_dates if gl_dates is not None else [date for _, date in dated]
-    guessed = given is None and not _told(date for date in told if date not in unread)
+    guessed = given is None and not _told(gl_dates if gl_dates is not None else (date for _, date in dated))
     return Journal(vouchers, tuple(_notes(vouchers, totals, seen, flat=True)), totals, day_first, flat=True,
                    voided=tuple(sorted(seen.voided)), order_guessed=guessed,
                    other_ledgers=seen.ledgers.total(), automatic=seen.automatic, repeated=seen.repeated,
