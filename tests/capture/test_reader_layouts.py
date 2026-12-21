@@ -64,6 +64,32 @@ def test_a_grid_of_labels_over_values_is_still_read_below(tmp_path):
     )
 
 
+def _bill(tmp_path, *cells, name="Maple Ridge Power Corp.", file="bill.pdf"):
+    """A bill's page: the supplier's letterhead, the customer's block with no "Bill to" over it, and ``cells``."""
+    return _pdf(tmp_path, [
+        (50, 50, name, 15), (50, 70, "120 Station Road"), (50, 84, "Hamilton, ON L8P 1A1"),
+        (50, 98, "GST/HST No. 123456782 RT0001"), (50, 130, "Fernhill Construction Ltd."), (50, 144, "88 Quarry Lane"),
+        (50, 158, "Hamilton, ON L8P 1A1"), *cells,
+    ], name=file)  # fmt: skip
+
+
+def _rows(y, *rows, x=50):
+    return [c for i, (words, amount) in enumerate(rows)
+            for c in ((x, y + 16 * i, words), (520, y + 16 * i, amount))]  # fmt: skip
+
+
+_BILL_DATES = [(340, 130, "Account number: 8841-220"), (340, 144, "Bill date: 2026-09-10"),
+               (340, 158, "Due date: 2026-10-01")]  # fmt: skip
+
+
+@pytest.mark.parametrize("name", ["Big Spruce Rentals", "City of Westmere Utilities"])
+def test_the_larger_name_over_its_own_address_is_the_supplier_not_the_customers_below(tmp_path, name):
+    """B-4100: the customer's block, printed with no "Bill to" over it, was read as the supplier (it ends in "Ltd.", the
+    supplier's name in no company's form), likely and nobody told; "City of ..." was taken for a form's "City" box."""
+    f = _read(_bill(tmp_path, *_BILL_DATES, *_TABLE, name=name)).fields["vendor_name"]
+    assert f.value == name and f.status != VERIFIED
+
+
 def test_one_label_under_its_value_with_a_quote_number_under_the_next(tmp_path):
     """A scan's tilt runs most of a labels-under grid's labels into one line, so the page is not seen to print its
     labels under their values; "Inv # / No de facture" still has its number just over it, and the number under it is
