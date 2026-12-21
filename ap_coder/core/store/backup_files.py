@@ -45,6 +45,7 @@ from typing import Any
 
 from ..authenticator import KEY_FILE
 from ..paths import PROJECT_DIR, try_lock
+from .peek import read_only_uri
 from .postings import LEDGER_FILE
 
 FORMAT = 1
@@ -367,7 +368,7 @@ def _readable(source: Path) -> str:
 def _from_database(backup: Path) -> tuple[int | None, list[str]]:
     """(the invoices the backup's database holds, the files they were read from)."""
     try:
-        conn = sqlite3.connect(f"{backup.resolve().as_uri()}?mode=ro", uri=True)
+        conn = sqlite3.connect(read_only_uri(backup.resolve(), "mode=ro"), uri=True)
         try:
             count = conn.execute("SELECT COUNT(*) FROM invoices").fetchone()[0]
             sources = [r[0] for r in conn.execute("SELECT DISTINCT source_path FROM invoices WHERE source_path != ''")]

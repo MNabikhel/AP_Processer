@@ -40,6 +40,7 @@ sys.path.insert(0, str(ROOT))
 from ap_coder.bench.day import Client, _json  # noqa: E402 - (after the path: run from a checkout)
 from ap_coder.bench.load import Screen  # noqa: E402
 from ap_coder.core import authenticator  # noqa: E402
+from ap_coder.core.store.peek import read_only_uri  # noqa: E402
 from ap_coder.ops import share  # noqa: E402
 
 WINDOWS = os.name == "nt"
@@ -239,7 +240,7 @@ def approve(client: Client, invoice_id: int) -> None:
 
 
 def status_of(db: Path, invoice_id: int) -> str:
-    with sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True) as conn:
+    with sqlite3.connect(read_only_uri(db.resolve(), "mode=ro"), uri=True) as conn:
         return conn.execute("SELECT status FROM invoices WHERE id = ?", (invoice_id,)).fetchone()[0]
 
 
