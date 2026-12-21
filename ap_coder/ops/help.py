@@ -1159,6 +1159,12 @@ CHECKS: dict[str, CheckHelp] = {
         "before GST.",
         "Ask the vendor for a corrected invoice.",
     ),
+    "TAXES_TOGETHER": CheckHelp(
+        TAX, "Two taxes in one amount",
+        "The invoice prints one amount for the GST and the province's tax (GST/PST, TPS/TVQ). Until it is split, no "
+        "GST is claimed back and the whole amount is added to the cost of the lines.",
+        "Enter the two taxes, each with its own amount. The finding says what they come to at the province's rates.",
+    ),
     "TAX_NON_CANADIAN": CheckHelp(
         TAX, "Foreign tax",
         "A non-Canadian tax (e.g. US sales tax) was charged. It cannot be recovered and is added to the cost of "

@@ -1257,3 +1257,28 @@ def test_the_review_screens_tax_check_shows_a_premium_tax_to_confirm_as_the_chec
     assert (said["rate_ok"], said["official"]) == (True, "8.000%")
     beside = row("Tamarack Supply", "Shelving", ["HST", "PST"], [tl("HST", "ON", 0.13, 2950.0, 383.5)])
     assert (beside["rate_ok"], beside["official"]) == (False, "not levied")
+
+
+@pytest.mark.parametrize(("amount", "ship_to", "supplier", "code"), [
+    (12000.0, "BC", "BC", "TAXES_TOGETHER"), (11000.0, "SK", "SK", "TAXES_TOGETHER"),
+    (14975.0, "QC", "QC", "TAXES_TOGETHER"), (12000.0, "", "", "TAXES_TOGETHER"),  # no province read
+    (11000.0, "AB", "SK", "TAXES_TOGETHER"),  # the taxes of another province than the place of supply's
+    (12000.0, "BC", "OUTSIDE_CANADA", "TAX_NON_CANADIAN"),  # a US supplier's own sales tax, at the same rate
+    (8250.0, "BC", "BC", "TAX_NON_CANADIAN"), (11999.0, "BC", "BC", "TAX_NON_CANADIAN"),
+])  # fmt: skip
+def test_the_gst_and_the_provinces_tax_in_one_amount_are_said_as_that_not_as_a_foreign_tax(
+    amount, ship_to, supplier, code, reference
+):
+    """One tax line of no type for "GST/PST 12,000.00" on 100,000.00 in BC was said as "non-Canadian tax (e.g. US sales
+    tax) ... not recoverable": a person told so gave up the GST in it. When it is to the cent the two taxes together,
+    the finding says so, with what each comes to, and always takes a person (B-3870)."""
+    from ap_coder.capture.supplier import touchless_gates
+
+    invoice = doc([line(1, 100000.0)], [tl("OTHER", "", amount / 100000, 100000.0, amount)])
+    invoice.update(ship_to_province=ship_to, supplier_province=supplier)
+    findings = check_taxes(InvoiceCoding.model_validate(invoice), reference.tax, None)
+    found = [f for f in findings if f.code in ("TAXES_TOGETHER", "TAX_NON_CANADIAN", "NO_TAX_CHARGED")]
+    assert [(f.code, f.severity) for f in found] == [(code, "warning")]
+    if code == "TAXES_TOGETHER":
+        assert "GST 5,000.00" in found[0].message and f"{amount - 5000:,.2f}" in found[0].message
+        assert touchless_gates([{"code": code, "severity": "warning"}])

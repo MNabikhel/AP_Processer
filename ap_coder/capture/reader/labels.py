@@ -337,31 +337,9 @@ _QST_OR_PST = re.compile(r"\s*(?:q\.?s\.?t|t\.?v\.?q)\.?\s*/\s*(?:p\.?s\.?t|t\.?
 
 _PST_OR_QST = re.compile(rf"\s*/\s*(?:{_A('qst')}|{_A('tvq')})")
 
-# "GST/PST 22.00", "GST & PST", "TPS/TVQ", "PST/GST": one amount for the GST and the province's tax together, not
-# either alone. It is read as the total tax, as under "Taxes (GST/PST)", for a person to split: never split at the
-# province's rates, which a part-exempt invoice would get wrong (D-437, B-3799).
-# A rate between the two is allowed ("GST 5% / PST 6%", "GST @ 5% / PST @ 6%").
-_TWO_TAX_JOIN = r"(?:\s*@?\s*\(?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%\s*\)?)?(?:\s*[/&+]\s*|\s+(?:and|et)\s+)"
-_GST_NAME = rf"(?:{_A('gst')}|{_A('tps')})"
-_PROVINCE_TAX_NAME = rf"(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})"
-_AND_PROVINCE_TAX = re.compile(_TWO_TAX_JOIN + _PROVINCE_TAX_NAME)
-_AND_GST = re.compile(_TWO_TAX_JOIN + _GST_NAME)
-# Only with its amount next (or nothing more): its rate (not 0%), a word naming the amount, the value. Followed by
-# other words it is read as before B-3799 (B-3829): "GST 5% / PST exempt 10.00" or "GST 5% / PST 0%" is the GST, "GST &
-# PST incl. 222.00", "GST/PST exempt 50.00" or "GST/PST Rebate 5.00" beside the GST and the PST on their own lines no
-# total tax. Dots, a line or the currency may stand between it and its amount ("GST/PST ........ 22.00", "GST/PST (CAD)
-# 22.00": B-3860).
-_LEADER = r"[\s.:=|_\-–—]*"
-_TWO_TAX_AMOUNT_NEXT = re.compile(
-    r"(?:\s*[(@]?\s*(?!0+(?:[.,]0+)?\s*%)\d{1,2}(?:[.,]\d{1,3})?\s*%(?:\s*[+&/]\s*\d{1,2}(?:[.,]\d{1,3})?\s*%)?\s*\)?)?"
-    r"(?:\s*(?:amount|amt|total|taxe?s?|montant|charged|payable|collected|due|percues?)(?![a-z])\.?){0,2}"
-    rf"{_LEADER}(?:(?:\(\s*cad\s*\)|cad(?![a-z])|ca?\$(?=\s*-?\s*\d)){_LEADER})?"
-    r"(?:$|\$|\(?\s*-?\s*\$?\s*\d(?![\d.,]*\s*%))"
-)
-# A label naming the GST and the province's tax together, dotted or not ("T.P.S./T.V.Q."), anywhere on the page.
-_TWO_TAX_LABEL = re.compile(
-    rf"(?<![a-z])(?:{_GST_NAME}{_TWO_TAX_JOIN}{_PROVINCE_TAX_NAME}|{_PROVINCE_TAX_NAME}{_TWO_TAX_JOIN}{_GST_NAME})"
-)
+# A province's own tax, dotted or not: a GST label's line that names one too ("GST/PST 22.00", "TPS et TVQ") may print
+# one amount for the two (``entry._two_taxes_together``, D-437).
+_PROVINCE_TAX_NAMED = re.compile(rf"(?<![a-z])(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})")
 
 # The supplier's QST or PST registration number, as printed beside its label: the province's tax it charges.
 _QST_REG = re.compile(
@@ -410,13 +388,7 @@ def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None 
                 if _distracted(field, text[st:]):
                     continue
                 both = _PST_OR_QST.match(text, end) if field == "pst_amount" else None
-                two = (field == "gst_amount" and _AND_PROVINCE_TAX.match(text, end)) or (
-                    field in ("pst_amount", "qst_amount") and _AND_GST.match(text, end))  # fmt: skip
-                if two and not _TWO_TAX_AMOUNT_NEXT.match(text, two.end()):
-                    two = None  # "GST 5% / PST exempt", "GST & PST incl.": read as before (B-3809, B-3829)
-                if two:  # "GST/PST", "TPS/TVQ": the two taxes together are the total tax
-                    hits.append(_LabelHit("tax_total", line, strength, two.end(), text[st : two.end()], box_start))
-                elif field == "hst_amount" and "/" in label_text:
+                if field == "hst_amount" and "/" in label_text:
                     for hit_field in _combined_tax_fields(text):
                         hits.append(_LabelHit(hit_field, line, strength, end, label_text, box_start))
                 elif both:  # "PST/QST", "TVP/TVQ": one column for whichever the province charges

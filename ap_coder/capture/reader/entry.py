@@ -41,11 +41,11 @@ from ._common import (
 )
 from .labels import (
     _DISTRACT,
+    _PROVINCE_TAX_NAMED,
     _PST_OR_QST,
     _PST_REG,
     _QST_OR_PST,
     _QST_REG,
-    _TWO_TAX_LABEL,
     _UNMEASURED_LABEL,
     _LabelHit,
 )
@@ -558,8 +558,8 @@ def _tax_named_by_page(cands: dict[str, list[Reading]], text: str) -> None:
     if not sub.value or not tax.value:
         return
     named = set(_TAX_WORDS.findall(text))
-    if named & {"pst", "qst", "rst", "tvq", "tvp"} or _TWO_TAX_LABEL.search(text):
-        return  # a provincial tax may be in it too ("T.P.S./T.V.Q.": the two taxes together, B-3799, B-3830)
+    if named & {"pst", "qst", "rst", "tvq", "tvp"}:
+        return  # a provincial tax may be in it too
     rate = tax.value / sub.value
     if named & {"hst", "tvh"} and any(abs(rate - r) <= 0.0005 for r in _RATES["hst_amount"]):
         field = "hst_amount"
@@ -571,6 +571,36 @@ def _tax_named_by_page(cands: dict[str, list[Reading]], text: str) -> None:
         return
     cands[field] = [Reading(field, tax.value, tax.raw, list(tax.boxes), 0.9 * tax.score,
                             tax.method.split("+")[0] + "+named-by-page" + UNMEASURED)]  # fmt: skip
+
+
+# The GST and a province's tax together on a sale taxed by both: 5% and Saskatchewan's 6%, British Columbia's or
+# Manitoba's 7%, Quebec's 9.975% (T-02). Not 13% (Manitoba's 8% until 2019): that is Ontario's HST too.
+_TWO_TAX_RATES = (0.11, 0.12, 0.14975)
+
+
+def _two_taxes_together(cands: dict[str, list[Reading]], shared: list[Reading]) -> None:
+    """One amount printed for the GST and the province's tax together ("GST/PST 22.00" on 200.00 in Saskatchewan) is
+    the total tax, for a person to split, not the GST its label starts with (D-437, B-3799). ``shared``: the GST's
+    readings whose line names a province's tax too. The words prove nothing ("GST 5% / PST exempt 10.00" is the GST);
+    the amounts do: it is the only tax read, the subtotal and the total add up with it, and to the cent it is the two
+    taxes' rates together, not the GST's. Otherwise it stays as read."""
+    if [f for f in _TAX_FIELDS if cands.get(f)] != ["gst_amount"]:
+        return
+    tax = cands["gst_amount"][0]
+    if "+adds-up" not in tax.method or not any(tax is r for r in shared):
+        return
+    printed = cands.get("tax_total")
+    if printed and abs(printed[0].value - tax.value) > 0.011:
+        return  # another total tax is printed
+    bases = (cands["subtotal"][0].value, cands["grand_total"][0].value - tax.value)  # without the freight, or with it
+
+    def at(*rates: float) -> bool:
+        return any(abs(tax.value - rate * base) <= 0.011 for rate in rates for base in bases)
+
+    if at(*_TWO_TAX_RATES) and not at(*_RATES["gst_amount"]):
+        cands["gst_amount"] = []
+        if not printed:
+            cands["tax_total"] = [Reading("tax_total", tax.value, tax.raw, list(tax.boxes), tax.score, tax.method)]
 
 
 def _row_tables(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]) -> dict[int, Reading | None]:
@@ -625,6 +655,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         if any(n >= 3 for n in rows.values()):
             hits[field] = [h for h in hits[field] if rows[(h.line.box.page, plain(h.line.text).strip())] < 3]
     cands: dict[str, list[Reading]] = {}
+    shared: list[Reading] = []  # the GST's, on a line naming a province's tax too
     number_dates: list[Reading] = []
     for field, fhits in hits.items():
         page_lines = by_page
@@ -658,6 +689,8 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
             ):
                 for r in got:
                     r.method += EITHER_TAX
+            if field == "gst_amount" and _PROVINCE_TAX_NAMED.search(plain(hit.line.text)):
+                shared += got
             if field == "invoice_number" and any(r.method.endswith("label-inline") for r in got):
                 dated = _dated_number(hit, page_lines.get(hit.line.box.page, []))
                 if dated:
@@ -736,6 +769,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     line_sum = round(sum(i.amount for i in items if i.amount is not None), 2) if items else None
     cands = _solved_totals(cands, line_sum, items)
     _tax_named_by_page(cands, plain(layout.text()))
+    _two_taxes_together(cands, shared)
     for field, readings in cands.items():
         readings.sort(key=lambda r: -r.score) if field not in AMOUNT_FIELDS else None
         cands[field] = _dedupe(readings)
