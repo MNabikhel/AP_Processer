@@ -440,6 +440,33 @@ def test_the_log_lines_that_look_like_an_error_are_found():
     assert proof.error_lines(text) == text.splitlines()[4:]
 
 
+def test_the_whats_new_list_before_the_update_question_is_no_error_and_what_follows_it_still_is():
+    # A change's title can hold "failed": seen in both logs of a good update on 17 December (B-3795)
+    item = "- Two tests that failed by chance on main, fixed (B-3791, B-3792), and stale doc lines (J-139) (#184)"
+    offer = "A newer AP Coder is available: 0.3.0 (build 0a749b3, 2026-11-25). What's new:"
+    question = "Update now? Your invoices and settings are kept (a backup is made first). [Y/n] "
+    window = "\n".join([
+        "22:55:31 +   0.0s RUN /bin/bash APProcessor.command --port 8681",
+        f"22:55:32 +   0.8s {offer}",
+        f"22:55:32 +   0.8s   {item}",
+        "22:55:32 +   0.8s   - The update could not be undone by a double-click, now it can (#183)",
+        "22:55:32 +   0.8s   ... and 3 more",
+        f"22:55:32 +   0.9s {question}<< answered 'y'",
+        "22:55:33 +   1.1s y",
+        "22:55:34 +   2.0s   ✗ The update was not installed: the download didn't finish.",
+        "22:55:34 +   2.0s   - a line indented as a change, but not in the list: it failed",
+    ])  # fmt: skip
+    assert proof.error_lines(window) == window.splitlines()[-2:]
+    launch_log = "\n".join(["", offer, f"  {item}", f"{question}y", "Couldn't start the dashboard: it failed."])
+    assert proof.error_lines(launch_log) == launch_log.splitlines()[-1:]
+    for after in ("  ! The newer build could not be checked", "Traceback (most recent call last):",
+                  "It was not installed: nobody is at this window to say yes. Starting this version."):  # fmt: skip
+        assert proof.error_lines("\n".join([offer, f"  {item}", after])) == [after]
+        assert proof.error_lines(
+            f"10:00:00 +   0.1s {offer}\n10:00:00 +   0.1s   {item}\n10:00:00 +   0.2s {after}"
+        ) == [f"10:00:00 +   0.2s {after}"]
+
+
 # --- The stand-in for GitHub, the launcher's window -------------------------------------------------------------------
 
 TOP = "AP_Processer-0.3.0-build.b2b2b2b"

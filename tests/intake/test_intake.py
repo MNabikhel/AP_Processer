@@ -304,6 +304,60 @@ def test_a_lossless_picture_is_read_from_its_pixels_exactly_as_extracting_it_wou
         assert (got.mode, got.size, got.tobytes()) == (want.mode, want.size, want.tobytes())
 
 
+def test_a_grey_picture_is_read_from_its_pixels_with_every_shade(tmp_path):
+    # Many levels of grey stay eight bits a pixel (a picture of only black and white is stored at one bit).
+    src = tmp_path / "grey.png"
+    grey = Image.linear_gradient("L").resize((500, 700))
+    grey.save(src)
+    pdf = tmp_path / "grey.pdf"
+    intake.image_to_pdf(src, pdf)
+    with pymupdf.open(pdf) as doc:
+        xref = doc[0].get_images(full=True)[0][0]
+        extracted = Image.open(io.BytesIO(doc.extract_image(xref)["image"])).convert("L")
+        got = intake._stored_pixels(doc, xref)
+        assert got is not None and got.tobytes() == extracted.tobytes() == grey.tobytes()
+
+
+def _fax_stored(scan, black_is_1=False):
+    """A PDF whose one picture is stored as a fax is (CCITT group 4, as PyMuPDF 2.3 stores a black-and-white
+    picture), and its xref. ``black_is_1``: its fax codes read the other way round (BlackIs1), with a Decode array
+    turning them back."""
+    from PIL import ImageOps
+
+    tiff = io.BytesIO()
+    ImageOps.invert(scan.convert("L")).convert("1").save(tiff, "TIFF", compression="group4")  # its 0 bits are white
+    tags = Image.open(tiff).tag_v2
+    (start,), (length,) = tags[273], tags[279]  # one strip: the whole page
+    w, h = scan.size
+    doc = pymupdf.open()
+    page = doc.new_page(width=w * 72 / 300, height=h * 72 / 300)
+    placeholder = io.BytesIO()
+    Image.new("L", (w, h), 255).save(placeholder, "PNG")
+    page.insert_image(page.rect, stream=placeholder.getvalue())
+    xref = page.get_images()[0][0]
+    flip = "/BlackIs1 true" if black_is_1 else ""
+    doc.update_object(xref, f"<</Type/XObject/Subtype/Image/Width {w}/Height {h}/BitsPerComponent 1"
+                            f"/ColorSpace/DeviceGray{'/Decode[1 0]' if black_is_1 else ''}>>")  # fmt: skip
+    doc.update_stream(xref, tiff.getvalue()[start : start + length], compress=False)
+    doc.xref_set_key(xref, "Filter", "/CCITTFaxDecode")
+    doc.xref_set_key(xref, "DecodeParms", f"<</K -1/Columns {w}/Rows {h}{flip}>>")
+    return doc, xref
+
+
+@pytest.mark.parametrize("black_is_1", [False, True])
+@pytest.mark.parametrize("paper", ["white", "black"])
+def test_a_picture_stored_as_a_fax_is_read_from_its_pixels_the_right_way_round(paper, black_is_1):
+    scan = Image.new("1", (500, 700), 1 if paper == "white" else 0)
+    ImageDraw.Draw(scan).rectangle([50, 60, 250, 120], fill=0 if paper == "white" else 1)
+    doc, xref = _fax_stored(scan, black_is_1)  # as PyMuPDF 2.3 stores a black-and-white scan (B-3794)
+    with doc:
+        assert doc.xref_get_key(xref, "Filter") == ("name", "/CCITTFaxDecode")
+        extracted = Image.open(io.BytesIO(doc.extract_image(xref)["image"])).convert("L")
+        got = intake._stored_pixels(doc, xref)
+        assert got is not None
+        assert got.tobytes() == extracted.tobytes() == scan.convert("L").tobytes()
+
+
 def test_a_jpeg_is_extracted_as_it_is_stored(tmp_path):
     pdf = tmp_path / "photo.pdf"
     intake.image_to_pdf(_jpeg(tmp_path / "photo.jpg"), pdf)
