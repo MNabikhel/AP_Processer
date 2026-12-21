@@ -219,7 +219,7 @@ def test_the_solvers_worst_case_takes_milliseconds_not_a_second():
     assert work < work_before / 10
     took = []
     for one in copies[2:]:
-        started = time.perf_counter()
+        started = time.thread_time()  # (the time worked, not the clock's: B-4351)
         _solve_totals(one, 1000.0)
-        took.append(time.perf_counter() - started)
+        took.append(time.thread_time() - started)
     assert min(took) < 0.25

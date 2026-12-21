@@ -204,9 +204,9 @@ def test_a_file_starting_with_many_comments_is_told_apart_at_once(tmp_path):
     stalled. A web page after comments is still one."""
     other = tmp_path / "a.pdf"
     other.write_bytes(b"<!---->" * 200 + b"<div>x")
-    started = time.monotonic()
+    started = time.thread_time()  # (the time worked, not the clock's: B-4351)
     assert intake.content_kind(other) == ""
-    assert time.monotonic() - started < 1
+    assert time.thread_time() - started < 1
     page = tmp_path / "b.pdf"
     page.write_bytes(b"<!-- a --> <!-- b -->\n<html>")
     assert intake.content_kind(page) == ".html"

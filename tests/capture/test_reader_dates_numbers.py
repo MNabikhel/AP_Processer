@@ -1097,20 +1097,21 @@ def test_a_long_word_in_the_place_of_an_account_number_takes_time_that_grows_wit
     """One very long word in an account number's place ("Account No A1111... Invoice ..."): whether three letters
     follow a digit in it was searched for from each of its digits to its end, so a word of tens of thousands of
     characters stalled the page's reading for a minute. It takes about as long as a long word of digits alone does:
-    the two rows are timed on the same machine, so a slow one slows both (a search from each digit takes hundreds of
-    times as long at this length; once from the first digit, about as long; B-3783)."""
+    the two rows' time worked is taken on the same machine, so a slow one slows both (a search from each digit takes
+    hundreds of times as long at this length; once from the first digit, about as long; B-3783, B-4351). Windows
+    counts it in steps of 16 ms: a row of digits quicker than that counts as one."""
     import time
 
     def took(row: str) -> float:
         best = float("inf")
         for _ in range(2):
-            started = time.perf_counter()
+            started = time.thread_time()
             assert _row_read(row) == {"invoice_number": "61377", "invoice_date": None, "due_date": "2026-10-09"}, row
-            best = min(best, time.perf_counter() - started)
+            best = min(best, time.thread_time() - started)
         return best
 
     digits = took(f"Account No {'7' * 80_001} Invoice 61377 Due Date 2026-10-09")
-    assert took(f"Account No K{'7' * 80_000} Invoice 61377 Due Date 2026-10-09") < 20 * digits
+    assert took(f"Account No K{'7' * 80_000} Invoice 61377 Due Date 2026-10-09") < 20 * max(digits, 0.016)
 
 
 def test_known_limits_on_an_account_code_holding_a_date_or_an_amount_or_a_summary_word_glued_to_a_digit():

@@ -199,10 +199,11 @@ def test_other_vendors_evidence_is_quick_with_thousands_of_vendors(reference):
     import time
 
     rows = _history(*[(f"Vendor {i}", "5100" if i % 10 else "6800", "Freight charges") for i in range(6000)])
-    suggest_gl("Freight charges", "Newco", rows, reference)  # the index, built once
-    started = time.perf_counter()
+    suggest_gl("Freight charges", "Firstco", rows, reference)  # the index, built once (another vendor's: an
+    # answer given is kept, and the same question again measured nothing, B-4351)
+    started = time.thread_time()  # (the time worked, not the clock's: B-4351)
     top = suggest_gl("Freight charges", "Newco", rows, reference)[0]
-    assert time.perf_counter() - started < 0.3
+    assert time.thread_time() - started < 0.3
     assert (top.gl_code, top.auto) == ("5100", True)
 
 

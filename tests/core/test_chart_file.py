@@ -364,12 +364,12 @@ def test_a_tiny_crafted_workbook_is_surveyed_at_once_never_holding_the_server():
     said = {}
     for shape, data in shapes.items():
         assert len(data) < 2_000, shape
-        started = time.monotonic()
+        started = time.thread_time()  # (the time worked, not the clock's: B-4351)
         try:
             said[shape] = str(chart_file.sheet_survey(data, lambda title, head: (1, 0), "crafted.xlsx"))
         except chart.ChartError as exc:
             said[shape] = str(exc)
-        took = time.monotonic() - started
+        took = time.thread_time() - started
         assert took < 2, f"{shape}: {took:.1f} s"
     refused = [shape for shape, words in said.items() if words.startswith("crafted.xlsx could not be read as an Excel")]
     assert refused == list(shapes)[:4], said

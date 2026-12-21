@@ -28,7 +28,8 @@ from ap_coder.web.app import create_app
 from ap_coder.web.core import SHOW_JDE
 from ap_coder.web.pages import jde_files
 from tests import chart_files as cf
-from tests.webclient import PAGE, follow, web_settings
+from tests.conftest import _template, fill_from
+from tests.webclient import PAGE, client_for, follow, web_settings
 
 ROUTES = ["/jde-files/chart/upload", "/jde-files/chart/load", "/jde-files/units/upload", "/jde-files/units/load",
           "/jde-files/chart/settings", "/jde-files/suppliers/upload",
@@ -69,6 +70,13 @@ def _load_chart(client, exports) -> None:
         _upload_and_load(client, card, name, (exports / name).read_bytes())
 
 
+@pytest.fixture(scope="module")
+def charted(exports, tmp_path_factory):
+    """A database with the chart and the business units loaded through the page (``_load_chart`` on a new one), made
+    once: a test that only starts from them copies it into its own (``fill_from``)."""
+    return _template(tmp_path_factory, "charted", lambda store: _load_chart(client_for(store), exports))
+
+
 def test_the_page_starts_with_nothing_loaded_and_says_the_order(client):
     page = client.get("/jde-files").text
     assert page.count("Not yet") == 10 and "Loaded</span>" not in page  # the checklist's five lines, and each card
@@ -93,8 +101,8 @@ def test_the_chart_and_the_business_units_load_and_say_what_was_read(client, sto
     assert page.count("Not yet") == 6  # three files still to load
 
 
-def test_the_charts_settings_are_saved_from_the_page(client, store, exports):
-    _load_chart(client, exports)
+def test_the_charts_settings_are_saved_from_the_page(client, store, charted):
+    fill_from(store, charted)
     home = store.business_units()[0].code
     form = {**store.chart_settings().saved(), "never_offered": "*.7701", "home_business_unit": home}
     page = follow(client, client.post("/jde-files/chart/settings", data=form, headers=PAGE))
@@ -722,10 +730,10 @@ def test_two_suppliers_of_one_name_keep_their_own_numbers_when_a_list_comes_in_a
                            "quarry road signs": "410090"}  # fmt: skip
 
 
-def test_a_journal_saved_as_unicode_text_is_read_as_the_csv_is(client, store, exports):
+def test_a_journal_saved_as_unicode_text_is_read_as_the_csv_is(client, store, exports, charted):
     """Excel's "Unicode Text" (UTF-16 with its mark, tabs between the cells) said "No voucher could be read from this
     file" with no reason (B-2276)."""
-    _load_chart(client, exports)
+    fill_from(store, charted)
     saved = (exports / made.JOURNAL_FILE).read_bytes()
     text = io.StringIO()
     csv.writer(text, delimiter="\t", lineterminator="\r\n").writerows(csv.reader(io.StringIO(saved.decode("utf-8"))))
@@ -740,8 +748,8 @@ def test_a_journal_saved_as_unicode_text_is_read_as_the_csv_is(client, store, ex
     assert loaded["vouchers"] == len(seen.journal.vouchers) > 0 and "Loaded commas.csv" not in page
 
 
-def test_the_journal_is_shown_then_loaded_and_can_be_forgotten(client, store, exports):
-    _load_chart(client, exports)
+def test_the_journal_is_shown_then_loaded_and_can_be_forgotten(client, store, exports, charted):
+    fill_from(store, charted)
     token = _token(_send(client, "/jde-files/journal/upload", exports, made.JOURNAL_FILE))
     page = client.get(f"/jde-files?journal={token}").text
     summary = page.split('id="journal-summary"', 1)[1].split("</section>", 1)[0]
@@ -1226,11 +1234,11 @@ def _card_of(client, card: str, token: str) -> str:
     return client.get(f"/jde-files?{card}={token}").text.split(f'id="{card}-summary"', 1)[1].split("</section>")[0]
 
 
-def test_each_load_button_says_what_it_loads_and_what_that_replaces_or_adds_to(client, store, exports):
+def test_each_load_button_says_what_it_loads_and_what_that_replaces_or_adds_to(client, store, exports, charted):
     """B-2421: with a chart loaded, "Load 250 rows as the chart" (its 250 rows were 230 accounts, and that it
     replaces the chart whole was under a closed "What the chart holds"); "Load these business units" with no count;
     a supplier master loaded again, "40 suppliers to load", not saying they are updated, none added or removed."""
-    _load_chart(client, exports)
+    fill_from(store, charted)
     accounts, units = _accounts(store), len(store.business_units())
     card = _card_of(client, "chart", _token(_send(client, "/jde-files/chart/upload", exports, made.CHART_FILE)))
     assert f"Load {accounts:,} accounts</button>" in card
@@ -1275,12 +1283,14 @@ def test_a_load_says_what_it_did_in_one_line_then_the_next_file_and_the_meals_ac
     assert "GL accounts:" not in said.split("<details", 1)[0]  # (folded with the rest)
 
 
-def test_the_journal_is_summed_up_in_three_lines_with_the_rest_folded_and_its_count_said(client, store, exports):
+def test_the_journal_is_summed_up_in_three_lines_with_the_rest_folded_and_its_count_said(
+    client, store, exports, charted
+):
     """B-2422 and B-2427: the journal's preview was some twenty lines ("Object 2110 closes 103 of 119 vouchers that
     balance…") with Load far below them and no count of what was read; "add up to the Grand Total: debits 383,307.80
     and credits 383,423.04" read as a contradiction; and a journal loaded already said "nothing is loaded yet" beside
     "This file is loaded already"."""
-    _load_chart(client, exports)
+    fill_from(store, charted)
     token = _token(_send(client, "/jde-files/journal/upload", exports, made.JOURNAL_FILE))
     summary = client.get(f"/jde-files?journal={token}").text.split('id="journal-summary"', 1)[1].split("</section>")[0]
     seen = journal_cmd.look(store, (exports / made.JOURNAL_FILE).read_bytes(), made.JOURNAL_FILE)
@@ -1303,12 +1313,12 @@ def test_the_journal_is_summed_up_in_three_lines_with_the_rest_folded_and_its_co
 
 
 def test_the_cards_say_what_each_way_of_loading_does_not_that_a_newer_file_replaces_the_chart_whole(
-    client, store, exports
+    client, store, charted
 ):
     """The chart card said "A newer export replaces the chart whole." under what the chart holds, though its own load
     replaces only the companies a file has and jde import merges a pull by account (B-3278, B-3304); the business
     units, the G/L lines and the voucher list said less than their loads do (B-3270, B-3259, B-3257). B-3401."""
-    _load_chart(client, exports)
+    fill_from(store, charted)
     page = client.get("/jde-files").text
     holds = page.split("What the chart holds", 1)[1].split('id="chart-tally"', 1)[0]
     assert "replaces the chart whole" not in holds
@@ -1691,10 +1701,10 @@ def test_each_more_is_named_after_what_it_is_about(client):
     assert "More about chart of accounts" in more and "More about invoices already in JD Edwards" in more
 
 
-def test_a_file_shown_says_this_file_is_not_loaded_yet_beside_what_is_loaded_now(client, store, exports):
+def test_a_file_shown_says_this_file_is_not_loaded_yet_beside_what_is_loaded_now(client, store, exports, charted):
     """B-2457: the chart shown said "14,000 rows · nothing is loaded yet." above "Replaces the 13,870 accounts loaded
     now": it says this file is not loaded yet."""
-    _load_chart(client, exports)
+    fill_from(store, charted)
     card = _card_of(client, "chart", _token(_send(client, "/jde-files/chart/upload", exports, made.CHART_FILE)))
     assert "rows · this file is not loaded yet." in card and "nothing is loaded yet" not in card
     assert "Replaces the" in card
@@ -1755,7 +1765,7 @@ def test_on_windows_the_dashboard_keeps_pythons_own_switch_interval(store, monke
         sys.setswitchinterval(before)
 
 
-def test_the_page_counts_the_chart_and_never_reads_its_rows(client, store, exports, monkeypatch):
+def test_the_page_counts_the_chart_and_never_reads_its_rows(client, store, charted, monkeypatch):
     """B-2436: opening JD Edwards files while a chart was being loaded took 11 to 13 s: the page read the chart's
     20,000 rows one at a time only to count them, and after each row it waited for the load, reading its workbook on
     another thread, to let go of Python's lock (5 ms at a time: not the database, which the load writes to only
@@ -1767,7 +1777,7 @@ def test_the_page_counts_the_chart_and_never_reads_its_rows(client, store, expor
 
     if sys.platform != "win32":  # not on Windows (B-2481)
         assert sys.getswitchinterval() == web_app.SWITCH_INTERVAL <= 0.0005  # (set by create_app)
-    _load_chart(client, exports)
+    fill_from(store, charted)
     accounts, units = _accounts(store), len({row.bu for row in store.chart_accounts()})
     vendors = len(store.master_vendors())
 
@@ -1780,7 +1790,7 @@ def test_the_page_counts_the_chart_and_never_reads_its_rows(client, store, expor
     assert f"{accounts:,} accounts</b>" in page and f"On {units:,} business units" in page and vendors == 0
 
 
-def test_a_file_being_loaded_says_so_and_is_not_loaded_twice(client, store, exports, monkeypatch):
+def test_a_file_being_loaded_says_so_and_is_not_loaded_twice(client, store, exports, charted, monkeypatch):
     """B-2437: the page opened again during a chart's Load showed the file as before, Load offered; Load then said
     the file was loaded already, with the counts from before. While a file is loaded its card says so, and a second
     Load of it is refused."""
@@ -1790,7 +1800,7 @@ def test_a_file_being_loaded_says_so_and_is_not_loaded_twice(client, store, expo
 
     from ap_coder.web.core import using_store
 
-    _load_chart(client, exports)
+    fill_from(store, charted)
     token = _token(_send(client, "/jde-files/chart/upload", exports, made.CHART_FILE))
     reading, go_on = threading.Event(), threading.Event()
     real = chart_cmd.import_files
@@ -1820,13 +1830,13 @@ def test_a_file_being_loaded_says_so_and_is_not_loaded_twice(client, store, expo
     assert again.json()["error"] == jde_files.LOADED  # (done: loaded already)
 
 
-def test_the_charts_load_says_how_many_gl_accounts_it_removes_or_changes(client, store, exports):
+def test_the_charts_load_says_how_many_gl_accounts_it_removes_or_changes(client, store, exports, charted):
     """B-2438: a chart loaded after a GL list was imported on GL accounts & tax took off the GL accounts only that
     list had (9990, 9991) and put the chart's description back over one typed there, said only under "8 more
     lines". The chart's preview counts the GL accounts its load removes and changes (``gl_replaced``)."""
     from ap_coder.web.core import using_store
 
-    _load_chart(client, exports)
+    fill_from(store, charted)
     first = store.list_accounts("gl_accounts")[0]
     store.import_accounts("gl_accounts", [{"c": "9990", "d": "Suspense"}, {"c": "9991", "d": "Clearing"},
                                           {"c": first["code"], "d": "Typed here"}], "c", "d")  # fmt: skip
@@ -1867,11 +1877,11 @@ def test_a_one_company_charts_preview_counts_only_the_gl_accounts_its_load_remov
     assert [r["code"] for r in store.list_accounts("gl_accounts")] == ["5410", "6100", "6200"]
 
 
-def test_loading_the_same_chart_or_units_again_is_recorded(client, store, exports):
+def test_loading_the_same_chart_or_units_again_is_recorded(client, store, exports, charted):
     """B-2439: the chart or the business units loaded again from the same file recorded nothing: "last loaded" kept
     the first time and Activity showed no load. A load is recorded even when it changes nothing (and nothing else
     is worked out again)."""
-    _load_chart(client, exports)
+    fill_from(store, charted)
     version = store.chart_version()
     _load_chart(client, exports)
     events = store.events(actions=["accounts_imported"])

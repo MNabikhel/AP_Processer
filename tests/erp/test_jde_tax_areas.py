@@ -1691,15 +1691,17 @@ def test_the_tax_areas_card_offers_the_areas_jd_edwards_tax_areas_hold_and_sets_
     assert (js.gst_only_area, js.meals_areas, js.pst_use_tax_areas) == ("", {}, {})  # (nothing set alone)
 
 
-def test_the_tax_areas_card_of_a_table_of_5000_areas_is_worked_out_in_well_under_a_second(client, store):
+def test_the_tax_areas_card_of_a_table_of_5000_areas_is_worked_out_in_well_under_a_second(client, store, monkeypatch):
     """B-3159: the tax areas card's offers (D-383) were worked out area by area, the law's taxes of every province
     again for each province asked of each area: Settings → JD Edwards E1 took some 5 s to open with 5,000 areas
     loaded. Each area is worked out once now: a made-up table of 5,000 areas of the shapes a table has (one GST
     line, a province's HST, GST and PST, a meals area with its VAT Expense line, a use tax area, rates no tax has)
-    opens in about 0.3 s, bounded at 1.5 s for a slow machine, and offers what the small table does."""
+    opens in about 0.3 s, bounded at 1.5 s for a slow machine, and offers what the small table does. The time worked,
+    not the clock's: beside other work the page waited its turn and failed, the app's work the same (B-4351)."""
     import json
     import time
 
+    from ap_coder.erp import jde_tax_areas
     from ap_coder.web import core
 
     shapes = ([5], [13], [15], [14], [5, 7], [7], [6], [5, 9.975], [5, 0, 50], [13, 0, 50], [8], [5, 6])
@@ -1708,11 +1710,13 @@ def test_the_tax_areas_card_of_a_table_of_5000_areas_is_worked_out_in_well_under
     store.set_setting(core.SHOW_JDE, "1")
     store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(f4008(*rows)))
     client.get("/settings/jde")  # (the page's templates read once)
-    started = time.perf_counter()
+    laws, law_of = [], jde_tax_areas._laws
+    monkeypatch.setattr(jde_tax_areas, "_laws", lambda *args: laws.append(1) or law_of(*args))
+    started = time.process_time()  # (every thread's: the page is made on one of the app's)
     page = client.get("/settings/jde").text
-    took = time.perf_counter() - started
+    took = time.process_time() - started
     print(f"\nSettings → JD Edwards E1 with 5,000 tax areas loaded: {took:.2f} s")
-    assert took < 1.5
+    assert took < 1.5 and 0 < len(laws) < 10  # (the law's taxes, once for all the areas)
     offered = re.findall(r'data-fill-into="gst-only-area" data-fill-area="([A-Z0-9]+)"', page)
     fits = [area for area, _e, _x, rates, _v in rows if rates == [5]]
     assert offered == fits[:8] and f"and {len(fits) - 8} more fit" in page  # (B-3370: a few buttons a box)

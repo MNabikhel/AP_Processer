@@ -8,7 +8,6 @@ import gc
 import importlib
 import random
 import sys
-import time
 import tracemalloc
 from types import MappingProxyType
 
@@ -58,12 +57,14 @@ def _exact(value) -> int:
     return total
 
 
-def test_size_of_counts_what_a_value_holds_by_a_sample_of_its_items():
+def test_size_of_counts_what_a_value_holds_by_a_sample_of_its_items(monkeypatch):
     rows = [_row(i) for i in range(20_000)]
-    started = time.perf_counter()
-    estimate = size_of(rows)
-    took = time.perf_counter() - started
-    assert abs(estimate - _exact(rows)) < 0.05 * _exact(rows) and took < 0.05  # (the whole: 0.3 s)
+    measured, getsizeof = [], sys.getsizeof
+    with monkeypatch.context() as patched:  # (the objects measured are counted, not timed: B-4351)
+        patched.setattr(sys, "getsizeof", lambda obj, *default: measured.append(1) or getsizeof(obj, *default))
+        estimate = size_of(rows)
+    assert abs(estimate - _exact(rows)) < 0.05 * _exact(rows)
+    assert len(measured) < 2_000  # (some 30 objects a row: the whole is hundreds of thousands)
     shared = [MappingProxyType(r) for r in rows[:2000]]  # read-only rows: the dict behind each proxy counted
     assert abs(size_of(shared) - _exact(shared)) < 0.05 * _exact(shared) and size_of(shared) > 2000 * sys.getsizeof({})
     one = {"name": "x" * 1000}

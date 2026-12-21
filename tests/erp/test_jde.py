@@ -480,9 +480,9 @@ def test_the_account_of_each_line_is_found_without_reading_the_whole_mapping():
                 if row else jde_settings.GlMap(gl, cc, cc or "CC9", gl))  # fmt: skip
 
     expected = [scanned(gl, cc) for gl, cc in asked[:300]]
-    started = time.perf_counter()
+    started = time.thread_time()  # (the time worked, not the clock's: B-4351)
     found = [jde_accounts.account_for(gl, cc, settings) for gl, cc in asked]
-    assert time.perf_counter() - started < 1.0
+    assert time.thread_time() - started < 1.0
     assert found[:300] == expected and jde_accounts.account_for("6002", "", settings).bu == "B1"
     settings.gl_map.append(jde_settings.GlMap("99999", "", "NEW", "7000"))  # a row added: found at once
     assert jde_accounts.account_for("99999", "", settings).obj == "7000"

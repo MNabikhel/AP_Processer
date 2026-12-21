@@ -1591,6 +1591,7 @@ def test_a_backup_is_made_unmarked_when_the_lock_file_of_one_load_at_a_time_cann
     from ap_coder.core import import_lock
     from ap_coder.core.store import backup_files
 
+    monkeypatch.setattr(import_lock, "OPEN_SECONDS", 0.2)  # (how long each look tries to open it: 2 s, six times)
     store = Store(tmp_path / "ap.db")
     import_lock.lock_path(store.path).mkdir()
     made = [store.backup_to(tmp_path / "to.db"), store.backup_now("manual")]
@@ -1621,13 +1622,16 @@ def test_a_backup_of_every_kind_made_while_a_load_holds_the_lock_is_not_held_up_
     assert len(made) == 3 and all(_marked(p) for p in made), made
 
 
-def test_a_restore_when_the_lock_file_cannot_be_opened_is_refused_in_the_words_of_a_restore(tmp_path, ground_truth):
+def test_a_restore_when_the_lock_file_cannot_be_opened_is_refused_in_the_words_of_a_restore(
+    tmp_path, ground_truth, monkeypatch
+):
     """A lock file that can't be opened refuses a load (it cannot tell whether another runs), and so a restore too: a
     load's next parts written into the database restored is the harm the lock keeps out. The refusal names the file
     and says nothing was restored and to restore again, not that nothing was loaded; nothing is changed (B-3443)."""
     from ap_coder.core import import_lock
     from ap_coder.core.store import backup_files
 
+    monkeypatch.setattr(import_lock, "OPEN_SECONDS", 0.2)  # (how long it tries to open it: 2 s)
     store = Store(tmp_path / "ap.db")
     backup = store.backup_now("manual")
     store.add_invoice(tmp_path / "a.pdf", ground_truth, {})

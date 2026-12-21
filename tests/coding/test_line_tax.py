@@ -482,9 +482,9 @@ def test_forty_lines_are_solved_quickly_and_more_are_not_searched():
     rng = random.Random(7)
     amounts = [round(rng.uniform(5, 900), 2) for _ in range(40)]
     base = round(sum(amounts) - amounts[5] - amounts[17], 2)
-    started = time.perf_counter()
+    started = time.thread_time()  # (the time worked, not the clock's: B-4351)
     got = solve(amounts, base, 0.07)
-    assert time.perf_counter() - started < 5
+    assert time.thread_time() - started < 5
     # more than a few ways among 40 lines: no pick presented as a reading, every line carries it and is to check
     assert got.kind in ("unique", "unsure") and (got.kind == "unique" or got.lines == set(range(40)))
     assert got.kind == "unique" or got.doubt == set(range(40))  # (B-706, B-714)
