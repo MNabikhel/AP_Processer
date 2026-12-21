@@ -214,7 +214,8 @@ def test_in_a_browser_an_approved_invoice_shows_each_jde_account_whole(browser, 
     page, _ = _review(browser, chart_company, "one_line")
     store, invoice_id = chart_company.store, chart_company.invoices["one_line"][1]
     account = page.input_value(FIRST)
-    page.keyboard.press("Control+Enter")
+    with page.expect_navigation():
+        page.keyboard.press("Control+Enter")
     wait_until(page, lambda: store.get_invoice(invoice_id)["status"] == APPROVED, 10)
     for width in (1920, 1366, 911, 683):
         page.set_viewport_size({"width": width, "height": 768})
