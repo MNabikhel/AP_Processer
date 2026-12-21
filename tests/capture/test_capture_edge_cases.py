@@ -887,7 +887,7 @@ def _currency_to_confirm(tmp_path, total: str, *notes, coded: str = "USD", tax: 
         (380, 292, total), (500, 292, amount), *notes,
     ])  # fmt: skip
     capture = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=False)
-    said = [(severity, words) for severity, code, words in review_issues(capture, coded) if code == "CURRENCY_TO_CONFIRM"]
+    said = [(level, words) for level, code, words in review_issues(capture, coded) if code == "CURRENCY_TO_CONFIRM"]
     return capture.fields["currency"].value, capture.fields["grand_total"].value, said
 
 

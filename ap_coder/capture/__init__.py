@@ -575,7 +575,7 @@ def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[st
         return (sorted((o for o in row if o.box.x1 <= line.box.x0), key=lambda o: -o.box.x1),
                 sorted((o for o in row if o.box.x0 >= line.box.x1), key=lambda o: o.box.x0))  # fmt: skip
 
-    for page, line in ((page, line) for page in layout.pages for line in page.lines):
+    for page, line in [(p, ln) for p in layout.pages for ln in p.lines]:
         text, box = line.text.upper(), line.box
         of_total = any(b.page == page.number and box.y0 <= b.cy <= box.y1 and box.x0 <= b.cx <= box.x1
                        for b in total.boxes)  # fmt: skip
