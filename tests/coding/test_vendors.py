@@ -343,6 +343,8 @@ def test_the_duplicate_check_stays_right_and_quick_beside_a_supplier_with_20000_
     """The scale goal's target 4: with one supplier's 20,000 vouchers in the ERP register (the JD Edwards sync's, or
     an imported one), a bill of it already in JD Edwards, and one of a small supplier beside it, are each flagged
     DUPLICATE_IN_ERP, a new bill of the big one is not, and each check reads only that supplier's number."""
+    import time
+
     from ap_coder.coding.vendors import vendor_findings
 
     big = "Northwind IT Solutions Inc."
@@ -361,10 +363,12 @@ def test_the_duplicate_check_stays_right_and_quick_beside_a_supplier_with_20000_
     steps = []  # SQLite's, in hundreds: the work is counted, not timed (B-4351)
     with store.session(), store._conn() as conn:  # (the connection every read below shares)
         conn.set_progress_handler(lambda: steps.append(1), 100)
+        started = time.thread_time()
         assert "DUPLICATE_IN_ERP" in codes(big, "NW 12345", 145.0)  # written another way: the same bill
         assert "DUPLICATE_IN_ERP" in codes("Small Supplies Co", "S-7", 42.0)
         assert "DUPLICATE_IN_ERP" not in codes(big, "NW-20001", 100.0)  # its new bill
         assert "DUPLICATE_IN_ERP" not in codes(big, "NW-12345", -145.0)  # the credit note of that bill
+        assert time.thread_time() - started < 1  # (Python's own work on what was read, which SQLite's steps leave out)
     assert len(steps) < 200  # (the 20,000 vouchers read once: over 1,000)
 
 

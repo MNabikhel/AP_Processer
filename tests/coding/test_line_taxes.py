@@ -631,10 +631,11 @@ def test_130_lines_are_worked_out_in_well_under_50_ms_without_reading_anything(m
         with monkeypatch.context() as patched:
             patched.setattr("builtins.open", no_reading)
             patched.setattr("sqlite3.connect", no_reading)
-            for _ in range(5):
-                start = time.thread_time()  # (the time worked, not the clock's: B-4351)
-                found = invoice_taxes(coding, setup)
-                took.append(time.thread_time() - start)
+            for _ in range(3):
+                start = time.thread_time()  # (the time worked, not the clock's: B-4351; ten at a time, as Windows
+                for _ in range(10):  # counts it in steps of 16 ms, too coarse for one)
+                    found = invoice_taxes(coding, setup)
+                took.append((time.thread_time() - start) / 10)
         assert len(found.lines) == 130 and min(took) < 0.025, f"{min(took) * 1000:.1f} ms"
 
 
