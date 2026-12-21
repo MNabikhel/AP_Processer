@@ -10,7 +10,6 @@ from ..normalize import (
     find_pst_numbers,
     find_qst_numbers,
     looks_like_money,
-    parse_dates,
 )
 from ..types import (
     AMOUNT_FIELDS,
@@ -33,15 +32,12 @@ from .labels import (
     _hits_at,
     _LabelHit,
 )
-from .totals import _RATES
 from .values import (
-    _RATE,
     _amounts_in,
     _boxes,
     _label_hits,
     _min_conf,
     _span_words,
-    _tax_line_number,
     _value_reading,
 )
 
@@ -242,46 +238,8 @@ def _label_box(hit: _LabelHit) -> Box:
 
 
 # "TPS (824373609RT0001)  $3.82": a receipt prints the supplier's number in brackets after the tax's label, its amount
-# further right (B-329), or under it.
+# further right.
 _BRACKETED_REG = re.compile(r"\s*[(（\[]\s*\d{9,10}\s*(?:RT|TQ)\s*\d{4}\s*[)）\]]\s*$", re.I)
-
-
-def _no_tax_figure(lines: list[Line], got: Reading) -> bool:
-    """``got``, read beside the supplier's number and the rate, is no tax: not printed as money ("555-0199" of a phone
-    number), or a date's day and month ("15.04" of "15.04.2026", the line it came from prints a date where it is)."""
-    if not looks_like_money(str(got.raw)):
-        return True
-    if not got.boxes:
-        return False
-    box = got.boxes[0]
-    for line in lines:
-        b = line.box
-        if b.page == box.page and b.x0 <= box.cx <= b.x1 and b.y0 <= box.cy <= b.y1:
-            at = line.text.find(str(got.raw))
-            if at >= 0 and any(da <= at < db for _d, da, db, _amb in parse_dates(line.text)):
-                return True
-    return False
-
-
-def _at_its_rate(got: Reading, rest: str, lines: list[Line]) -> bool:
-    """``got``, read on the row of the supplier's number, is its tax: the rate printed after the label (``rest``,
-    "13%"; none printed, "TPS (123456782RT0001) 3.82": one of its tax's rates) of an amount printed on the page, to the
-    cent and with its sign (26.00 is 13% of 200.00, -26.00 of -200.00). Money that is no tax ("Amount due $1,234.56"
-    level with the number in the heading, the amount taxed printed before the tax, a phone number after "HST 13.00%")
-    is not (B-3864)."""
-    m = re.search(_RATE, rest)
-    rates = [float(re.sub(r"[^\d.,]", "", m.group(0)).replace(",", ".")) / 100] if m else _RATES.get(got.field, ())
-    if not rates or not got.boxes or not isinstance(got.value, (int, float)):
-        return False
-    page = got.boxes[0].page
-    return any(
-        value and abs(got.value - rate * value) < 0.006
-        for other in lines
-        if other.box.page == page
-        for value, a, b in _amounts_in(other.text)
-        if looks_like_money(other.text[a:b])
-        for rate in rates
-    )
 
 
 def _registration_line(line: Line, hit: _LabelHit) -> bool:
@@ -613,9 +571,6 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if field in _TAX_OR_TOTAL and len(re.findall(r"[a-z]{3,}", note)) >= 3 and not looks_like_money(rest):
             continue  # "VAT 0% - export of goods outside the EU": a note about the tax, no amount of it
         inline = _value_reading(field, line, hit.end, 0.95 * hit.strength, "label-inline")
-        if inline and field in _TAX_OR_TOTAL and (find_gst_numbers(rest) or find_qst_numbers(rest)):
-            # "HST 13% (123456782RT0001) 200.00 | 26.00": beside the supplier's number only its tax (B-3864)
-            inline = inline if _at_its_rate(inline, rest, lines) else None
         if inline:
             out.append(inline)
             continue
@@ -626,14 +581,11 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if field in AMOUNT_FIELDS and _totals_heading_row(lines, line):
             out += _column_foot(field, hit, lines)
             continue
-        number_row = field in AMOUNT_FIELDS and _registration_line(line, hit)
-        if number_row and _tax_line_number(rest, alone=True) is None:
+        if field in AMOUNT_FIELDS and _registration_line(line, hit) and not _BRACKETED_REG.match(line.text[hit.end :]):
             continue  # "GST/HST Reg. No.: 988130969 RT0003": the number's label, not the tax amount's
-        # "HST 13% 123456782RT0001": a tax line's amount is on its row; a figure under it is another line's (B-3800).
-        on_its_row = number_row and not _BRACKETED_REG.match(rest)
         if field == "other_charges" and not _TOTALS_BLOCK_WORD.match(hit.label_text) and _table_row(lines, line):
             continue  # "Shipping cartons 18x12x12 | 100 | 47.04 | 4,704.00": a product, not the freight
-        got, n = None, len(out)
+        got = None
         for other in _right_of(lines, line)[:2]:
             if _own_label(other, field):
                 break  # "Inv 7" beside or under a title: that line's own label reads its value
@@ -671,10 +623,7 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if got is None and field in _RIGHTMOST:
             # "abzgl. Sondernachlass | 10% | von | 147,30 | -14,73": words and a base before the amount.
             got = _rightmost_tax(field, hit, lines, line)
-        if on_its_row:  # "HST 13% (123456782RT0001) | 15.04.2026": only money on the number's row is its tax (B-3828)
-            out[n:] = [r for r in out[n:] if not _no_tax_figure(lines, r) and _at_its_rate(r, rest, lines)]
-            got = None if got is None or _no_tax_figure(lines, got) or not _at_its_rate(got, rest, lines) else got
-        if got is None and not on_its_row:
+        if got is None:
             lb = _label_box(hit)
             for other in _below(lines, line, lb)[:3]:
                 if _own_label(other, field):

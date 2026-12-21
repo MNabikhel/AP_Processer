@@ -77,6 +77,7 @@ from .spatial import (
 from .totals import (
     _RATES,
     _solve_totals,
+    _taxes_proven,
 )
 from .values import (
     _DAY_FIRST,
@@ -694,7 +695,8 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         cands["due_date"] = _due_sentences(lines)
     if not cands.get("po_number") and by_page:
         cands["po_number"] = _po_mentions(by_page[min(by_page)]) or _po_as_your_reference(by_page, under)
-    if credit_printed_positive(layout):
+    unsigned_credit = credit_printed_positive(layout)
+    if unsigned_credit:
         stated = not _credit_titled(layout)  # a credit only by a sentence of its body: a person confirms the sign
         for field in AMOUNT_FIELDS:
             for r in cands.get(field, []):
@@ -734,6 +736,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     cands.setdefault("tax_total", []).extend(_us_tax_rows(cands, by_page, items, under))
     line_sum = round(sum(i.amount for i in items if i.amount is not None), 2) if items else None
     cands = _solved_totals(cands, line_sum, items)
+    _taxes_proven(cands, hits, lines, -1 if unsigned_credit else 1)
     _tax_named_by_page(cands, plain(layout.text()))
     for field, readings in cands.items():
         readings.sort(key=lambda r: -r.score) if field not in AMOUNT_FIELDS else None

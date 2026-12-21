@@ -522,26 +522,21 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
         return Reading(field, d.isoformat(), raw, _boxes(words), base * (0.6 if ambiguous else 1.0) * _min_conf(words),
                        method + ("-ambiguous" if ambiguous else ""))  # fmt: skip
     if field in AMOUNT_FIELDS:
-        taxed = field.endswith("_amount") or field == "tax_total"
-        number_free = _tax_line_number(rest) if taxed else None  # "HST 13% (123456782RT0001)  $26.00" (B-329)
-        if number_free is not None and not looks_like_money(number_free):
-            return None  # the number and the rate, the amount further right
-        rest_ = rest if number_free is None else number_free
-        cleaned = _PERCENT.sub(lambda m: " " * len(m.group(0)), rest_)
+        cleaned = _PERCENT.sub(lambda m: " " * len(m.group(0)), rest)
         cleaned = _FX_RATE.sub(lambda m: " " * len(m.group(0)), cleaned)  # "(1 USD = 1.235 CAD)": a rate, no amount
         for _d, da, db, _amb in parse_dates(cleaned):
-            # "AMOUNT DUE ON April 1, 2022": the date's year is no amount; on the supplier's number's row, no date's
-            # figures are ("HST 13% (123456782RT0001) 15.04.2026", B-3828)
-            if number_free is not None or re.search(r"[a-z]{3}", plain(cleaned[da:db])):
+            if re.search(
+                r"[a-z]{3}", plain(cleaned[da:db])
+            ):  # "AMOUNT DUE ON April 1, 2022": the date's year is no amount
                 cleaned = cleaned[:da] + " " * (db - da) + cleaned[db:]
-        if taxed:
+        if field.endswith("_amount") or field == "tax_total":
             # "GST/HST Reg. No. 123456789RT0001" is a registration number, not an amount.
             if (
-                (_REG_WORDS.search(plain(rest_[:12])) and not looks_like_money(rest_))
-                or find_gst_numbers(rest_)
-                or find_qst_numbers(rest_)
-                or find_pst_numbers(f"PST {rest_[:40]}")  # "PST No. 1234567": rest is what follows the label
-                or _SPLIT_BN.search(rest_)  # OCR broke the number: "HST # 18337 5716 RT 00.01"
+                (_REG_WORDS.search(plain(rest[:12])) and not looks_like_money(rest))
+                or find_gst_numbers(rest)
+                or find_qst_numbers(rest)
+                or find_pst_numbers(f"PST {rest[:40]}")  # "PST No. 1234567": rest is what follows the label
+                or _SPLIT_BN.search(rest)  # OCR broke the number: "HST # 18337 5716 RT 00.01"
             ):
                 return None
         amounts = _amounts_in(cleaned)
@@ -571,31 +566,6 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
             method += PART_OF_TERMS  # "30% d'acompte, solde à 30 j": the net days are only the balance's
         return Reading(field, value, value, _boxes(words), base * _min_conf(words), method)
     return None
-
-
-# "HST 13% (123456782RT0001)  26.00", "HST #123456782RT0001 13%", "TPS (123456782RT0001)  $3.82": a receipt's tax
-# line prints the supplier's number in brackets or beside the rate, the tax amount after it or further right (B-329).
-_RATE = r"(?:@\s*)?\d{1,2}(?:[.,]\d{1,3})?\s*%"
-_BEFORE_NUMBER = re.compile(rf"[\s:#@]*(?:{_RATE}[\s:#@]*)?([(（\[])?[\s#]*")
-_AFTER_NUMBER = re.compile(rf"\s*([)）\]])?\s*({_RATE})?")
-
-
-def _tax_line_number(rest: str, alone: bool = False) -> str | None:
-    """``rest`` (what follows a tax's label) with the supplier's GST/HST or QST number blanked, when it prints only
-    the number, in brackets or with the rate, and then nothing but figures (``alone``: nothing at all); else None."""
-    found = [(a, b) for _n, a, b, _ok in find_gst_numbers(rest)] + [(a, b) for _n, a, b in find_qst_numbers(rest)]
-    if len(found) != 1:
-        return None
-    a, b = found[0]
-    before, after = _BEFORE_NUMBER.fullmatch(rest[:a]), _AFTER_NUMBER.match(rest, b)
-    if not before or not after:
-        return None
-    tail = rest[after.end() :]
-    if tail.strip() if alone else re.search(r"[^\W\d_]", tail):
-        return None  # "GST/HST No. 123456782RT0001 Total 500.00": not a tax line's own words
-    if not (before.group(1) and after.group(1)) and not re.search(_RATE, rest[:a]) and not after.group(2):
-        return None  # "GST/HST # 123456782 RT0001": the number alone, no rate and no brackets
-    return rest[:a] + " " * (b - a) + rest[b:]
 
 
 # Terms that ask for part of the amount first (a deposit): "Net 30" is only the balance's terms.
