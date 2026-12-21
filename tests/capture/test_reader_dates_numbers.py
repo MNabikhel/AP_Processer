@@ -488,6 +488,15 @@ def test_a_french_printed_received_or_service_date_is_not_the_invoice_date_besid
             assert got == "2026-10-05", (decoy, first, got)
 
 
+def test_a_number_under_a_bare_numero_is_the_invoices_not_a_reference_in_a_note(tmp_path):
+    """B-4154: "Numéro" alone over the invoice's number, a header's cell, was no label (only "Numéro :"): a note's
+    "Réf. 48812-07" at the foot of the page was the invoice number, likely."""
+    items = [(40, 50, "Les Entreprises Boréal Rive inc."), (40, 120, "Numéro"), (200, 120, "Date de facture"),
+             (360, 120, "No de projet"), (40, 134, "69084"), (200, 134, "2026-08-15"), (360, 134, "6867"),
+             (40, 300, "Réf. 48812-07"), (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    assert _read(_pdf(tmp_path, items)).fields["invoice_number"].value == "69084"
+
+
 def _short_dated(tmp_path, dated: str, due: str, received: dt.date, *more):
     items = [(40, 50, "Les Entreprises Boréal Rive inc."), (40, 64, "88, boul. Industriel"),
              (40, 78, "Laval (Québec) H7L 4R9"), (330, 80, "Facture no :"), (430, 80, "57196"),
