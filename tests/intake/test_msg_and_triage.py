@@ -179,7 +179,7 @@ def test_a_signed_msg_whose_signed_email_is_cut_off_waits_for_a_person_as_the_sa
 
 def test_a_signed_email_that_gives_no_invoice_still_waits_for_a_person_beside_another_attachment(tmp_path):
     # Read, but nothing came out of it (its parts can't be told apart, cut before its first part, words only): with an
-    # invoice beside it the email was filed as done and nobody told, where before B-3823 it waited for a person (B-3878).
+    # invoice beside it the email was filed as done and nobody told, where before B-3823 a person was (B-3878).
     entity = _signed_invoice_email()
     head, rest = entity.split(b"\n\n", 1)
     no_parts = head + b"\n\n" + rest.replace(b"--=", b"--x")  # (its boundary line never comes)
