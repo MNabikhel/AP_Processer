@@ -170,15 +170,29 @@ def looks_like_an_invoice_text(content: bytes) -> bool:
 
 def save_upload(folder: Path, name: str, content: bytes) -> Path:
     """Save an uploaded file to ``folder`` under a safe name (a different file with the same name gets ``_1``,
-    ``_2``...). Raises OSError when it cannot be written."""
+    ``_2``...; the same file sent again is the one there). The name is taken and written in one step (created only
+    when no file has it), so two uploads of one name at the same moment, in two web workers, each keep their own file;
+    a file an error left part-written is removed. Raises OSError when it cannot be written."""
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / safe_file_name(name)
     stem, n = target.stem, 1
-    while target.exists() and target.read_bytes() != content:
-        target = folder / f"{stem}_{n}{target.suffix}"
-        n += 1
-    target.write_bytes(content)
-    return target
+    while True:
+        try:
+            out = open(target, "xb")
+        except FileExistsError:
+            if target.read_bytes() == content:
+                return target
+            target = folder / f"{stem}_{n}{target.suffix}"
+            n += 1
+            continue
+        try:
+            with out:
+                out.write(content)
+        except BaseException:
+            with contextlib.suppress(OSError):
+                target.unlink()
+            raise
+        return target
 
 
 def email_line(mail: Unpacked, already: int = 0, repeated: int = 0, *, statements: str) -> tuple[str, str]:
