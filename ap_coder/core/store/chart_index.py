@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import weakref
 import zlib
@@ -57,7 +58,9 @@ from ._base import _held_connections, _in_list, fold_text
 HASH_KEY = "chart_hash"  # the chart's mark of its latest change (``chart.HASH_KEY``, which imports this module)
 OFFERED = "chart offered"  # what ``IndexedPairs._offered_once`` keeps in ``learned_whole`` (``Store.keep_learned``)
 ACCOUNTS_KEPT = 20_000  # the accounts asked lately, each kept with its description and posting edit code
-UNITS_KEPT = 20_000  # the business units of the GL codes asked lately (``bus_of``), of all of them together
+# The business units of the GL codes asked lately (``bus_of``), of all of them together: 8 bytes each, their texts
+# shared (160 codes offered on 1,200 business units: 1.6 MB)
+UNITS_KEPT = 200_000
 SEARCH_MOST = 50  # an Account box's search: the accounts it draws at most (more are found by typing more)
 
 
@@ -356,7 +359,7 @@ class IndexedPairs:
         with self._reader() as conn:
             rows = conn.execute(sql, (obj, sub, postable, *ACTIVE)).fetchall()
         return tuple(
-            bu
+            sys.intern(bu)
             for bu, company in rows
             if not self._unit_held(bu, company) and not (patterns and _never_offered(patterns, bu, code))
         )
