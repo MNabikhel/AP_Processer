@@ -164,7 +164,7 @@ class AccountUse:
     newest: int = 0  # the id of the latest lesson of a line a person approved to it here (0: none)
     # What the journal's lines to it and the lines approved here were keyed with (D-268, B-2830): the commonest
     # subledger and its type, by what each counts for; the units when every line that had units had the same, or
-    # every line a person typed units for here ("" and None: none)
+    # every line a person typed units for here ("" and None: none; none once a line's were split, B-3881)
     subledger: str = ""
     subledger_type: str = ""
     units: float | None = None
@@ -493,6 +493,7 @@ class _Count:
         self.ledgers: Counter[tuple[str, str]] = Counter()
         self.units: set[float] = set()
         self.typed_units: set[float] = set()
+        self.units_shared = False  # (a line's units shared over the parts it was split into: B-3881)
 
 
 class _Counted:
@@ -588,7 +589,8 @@ class _Counted:
     def ledgered(self, rows: list[dict[str, Any]], pair_of: Any) -> None:
         """The subledgers and units approved here with the vendor's lines (B-2830), counted with the journal's as a
         remark is: one a person typed counts as a correction, one a person approved as filled as an approval, one
-        nobody looked at as a line of the journal."""
+        nobody looked at as a line of the journal. The units of a split line's part are its share, never the units of
+        the supplier's next line: none is suggested on that account from then on, a person types them (B-3881)."""
         for row in rows:
             use = self.uses.get(pair_of(row))
             if use is None:
@@ -598,13 +600,15 @@ class _Counted:
             if clean(row["final_subledger"]):
                 use.ledgers[(clean(row["final_subledger"]), clean(row["final_subledger_type"]))] += (
                     int(row["lines"]) * weight)  # fmt: skip
-            if row["final_units"]:
+            if row["final_units"] and row["ledger_from"] == "split":
+                use.units_shared = True
+            elif row["final_units"]:
                 (use.typed_units if typed else use.units).add(float(row["final_units"]))
 
 
 def _use(pair: tuple[str, str], u: _Count, weight: float) -> AccountUse:
     ledger = u.ledgers.most_common(1)[0][0] if u.ledgers else ("", "")
-    units = u.typed_units or u.units
+    units = set() if u.units_shared else u.typed_units or u.units
     shapes = u.shapes.most_common(TEXTS_KEPT)
     said = u.shapes + u.kept  # the journal's remarks and the ones approved here, the heaviest shape first
     usual = sorted(said, key=lambda shape: u.shapes[shape] * JOURNAL_WEIGHT + u.kept_weight[shape], reverse=True)

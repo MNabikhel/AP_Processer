@@ -13,7 +13,7 @@ from typing import Any
 
 from ...coding.line_tax import invoice_uncollected, learned_province, tax_vote
 from ..audit import changed_since
-from ..keys import LINE_FIELDS, line_pattern
+from ..keys import LINE_FIELDS, SPLIT_PART, line_pattern
 from ..memory import (
     ACCEPTED,
     BULK,
@@ -230,8 +230,11 @@ def _ledger(suggestion: dict[str, Any] | None, li: dict[str, Any],
             filled: tuple[str, str, float | None] | None) -> tuple[str, str, float | None, str]:  # fmt: skip
     """An approved line's subledger, its type and its units (an account with posting edit code L or U keeps them,
     D-268), and "person" when they are neither what was proposed nor what AP Coder filled in under the line on the
-    review screen (``filled``, B-2935): a person typed them (B-2830)."""
+    review screen (``filled``, B-2935): a person typed them (B-2830); "split" for a part of a split line with units, its
+    share of the line's: not what a line of the supplier's takes (B-3881)."""
     final = (str(li.get("subledger") or ""), str(li.get("subledger_type") or ""), li.get("units") or None)
+    if final[2] and SPLIT_PART.match(str(li.get("reasoning_justification") or "")):
+        return *final, "split"
     proposed = (str((suggestion or {}).get("subledger") or ""), str((suggestion or {}).get("subledger_type") or ""),
                 (suggestion or {}).get("units") or None)  # fmt: skip
     return *final, "person" if any(final) and final not in (proposed, filled) else ""
