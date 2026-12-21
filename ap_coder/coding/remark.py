@@ -45,6 +45,8 @@ _FR = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août"
 # The French months written short, as the Office québécois de la langue française shortens them (its "Abréviation
 # des noms de mois": mars, mai, juin and août are too short to be), with the full stop after them left as written. One
 # with neither its full stop nor a year after it is no month, but "déc" ("Gen AVR replacement", "FEV1": a part's name).
+# "avr" and "fev" need the full stop: the number after a part's name can read as a year ("AVR 25 kVA", B-3872).
+_PARTS = frozenset({"avr", "fev"})
 _FR_SHORT = ("janv", "févr", "mars", "avr", "mai", "juin", "juill", "août", "sept", "oct", "nov", "déc")
 # A month as written (no case, no accents) -> (its number, how it is written: "long", "short", "fr" or "fr-short"),
 # and the French short forms with an accent as they are written ("déc": "dec" is December in English). The same
@@ -194,15 +196,20 @@ def _named(text: str, on: dt.date | None) -> tuple[int | None, int | None, int |
 
 
 def _part_name(found: re.Match[str], on: dt.date | None) -> bool:
-    """Whether a French month written short (but "déc") that a line names with a year is a part's name: with no full
-    stop, its year comes right after a space or / ' - and within a year of the invoice date ``on``, as ``with_period``
-    reads it ("Location avr 2026"; "FEV1 2026 kit", "AVR 1/2026 units", "AVR 2000 regulator" are none)."""
+    """Whether a French month written short that a line names with a year is none: its year is not within a year of the
+    invoice date ``on`` (a day, an amount or a number: "déc-30", "janv. 2050.00", "AVR 2000 regulator"), or, with no
+    full stop, it is a part's name: "avr" and "fev" always are (``_PARTS``: "AVR-26 relay"), another but "déc" is when
+    more than a space or / ' - comes before its year ("Location janv 2026" is a month)."""
     word = found["dated"]
-    if _how(word)[1] != "fr-short" or _fold(word) == "dec" or found.string[found.end("dated") :].startswith("."):
+    if _how(word)[1] != "fr-short":
+        return False
+    year = int(found["y4"]) if found["y4"] else 2000 + int(found["y2"])
+    if on is not None and abs(year - on.year) > 1:
+        return True
+    if _fold(word) == "dec" or found.string[found.end("dated") :].startswith("."):
         return False
     between = found.string[found.end("dated") : found.start("y4" if found["y4"] else "y2")]
-    year = int(found["y4"]) if found["y4"] else 2000 + int(found["y2"])
-    return not (between and re.fullmatch(r"\s*[/'-]?\s*", between)) or (on is not None and abs(year - on.year) > 1)
+    return word.lower() in _PARTS or not (between and re.fullmatch(r"\s*[/'-]?\s*", between))
 
 
 def _nearest(month: int, on: dt.date) -> int:
@@ -291,16 +298,17 @@ def with_period(remark: str, period: Period | None, invoice_number: Any = "", wr
                 if len(digits) == 4
                 else bool(found["gap"].strip(" .")) or (written is not None and a_year(f"20{digits}"))
             )
-            near = bool(digits and found["gap"]) and a_year(digits if len(digits) == 4 else f"20{digits}")
+            near = bool(digits and found["gap"]) and found["month"].lower() not in _PARTS and a_year(
+                digits if len(digits) == 4 else f"20{digits}")  # fmt: skip
             if fr_short and _fold(found["month"]) != "dec" and not (dot or near):
-                return None  # (no full stop, no year of the remark's after a gap: "AVR", "FEV1", "AVR 30 kVA")
+                return None  # (no full stop, no year of the remark's after a gap: "AVR", "FEV1", "janv 30")
             if period is None:
-                return "" if digits else dot
+                return "" if digits or fr_short else dot
             out = _month_like(found["month"], period.month, plain)
             if fr_short and _FR_SHORT[period.month - 1] in _FR:  # (mars, mai, juin, août: no short form, no full stop)
                 glued = dot and found.string[found.end("dot") : found.end("dot") + 1].isalnum()  # ("janv.2026")
                 dot = " " if glued else ""
-            elif fr_short and not (dot or near) and _fold(out) != "dec":
+            elif fr_short and not (dot or (near and out.lower() not in _PARTS)) and _fold(out) != "dec":
                 dot = "."  # ("déc", "déc2025", "déc 30": "janv" without its stop or a year after a gap is no month)
             if not digits:
                 return out + dot

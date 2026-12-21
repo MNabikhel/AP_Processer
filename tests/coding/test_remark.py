@@ -64,7 +64,7 @@ def test_a_remark_is_fitted_to_30_characters_at_a_word_end_and_says_when_it_was_
         ("Delivery of the parcels to your office, waybill 7781234567", "Delivery parcels office"),
         ("Overnight envelope to the north office", "Overnight envelope north"),
         ("Location mensuelle équipement de chantier lourd janv. 2026", "Location mensuelle janv."),  # (a month again)
-        ("Entretien ménager des bureaux du siège social avr 2026", "Entretien ménager bureaux avr."),
+        ("Entretien ménager des bureaux du siège social juil 2026", "Entretien ménager juil."),
         ("Loyer janv. 2026 pour les bureaux du siège social de Montréal", "Loyer janv. 2026 bureaux"),  # (once)
         ("Spirometer FEV1 2026 calibration service and annual maintenance visit", "Spirometer FEV1 2026"),  # no "FEV"
         ("", ""),
@@ -167,6 +167,7 @@ def test_a_remark_with_another_mark_after_inv_gets_the_new_invoice_number_too(wr
 
 
 def test_with_no_date_the_month_is_taken_out_not_kept_stale():
+    assert with_period("Loyer janv. bureau", None) == "Loyer bureau"  # (with its full stop)
     assert with_period("Jul janitorial 410 Elm", None, "", written=2025) == "janitorial 410 Elm"
     assert with_period("INV 778812 freight", None, "", written=2025) == "INV freight"
 
@@ -184,7 +185,8 @@ def test_every_month_put_back_is_one_the_shape_takes_out():
         ("Hydro déc. 2025", (2026, 2, 1), "Hydro févr. 2026"),  # the Office québécois de la langue française's forms
         ("Loyer janv. 2026", (2026, 2, 1), "Loyer fevr. 2026"),  # no accent in the remark: none put back
         ("Loyer janv. 2026", (2026, 3, 1), "Loyer mars 2026"),  # mars, mai, juin and août have no short form
-        ("Loyer janv 2026", (2026, 4, 2), "Loyer avr 2026"),  # no full stop: none put back
+        ("Loyer janv 2026", (2026, 4, 2), "Loyer avr. 2026"),  # (its full stop: "AVR 2026" is no month, B-3872)
+        ("Loyer janv 2026", (2026, 7, 3), "Loyer juill 2026"),  # no full stop: none put back
         ("Loyer avr. 2026", (2026, 12, 4), "Loyer déc. 2026"),  # (not "dec.": that is December in English)
         ("LOYER JANV. 2026", (2026, 7, 3), "LOYER JUILL. 2026"),
         ("Entretien Québec juil. 2026", (2026, 7, 3), "Entretien Québec juil. 2026"),  # its own month as written
@@ -208,7 +210,7 @@ def test_a_french_month_written_short_gets_this_invoices_month_written_the_same_
 
 def test_a_french_month_written_short_is_taken_out_of_the_remarks_shape():
     assert {remark_shape(f"Loyer {month} 2026") for month in ("janv.", "févr.", "fév.", "avr.", "juil.", "juill.",
-                                                                "déc.", "AVR", "fevr")} == {"loyer"}  # fmt: skip
+                                                                "déc.", "JANV", "fevr")} == {"loyer"}  # fmt: skip
     assert remark_shape("Navrant décor") == "navrant decor"
 
 
@@ -241,8 +243,8 @@ def test_a_french_short_month_with_neither_its_full_stop_nor_a_year_is_no_month(
         ("Lot janv-12", "Lot janv-12", "Lot janv-12", 7),  # (2012)
         ("AVR 10/2026 units", "AVR 02/2026 units", "AVR 10/2026 units", 7),  # (10/2026 read as before)
         ("AVR 1/2026 units", "AVR 2/2026 units", "AVR 1/2026 units", 7),  # (1/2026: a month as a number, as before)
-        ("Loyer avr 2026", "Loyer fevr 2026", "Location avr 2026", 4),  # a year: a month
-        ("Loyer avr-26", "Loyer fevr-26", "Location avr-26", 4),
+        ("Loyer janv 2026", "Loyer fevr 2026", "Location janv 2026", 1),  # a year: a month
+        ("Loyer janv-26", "Loyer fevr-26", "Location janv-26", 1),
         ("Loyer avr. 30", "Loyer fevr. 30", "Loyer du 1er avr. au 30 avr. 2026", 4),  # its full stop: a month
     ],
 )
@@ -256,15 +258,34 @@ def test_a_french_short_month_without_its_full_stop_is_one_only_before_a_year(wr
 
 
 @pytest.mark.parametrize(
+    "written", ["Gen AVR 25 kVA", "Panel AVR-26 relay", "Denon AVR 2026", "AVR/25", "FEV 26 kit"],
+)  # fmt: skip
+def test_avr_and_fev_without_a_full_stop_are_no_month_whatever_follows(written):
+    """B-3872: a regulator of 25 kVA or a relay "AVR-26" of a remark written in 2025 or 2026 was a month and its year
+    ("Gen FEVR 26 kVA"), and an invoice line naming one made April the period of the whole invoice. Without their full
+    stop these two are as before B-3810."""
+    assert with_period(written, Period(2026, 2, 1), "", 2026) == written
+    assert with_period(written, None, "", 2025) in (written, written.replace(" 2026", ""))  # (2026: a year)
+    assert remark_shape(written).startswith(written.split()[0].lower())
+    invoice = {"invoice_date": "2026-07-15", "line_items": [line(written), line("Monthly service")]}
+    assert {period_of(li, invoice) for li in invoice["line_items"]} == {Period(2026, 7, 3)}
+    long = f"{written} replacement for the emergency generator"
+    assert "." not in shortened(long)
+
+
+@pytest.mark.parametrize(
     "description, period",
     [
         ("Période: déc. 2025", (2025, 12, 4)),
         ("Loyer janv. 2025", (2025, 1, 1)),
         ("Électricité févr. 2026", (2026, 2, 1)),
-        ("Location avr 2026", (2026, 4, 2)),
+        ("Location avr. 2026", (2026, 4, 2)),
+        ("Location fév 2026", (2026, 2, 1)),
         ("Entretien juill. 2025", (2025, 7, 3)),
         ("Entretien avr. livraison", (2026, 1, 1)),  # a short month with no year, as in English: the invoice date's
         ("Navrant décor 2025", (2026, 1, 1)),
+        ("Livraison du déc-30", (2026, 1, 1)),  # (a day or an amount, no year near: the invoice date's, B-3872)
+        ("Loyer déc. 2050.00", (2026, 1, 1)),
     ],
 )
 def test_a_line_naming_a_french_month_written_short_is_for_that_month(description, period):
