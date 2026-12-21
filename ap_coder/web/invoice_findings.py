@@ -138,6 +138,7 @@ CODE_FIELDS = {
     "INVOICE_DATE_NOT_FOUND": "invoice_date", "OLD_INVOICE_DATE": "invoice_date", "FUTURE_INVOICE_DATE": "invoice_date",
     "DUE_BEFORE_INVOICE": "due_date", "JDE_DATE_RANGE": "invoice_date",
     "CURRENCY_UNKNOWN": "currency", "CURRENCY_FORMAT": "currency", "JDE_CURRENCY": "currency",
+    "CURRENCY_TO_CONFIRM": "currency",
     "PO_UNKNOWN": "po_number", "PO_CLOSED": "po_number", "PO_VENDOR_MISMATCH": "po_number", "JDE_PO_LONG": "po_number",
     "PO_COMPANY_DIFFERS": "po_number", "PO_ON_HOLD": "po_number",
     "PO_RETAINAGE_UNKNOWN": "po_number", "PO_CURRENCY_DIFFERS": "po_number", "PO_AMBIGUOUS": "po_number",

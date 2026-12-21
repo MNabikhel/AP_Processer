@@ -872,6 +872,92 @@ def test_a_total_in_another_currency_for_reference_never_makes_it_that_currency(
     assert currency_evidence("Total 131.25 CAD\nTotal in USD: 98.21 (for reference only)") == ("CAD", 0.8)
 
 
+def _currency_to_confirm(tmp_path, total: str, *notes, coded: str = "USD", tax: bool = True) -> tuple:
+    """(currency read, total read, what CURRENCY_TO_CONFIRM says of an invoice coded in ``coded``)."""
+    from ap_coder.capture.bridge import review_issues
+
+    amount = "1,130.00" if tax else "1,000.00"
+    pdf = _pdf(tmp_path, [
+        (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"),
+        (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"), (400, 92, "Date: 2026-04-15"),
+        (50, 160, "Description"), (330, 160, "Qty"), (400, 160, "Unit Price"), (500, 160, "Amount"),
+        (50, 178, "Business cards"), (330, 178, "2"), (400, 178, "500.00"), (500, 178, "1,000.00"),
+        (380, 260, "Subtotal"), (500, 260, "1,000.00"),
+        *([(380, 276, "HST 13%"), (500, 276, "130.00")] if tax else []),
+        (380, 292, total), (500, 292, amount), *notes,
+    ])  # fmt: skip
+    capture = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=False)
+    said = [(severity, words) for severity, code, words in review_issues(capture, coded) if code == "CURRENCY_TO_CONFIRM"]
+    return capture.fields["currency"].value, capture.fields["grand_total"].value, said
+
+
+@pytest.mark.parametrize("total", ["Total CAD", "Total"])
+@pytest.mark.parametrize("notes", [[(150, 320, "Amount in USD (for reference only): 824.82")],
+                                   [(150, 320, "Amounts in USD for information only: 824.82")],
+                                   [(150, 320, "Montant en USD à titre indicatif : 824,82")],
+                                   [(150, 320, "Amount in US dollars, approx., at today's rate 824.82")],
+                                   [(150, 320, "Amount in USD (for reference only)"), (500, 320, "824.82")],
+                                   ])  # fmt: skip
+def test_a_currency_the_invoices_own_amounts_contradict_goes_to_a_person(tmp_path, total, notes):
+    """B-3875: a Canadian invoice of 1,130.00 giving its amount in US dollars too was read as 1,130.00 US dollars, sure,
+    and nobody was told. The page's own amounts contradict it (the total's code, or the US amount that is not the
+    total), so a person confirms the currency: a warning, till the coding's currency is another."""
+    currency, amount, said = _currency_to_confirm(tmp_path, total, *notes)
+    assert (currency, amount) == ("USD", 1130.0) and [severity for severity, _ in said] == ["warning"], said
+    assert ("marked CAD" if total == "Total CAD" else "824.82") in said[0][1], said
+    assert _currency_to_confirm(tmp_path, total, *notes, coded="CAD")[2] == []
+
+
+def test_a_total_marked_with_another_currency_than_the_page_states_goes_to_a_person(tmp_path):
+    _, _, said = _currency_to_confirm(tmp_path, "Total CAD", (50, 128, "All amounts in USD"))
+    assert said and "the total of 1,130.00 is marked CAD" in said[0][1], said
+
+
+@pytest.mark.parametrize("notes", [
+    [(50, 128, "All amounts in USD")],
+    [(50, 128, "Amount in USD: 1,000.00")],
+    [(50, 128, "All amounts in USD (1 USD = 1.37 CAD)")],
+    [(50, 128, "All amounts in USD | For reference: PO 4471")],
+    [(50, 128, "Currency: USD"), (380, 320, "Total CAD"), (500, 320, "1,370.00")],
+    [(50, 128, "All amounts in USD"), (150, 320, "Amount in CAD (for reference only): 1,370.00")],
+])  # fmt: skip
+def test_a_us_dollar_invoice_its_amounts_agree_with_is_not_questioned(tmp_path, notes):
+    currency, amount, said = _currency_to_confirm(tmp_path, "Total", *notes, tax=False)
+    assert (currency, amount, said) == ("USD", 1000.0, [])
+
+
+@pytest.mark.parametrize("note", ["Thank you for your business", "Amount in USD (for reference only): 82.48"])
+def test_an_invoice_whose_currency_is_to_confirm_is_not_bulk_approved(tmp_path, store, note):
+    from ap_coder.ai.pipeline import InvoicePipeline
+    from ap_coder.coding.bulk import bulk_approve
+    from ap_coder.core.store import load_sample_setup
+    from tests.webclient import web_settings
+
+    def page(number: str, date: str, amounts: tuple[str, str, str], note: str):
+        return _pdf(tmp_path, [
+            (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"), (400, 60, "INVOICE"),
+            (400, 76, f"Invoice #: {number}"), (400, 92, f"Date: {date}"), (50, 110, "GST/HST No. 123456782 RT0001"),
+            (50, 160, "Description"), (500, 160, "Amount"), (50, 178, "Business cards"), (500, 178, amounts[0]),
+            (380, 260, "Subtotal"), (500, 260, amounts[0]), (380, 276, "HST 13%"), (500, 276, amounts[1]),
+            (380, 292, "Total"), (500, 292, amounts[2]), (150, 330, note),
+        ], f"{number}.pdf")  # fmt: skip
+
+    load_sample_setup(store, cost_centers=False)
+    pipe = InvoicePipeline(web_settings(), store.reference_data(), store=store)
+    first = pipe.process(page("LP-3300", "2026-09-04", ("90.00", "11.70", "101.70"), "Thank you"))
+    coding = store.get_invoice(first.invoice_id)["ai_output"]
+    for line in coding["line_items"]:
+        line["predicted_gl_code"] = "6000"
+    store.approve_invoice(first.invoice_id, coding, "Ann")
+    later = pipe.process(page("LP-3301", "2026-10-05", ("100.00", "13.00", "113.00"), note)).invoice_id
+    found = {i["code"]: i["severity"] for i in store.get_invoice(later)["validation"]["issues"]}
+    done = bulk_approve(store, store.reference_data(), web_settings(), [later], "Bob")
+    if note.startswith("Thank"):
+        assert "CURRENCY_TO_CONFIRM" not in found and done["approved"] == [later], (found, done)
+    else:
+        assert found["CURRENCY_TO_CONFIRM"] == "warning" and done["approved"] == [], (found, done)
+
+
 _CEDAR = [(50, 60, "Cedar Ridge Aggregates Ltd."), (50, 75, "41 Quarry Rd, Kamloops, BC V2C 1A4"),
           (380, 60, "Invoice #: CR-30417"), (380, 75, "Invoice Date: 2026-05-12"),
           (380, 320, "Subtotal"), (500, 320, "240.00"), (380, 335, "GST 5%"), (500, 335, "12.00"),

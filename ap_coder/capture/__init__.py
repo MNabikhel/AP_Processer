@@ -27,7 +27,7 @@ from .confidence import LABELS, TAKEN_OFF_REASON, TAX_FIELDS, fuse
 from .instructions import addressed_to_software
 from .layout import IMAGE_EXTENSIONS, CannotRead, build_layout, ocr_available, read_pages
 from .locate import OTHER_LABEL, OWN_LABEL, labels_beside, locate, ocr_copy
-from .normalize import find_amounts
+from .normalize import _codes_in_order, currency_statements, find_amounts, looks_like_money
 from .not_invoice import not_an_invoice, several_invoices
 from .reader import (
     STRAIGHTEN_FROM,
@@ -517,7 +517,6 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
     account in it (a statement's or a bill's summary: "Previous balance 215.00 | New charges 882.00 | Total amount
     due 1,097.00"): this invoice's total leaves that balance out, which a person confirms (a warning,
     ``bridge.review_issues``). None when the page prints no such amount."""
-    from .normalize import looks_like_money
     from .reader import _LABELS, _distracted, plain
 
     fr = fields.get("grand_total")
@@ -548,6 +547,56 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
             "detail": f"the page also prints an amount due of {max(due):,.2f}, more than this invoice's total of "
                       f"{total:,.2f}: it takes in the supplier's account ({named}), left out. That earlier balance is "
                       "no charge of this invoice; check that the total is this invoice's alone"}  # fmt: skip
+
+
+CURRENCY_CHECK = "CURRENCY_OF_TOTAL"  # the page's amounts say another currency than the one read (``currency_check``)
+
+
+def _amounts(text: str) -> list[float]:
+    return [abs(v) for v, a, b in find_amounts(text) if looks_like_money(text[a:b])]
+
+
+def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[str, Any] | None:
+    """The check that a person confirms the currency read, when the page's own amounts contradict it: the total read is
+    printed with another currency's code ("Total CAD 1,130.00"), or the page prints an amount in the currency read that
+    is none of the invoice's own ("Amount in USD (for reference only): 824.82", its total 1,130.00). The currency stays
+    as read: no words tell which is right (a warning, ``bridge.review_issues``). None when nothing contradicts it."""
+    read, total = fields.get("currency"), fields.get("grand_total")
+    if read is None or total is None or not read.value or not isinstance(total.value, (int, float)) or not total.value:
+        return None
+    said, due = str(read.value).upper(), abs(total.value)
+    own = [abs(fr.value) for f in AMOUNT_FIELDS if (fr := fields.get(f)) and isinstance(fr.value, (int, float))]
+    check = {"code": CURRENCY_CHECK, "ok": True, "fields": [], "severity": "warning", "currency": said}
+    words = re.compile(r"[^\W\d_]")
+
+    def beside(page: Any, line: Any) -> tuple[list[Any], list[Any]]:
+        """The other lines on its row: at its left and at its right, the nearest first."""
+        row = [o for o in page.lines if o is not line and abs(o.box.cy - line.box.cy) <= line.box.height / 2]
+        return (sorted((o for o in row if o.box.x1 <= line.box.x0), key=lambda o: -o.box.x1),
+                sorted((o for o in row if o.box.x0 >= line.box.x1), key=lambda o: o.box.x0))  # fmt: skip
+
+    for page, line in ((page, line) for page in layout.pages for line in page.lines):
+        text, box = line.text.upper(), line.box
+        of_total = any(b.page == page.number and box.y0 <= b.cy <= box.y1 and box.x0 <= b.cx <= box.x1
+                       for b in total.boxes)  # fmt: skip
+        if of_total and len(_amounts(text)) == 1:  # its label is the nearest words at its left, a code may follow it
+            left, right = beside(page, line)
+            label = next((o.text for o in left if words.search(o.text)), "")
+            after = [o.text for o in right if re.fullmatch(r"\W*[A-Za-z]{3}\W*", o.text)]
+            codes = _codes_in_order(" ".join([label if not _amounts(label) else "", text, *after]).upper())
+            if len(codes) == 1 and codes[0] != said:
+                return {**check, "detail": f"the currency read is {said}, but the total of {due:,.2f} is marked "
+                                           f"{codes[0]}: check which currency the invoice is billed in"}  # fmt: skip
+        for code, end in currency_statements(text):
+            given = _amounts(text[end:])
+            if not given:  # its amount in the next column
+                given = [v for o in beside(page, line)[1][:1] if not words.search(o.text) for v in _amounts(o.text)]
+            # An amount the total could be converted to: not a rate ("1 USD = 1.37 CAD") nor a small charge.
+            other = [v for v in given if due / 3 <= v <= due * 3 and all(abs(v - o) >= 0.005 for o in own)]
+            if code == said and len(given) == 1 and other:
+                return {**check, "detail": f"the page gives {other[0]:,.2f} as its amount in {said}, but the total "
+                                           f"read is {due:,.2f}: check which currency that total is in"}  # fmt: skip
+    return None
 
 
 def _labelled(items: list[LineReading], source: str) -> list[LineReading]:
@@ -887,6 +936,9 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
     balance = account_balance_check(layout, fields)
     if balance:
         checks.append(balance)
+    currency = currency_check(layout, fields)
+    if currency:
+        checks.append(currency)
     not_invoice = "" if credit else not_an_invoice(layout, fields, items)
     return CaptureResult(fields=fields, line_items=items, checks=checks, layout_source=layout.source,
                          page_count=len(layout.pages) + layout.pages_left_out,
