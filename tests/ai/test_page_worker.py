@@ -296,19 +296,19 @@ def test_run_queue_finishes_the_page_under_way(store, monkeypatch, tmp_path):
     its place in line, so the next run reads page 2 only."""
     settings = _settings()
     first = _process(store, settings, TWO_PAGES)
-    pages = []
+    pages, now = [], [0.0]  # a clock of the test's own: a slow computer can't use up the time before page 1 (B-3901)
+    monkeypatch.setattr(page_worker, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
 
     def slow(settings, png, model=None, should_stop=None):
-        for _ in range(15):  # 1.5 s, past the deadline below, asking to stop all the while
-            if should_stop and should_stop():
-                raise page_reader.Stopped("stopped before the page was read")
-            time.sleep(0.1)
+        now[0] += 60  # past the deadline below
+        if should_stop and should_stop():
+            raise page_reader.Stopped("stopped before the page was read")
         pages.append(png)
         return f"Page {len(pages)}\nWidget 1,234.00"
 
     _two_page_reader(monkeypatch, tmp_path, slow)
     seen = []
-    done = page_worker.run_queue(settings, store, minutes=0.6 / 60, on_result=seen.append)
+    done = page_worker.run_queue(settings, store, minutes=0.5, on_result=seen.append)
 
     assert done == [] and len(seen) == 1 and seen[0].status == "postponed", seen
     assert len(pages) == 1 and seen[0].pages == 1  # page 1 finished, page 2 not started
