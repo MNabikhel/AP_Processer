@@ -190,18 +190,75 @@ def test_in_a_browser_down_in_an_empty_account_box_reaches_the_first_offer_and_e
     assert not errors and not more
 
 
-def test_in_a_browser_a_finding_goes_to_its_box_and_f8_to_the_place_of_supply_in_error(browser, chart_company):
-    """B-4201: the tax of another province was said at the top, and F8 went round the remarks instead of the place of
-    supply; the screen never opens on that list, where a letter typed changes the province."""
-    page, errors = _review(browser, chart_company, "one_line")
-    named = "document.activeElement.name"
-    page.fill('[name="tax_total"][form="inv"]', "624.00")  # 13% of 4,800.00: Ontario's rate, not Alberta's
-    page.fill('[name="grand_total"][form="inv"]', "5424.00")
+def test_in_a_browser_only_enter_takes_the_first_offer_and_only_one_suggested_for_the_line(browser, chart_company):
+    """B-4210: ↓ to look, then Tab stored the first offer though only Enter was meant to; and with none suggested (a
+    new supplier) ↓ and Enter took the first account of the home business unit, which nobody offered for the line."""
+    page, errors = _review(browser, chart_company, "credit_note")
+    page.focus(FIRST)
+    page.keyboard.press("ArrowDown")
+    page.wait_for_selector(f"{LIST} .pk-option[aria-selected=true]")
+    page.keyboard.press("Tab")
+    assert page.input_value(FIRST) == "" and not page.query_selector(LIST)
+    page.focus(FIRST)
+    page.keyboard.press("ArrowDown")
+    page.click("#vendor-name")  # the focus leaves by the mouse
+    assert page.input_value(FIRST) == ""
+    new, more = _review(browser, chart_company, "usd_new_supplier")
+    new.focus(FIRST)
+    new.keyboard.press("ArrowDown")
+    new.wait_for_selector(f"{LIST} .pk-option")
+    assert "Suggested for this line" not in _groups(new)
+    assert not new.query_selector(f"{LIST} .pk-option[aria-selected=true]")
+    new.keyboard.press("Enter")
+    assert new.input_value(FIRST) == "" and not new.query_selector(LIST)
+    assert not errors and not more
+
+
+def _taxed_as_ontario(page) -> None:
+    """13% on an Alberta invoice: the place of supply, or the tax, is wrong."""
+    subtotal = float(page.input_value('[name="subtotal"][form="inv"]').replace(",", ""))
+    page.fill('[name="tax_total"][form="inv"]', f"{subtotal * 0.13:.2f}")
+    page.fill('[name="grand_total"][form="inv"]', f"{subtotal * 1.13:.2f}")
     page.keyboard.press("Tab")
     page.wait_for_selector('[data-live=checks] li.err[data-field-of="ship_to_province"]')
+    settle(page)
+
+
+def test_in_a_browser_f8_goes_past_the_place_of_supply_in_error_and_no_key_on_the_way_changes_it(
+    browser, chart_company
+):
+    """B-4211: F8 had the place of supply twice in its round and stayed on it, never reaching the lines; and it put
+    the focus in the list of provinces, where an account typed without looking, or ↓ Enter, changed the province."""
+    page, errors = _review(browser, chart_company, "four_lines")
+    province = '[name="ship_to_province"]'
+    before = page.input_value(province)
+    _taxed_as_ontario(page)
+    on_finding = "document.activeElement.dataset.gotoField === 'ship_to_province'"
     page.focus("#vendor-name")
     page.keyboard.press("F8")
-    assert page.evaluate(named) == "ship_to_province"
+    assert page.evaluate(on_finding)
+    page.keyboard.press("s")  # Saskatchewan, in the list
+    page.keyboard.press("ArrowDown")
+    assert page.input_value(province) == before and page.evaluate(on_finding)
+    page.keyboard.press("F8")
+    assert _focused(page) == "account 1"
+    page.keyboard.press("Shift+F8")
+    assert page.evaluate(on_finding)
+    page.keyboard.press("Enter")  # to its list, on purpose
+    assert _focused(page) == "ship_to_province" and page.input_value(province) == before
+    page.keyboard.press("F8")  # and on from there
+    assert _focused(page) == "account 1"
+    assert not errors
+
+
+def test_in_a_browser_a_finding_goes_to_its_box_and_f8_to_the_place_of_supply_in_error(browser, chart_company):
+    """B-4201: the tax of another province was said at the top, and its box had to be found by eye."""
+    page, errors = _review(browser, chart_company, "one_line")
+    named = "document.activeElement.name"
+    _taxed_as_ontario(page)
+    page.focus("#vendor-name")
+    page.keyboard.press("F8")
+    assert page.evaluate("document.activeElement.dataset.gotoField") == "ship_to_province"  # its finding (B-4211)
     page.focus("#vendor-name")
     page.click('[data-goto-field="ship_to_province"]')
     assert page.evaluate(named) == "ship_to_province"

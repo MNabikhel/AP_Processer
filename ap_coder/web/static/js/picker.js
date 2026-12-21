@@ -319,6 +319,7 @@ class Picker {
     shown = this;
     this.all = this.items();
     this.typed = typing;
+    this.onOffer = false; // ↓ opened the list on its first suggestion, not moved from since
     this.input.setAttribute("aria-expanded", "true");
     const noun = this.noun();
     listbox.setAttribute("aria-label", this.input.getAttribute("aria-label") || `${noun[0].toUpperCase()}${noun.slice(1)} list`);
@@ -361,6 +362,7 @@ class Picker {
     let groups = [];
     const maker = this.maker();
     const own = maker ? maker(this.input, typed) : null; // its own groups, already searched and ranked
+    this.offered = Boolean(own?.offered); // its first choice is one suggested for this line
     if (own) sections.push(...own.sections);
     else if (ws.length) sections.push({ label: "", items: matching(this.all, ws) });
     else {
@@ -496,6 +498,7 @@ class Picker {
   move(by) {
     const n = this.view.length;
     if (!n) return;
+    this.onOffer = false;
     const from = this.active < 0 ? (by > 0 ? -1 : n) : this.active;
     this.setActive(Math.max(0, Math.min(n - 1, from + by)));
     this.keyActive = this.active;
@@ -564,8 +567,12 @@ class Picker {
       e.preventDefault();
       if (!open) {
         this.open();
-        // an empty Account box: ↓ opens its list on the first account offered, Enter takes it (B-4203)
-        if (k === "ArrowDown" && !e.altKey && this.maker() && this.empty()) this.move(1);
+        // an empty Account box: ↓ opens its list on the first account suggested for the line, Enter takes it (B-4203);
+        // Tab doesn't, and with none suggested nothing is highlighted (B-4210)
+        if (k === "ArrowDown" && !e.altKey && this.empty() && this.offered) {
+          this.setActive(0);
+          this.onOffer = true;
+        }
       }
       else if (e.altKey && k === "ArrowUp") this.close();
       else if (!e.altKey) this.move(k === "ArrowDown" ? 1 : -1);
@@ -694,12 +701,15 @@ export function setSource(input, make) {
 }
 
 /** A list open on ``input`` drawn again with its choices as they are now (its source's came after it opened: the
-    review screen's vendor list, fetched, D-160); only the keyboard's highlight is lost. */
+    review screen's vendor list, fetched, D-160); only the keyboard's highlight is lost, save the first suggestion ↓
+    opened an Account box's list on, while it is still the first (B-4210). */
 export function refresh(input) {
   const p = pickers.get(input);
   if (!p?.isOpen()) return;
+  const offer = p.onOffer && !p.typed ? p.view[0]?.value : undefined;
   p.all = p.items();
   p.render();
+  if (offer !== undefined && p.offered && p.view[0]?.value === offer) p.setActive(0);
 }
 
 /** The page moved under an open list (a section drawn again above its box): the list goes back under its box. */
@@ -714,7 +724,8 @@ export function setAction(input, make) {
 }
 
 /** A free box's list drawn its own way, for inputs with data-picker-sections="name": ``make(input, typed)`` gives
-    {sections: [{label, items: [makeItem(...)]}], note}, searched and ranked by the page (a long list). */
+    {sections: [{label, items: [makeItem(...)]}], note, offered}, searched and ranked by the page (a long list);
+    ``offered``: the first is one suggested for this line, which ↓ in an empty box reaches. */
 export function registerSections(name, make) {
   sectionMakers.set(name, make);
 }

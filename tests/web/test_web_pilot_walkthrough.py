@@ -311,6 +311,18 @@ def test_in_a_browser_approve_stays_at_the_right_while_a_line_needs_an_account(b
     assert errors == []
 
 
+def test_in_a_browser_a_finding_about_the_place_of_supply_opens_its_folded_list(browser, store):
+    """B-4212: without a chart of accounts the list of provinces is folded under Change: a finding's button to it did
+    nothing (the button is the one ``_invoice_live.html`` draws for a tax that is not the province's)."""
+    page, errors = _review(browser, store)
+    page.evaluate("""() => { document.querySelector('.inv-supply-pick').open = false;
+        document.querySelector('[data-live=checks]').insertAdjacentHTML('beforeend',
+          '<button type="button" class="rvw-goto" data-goto-field="ship_to_province">A finding</button>'); }""")
+    page.click('[data-goto-field="ship_to_province"]:text-is("A finding")')
+    assert page.evaluate("document.activeElement.name") == "ship_to_province"
+    assert errors == []
+
+
 def test_in_a_browser_the_keyboard_focus_is_easy_to_see(browser, store):
     """A focused button or link had only a faint 18% blue glow (about 1.3:1 against the page): with the keyboard the
     tester couldn't tell where they were."""
