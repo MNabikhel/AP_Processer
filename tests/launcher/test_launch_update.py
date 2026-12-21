@@ -9,7 +9,7 @@ import json
 import os
 import shutil
 import sys
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -534,7 +534,7 @@ def test_a_database_whose_path_cannot_be_resolved_reads_as_no_version(launch, tm
 
 
 @pytest.mark.parametrize("path", [
-    Path("/srv/AP Coder/a#b ?c %20 100% Montréal/ap_coder.db"),  # a local path: its address as before (B-3808)
+    PurePosixPath("/srv/AP Coder/a#b ?c %20 100% Montréal/ap_coder.db"),  # as before (B-3808), on Windows too (B-3883)
     PureWindowsPath(r"C:\Users\pat\AP Coder\Québec #2\ap_coder.db"),
     PureWindowsPath(r"\\fileserver\home$\pat\APCoder\ap_coder.db"),  # a mapped drive resolves to one
     PureWindowsPath(r"\\10.0.0.5\partagé\Fournisseurs (2026)\ap_coder.db"),
