@@ -411,7 +411,8 @@ advice: a company's tax team has the last word.
     there (`_exempt_marks_that_stand`, B-3670). A tax legend or cell that marks a line exempt from one tax only
     ("E = PST exempt") makes it exempt from that tax alone, the others it carries worked out from its amounts
     (`coding/line_tax.py` `_exempt_from`, B-3838); the PST of a vendor that does not collect it is still due on it
-    (B-715), a person looks, and one that carries no tax is Exempt (B-3852).
+    (B-715), a person looks, and one that carries no tax is Exempt (B-3852), to check where the invoice adds up only
+    by this closer reading (B-3890).
 
 ## Place of supply
 
