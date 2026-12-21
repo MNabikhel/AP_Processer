@@ -3,20 +3,26 @@
 
 from __future__ import annotations
 
+import re
 from bisect import bisect_left
 from itertools import product
 
+from ..normalize import find_gst_numbers, find_qst_numbers, looks_like_money
 from ..types import (
     AMOUNT_FIELDS,
     EITHER_TAX,
     TAKEN_OFF,
     TWO_SUBTOTALS,
+    UNMEASURED,
+    Line,
     Reading,
 )
 from ._common import (
     _TAX_FIELDS,
     PREPAID,
 )
+from .labels import _LabelHit
+from .values import _amounts_in, _boxes, _min_conf, _span_words
 
 _RATES = {
     "gst_amount": (0.05,),
@@ -223,3 +229,54 @@ def _solve_totals(cands: dict[str, list[Reading]], line_sum: float | None) -> di
         rest = [x for x in cands.get(f, []) if x is not r]
         out[f] = [r, *sorted(rest, key=lambda x: -x.score)]
     return out
+
+
+def _beside_number(hit: _LabelHit, lines: list[Line]) -> list[Reading]:
+    """The money on the row of a tax's label that the supplier's GST/HST or QST number follows ("HST 13%
+    (123456782RT0001)  26.00"), when the row prints nothing else: with any other word on it, whose amount it is stays
+    a person's to say."""
+    line, after = hit.line, hit.line.text[hit.end :]
+    numbers = [(a, b) for _n, a, b, _ok in find_gst_numbers(after)] + [(a, b) for _n, a, b in find_qst_numbers(after)]
+    if not numbers:
+        return []
+    known = [(hit.end - len(hit.label_text), hit.end), *((hit.end + a, hit.end + b) for a, b in numbers)]
+    out: list[Reading] = []
+    for o in lines:
+        if o.box.page != line.box.page or abs(o.box.cy - line.box.cy) > 0.5 * min(o.box.height, line.box.height):
+            continue
+        text = o.text
+        for a, b in known if o is line else ():
+            text = text[:a] + " " * (b - a) + text[b:]
+        if re.search(r"[^\W\d_]", text):
+            return []
+        for value, a, b in _amounts_in(text):
+            if value and looks_like_money(text[a:b]):
+                words = _span_words(o, a, b)
+                out.append(Reading(hit.field, round(value, 2), text[a:b].strip(), _boxes(words),
+                                   0.9 * hit.strength * _min_conf(words), "label-right+adds-up" + UNMEASURED))  # fmt: skip
+    return out
+
+
+def _taxes_proven(cands: dict[str, list[Reading]], hits: dict[str, list[_LabelHit]], lines: list[Line],
+                  sign: int) -> None:  # fmt: skip
+    """The taxes printed beside the supplier's number, which no label reads (its row is the number's), added to
+    ``cands`` only when the invoice proves them: each at its tax's rate of the subtotal, and all of them together
+    exactly what is missing between the subtotal and the total read. Else nothing changes (B-3800, B-3871). ``sign``: -1 for a
+    credit printed without a sign."""
+    first = {f: cands[f][0] for f in AMOUNT_FIELDS if cands.get(f)}
+    if not {"subtotal", "grand_total"} <= set(first) or "tax_total" in first:
+        return
+    if any(TAKEN_OFF in r.method for r in first.values()):
+        return  # a deposit before or after the tax: not settled here
+    sub, charge = first["subtotal"].value, first["other_charges"].value if "other_charges" in first else 0.0
+    found: dict[str, Reading] = {}
+    for field in _TAX_FIELDS:
+        for r in [r for h in hits.get(field, []) for r in _beside_number(h, lines)] if field not in first else ():
+            r.value *= sign
+            if any(abs(r.value - rate * base) <= 0.02 for rate in _RATES[field] for base in (sub, sub + charge)):
+                if field in found and found[field].value != r.value:
+                    return
+                found[field] = r
+    read = sum(r.value for f, r in first.items() if f != "grand_total")
+    if found and abs(read + sum(r.value for r in found.values()) - first["grand_total"].value) < 0.005:
+        cands.update({f: [r] for f, r in found.items()})

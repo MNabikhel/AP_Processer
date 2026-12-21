@@ -77,6 +77,7 @@ from .spatial import (
 from .totals import (
     _RATES,
     _solve_totals,
+    _taxes_proven,
 )
 from .values import (
     _DAY_FIRST,
@@ -733,7 +734,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     items = read_line_items(layout)
     cands.setdefault("tax_total", []).extend(_us_tax_rows(cands, by_page, items, under))
     line_sum = round(sum(i.amount for i in items if i.amount is not None), 2) if items else None
-    cands = _solved_totals(cands, line_sum, items)
+    cands = _solved_totals(cands, line_sum, items, hits, layout)
     _tax_named_by_page(cands, plain(layout.text()))
     for field, readings in cands.items():
         readings.sort(key=lambda r: -r.score) if field not in AMOUNT_FIELDS else None
@@ -785,12 +786,17 @@ def _us_tax_rows(cands: dict[str, list[Reading]], by_page: dict[int, list[Line]]
 
 
 def _solved_totals(
-    cands: dict[str, list[Reading]], line_sum: float | None, items: list[LineReading]
+    cands: dict[str, list[Reading]],
+    line_sum: float | None,
+    items: list[LineReading],
+    hits: dict[str, list[_LabelHit]],
+    layout: DocLayout,
 ) -> dict[str, list[Reading]]:
     """``_solve_totals``, then every total held to check (``TAKEN_OFF``) when a deposit, a prepayment or a holdback is
     printed, before or after a printed total: the totals may add up without it, and it is dropped, but whether the
     total before or after it is posted is still AP's call (D-47). Not a line item's own words ("Holdback release -
-    Phase 1"), nor a row of nothing taken off ("Holdback 0.00")."""
+    Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). Last, the taxes beside the supplier's number that these
+    totals prove (``_taxes_proven``)."""
     rows = [b for item in items for b in item.boxes]
     taken_off = any(
         TAKEN_OFF in r.method
@@ -803,6 +809,7 @@ def _solved_totals(
         for r in cands.get("grand_total", []):
             if TAKEN_OFF not in r.method:
                 r.method += TAKEN_OFF
+    _taxes_proven(cands, hits, list(layout.lines()), -1 if credit_printed_positive(layout) else 1)
     return cands
 
 

@@ -365,6 +365,134 @@ def test_a_receipts_tax_lines_with_the_number_in_brackets_or_the_rate_first_are_
     assert (f["subtotal"].value, f["hst_amount"].value, f["grand_total"].value) == (112.99, 14.69, 127.68)
 
 
+_TAX_NUMBER_HEAD = [
+    (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"), (400, 60, "INVOICE"),
+    (400, 76, "Invoice #: LP-3301"), (400, 92, "Date: 2026-04-15"), (50, 160, "Description"), (500, 160, "Amount"),
+    (50, 178, "Business cards"), (500, 178, "200.00"), (380, 260, "Subtotal"), (500, 260, "200.00"),
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("row", [
+    [(250, 276, "HST 13% (123456782RT0001)"), (500, 276, "26.00")],
+    [(250, 276, "HST #123456782RT0001 13%"), (500, 276, "26.00")],
+    [(250, 276, "HST (123456782RT0001) @ 13%"), (500, 276, "26.00")],
+    [(250, 276, "HST 13% (123456782RT0001) $26.00")],
+    [(250, 276, "TVH 13 % (123456782RT0001)"), (500, 276, "26.00")],
+    [(250, 276, "TVH 13 % (123456782 RT0001)  26.00 $")],
+])  # fmt: skip
+def test_a_tax_line_with_the_suppliers_number_and_the_rate_gives_its_amount(tmp_path, row):
+    """B-3800: B-329 read "TPS (123456782RT0001)  $3.82"; the same line with the rate printed too, before or after the
+    number, or with a "#", lost its amount: no HST, and the totals did not add up."""
+    cells = [*_TAX_NUMBER_HEAD, *row, (380, 308, "Total"), (500, 308, "226.00")]
+    f = analyze(_pdf(tmp_path / "tax.pdf", cells), tables=False).fields
+    assert (f["hst_amount"].value, f["grand_total"].value) == (26.0, 226.0)
+
+
+@pytest.mark.parametrize("row", [
+    "GST/HST Reg. No. 123456782RT0001", "GST/HST # 123456782 RT0001", "HST 13% (123456782RT0001)",
+    "HST #123456782RT0001 13%", "TPS/TVH no d'inscription : 123456782 RT0001", "No de TPS/TVH : 123456782RT0001",
+    "TVH 13 % (123456782RT0001)", "TVQ (1234567890TQ0001)",
+])  # fmt: skip
+def test_a_tax_line_with_the_suppliers_number_and_no_amount_gives_no_tax(tmp_path, row):
+    """B-3800, B-329's other half: the supplier's number on a tax's line with no amount printed is no amount, and its
+    digits never become the tax."""
+    cells = [*_TAX_NUMBER_HEAD, (250, 276, row), (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "reg.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
+@pytest.mark.parametrize("row", [
+    "HST 13% 123456782RT0001", "GST/HST #123456782RT0001 13%", "TVH 13 % 123456782RT0001",
+    "TVQ 9,975 % 1234567890TQ0001",
+])  # fmt: skip
+def test_the_suppliers_number_and_the_rate_alone_take_no_figure_from_the_lines_below(tmp_path, row):
+    """B-3816: the supplier's number and the rate printed in a heading, a figure on a line under them. B-3800 read
+    such a row as a tax line, and with no amount on it looked below and took the figure as the tax."""
+    cells = [*_TAX_NUMBER_HEAD, (50, 108, row), (50, 124, "12.50"), (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "reg.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
+@pytest.mark.parametrize("row", [
+    [(250, 276, "HST 13% (123456782RT0001)  15.04.2026")], [(250, 276, "GST/HST #123456782RT0001 13% 31.12.2026")],
+    [(250, 276, "HST 13% (123456782RT0001)"), (500, 276, "15.04.2026")],
+    [(250, 276, "TVQ 9,975 % 1234567890TQ0001"), (500, 276, "31.12.26")],
+    [(250, 276, "TPS 5 % 123456782RT0001"), (500, 276, "(905) 555-0199")],
+    [(250, 276, "GST/HST #123456782RT0001 13%"), (500, 276, "1234")],
+])  # fmt: skip
+def test_a_date_or_a_phone_beside_the_suppliers_number_and_the_rate_is_no_tax(tmp_path, row):
+    """B-3828: only money printed on the row of the supplier's number and the rate is its tax. B-3800 read such a row
+    as a tax line and took a date's day and month ("15.04"), a phone number's last part or a bare figure to its right
+    as the tax, where main read no tax from it."""
+    cells = [*_TAX_NUMBER_HEAD, *row, (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "dated.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
+@pytest.mark.parametrize("row", [
+    [(50, 108, "GST/HST 13% 123456782RT0001"), (300, 108, "$1,234.56")],
+    [(50, 108, "TPS/TVH 5 % (123456782RT0001)"), (520, 108, "1,234.56")],
+    [(50, 740, "HST 13% 123456782RT0001 $1,234.56")],
+    [(200, 276, "HST 13% (123456782RT0001) 350.00")],
+])  # fmt: skip
+def test_money_beside_the_suppliers_number_and_the_rate_that_is_no_tax_at_that_rate_is_no_tax(tmp_path, row):
+    """B-3864: B-3800 read a row printing the supplier's number and the rate as a tax line and took any money on it,
+    or level with it to its right, as the tax: an amount due in the heading or a figure in the footer became the HST of
+    an invoice with none, where main read no tax from such a row. Its tax is the rate of an amount printed on the
+    page."""
+    cells = [*_TAX_NUMBER_HEAD, *row, (380, 308, "Total"), (500, 308, "200.00")]
+    got = read_fields(build_layout(_pdf(tmp_path / "money.pdf", cells)))
+    assert [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]] == []
+
+
+def test_the_base_beside_the_suppliers_number_and_the_rate_is_not_its_tax(tmp_path):
+    """B-3864: the amount taxed printed on the row of the supplier's number and the rate, the tax in the amount
+    column: the amount taxed is no tax (main read no tax from the row; B-3800 read the 200.00)."""
+    cells = [*_TAX_NUMBER_HEAD, (200, 276, "HST 13% (123456782RT0001) 200.00"), (500, 276, "26.00"),
+             (380, 308, "Total"), (500, 308, "226.00")]  # fmt: skip
+    got = read_fields(build_layout(_pdf(tmp_path / "base.pdf", cells)))
+    assert 200.0 not in [r.value for f in ("gst_amount", "hst_amount", "qst_amount", "tax_total") for r in got[f]]
+
+
+@pytest.mark.parametrize("row", ["HST (123456782RT0001) 26.00", "TVH (123456782 RT0001)  26,00 $"])
+def test_the_suppliers_number_in_brackets_and_the_tax_on_one_line_keep_the_tax(tmp_path, row):
+    """B-3864 keeps B-3800's reading of B-329's form with the tax on its line: no rate printed, the tax is one of the
+    HST's rates (13%) of the subtotal printed."""
+    cells = [*_TAX_NUMBER_HEAD, (250, 276, row), (380, 308, "Total"), (500, 308, "226.00")]
+    f = analyze(_pdf(tmp_path / "tax.pdf", cells), tables=False).fields
+    assert (f["hst_amount"].value, f["grand_total"].value) == (26.0, 226.0)
+
+
+@pytest.mark.parametrize(("row", "total"), [
+    ([(50, 108, "HST 13% 123456782RT0001"), (330, 108, "26.00")], "200.00"),
+    ([(50, 740, "GST/HST (123456782RT0001) @ 13% 26.00")], "200.00"),
+    ([(250, 276, "HST 13% (123456782RT0001)"), (500, 276, "26.00")], "236.00"),
+    ([(60, 276, "Fuel levy 5%"), (250, 276, "GST/HST 123456782RT0001"), (500, 276, "10.00")], "210.00"),
+    ([(60, 276, "GST/HST 123456782RT0001"), (330, 276, "Fuel levy 5%"), (500, 276, "10.00")], "210.00"),
+])  # fmt: skip
+def test_a_tax_beside_the_suppliers_number_counts_only_when_the_totals_prove_it(tmp_path, row, total):
+    """B-3871: 26.00 is 13% of the 200.00 printed, but the invoice's own total is 200.00 (no tax), or 236.00 (something
+    else is missing): the rate alone made it the HST. A row naming something else ("Fuel levy") is no tax's row."""
+    cells = [*_TAX_NUMBER_HEAD, *row, (380, 308, "Total"), (500, 308, total)]
+    f = analyze(_pdf(tmp_path / "unproven.pdf", cells), tables=False).fields
+    taxes = [f[k].value for k in ("gst_amount", "hst_amount", "qst_amount", "tax_total") if k in f]
+    assert [v for v in taxes if v is not None] == []
+    assert (f["subtotal"].value, f["grand_total"].value) == (200.0, float(total))
+
+
+def test_two_taxes_beside_the_suppliers_numbers_are_proven_together(tmp_path):
+    """B-3871: the GST and the QST each beside its number, on a credit printed without signs: each at its rate of the
+    subtotal, together the whole difference to the total. A person still confirms them."""
+    cells = [(50, 60, "Imprimerie Exemple inc."), (400, 60, "CREDIT NOTE"), (400, 76, "Credit note #: CN-3301"),
+             (400, 92, "Date: 2026-04-15"), (380, 260, "Subtotal"), (500, 260, "200.00"),
+             (200, 276, "TPS 5 % (123456782RT0001)"), (500, 276, "10,00"),
+             (200, 292, "TVQ 9,975 % 1234567890TQ0001"), (500, 292, "19,95"),
+             (380, 308, "Total"), (500, 308, "229.95")]  # fmt: skip
+    f = analyze(_pdf(tmp_path / "two.pdf", cells), tables=False).fields
+    assert (f["gst_amount"].value, f["qst_amount"].value, f["grand_total"].value) == (-10.0, -19.95, -229.95)
+    assert (f["gst_amount"].status, f["qst_amount"].status) == ("likely", "likely")
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 
