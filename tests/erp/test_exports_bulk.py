@@ -37,6 +37,34 @@ def test_export_batch_lifecycle(demo_store):
     assert store.export_batch(batch + 1) is None
 
 
+def test_a_batch_records_who_made_it(demo_store):
+    batch = demo_store.create_export_batch([i["id"] for i in demo_store.unexported_approved()], "csv", actor="jane")
+    assert demo_store.export_batch(batch)["actor"] == "jane"
+
+
+def test_a_batch_is_undone_only_once(demo_store):
+    """A second undo of the same batch (two tabs open) is refused: the audit trail has one undo, and who undid the
+    batch stays the person who did."""
+    batch = demo_store.create_export_batch([i["id"] for i in demo_store.unexported_approved()], "csv", actor="jane")
+    assert demo_store.undo_export_batch(batch, actor="jane") == 2
+    with pytest.raises(ValueError):
+        demo_store.undo_export_batch(batch, actor="bob")
+    assert demo_store.export_batch(batch)["undone_by"] == "jane"
+    assert len(demo_store.events(actions=["export_undone"])) == 1
+
+
+def test_undoing_a_batch_puts_back_only_its_own_invoices(demo_store):
+    """The earlier of two batches is undone: its invoice is ready to export again, still approved; the later batch's
+    invoice stays exported in its own batch (else it could go into the ERP twice)."""
+    first, second = sorted(i["id"] for i in demo_store.unexported_approved())
+    earlier = demo_store.create_export_batch([first], "csv", actor="jane")
+    later = demo_store.create_export_batch([second], "csv", actor="jane")
+    assert demo_store.undo_export_batch(earlier, actor="jane") == 1
+    assert [i["id"] for i in demo_store.unexported_approved()] == [first]
+    assert demo_store.get_invoice(first)["status"] == APPROVED
+    assert demo_store.batch_invoice_ids(later) == [second]
+
+
 def test_a_batch_of_more_invoices_than_sqlite_takes_variables(demo_store, monkeypatch, few_sql_variables):
     """Ticking every invoice: more ids than an older SQLite build takes as bound variables (999)."""
     ready = [i["id"] for i in demo_store.unexported_approved()]
