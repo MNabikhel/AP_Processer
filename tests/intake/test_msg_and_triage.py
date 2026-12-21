@@ -323,6 +323,34 @@ def test_every_bank_detail_change_is_flagged(subject, body, docs):
             assert dec.kind == triage.INVOICE
 
 
+# A vendor's letter that asks, only after a long first part, to pay into a new account.
+LETTER = _pdf("Northwind Supplies", "Dear accounts payable team,",
+              *["Thank you for the years of working together on your projects in the region and the"] * 10,
+              "From the first of next month please note our new bank details:",
+              "Transit 12345 Institution 004 Account 7654321")  # fmt: skip
+VOID_CHEQUE = _pdf("Northwind Supplies", "VOID CHEQUE", "Transit 12345 Institution 004 Account 7654321")
+
+
+@pytest.mark.parametrize(
+    "subject, body, docs",
+    [
+        ("Invoice 4471 and our new bank details", "Invoice attached.", (("i.pdf", INVOICE),)),  # the subject only
+        ("For your records", "Please see attached.", (("new_bank_details.pdf",
+                                                        _pdf("Northwind Supplies", "Transit 12345 Account 7654321")),)),
+        ("A letter from Northwind Supplies", "Please read the letter attached.", (("letter.pdf", LETTER),)),
+        ("For your records", "Please see attached.", (("scan0001.pdf", VOID_CHEQUE),)),
+    ],
+    ids=["in the subject", "in the file name", "far down a letter", "a void cheque"],
+)  # fmt: skip
+def test_a_bank_detail_change_is_flagged_wherever_it_is_said(subject, body, docs):
+    """Said only in the subject, the file name, past a letter's first lines, or shown by a void cheque: still possible
+    fraud, and the attachment that asks it is held for a person, never read as an invoice."""
+    t = _kind(subject, body, *docs)
+    assert t.possible_fraud and t.needs_person and "bank details" in " ".join(t.reasons)
+    for doc, dec in t.documents:
+        assert dec.kind == (triage.INVOICE if doc.name == "i.pdf" else triage.BANK_CHANGE)  # an invoice is still read
+
+
 def test_a_reminder_with_the_invoice_attached_sends_the_invoice_to_the_queue():
     t = _kind("PAST DUE: invoice 4471", "Copy attached.", ("inv.pdf", INVOICE))
     assert t.kind == triage.INVOICE and t.documents[0][1].kind == triage.INVOICE
@@ -426,6 +454,16 @@ def test_unpack_sorts_attachments_and_logs_each_email(tmp_path):
     )
     (tmp_path / "emails" / "triage.jsonl").open("a", encoding="utf-8").write("not json\n")  # a damaged line is skipped
     assert len(triage_log(tmp_path)) == 3
+
+
+def test_a_bank_detail_letter_is_held_for_a_person_and_never_sent_to_the_review_queue(tmp_path):
+    _eml(tmp_path / "v.eml", "For your records", "Please see attached.", ("scan0001.pdf", VOID_CHEQUE),
+         ("letter.pdf", LETTER))  # fmt: skip
+    (v,) = unpack_folder(tmp_path, now=time.time() + 60)
+    assert v.triage.kind == triage.BANK_CHANGE and v.triage.possible_fraud
+    assert v.saved == [] and [p.name for p in v.held] == ["v - scan0001.pdf", "v - letter.pdf"]
+    assert {p.parent.name for p in v.held} == {PERSON_FOLDER}
+    assert (tmp_path / "emails" / PERSON_FOLDER / "v.eml").exists()
 
 
 def test_what_a_person_does_with_an_email_set_aside(tmp_path):
