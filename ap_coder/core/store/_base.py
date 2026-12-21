@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextvars
 import datetime as dt
+import functools
 import json
 import re
 import sqlite3
@@ -575,6 +576,13 @@ def fold_text(value: Any) -> Any:
     text = str(value)
     if text.isascii():
         return text.lower()
+    return _folded(text)
+
+
+@functools.lru_cache(maxsize=8192)
+def _folded(text: str) -> str:
+    """``fold_text`` of text beyond plain ASCII, kept: a chart has one description on each of its business units, and a
+    search that finds nothing folds every one of them (B-3874)."""
     decomposed = unicodedata.normalize("NFKD", text)
     return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold().translate(_LIGATURES)
 

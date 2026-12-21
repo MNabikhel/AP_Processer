@@ -3,7 +3,9 @@ the chart held in memory (``core/chart.AccountPairs``) does, never holding it wh
 
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -223,6 +225,30 @@ def test_a_search_folds_the_business_units_names_once_not_for_each_word_typed(tm
         assert pairs.search(typed, most=1000), typed
     assert [row[0] for row in pairs.search("levis 100212 entretien")] == ["100212.6420"]
     assert len(folded) <= len(names), f"{len(folded)} names folded for {len(names)} business units"
+
+
+def test_a_search_folds_a_description_once_not_on_each_business_unit_that_has_it(tmp_path, monkeypatch):
+    """B-3874: past B-3812 a search that finds nothing folded every description with an accent, one on each business
+    unit: ten times the time on a made-up chart of 100,000 accounts named in French. Each is folded once."""
+    from ap_coder.core.chart import BuRow, ChartRow
+    from ap_coder.core.store import _base
+
+    store = Store(tmp_path / "ap.db")
+    units = [BuRow(f"{100200 + i}", f"Yard {i}", "00100", "JB", "") for i in range(40)]
+    store.import_business_units(units)
+    store.import_chart([ChartRow(u.code, "6420", "", "Remblai \u00e9tanche", 7, "", "", "00100") for u in units])
+    pairs = store.account_pairs()
+    assert isinstance(pairs, IndexedPairs)
+    folded: list[str] = []
+
+    def counted(form, text):
+        folded.append(text)
+        return unicodedata.normalize(form, text)
+
+    monkeypatch.setattr(_base, "unicodedata", SimpleNamespace(normalize=counted, combining=unicodedata.combining))
+    assert pairs.search("zzzz") == []
+    assert len(pairs.search("etanche", most=1000)) == 40
+    assert folded == ["Remblai \u00e9tanche"]
 
 
 def test_a_business_units_report_with_its_companies_unpadded_gives_each_companys_units(tmp_path):
