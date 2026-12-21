@@ -119,6 +119,22 @@ def test_a_person_has_one_bulk_approval_at_a_time_and_its_page_is_theirs(store, 
     assert client.get("/review/bulk/status?job=999").status_code == 404
 
 
+def test_each_approval_of_a_bulk_approval_is_recorded_as_one_in_bulk_by_the_person_who_asked(store, monkeypatch):
+    """The audit trail says who approved each invoice and that nobody opened it (a bulk approval), and the training
+    set leaves out what nobody checked on its page."""
+    from ap_coder.ai.training_export import training_invoices
+
+    monkeypatch.setattr(review, "BULK_WAIT", 0.1)
+    monkeypatch.setenv("AP_REVIEWER", "Pat Doe")
+    ids = _clean(store, 2)
+    client_for(store).post("/review/bulk-approve", data={"ids": [str(i) for i in ids]}, headers=PAGE)
+    assert _ended(store)["approved"] == ids
+    approvals = [store.events(i, actions=["approved"])[0] for i in ids]
+    assert all(e["actor"] == "Pat Doe" and e["detail"]["bulk"] is True for e in approvals), approvals
+    picked = training_invoices(store)
+    assert picked["bulk"] == 2 and not set(ids) & {i["id"] for i in picked["invoices"]}
+
+
 def test_an_invoice_edited_or_acted_on_while_the_job_ran_is_left_for_a_person(store, monkeypatch):
     """The job checks each invoice as it comes to it: one someone has edits of on its review screen is left for that
     screen, one approved meanwhile by someone else is left (never approved twice), one no longer the invoice the
