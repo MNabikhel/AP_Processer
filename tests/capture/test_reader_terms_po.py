@@ -74,6 +74,10 @@ _TABLE = [
         ("Net 30 jours, relevé émis à la fin du mois", "Net 30"),  # a statement's date, not the terms (B-3815)
         ("Conditions : Fin du mois suivant", None),  # the end of the next month, never the invoice's (B-3843)
         ("Conditions : 30 jours fin du mois suivant", "Net 30"),  # (as before B-3815)
+        ("Conditions : Fin du mois de livraison", None),  # (B-3869)
+        ("Conditions : Fin du mois   suivant", None),
+        ("Conditions : 30 jours fin du mois le 10", "Net 30"),
+        ("30 jours fin du mois", "Net 30 EOM"),
         ("Visa", None),
     ],
 )

@@ -648,12 +648,9 @@ _DISCOUNT_SENTENCE = re.compile(r"(?i)^\W*\d{1,2}(?:[.,]\d{1,2})?\s*%\s*(?:disco
 
 # End of month, said of the net days themselves ("Net 30 EOM", "30 days end of month", "Net 30 days from end of
 # month", "within 30 days of month end", "2/10 EOM", "Net EOM"): not a month's end said of something else
-# ("Statements are issued at the end of the month"). French "fin de mois" or "fin du mois" ("30 jours fin du mois"), but
-# not "fin du mois suivant" (the next month's end) or "fin du mois le 10" (``coding.terms._EOM``).
-_EOM_WORDS = (
-    r"(?:eom|e\.o\.m\.?|end\s*of\s*(?:the\s*)?month|month\s*end|fin\s*de\s*mois|"
-    r"fin\s*du\s*mois(?!\s*(?:suivant|prochain|qui\s*suit|d\W?apres|le\s*\d)))"
-)
+# ("Statements are issued at the end of the month"). "Fin du mois" is left to ``parse_terms``
+# (``coding.terms._eom_written_out``).
+_EOM_WORDS = r"(?:eom|e\.o\.m\.?|end\s*of\s*(?:the\s*)?month|month\s*end|fin\s*de\s*mois)"
 
 _EOM_ATTACHED = re.compile(
     r"\d{1,3}(?:st|nd|rd|th)?\s*(?:days?|jours?|months?|mois)?\s*(?:net\s*)?"
@@ -702,12 +699,17 @@ _UNGLUE = [
 _NET_ORDINAL_DAYS = re.compile(r"\bnet\s*(\d{1,3})(?:st|nd|rd|th)(?!\s*(?:prox|following|of|month))")
 
 
+# "Fin du mois   suivant": the next month's end, set wide, is one phrase and not the end of the invoice's month (B-3869).
+_NEXT_MONTHS_END = re.compile(r"(?i)(?<=mois)\s{2,}(?=suivant|prochain|qui\s*suit)")
+
+
 def _terms_phrase(text: str) -> str:
     """The terms phrase at the start of ``text`` (a terms label's value, or a sentence): up to the next sentence, wide
     gap or label, with a discount stated in the next sentence."""
     text = unicodedata.normalize("NFKC", text)  # a speck read as a middle dot is a space later, not a gap
     for rx, sub in _UNGLUE:
         text = rx.sub(sub, text)
+    text = _NEXT_MONTHS_END.sub(" ", text)
     label = _TERMS_LABEL_WORDS.match(text)
     start = label.end() if label else 0
     sentences = []
