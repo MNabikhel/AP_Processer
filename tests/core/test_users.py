@@ -469,6 +469,17 @@ def test_an_admins_reset_of_the_authenticator_means_setting_it_up_again(store, c
     assert reset["actor"] == "Boss" and reset["detail"]["username"] == "ann"
 
 
+def test_an_account_turned_off_half_way_through_its_login_gets_no_further(store, clock):
+    uid, secret = _set_up(store, clock)
+    assert store.authenticate("ann", GOOD, "10.0.0.5")  # the password right, the code still to come
+    store.deactivate_user(uid, actor="Boss")
+    with pytest.raises(LoginRefused):
+        store.check_code(uid, _code(secret, clock), "10.0.0.5")
+    # The code checked just before the account was turned off, its session made just after: no login either.
+    token = store.start_session(uid, "10.0.0.5")
+    assert store.session_user(token) is None
+
+
 def test_a_session_of_an_account_without_its_authenticator_set_up_is_no_login(store, clock):
     uid = store.add_user("ann", GOOD)
     token = store.start_session(uid)  # one made by an older AP Coder, with a password alone

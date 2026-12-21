@@ -403,6 +403,19 @@ def test_the_password_policy_still_takes_good_passwords(password):
     assert users.password_problem(password, "cleo", "Cleo Tester") == ""
 
 
+@pytest.mark.parametrize("chosen", ["Pat.Tester01", "my pat.tester01 password", "pat tester smith"])
+def test_the_password_page_refuses_a_new_password_that_is_the_persons_username_or_name(store, chosen):
+    uid = store.add_user("pat.tester01", GOOD, display_name="Pat Tester Smith")
+    with store._conn() as conn:
+        conn.execute("UPDATE users SET must_change = 0 WHERE id = ?", (uid,))
+    enrol(store, uid)
+    client = client_of(app_for(store))
+    log_in(client, "pat.tester01")
+    answer = client.post("/account/password", data={"current": GOOD, "new": chosen, "again": chosen}, headers=PAGE)
+    assert answer.status_code == 400 and answer.json()["error"] == users.EASY_PASSWORD
+    assert store.authenticate("pat.tester01", GOOD, "10.0.0.5")["id"] == uid  # the password is as it was
+
+
 # --- 11. A new session token at a password change ---------------------------------------------------------------------
 
 
