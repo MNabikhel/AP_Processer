@@ -16,8 +16,9 @@ Signature logos and other small inline pictures are left out: an image reference
 text (a Content-ID) or smaller than ``MIN_IMAGE_BYTES`` is not an invoice, nor is Exchange's ATT00001.htm, a calendar
 invite or Outlook's winmail.dat next to the invoice. Any other attachment left out (a zip, a Word file, one that
 cannot be read) makes the email wait for a person, with the reason (``Mail.left_out``). An email attached as a file
-(.eml, .msg) is opened like a forwarded one. A picture sent with a PDF's name (a phone's photo) is kept as the picture
-it is, as in the invoices folder.
+(.eml, .msg) is opened like a forwarded one, as is a signed email saved from classic Outlook (S/MIME). One
+encrypted, or signed in one piece (smime.p7m), cannot be opened: it waits for a person, saying so. A picture sent with
+a PDF's name (a phone's photo) is kept as the picture it is, as in the invoices folder.
 
 An email that cannot be read (damaged, far too large, or emails forwarded inside each other hundreds of
 times) moves to ``emails/could not read`` with the reason, so it never stops the other files. One still being copied
@@ -31,6 +32,7 @@ import base64
 import binascii
 import email
 import email.errors
+import email.parser
 import email.policy
 import hashlib
 import json
@@ -59,6 +61,8 @@ MAX_PARTS = 500  # attachments and text parts read from one email
 MAX_BOUNDARY_LINES = 5_000  # lines starting "--" (each part has one): an email with more is not parsed at all
 LOGO = "(a small or inline picture, e.g. a logo)"
 SIGNATURE = "(a digital signature or contact card)"
+SMIME = "(a signed or encrypted email, S/MIME, that AP Coder cannot open)"
+SIGNED_NOTHING = "(a signed email, S/MIME, in which AP Coder found no invoice)"
 NO_INVOICE = "(the email's own text or a calendar invite)"
 CUT_OFF = "the end of the email (missing: it was cut off, or still being copied, when it was read)"
 OUTLOOK_FORMATTING = "(Outlook's formatting, winmail.dat)"  # it holds the attachments when nothing else came
@@ -67,6 +71,7 @@ _NO_INVOICE_SUFFIXES = {".txt", ".htm", ".html", ".ics"}
 _FOOTER = re.compile(r"att\d+", re.IGNORECASE)  # Exchange's ATT00001.htm / .txt: the email's text after an attachment
 _INVOICE_NUMBER = re.compile(r"(?<![a-z])inv[\s_#.-]*\d", re.IGNORECASE)  # a name such as "INV-4471", "inv_4471"
 _TNEF_TYPES = {"application/ms-tnef", "application/vnd.ms-tnef"}
+_PKCS7_TYPES = {"application/pkcs7-mime", "application/x-pkcs7-mime"}  # an email signed in one piece, or encrypted
 _SIGNATURE_TYPES = {"application/pkcs7-signature", "application/x-pkcs7-signature", "application/pgp-signature",
                     "application/pgp-keys", "text/vcard", "text/x-vcard"}  # fmt: skip
 _SIGNATURE_SUFFIXES = {".p7s", ".asc", ".sig", ".vcf"}
@@ -232,6 +237,9 @@ def _not_read(name: str, content_type: str, content: bytes = b"") -> str:
     ext = Path(name).suffix.lower()
     if content_type in _TNEF_TYPES or name.lower() == "winmail.dat":
         return OUTLOOK_FORMATTING
+    # Not MIME (nothing in it can be read without opening it), or typed as a signed email but not one (a .msg's).
+    if content_type in _PKCS7_TYPES or content_type == "multipart/signed" or ext == ".p7m":
+        return SMIME
     plain = ext in _NO_INVOICE_SUFFIXES or (not ext and content_type in _NO_INVOICE_TYPES)
     if plain and not _may_be_invoice(name, content_type, content):
         return NO_INVOICE
@@ -260,25 +268,41 @@ def _email_kind(name: str, content_type: str) -> str:
     return ".eml" if suffix == ".eml" or content_type == "message/rfc822" else ""
 
 
-def _open_attached(mail: Mail, name: str, kind: str, content: bytes, depth: int, opened: _Opened) -> None:
+def _signed_email(content_type: str, content: bytes) -> bool:
+    """A signed email classic Outlook keeps as one attachment: typed multipart/signed, its bytes the whole signed
+    email, their own Content-Type multipart/signed with a boundary ([MS-OXOSMIME] 2.1.3.1). Anything else so typed (a
+    PDF, the email's parts without its headers) is kept as a file is, never read as an email with nothing in it
+    (B-3831)."""
+    if content_type != "multipart/signed":
+        return False
+    head = email.parser.BytesHeaderParser().parsebytes(content[:65_536])
+    try:
+        return head.get_content_type() == "multipart/signed" and bool(head.get_boundary())
+    except Exception:  # noqa: BLE001 - a boundary in a character set Python can't decode ("idna"): not opened (B-3846)
+        return False
+
+
+def _open_attached(mail: Mail, name: str, kind: str, content: bytes, depth: int, opened: _Opened) -> Mail | None:
     """Add the email attached to ``mail`` as a file (``kind`` .eml or .msg) as a forwarded email is: no deeper
-    than ``MAX_FORWARD_DEPTH``, and all of them together no larger than one email may be."""
+    than ``MAX_FORWARD_DEPTH``, and all of them together no larger than one email may be. The email read (None: not
+    opened)."""
     label = name or f"an attached email{kind}"
     if depth >= MAX_FORWARD_DEPTH:
         mail.skipped.append(f"emails forwarded more than {MAX_FORWARD_DEPTH} levels deep (not opened)")
-        return
+        return None
     opened.bytes += len(content)
     opened.lines += content.count(b"\n--")
     if opened.bytes > MAX_EMAIL_BYTES or opened.lines > MAX_BOUNDARY_LINES:
         mail.skipped.append(f"{label} (not opened: the emails attached to this one are too large together)")
-        return
+        return None
     try:
         inner = (read_msg_mail if kind == ".msg" else read_eml)(content, depth + 1, opened)
     except Exception as exc:  # noqa: BLE001 - one damaged attached email: the rest of this one is still read
         why = str(exc) if isinstance(exc, UnreadableEmail) else f"it is damaged ({type(exc).__name__})"
         mail.skipped.append(f"{label} (an attached email that could not be read: {why})")
-        return
+        return None
     mail.add(inner)
+    return inner
 
 
 def _in_base64(part: EmailMessage) -> bool:
@@ -314,9 +338,18 @@ def read_msg_mail(raw: bytes, depth: int = 0, opened: _Opened | None = None) -> 
         raise UnreadableEmail(str(exc)) from None
     mail = Mail(msg.subject, msg.sender, msg.body, skipped=list(msg.skipped))
     for a in msg.attachments:
-        kind = _email_kind(a.name, a.content_type)
+        # A signed email from classic Outlook: one attachment, the whole multipart/signed email, its MIME type saying so
+        # whatever its name ([MS-OXOSMIME] 2.1.3.1); read as the same email saved as .eml is (the signature skipped).
+        signed = _signed_email(a.content_type, a.data)
+        kind = ".eml" if signed else _email_kind(a.name, a.content_type)
         if kind:
-            _open_attached(mail, a.name, kind, a.data, depth, opened)
+            inner = _open_attached(mail, a.name, kind, a.data, depth, opened)
+            # That attachment is this email itself: its end missing is this email's, as in the same .eml (B-3846).
+            if signed and inner is not None:
+                mail.cut_off |= inner.cut_off
+                # Nothing came out of it: a person looks, as when it was not opened (damaged, or words only: B-3878).
+                if not (inner.found or inner.sheets or inner.left_out or inner.cut_off):
+                    mail.skipped.append(f"{a.name or 'an unnamed attachment'} {SIGNED_NOTHING}")
         else:
             _keep(mail, a.name, a.content_type, a.data, inline=a.inline)
     return mail
