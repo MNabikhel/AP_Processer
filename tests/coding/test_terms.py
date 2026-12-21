@@ -307,6 +307,45 @@ def test_what_follows_a_new_spelling_of_end_of_month_is_read_before_it_counts(te
     assert (sent_due(coding) is None) == (key == "")
 
 
+@pytest.mark.parametrize(
+    "terms, discount_by, key",
+    [
+        # The same terms in English and in French
+        ("Net 30 days E.O.M. / Net 30 jours fin du mois", None, "Net 30 EOM"),
+        ("Net 30 jours fin du mois/Net 30 days E.O.M.", None, "Net 30 EOM"),
+        ("Terms / Conditions: Net 30 E.O.M. - 30 jours fin du mois", None, "Net 30 EOM"),
+        ("Net 30 E.O.M. (30 jours fin du mois)", None, "Net 30 EOM"),
+        ("2% 10 days, Net 30 E.O.M. / 2% 10 jours, net 30 jours fin du mois", dt.date(2026, 4, 10), "2/10 EOM Net 30"),
+        # A purchase order's or a customer's number: no days
+        ("Net 30 E.O.M. PO 4471", None, "Net 30 EOM"),
+        ("Net 30 E.O.M., PO #4471", None, "Net 30 EOM"),
+        ("PO 4471, Net 30 E.O.M.", None, "Net 30 EOM"),
+        ("2/10 Net 30 E.O.M. Customer 1201", dt.date(2026, 4, 10), "2/10 EOM Net 30"),
+        ("30 jours fin du mois, PO 4471", None, "Net 30 EOM"),
+    ],
+)
+def test_end_of_month_terms_said_in_two_languages_or_beside_a_number_count_from_it(terms, discount_by, key):
+    """B-3896: B-3887 took a second number beside "E.O.M." for other days: the same terms said in French too, or a PO
+    number, sent 9 April for an invoice of 10 March, not 30 April (and a discount's day, 20 March for 10 April)."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0}
+    assert terms_key(terms) == key
+    assert (payment(coding).discount_by, sent_due(coding)) == (discount_by, dt.date(2026, 4, 30))
+
+
+@pytest.mark.parametrize(
+    "terms, key",
+    [
+        ("Net 60 days E.O.M. / Net 30 jours fin du mois", "Net 60"),  # two terms: as before, never one of them
+        ("Net 30 E.O.M. / 30 jours fin du mois suivant", "Net 30"),
+        ("Net 30 E.O.M. or 45 days, PO 4471", "Net 30"),
+        ("Net 30 E.O.M. April 2026", "Net 30"),
+        ("PO 4471, E.O.M.", ""),
+    ],
+)
+def test_two_terms_or_a_later_months_end_beside_end_of_month_read_as_before(terms, key):
+    assert terms_key(terms) == key
+
+
 @pytest.mark.parametrize("terms, key", [("30 days net 1½% 10 days", "1.5/10 Net 30"), ("Net ½%, 45 days", "Net 45")])
 def test_a_fraction_sign_after_net_is_never_the_net_days(terms, key):
     """B-3887: "30 days net 1½% 10 days" was due the day after the invoice, and "Net ½%" on the invoice's own day."""

@@ -75,6 +75,9 @@ _ANOTHER_DAY = re.compile(
 _AND_A_NUMBER = re.compile(r"\s*(?:[-–+]|plus\b)\s*\d+(?!\d|[.,]\d|\s*(?:%|/|days?\b|jours?\b|j\b))", re.I)
 # A rate and its days ("2% 10", "2% si payé dans les 10", "2/10"): the numbers left are the net days, one at most.
 _A_RATE = re.compile(r"\d+(?:[.,]\d+)?\s*%\D*\d*|(?<![\d/.,-])\d(?:[.,]\d+)?\s*/\s*\d+(?![\d/-])")
+# Between the same terms said in two languages: "Net 30 days E.O.M. / Net 30 jours fin du mois", "... (30 jours ...)"
+_BOTH_LANGUAGES = re.compile(r"(?<=[^\d\s])\s*[/|;(\n]\s*|\s[-–—/]\s")
+_LABEL = re.compile(r"[^\d:]{0,40}:")
 # A discount: 2/10 net 30, 2/10 EOM net 30, 2/10 EOM, 1.5/15 n60 (a net part or EOM is required, and the rate
 # must look like a discount, so "Due 10/15 net 45" stays a date), 2% 10 net 30, 2% discount if paid within 10 days,
 # "Net 30, 2% 10" (the word "days" may be left out), 2/10/N30 (B-1461), 2/10 or net 30 (B-1485).
@@ -176,6 +179,8 @@ def _eom_written_out(text: str) -> str:
         if _ANOTHER_DAY.search(rest) or _ANOTHER_DAY.search((first or after).split(",")[0]):
             return m.group()
         numbers = [n for part in (before, rest) for n in re.findall(r"\d+", _A_RATE.sub(" ", part))]
+        if days := [n for n in numbers if len(n) <= 3 or re.fullmatch(r"(?:19|20)\d\d", n)]:
+            numbers = days  # ("Net 30 E.O.M. PO 4471": a number too long to be days, and no year)
         if len(numbers) > 1 or (not numbers and _A_RATE.search(rest)):  # ("Net 30 E.O.M. 10"; "Due E.O.M., 2% 10 days")
             return m.group()
         return " EOM " if m["fin"] else "EOM "
@@ -361,11 +366,25 @@ def parse_terms(text: str | None) -> Terms:
 def _read_terms(text: str) -> Terms:
     if not text:
         return Terms()
+    if twice := _said_twice(text):
+        return twice
     written = _eom_written_out(text)
     terms = _read_written(written)
     if written != text and terms.eom and terms.net_days == 0 and re.search(r"\d", text):
         return _read_written(text)  # days it could not read ("30 j E.O.M."): never the end of the invoice's own month
     return terms
+
+
+def _said_twice(text: str) -> Terms | None:
+    """The end of month terms ``text`` says in two languages ("Net 30 days E.O.M. / Net 30 jours fin du mois"): what
+    each part reads as, read alone. None when they differ, or it says them once."""
+    if not _EOM_SPELLED.search(text):
+        return None
+    label = _LABEL.match(text)
+    parts = [p for p in _BOTH_LANGUAGES.split(text[label.end() if label else 0 :]) if re.search(r"\w", p)]
+    read = {_read_terms(p) for p in parts} if len(parts) > 1 else set()
+    terms = read.pop() if len(read) == 1 else Terms()
+    return terms if terms.eom and terms.net_days else None
 
 
 def _read_written(text: str) -> Terms:
