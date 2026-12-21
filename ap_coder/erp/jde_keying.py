@@ -42,11 +42,6 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
-from openpyxl.utils import get_column_letter
-from openpyxl.worksheet.pagebreak import Break
-
 from ..coding import banks
 from ..coding import po as po_mod
 from ..coding.taxreturn import self_assessed_base, self_assessed_rates
@@ -709,6 +704,11 @@ def _parts(v: Voucher, n: int, count: int, ledger: bool = False) -> list[list[Ro
 
 def build_xlsx(ready: list[Voucher], held: list[Held]) -> bytes:
     """The workbook: the vouchers a block each on the first sheet, the invoices not ready on the second."""
+    from openpyxl import Workbook  # (here: no page needs it as AP Coder starts, B-4255)
+    from openpyxl.styles import Alignment, Font, PatternFill
+    from openpyxl.utils import get_column_letter
+    from openpyxl.worksheet.pagebreak import Break
+
     wb = Workbook()
     ws = wb.active
     ws.title = SHEET

@@ -92,6 +92,20 @@ def test_rail_order():
     assert [p.key for p in PAGES if p.more] == RAIL_ORDER[5:17]
 
 
+def test_the_dashboard_starts_without_loading_what_only_an_excel_export_needs(tmp_path):
+    """B-4255: every start loaded openpyxl, 200 modules that only writing or reading a workbook uses, before the first
+    page could be drawn. It is loaded as the first workbook is made."""
+    import subprocess
+    import sys
+
+    code = ("import sys, ap_coder.ops.cli; from ap_coder.web.app import create_app; from ap_coder.core.store import "
+            "Store; create_app(store=Store(sys.argv[1]), start_reader=False); "
+            "print('ap_coder.web.pages.exports' in sys.modules, 'openpyxl' in sys.modules)")  # fmt: skip
+    out = subprocess.run([sys.executable, "-c", code, str(tmp_path / "ap.db")], cwd=ROOT, capture_output=True,
+                         text=True, check=True, env={**os.environ, "AP_PRIVATE_DIR": str(tmp_path)})  # fmt: skip
+    assert out.stdout.strip() == "True False"
+
+
 def test_unknown_pages_and_invoices_are_not_found(client):
     assert client.get("/nowhere", headers={"accept": "text/html"}).status_code == 404
     response = client.get("/review/999", headers={"accept": "text/html"})
