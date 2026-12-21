@@ -28,7 +28,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from ..ai.supplier_prior import SURE_LINES, AccountUse, Prior, Remark, account_name, prior_for
+from ..ai.supplier_prior import SURE_LINES, AccountUse, Prior, Remark, account_name, is_part, prior_for
 from ..core.chart import join_account, split_account
 from ..core.keys import SPLIT_PART
 from ..core.memory import _fold
@@ -200,7 +200,7 @@ def _part_name(found: re.Match[str], on: dt.date | None) -> bool:
     if _how(word)[1] != "fr-short":
         return False
     year = int(found["y4"]) if found["y4"] else 2000 + int(found["y2"])
-    if on is not None and abs(year - on.year) > 1:
+    if (on is not None and abs(year - on.year) > 1) or is_part(found.string, found.start("dated")):
         return True
     if _fold(word) == "dec" or found.string[found.end("dated") :].startswith("."):
         return False
@@ -296,12 +296,15 @@ def with_period(remark: str, period: Period | None, invoice_number: Any = "", wr
             )
             near = bool(digits and found["gap"]) and found["month"].lower() not in _PARTS and a_year(
                 digits if len(digits) == 4 else f"20{digits}")  # fmt: skip
-            if fr_short and _fold(found["month"]) != "dec" and not (dot or near):
+            if fr_short and _fold(found["month"]) != "dec" and (not (dot or near) or is_part(remark, found.start())):
                 return None  # (no full stop, no year of the remark's after a gap: "AVR", "FEV1", "janv 30")
             if period is None:
                 return "" if digits or fr_short else dot
             out = _month_like(found["month"], period.month, plain)
-            if fr_short and _FR_SHORT[period.month - 1] in _FR:  # (mars, mai, juin, août: no short form, no full stop)
+            if out == "AVR" and not (year and remark.isupper()):
+                out = "AVRIL"  # ("LOYER JANV." in April: "AVR." would be a part's name the next time)
+            # (mars, mai, juin, août: no short form, no full stop)
+            if fr_short and (out == "AVRIL" or _FR_SHORT[period.month - 1] in _FR):
                 glued = dot and found.string[found.end("dot") : found.end("dot") + 1].isalnum()  # ("janv.2026")
                 dot = " " if glued else ""
             elif fr_short and not (dot or (near and out.lower() not in _PARTS)) and _fold(out) != "dec":
@@ -348,7 +351,8 @@ def shortened(description: Any) -> str:
     named = next((found for found in _LINE_MONTH.finditer(" ".join(words))
                   if not (found["dated"] and _part_name(found, None))), None)  # fmt: skip
     month = (named["dated"] or named["alone"]) if named else ""
-    if month and _how(month)[1] == "fr-short" and _fold(month) != "dec":
+    fr_short = bool(month) and _how(month)[1] == "fr-short"
+    if fr_short and _fold(month) != "dec":
         month += "."  # ("janv" alone is no month: "Location janv." stays one the next time)
     room = REMARK_MOST - (len(month) + 1 if month else 0)
     kept: list[str] = []
@@ -356,7 +360,11 @@ def shortened(description: Any) -> str:
         if len(" ".join([*kept, word])) > room:
             break
         kept.append(word)
-    if month and not any(_fold(w).strip(".,;:()") == _fold(month).rstrip(".") for w in kept):
+    bare = _fold(month).rstrip(".")
+    there = any(_fold(w).strip(".,;:()") == bare for w in kept) or (
+        fr_short and any(re.match(rf"\W*{bare}\W*\d", _fold(w)) for w in kept)  # ("janv-26")
+    )
+    if month and not there:
         kept.append(month)
     return fit(" ".join(kept) if kept else " ".join(words))[0].rstrip(" ,;:-–")
 
