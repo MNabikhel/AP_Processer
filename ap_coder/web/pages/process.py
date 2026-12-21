@@ -56,7 +56,7 @@ from ap_coder.intake.mailbox import (
     unpack_folder,
     wait_for_pickup,
 )
-from ap_coder.intake.pictures import looks_incomplete
+from ap_coder.intake.pictures import still_being_written
 from ap_coder.ops.help import SERVER_LM_STUDIO
 from ap_coder.web import identity
 from ap_coder.web.access import is_admin
@@ -89,7 +89,6 @@ from ap_coder.web.pages.review import attention
 router = page_router()  # each plain handler: one connection a request
 
 JOB = "process"
-STILL_SAVING_SECONDS = 60  # a file changed this recently whose end is missing is still being written
 ACCEPT = sorted(SUPPORTED_EXTENSIONS | EMAIL_EXTENSIONS)  # what the upload takes: PDFs, scans, photos, saved emails
 # The largest invoice uploaded (B-981): as a spreadsheet (web/files.py); a saved email up to what the mailbox reads.
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024
@@ -754,12 +753,11 @@ def import_status(store: Store, settings: Settings | None = None) -> dict[str, A
 
 
 def still_being_saved(path: Path, now: float | None = None) -> bool:
-    """Changed in the last minute and its end missing (``intake.looks_incomplete``): a scanner or a download is still
-    writing it. Read now, half an invoice would be stored (and the whole one read again later as another). A file
-    that is complete is read at once, however new."""
+    """Changed in the last minute and its end missing (``intake.pictures.still_being_written``): a scanner or a
+    download is still writing it. Read now, half an invoice would be stored (and the whole one read again later as
+    another). A file that is complete is read at once, however new."""
     try:
-        recent = abs((time.time() if now is None else now) - path.stat().st_mtime) < STILL_SAVING_SECONDS
-        return recent and looks_incomplete(path)
+        return still_being_written(path, now)
     except OSError:  # gone or locked meanwhile: next time
         return True
 
