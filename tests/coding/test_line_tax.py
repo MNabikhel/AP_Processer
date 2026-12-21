@@ -233,8 +233,10 @@ def test_a_gst_hst_legend_or_cell_is_the_federal_tax_the_invoice_charges(referen
              ("GST/HST + PST", ["GST", "PST"], ["GST", "PST"])]  # fmt: skip
     for cell, charged, read in cells:
         assert read_flags(cell, None, charged) == (read, ""), cell
-    # An invoice that charges both (lines for two provinces) or neither: "GST/HST" does not say which, the amounts do
-    assert read_flags("GST/HST", None, ["GST", "HST"]) is None and read_flags("TPS/TVH", None, ["PST"]) is None
+    # An invoice that charges both (lines for two provinces): "GST/HST" does not say which, the amounts do. One that
+    # charges neither: the HST, not charged, as before: said on the review screen (B-3877)
+    assert read_flags("GST/HST", None, ["GST", "HST"]) is None
+    assert read_flags("GST/HST", None, ["PST"]) == read_flags("TPS/TVH", None, ["PST"]) == (["HST"], "")
     two = [_tax("GST", 0.05, 1000.0), _tax("HST", 0.13, 500.0, province="ON")]
     got = prefill([_line(1, 1000.0), _line(2, 500.0)], two, ["GST/HST", "GST/HST"]).lines
     assert [tax_code_of(li) for li in got] == ["GST", "HST"]
@@ -341,6 +343,44 @@ def test_a_line_printed_exempt_from_both_taxes_is_exempt_from_both(cell, legend,
     assert math_check(_coding(got, taxes, province), reference.tax)["ok"]
     # exempt from the provincial tax alone, in French: still the GST from its amounts (B-3838)
     assert read_flags("Exonéré de la TVQ", None, ["GST", "QST"]) is None
+
+
+@pytest.mark.parametrize("cells, legend, amounts, bases, codes", [
+    # chairs and a course the same amount, the course printed exempt: it stays Exempt, the chairs carry both taxes
+    (["", "E", ""], "Tax codes: E = PST exempt", (200.0, 200.0, 100.0), (300.0, 300.0),
+     ["GST+PST", "EXEMPT", "GST+PST"]),
+    (["", "GST exempt", ""], "", (200.0, 200.0, 100.0), (300.0, 300.0), ["GST+PST", "EXEMPT", "GST+PST"]),
+    # a line for nothing, printed exempt
+    (["", "E"], "Tax codes: E = PST exempt", (300.0, 0.0), (300.0, 300.0), ["GST+PST", "EXEMPT"]),
+])  # fmt: skip
+def test_an_invoice_that_adds_up_with_the_plain_reading_keeps_it(cells, legend, amounts, bases, codes, reference):
+    """B-3877: a line printed exempt from one tax, read exempt from every tax as before B-3838, on an invoice whose
+    taxes then add up, keeps that code, sure: after B-3838 lines of the same amount could trade their taxes, or said
+    "check it"."""
+    lines = [_line(k, a, description=d) for k, (a, d) in
+             enumerate(zip(amounts, ("Office chairs", "Training course", "Paper"), strict=False), 1)]  # fmt: skip
+    taxes = [_tax("GST", 0.05, bases[0]), _tax("PST", 0.07, bases[1], province="BC")]
+    got = prefill(lines, taxes, cells, parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == codes
+    assert not any(line_tax.tax_guessed(li) for li in got)
+    assert math_check(_coding(got, taxes, "BC"), reference.tax)["ok"]
+
+
+@pytest.mark.parametrize("cells, legend, amounts, bases", [
+    # "GST/HST" says nothing of the PST charged: a starred line may carry it as well as the one with no star
+    (["", "*", "*"], "Tax code: * = GST/HST applicable", (100.0, 100.0, 100.0), (300.0, 100.0)),
+    # four lines and one guess
+    (["GST/HST", "", "GST/HST", "GST/HST"], "", (100.0, 200.0, 300.0, 100.0), (500.0, 200.0)),
+    # the PST worked out on a line printed exempt from the GST
+    (["T", "E", "T"], "Tax codes: E = GST/HST exempt, T = Taxable", (300.0, 120.0, 200.0), (500.0, 620.0)),
+])  # fmt: skip
+def test_a_closer_reading_that_is_not_sure_leaves_every_line_to_check(cells, legend, amounts, bases):
+    """B-3877: such invoices failed the Tax check before B-3835 and B-3838, so a person looked; read closer they add
+    up, with a PST exemption or a PST nothing printed says. Every line says "check it"."""
+    lines = [_line(k, a, description=f"Item {k}") for k, a in enumerate(amounts, 1)]
+    taxes = [_tax("GST", 0.05, bases[0]), _tax("PST", 0.07, bases[1], province="BC")]
+    got = prefill(lines, taxes, cells, parse_legend(legend)).lines
+    assert all(line_tax.tax_guessed(li) for li in got)
 
 
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():

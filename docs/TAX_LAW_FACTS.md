@@ -450,8 +450,9 @@ advice: a company's tax team has the last word.
   - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-place-supply.html>;
     <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate/calculator.html>
   - AP Coder: a tax legend or a line's tax cell that says "GST/HST" or "TPS/TVH" codes the line with the one of the
-    two the invoice charges; an invoice that charges both (lines for two provinces) or neither leaves the line to
-    its amounts (`coding/line_tax.py` `_federal`).
+    two the invoice charges; an invoice that charges both (lines for two provinces) leaves the line to its amounts,
+    and one that charges neither marks it with an HST not charged, which the checks say (`coding/line_tax.py`
+    `_federal`, B-3877).
 
 ## Between companies, holdbacks and construction
 
