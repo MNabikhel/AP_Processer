@@ -67,6 +67,7 @@ def test_a_remark_is_fitted_to_30_characters_at_a_word_end_and_says_when_it_was_
         ("Entretien ménager des bureaux du siège social juil 2026", "Entretien ménager juil."),
         ("Loyer janv. 2026 pour les bureaux du siège social de Montréal", "Loyer janv. 2026 bureaux"),  # (once)
         ("Spirometer FEV1 2026 calibration service and annual maintenance visit", "Spirometer FEV1 2026"),  # no "FEV"
+        ("Loyer janv-26 pour les bureaux du siège social de Montréal", "Loyer janv-26 bureaux"),  # (the month once)
         ("", ""),
     ],
 )
@@ -271,6 +272,33 @@ def test_avr_and_fev_without_a_full_stop_are_no_month_whatever_follows(written):
     assert {period_of(li, invoice) for li in invoice["line_items"]} == {Period(2026, 7, 3)}
     long = f"{written} replacement for the emergency generator"
     assert "." not in shortened(long)
+
+
+@pytest.mark.parametrize(
+    "written, now, shape",
+    [
+        ("Replace gen AVR.", "Replace gen AVR.", "replace gen avr"),
+        ("GEN AVR. REPLACEMENT", "GEN AVR. REPLACEMENT", "gen avr replacement"),
+        ("GEN AVR. 30 KVA", "GEN AVR. 30 KVA", "gen avr 30 kva"),
+        ("Gen AVR. 2026 service", "Gen AVR. 2026 service", "gen avr service"),
+        ("LOYER AVR. 2026", "LOYER MAI 2026", "loyer"),  # before a year, all in capitals: a month
+        ("Loyer avr.", "Loyer mai", "loyer"),
+        ("Loyer Avr. 2026", "Loyer Mai 2026", "loyer"),
+    ],
+)
+def test_avr_in_capitals_at_a_sentences_end_is_a_part_not_a_month(written, now, shape):
+    """B-3888: "Replace gen AVR." became "Replace gen MAI" on a May invoice, and a line "Generator AVR. 2026 service" of
+    a July invoice made April the period of every line."""
+    assert with_period(written, Period(2026, 5, 2), "", 2026) == now
+    assert remark_shape(written) == remark_shape(now) == shape
+    invoice = {"invoice_date": "2026-07-15", "line_items": [line("Generator AVR. 2026 service"), line("Labour")]}
+    assert {period_of(li, invoice) for li in invoice["line_items"]} == {Period(2026, 7, 3)}
+
+
+def test_april_put_back_in_capitals_stays_a_month_the_next_time():
+    """B-3888: "AVR." alone in capitals is a part's name, so April is written in full."""
+    april = with_period("LOYER JANV.", Period(2026, 4, 2), "", 2026)
+    assert (april, with_period(april, Period(2026, 5, 2), "", 2026)) == ("LOYER AVRIL", "LOYER MAI")
 
 
 @pytest.mark.parametrize(

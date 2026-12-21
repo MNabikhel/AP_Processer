@@ -100,6 +100,16 @@ _PERIOD = re.compile(
     r"q[1-4](?![a-z0-9])|(?:19|20)\d\d(?!\d)|\d{5,})"
 )
 
+# "AVR." and "FEV." in capitals: a regulator's or a test's name at a sentence's end ("Replace gen AVR.") as likely as a
+# month, which they are only before a year in a text all in capitals ("LOYER AVR. 2026")
+_PART = re.compile(r"(?<![^\W_])(?:AVR|FEV)\b\.?(?P<year>\s*[/'-]?\s*(?:20)?2\d(?!\d))?")
+
+
+def is_part(text: str, at: int) -> bool:
+    """Whether the "AVR" or "FEV" in capitals at ``text[at]`` is a part's name, not a French month written short."""
+    found = _PART.match(text, at)
+    return bool(found) and not (found["year"] and text.isupper())
+
 
 _NOT_SHAPE = re.compile(r"[^0-9a-z&/#-]+")  # what a remark's shape does not keep
 
@@ -121,7 +131,9 @@ def remark_shape(remark: Any) -> str:
     """A remark without what changes from one voucher to the next: lower case, the month ("Jul", "July 24"), the
     quarter ("Q3"), the year and numbers of five digits or more taken out, the rest as written: "KT Jul.cellphone"
     and "KT Aug.cellphone" are both "kt cellphone"; the office a remark ends with stays ("janitorial 410 elm")."""
-    text = _PERIOD.sub(" ", _fold(str(remark or "")))
+    text = str(remark or "")
+    text = _PART.sub(lambda m: m[0].replace(".", " ") if is_part(text, m.start()) else m[0], text)
+    text = _PERIOD.sub(" ", _fold(text))
     return " ".join(_NOT_SHAPE.sub(" ", text).split()).strip(" -/&#")
 
 
