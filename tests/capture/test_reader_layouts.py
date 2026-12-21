@@ -116,6 +116,44 @@ def test_the_amount_a_tax_is_a_percent_of_is_not_the_tax(tmp_path):
     assert (got["hst_amount"].value, got["grand_total"].value) == (39.0, 439.0)
 
 
+_FUEL = (
+    (50, "Date"),
+    (120, "Card"),
+    (180, "Site"),
+    (290, "Product"),
+    (400, "Litres"),
+    (460, "Price/L"),
+    (530, "Amount"),
+)
+
+
+def _purchases(y, *rows, page=1):
+    return [(x, y + 16 * i, words, 10, page) for i, row in enumerate(rows)
+            for (x, _), words in zip(_FUEL, row, strict=True)]  # fmt: skip
+
+
+_FILLS = [("2026-08-03", "*1001", "Cardlock 33", "Diesel", "100.00", "1.500", "150.00"),
+          ("2026-08-11", "*1002", "Station 14", "Diesel", "80.00", "1.250", "100.00"),
+          ("2026-08-19", "*1001", "Cardlock 33", "Regular", "50.00", "1.400", "70.00")]  # fmt: skip
+
+
+def test_a_fuel_cards_purchases_are_its_lines_over_two_pages_and_their_days_not_the_invoice_date(tmp_path):
+    """B-4104, B-4105: a table of litres had no lines at all, its rows on a second page with no headings were lost, and
+    the first purchase's day was the invoice date, likely, when the invoice's own had a label nobody knew."""
+    heads = [(x, 220, words) for x, words in _FUEL]
+    total = [(400, 120, "Subtotal", 10, 2), (530, 120, "320.00", 10, 2), (400, 136, "HST 13%", 10, 2),
+             (530, 136, "41.60", 10, 2), (400, 152, "Total", 10, 2), (530, 152, "361.60", 10, 2)]  # fmt: skip
+    for label, want in (("Bill issued: 2026-09-10", "2026-09-10"), ("Printed for you", None)):
+        path = _pdf(tmp_path, [
+            (50, 50, "Redpine Fuel Services Inc.", 15), (340, 130, "Invoice number: 553120"), (340, 144, label), *heads,
+            *_purchases(236, *_FILLS[:2]), *_purchases(60, _FILLS[2], page=2), *total,
+        ], name=f"fuel{want}.pdf", pages=2)  # fmt: skip
+        got = _read(path)
+        assert got.fields["invoice_date"].value == want
+        assert [(li.quantity, li.unit_price, li.amount) for li in got.line_items] == [
+            (100.0, 1.5, 150.0), (80.0, 1.25, 100.0), (50.0, 1.4, 70.0)]  # fmt: skip
+
+
 def test_a_date_under_a_label_of_a_tight_grid_is_not_the_period_beside_it(tmp_path):
     """B-4105: "Service period | Date issued | Due date" over values set close together: the period's first day was read
     as the invoice date. A rental's "Date out" is not its date either."""
@@ -128,6 +166,30 @@ def test_a_date_under_a_label_of_a_tight_grid_is_not_the_period_beside_it(tmp_pa
     assert (
         _read(_pdf(tmp_path, [*_VENDOR, *rental, *_TABLE], name="r.pdf")).fields["invoice_date"].value == "2026-09-10"
     )
+
+
+def test_a_bills_charges_under_its_account_summary_are_its_lines(tmp_path):
+    """B-4106: a bill with no column headings gave no lines when an account summary with a total stood above them."""
+    path = _bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Previous balance", "$500.00"), ("Payments received", "-$500.00"), ("Charges this period", "$400.00"),
+        ("HST", "$52.00"), ("Total current charges", "$452.00")), *_rows(
+        360, ("Business line", "$300.00"), ("Long distance", "$100.00"), ("Subtotal", "$400.00"), ("HST 13%", "$52.00"),
+        ("Total current charges", "$452.00")))  # fmt: skip
+    assert [(li.description, li.amount) for li in _read(path).line_items] == [
+        ("Business line", 300.0), ("Long distance", 100.0)]  # fmt: skip
+
+
+@pytest.mark.parametrize("words", ["Site total", "Total for this location"])
+@pytest.mark.parametrize("second", ["$150.00", "$151.00"])
+def test_the_lines_of_every_site_are_read_when_the_sites_totals_prove_them(tmp_path, words, second):
+    """B-4107: a bill grouped by site lost every line after the first site's total. A total that is not its lines' sum
+    proves nothing: the lines are left as they were."""
+    path = _bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Description", "Amount"), ("Bin service", "$200.00"), ("Recycling", "$50.00"), (words, "$250.00"),
+        ("Compactor service", "$120.00"), ("Fuel surcharge", "$30.00"), (words, second), ("Subtotal", "$400.00"),
+        ("HST 13%", "$52.00"), ("Total", "$452.00")))  # fmt: skip
+    amounts = [li.amount for li in _read(path).line_items]
+    assert amounts == [200.0, 50.0, 120.0, 30.0] if second == "$150.00" else amounts[:2] == [200.0, 50.0]
 
 
 def test_one_label_under_its_value_with_a_quote_number_under_the_next(tmp_path):
