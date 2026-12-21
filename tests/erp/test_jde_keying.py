@@ -2173,6 +2173,26 @@ def test_a_tax_keyed_on_a_line_of_its_own_carries_the_subledger_of_the_po_line_i
         (False, 33.6, "00012345", "A"), (False, 30.45, "00067890", "A")]  # fmt: skip
 
 
+def test_a_lines_subledger_and_units_are_keyed_on_the_sheet_as_the_batch_files_send_them():
+    """B-3807: a G/L line with units (an account whose posting edit code is U) and no subledger of its own was keyed
+    without the subledger the account mapping gives it, while F0911Z1 sends that subledger (D-268): the voucher typed
+    from the sheet posted without it. Made-up: diesel on 6420 / CC100, mapped to BU 100, subledger 4471 type E (the
+    truck). The line's own subledger and type when it has one, else the mapping's; its units either way."""
+    truck = jde_settings.GlMap("6420", "CC100", "100", "6420", "", "4471", "E")
+    js = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_TAX, default_bu="100", gl_map=[truck])
+    mine = (("subledger", "00012345"), ("subledger_type", "A"))
+    cases = {(): ("4471", "E", None), (("units", 1250),): ("4471", "E", 1250),
+             mine: ("00012345", "A", None), (*mine, ("units", 1250)): ("00012345", "A", 1250)}  # fmt: skip
+    for own, want in cases.items():
+        fuel = {**line(1, 1562.50, gl="6420", taxes=["GST"]), **dict(own)}
+        inv = coded(doc([fuel], [tl("GST", "", 0.05, 1562.50, 78.13)], prov="AB"))
+        _, dists, _ = jde_zfiles.voucher_rows(inv, "10023", js)
+        sent = [(d["VNSBL"], d["VNSBLT"], float(d["VNU"]) if d["VNU"] else None) for d in dists]
+        (voucher,), held = jde_keying.vouchers([inv], js, lambda final: "10023")
+        assert held == []
+        assert [(li.subledger, li.subledger_type, li.units) for li in voucher.lines] == sent == [want], own
+
+
 def test_a_us_companys_po_matched_voucher_keys_the_sales_tax_charged_on_lines_of_their_own(tmp_path):
     """B-2662: a company not checked for Canadian tax (a US one, D-267) has its voucher keyed with the exempt code,
     JD Edwards working out no tax, the tax kept as charged. Its voucher match rows are the lines before tax, so with
