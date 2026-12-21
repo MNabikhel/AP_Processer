@@ -155,7 +155,7 @@ def test_a_fuel_cards_purchases_are_its_lines_over_two_pages_and_their_days_not_
 
 
 def test_a_date_under_a_label_of_a_tight_grid_is_not_the_period_beside_it(tmp_path):
-    """B-4105: "Service period | Date issued | Due date" over values set close together: the period's first day was read
+    """B-4104: "Service period | Date issued | Due date" over values set close together: the period's first day was read
     as the invoice date. A rental's "Date out" is not its date either."""
     grid = [(50, 200, "Service period", 8), (175, 200, "Date issued", 8), (260, 200, "Due date", 8),
             (50, 212, "2026-08-01 to 2026-08-31"), (175, 212, "2026-09-10"),
