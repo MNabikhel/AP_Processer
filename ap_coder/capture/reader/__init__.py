@@ -31,13 +31,11 @@ from .labels import (  # noqa: F401
 from .line_items import (  # noqa: F401
     _CARRIED,
     _CREDIT_TITLE,
-    _ITEM_TOO,
     _NUMBER_CELL,
     _THREE_PLACES,
     STRAIGHTEN_FROM,
     _heading_cells,
     _on_tilted_page,
-    _running_sum,
     credit_printed_positive,
     credit_titled,
     heading_row,

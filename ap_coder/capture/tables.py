@@ -58,8 +58,7 @@ def text_table_items(path: str | Path, layout: DocLayout,
                     if page_layout.number > doc.page_count or not page_layout.words:
                         continue
                     rules = vertical_rules(doc[page_layout.number - 1])
-                items += _page_items(page_layout, rules, (tables or {}).get(page_layout.number) or [],
-                                     [li.amount or 0.0 for li in items])  # fmt: skip
+                items += _page_items(page_layout, rules, (tables or {}).get(page_layout.number) or [])
     except Exception as exc:  # noqa: BLE001 - an extra reader: never fatal
         log.warning("%s: the PDF's table not read (%s)", Path(path).name, exc)
         return []
@@ -166,10 +165,8 @@ def _rule_cuts(rules: list[tuple[float, float, float]], lo: float, hi: float, to
     return cuts
 
 
-def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], tables: list[Box],
-                before: list[float] | None = None) -> list[LineReading]:  # fmt: skip
-    """The line items of one page's table; ``before``: the amounts of the lines read on the earlier pages."""
-    from .reader import _CARRIED, _ITEM_TOO, _LABELS, _amounts_in, _running_sum, plain, tax_flag_cell
+def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], tables: list[Box]) -> list[LineReading]:
+    from .reader import _CARRIED, _LABELS, _amounts_in, plain, tax_flag_cell
 
     header = _header(page)
     if header is None:
@@ -227,13 +224,12 @@ def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], table
         if tax_at is not None and tax_flag_cell(texts[tax_at]):
             flags, texts[tax_at] = " ".join(texts[tax_at].split()), ""
         joined = " ".join(t for t in texts if t)
-        carried = _CARRIED.match(plain(joined).strip())
+        if _CARRIED.match(plain(joined).strip()):
+            continue
         amount_cell = texts[names.index("amount")]
         found = _amounts_in(amount_cell)
         row_box = union_all([w.box for w in row])
         y0 = min(w.box.y0 for w in row)
-        if carried and not found:
-            continue
         if not found:
             words_text = _description(texts, names, desc_at)
             near = last_y1 is not None and y0 - last_y1 <= WRAP_ROWS * text_height
@@ -250,10 +246,6 @@ def _page_items(page: PageLayout, rules: list[tuple[float, float, float]], table
         price_text = texts[names.index("unit_price")] if "unit_price" in names else ""
         qty, price = _qty_and_price(qty_text, price_text, amount)
         ok = qty is None or price is None or abs(qty * price - amount) <= 0.011
-        item_too = _ITEM_TOO.match(plain(_description(texts, names, desc_at)).strip())
-        if carried and (not item_too or qty is None or price is None or not ok
-                        or _running_sum(amount, [li.amount or 0.0 for li in items], before or [])):  # fmt: skip
-            continue  # a sum carried over (B-3863); a row its own quantity and price make is a line (B-3802)
         items.append(LineReading(_description(texts, names, desc_at), qty, price, amount,
                                  [row_box] if row_box else [], 0.8 if ok else 0.5, source="text table",
                                  tax_flags=flags))  # fmt: skip

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import statistics
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -52,17 +52,9 @@ _CARRIED = re.compile(r"^(a\s*reporter|report\b|reporte|carried\s*forward|brough
                       r"balance\s*(?:brought\s*|carried\s*)?forward|montant\s*report|u(?:e)?bertrag|"
                       r"continued|suite|sub\s*-?\s*total|sous\s*-?\s*total|page\s*(?:sub\s*-?\s*)?total|"
                       r"total\s*(?:de\s*la\s*)?page)")  # fmt: skip
-# Of the carried words, those an item's description starts with too ("Suite 210 base rent", "Report preparation",
-# "Continued monitoring", "Reported leak repair"): such a row printing its own quantity and price is a line (B-3802).
-# The word alone ("Reporter", "Suites" too), or with a page ("Continued on next page", "Suite à la page suivante",
-# "Report p. 1") or where its sum comes from or what it is ("Continued from previous", "Continued over", "Suite au dos",
-# "Report du solde", "Report à nouveau") is a carried row whatever it prints: 1 x any amount makes it (B-3817,
-# B-3836). A subtotal's words are never an item's (B-2538).
-_ITEM_TOO = re.compile(r"^(?:report|suite|continued)\w*\b"
-                       r"(?!\W*$|\W*(?:\w+\W+){0,3}?(?:(?:pages?|feuilles?|sheets?|folio|overleaf|verso|dos|reverse|over"
-                       r"|above|below|nouveau|solde|balance|totals?|totaux|forward|report\w*|montant|facture|invoice"
-                       r"|releve|statement)\b|(?:on|see)\W+(?:the\W+)?back\b|pg?\.?\s*\d"
-                       r"|(?:from|de|du|des)\W+(?:the\W+|la\W+|les\W+)?(?:previous|prior|precedent\w*|anterieur\w*)\b))")  # fmt: skip
+# Of these, the words an item's description starts with too ("Suite 210 base rent", "Report preparation"). No words
+# tell the two apart: such a row is a line only when the invoice's own total says so (``capture._carried_lines``).
+_ITEM_TOO = re.compile(r"^(?:report|suite|continued)")
 
 # A row of the supplier's account printed in the line table, as on a statement: what was owed before this invoice
 # and what was paid since. No line of the invoice (B-2270); "Late payment charge" is one.
@@ -976,35 +968,25 @@ class _RowAmounts:
     aside: dict[int, tuple[float, Line, bool]]
 
 
-def _no_line(segs: list[Line], priced: bool = False) -> bool:
-    """A row of the supplier's account, or a sum carried over: no line. A ``priced`` row (``_priced``) starting
-    with a word an item starts with too (``_ITEM_TOO``: "Suite 210 base rent", "Report preparation") is a line."""
+def _no_line(segs: list[Line]) -> bool:
+    return any(_CARRIED.match(p) or _ACCOUNT_ROW.match(p) for p in (plain(s.text).strip() for s in segs))
+
+
+def _maybe_line(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line) -> bool:
+    """A row set aside as a sum carried over that may be a line: it starts with a word an item starts with too
+    (``_ITEM_TOO``), and its own quantity and unit price, in a table with a column for each, make its amount."""
     words = [plain(s.text).strip() for s in segs]
-    return any((_CARRIED.match(p) and not (priced and _ITEM_TOO.match(p))) or _ACCOUNT_ROW.match(p) for p in words)
-
-
-def _priced(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line) -> bool:
-    """The row prints its own quantity and unit price under their headings, and they make its amount: a line of the
-    invoice. A sum carried over prints the running amount alone (B-3802)."""
-    if "quantity" not in cols or "unit_price" not in cols:
+    if any(_ACCOUNT_ROW.match(p) or (_CARRIED.match(p) and not _ITEM_TOO.match(p)) for p in words):
         return False
-    nums = [(s, _amounts_in(s.text)) for s in segs]
-    qty = next((f[0][0] for s, f in nums if f and abs(s.box.cx - cols["quantity"].cx) < 0.05), None)
-    price = next((f[-1][0] for s, f in nums if f and s is not amt_seg and abs(s.box.cx - cols["unit_price"].cx) < 0.07),
-                 None)  # fmt: skip
-    return qty is not None and price is not None and abs(qty * price - amount) <= 0.011
-
-
-def _running_sum(amount: float, page: list[float], before: Sequence[float] = ()) -> bool:
-    """``amount`` is the sum of two or more lines read before it, of its page (``page``) or with the earlier pages'
-    (``before``): a sum carried over, whatever its words or the quantity and price it prints (B-3863)."""
-    return any(len(read) >= 2 and abs(round(sum(read), 2) - amount) <= 0.011 for read in (page, [*before, *page]))
+    cells = [s for s in segs if s is amt_seg or _NUMBER_CELL.match(s.text)]  # (not "Suite 210"'s own number)
+    return {"quantity", "unit_price"} <= cols.keys() and _qty_times_price(
+        cells, [(s, _amounts_in(s.text)) for s in cells], amt_seg, amount) is not None  # fmt: skip
 
 
 def _row_amounts(head_row: list[Line], cols: dict[str, Box], ordered: list[list[Line]],
-                 targets: list[float] | None, before: Sequence[float] = ()) -> _RowAmounts:  # fmt: skip
+                 targets: list[float] | None, maybe: bool = False) -> _RowAmounts:  # fmt: skip
     """The amounts of the rows under the headings of one page (``ordered``, top to bottom): the amount's column for
-    the whole table (``_Columns``). ``before``: the amounts of the lines read on the earlier pages."""
+    the whole table (``_Columns``). ``maybe``: a row that may be a line (``_maybe_line``) is one."""
     table = _Columns(head_row, cols, ordered)
     # Each row's amount: its number in the amount's column, else (a row printed out of line, a heading with no
     # column found under it) the number nearest the column that stands under no other heading.
@@ -1023,15 +1005,8 @@ def _row_amounts(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
                 pick = _under(s, read, under)
                 picked[k] = (pick[0], s, _printed_as_money(s.text[pick[1] : pick[2]]))
                 near = off
-    aside: dict[int, tuple[float, Line, bool]] = {}
-    above: list[float] = []  # the amounts of the rows above read as lines
-    for k in list(picked):  # top to bottom; a carried row's quantity and price looked at only for a carried row
-        amount, seg, _ = picked[k]
-        priced = _no_line(ordered[k]) and _priced(ordered[k], cols, amount, seg)
-        if _no_line(ordered[k], priced and not _running_sum(amount, above, before)):
-            aside[k] = picked.pop(k)
-        else:
-            above.append(amount)
+    aside = {k: picked.pop(k) for k in list(picked)
+             if _no_line(ordered[k]) and not (maybe and _maybe_line(ordered[k], cols, *picked[k][:2]))}  # fmt: skip
     # Each line's tax printed as an amount (B-2106), and what the numbers say of the amount's column: for the
     # whole table, never for one row.
     taxes = {k: table.row_taxes(k, ordered[k]) for k in picked}
@@ -1068,12 +1043,12 @@ def _after_discount(qty: float | None, price: float | None, discount: float | No
 def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[Line]],
                  targets: list[float] | None, first: bool = True,
                  left_out: list[LineReading] | None = None,
-                 before: Sequence[float] = ()) -> tuple[list[LineReading], list[bool]]:  # fmt: skip
+                 maybe: list[LineReading] | None = None) -> tuple[list[LineReading], list[bool]]:  # fmt: skip
     """(the line items of the rows under the headings of one page, whether each one's amount is printed as money):
     a row with an amount is a line; one without, right under a line, the rest of its description. A row of the
     supplier's account is no line (``left_out`` gathers them); ``first``: no line was read on a page before;
-    ``before``: the amounts of the lines read on the earlier pages."""
-    read = _row_amounts(head_row, cols, ordered, targets, before)
+    ``maybe``: as in ``read_line_items``."""
+    read = _row_amounts(head_row, cols, ordered, targets, maybe is not None)
     picked, taxes = read.picked, read.taxes
     tax_column = tax_code_column(head_row, cols)
     number_column = row_number_column(head_row, cols)
@@ -1090,7 +1065,7 @@ def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
             hanging += segs
             last = None
             continue
-        if _no_line(segs, k in picked):  # in ``picked``: a row priced as a line (``_row_amounts``)
+        if _no_line(segs) and k not in picked:
             words = [plain(s.text).strip() for s in segs]
             carried = any(_CARRIED.match(p) for p in words)
             if k in read.aside and (not carried or (first and not items and any(_FORWARD.match(p) for p in words))):
@@ -1145,6 +1120,8 @@ def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
         items.append(LineReading(desc.strip(), qty, price, amount, [row_box] if row_box else [], score,
                                  tax_flags=" ".join(" ".join(s.text.split()) for s in flags),
                                  taxes_read=taxes[k]))  # fmt: skip
+        if maybe is not None and _no_line(segs):
+            maybe.append(items[-1])
         money.append(as_money)
         last = (items[-1], max(seg.box.y1 for seg in segs))
     # A quantity a scan's OCR lost (a short "-4", B-2892): the amount at the unit price, when that is a whole number of
@@ -1326,12 +1303,15 @@ def _proven_rows(items: list[LineReading], others: list[LineReading], printed_su
 
 def read_line_items(layout: DocLayout, tables: dict[int, list[Box]] | None = None,
                     targets: list[float] | None = None,
-                    left_out: list[LineReading] | None = None) -> list[LineReading]:  # fmt: skip
+                    left_out: list[LineReading] | None = None,
+                    maybe: list[LineReading] | None = None) -> list[LineReading]:  # fmt: skip
     """The line items under the line table's column headings, read on the page straightened (``straightened``).
     ``tables``: the tables the table finder found on each page (``table_finder.find_tables``); the rows are then read
     from the words inside them only (``inside_tables``). ``targets``: what the lines should add up to (the subtotal,
     the total less the taxes), for a table whose headings can't be read (``_headerless_rows``). ``left_out``: a list
-    that gathers the rows of the supplier's account, which are no lines (``without_account_rows``)."""
+    that gathers the rows of the supplier's account, which are no lines (``without_account_rows``). ``maybe``: a list
+    that gathers the rows starting as a sum carried over does whose own quantity and price make their amount, then
+    read as lines (``_maybe_line``): for a caller that proves them (``capture._carried_lines``); None: no lines."""
     skews = {page.number: page.skew for page in layout.pages if abs(page.skew) >= STRAIGHTEN_FROM}
     one_table = {n: [straightened(inside_tables(layout, {n: [box]})) for box in boxes]
                  for n, boxes in (tables or {}).items() if boxes}  # fmt: skip
@@ -1339,7 +1319,7 @@ def read_line_items(layout: DocLayout, tables: dict[int, list[Box]] | None = Non
                if _printed_as_money(line.text[a:b])} if tables else set()  # fmt: skip
     whole = straightened(layout) if tables else None
     items = _read_line_items(straightened(inside_tables(layout, tables) if tables else layout), one_table, targets,
-                             printed, whole, left_out)  # fmt: skip
+                             printed, whole, left_out, maybe)  # fmt: skip
     for li in items if skews else []:
         li.boxes = [_on_tilted_page(b, skews[b.page]) if b.page in skews else b for b in li.boxes]
     if items and credit_printed_positive(layout):
@@ -1375,8 +1355,8 @@ def _totals_row(line: Line, lines: list[Line]) -> bool:
 
 def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | None = None,
                      targets: list[float] | None = None, printed: set[float] | None = None,
-                     whole: DocLayout | None = None,
-                     left_out: list[LineReading] | None = None) -> list[LineReading]:  # fmt: skip
+                     whole: DocLayout | None = None, left_out: list[LineReading] | None = None,
+                     maybe: list[LineReading] | None = None) -> list[LineReading]:  # fmt: skip
     """``one_table``: for each page where the table finder found tables, the words of each table on its own; on a
     page whose column headings can't be read, the table whose rows read best by their amounts is read
     (``_headerless_rows``)."""
@@ -1418,7 +1398,7 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
             key = next((k for k in rows if abs(k - line.box.cy) < 0.006), line.box.cy)
             rows.setdefault(key, []).append(line)
         found_items, as_money = _lines_under(found[1], cols, [segs for _, segs in sorted(rows.items())], targets,
-                                             not items, left_out, [li.amount or 0.0 for li in items])  # fmt: skip
+                                             not items, left_out, maybe)  # fmt: skip
         items += found_items
         money += as_money
     if guessed:  # kept only when they add up

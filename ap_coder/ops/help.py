@@ -1308,6 +1308,15 @@ CHECKS: dict[str, CheckHelp] = {
         "Nothing to do when the invoice's own total is right. An earlier balance still owing is that earlier "
         "invoice's to pay, not this one's: check that the total here is this invoice's alone.",
     ),
+    "CARRIED_WORD_LINE": CheckHelp(
+        READING, "A line that starts like a sum carried over",
+        "On a long invoice, a row starting with \"Continued\", \"Report\" or \"Suite\" (French for the last two) often "
+        "carries the sum of the lines from one page to the next, and is no line. The rows named here start with one "
+        "of those words but print their own quantity and unit price, and the invoice's lines add up to its subtotal "
+        "only with them, so they were read as lines (\"Suite 210 base rent\", \"Report preparation\").",
+        "Check on the page that each is something the vendor bills. If it is a sum carried from another page, that "
+        "page is missing: ask the vendor for the whole invoice.",
+    ),
     "LINE_AMOUNTS_TO_CHECK": CheckHelp(
         READING, "Line amounts to check against the page",
         "The lines were left as they were read from the invoice's table and they do not add up to the invoice: the "

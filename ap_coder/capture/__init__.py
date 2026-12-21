@@ -550,6 +550,60 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
                       "no charge of this invoice; check that the total is this invoice's alone"}  # fmt: skip
 
 
+CARRIED_LINE_CHECK = "CARRIED_WORD_LINE"
+
+
+def _may_carry(lines: list[LineReading], at: int) -> bool:
+    """The row at ``at`` may carry the sum of the lines before it: it is the sum of the lines just above it, however
+    many (its page's, or every page's), or no line was read above it, and it may carry lines that were not read."""
+    above = 0.0
+    for li in reversed(lines[:at]):
+        above = round(above + (li.amount or 0.0), 2)
+        if abs(above - (lines[at].amount or 0.0)) <= 0.011:
+            return True
+    return abs(above) < 0.005
+
+
+def _carried_lines(layout: DocLayout, page_text: list[str], fields: dict[str, FieldResult], read: list[LineReading],
+                   ) -> tuple[list[LineReading], list[dict[str, Any]], dict[str, Any] | None]:  # fmt: skip
+    """The lines with the rows no reading keeps because they start as a sum carried from page to page does ("Suite 210
+    base rent", "Report preparation"), when the invoice's own figures prove they are lines; else none: the lines stay
+    as they were (``read``). Never when those add up to the subtotal (or the total less the taxes). The
+    proof: each row's own quantity and price make its amount, with them the lines add up, and none can be a sum of the
+    lines above it (``_may_carry``: 1 x any sum makes that sum, and a sum carried from lines not read adds up too).
+    With no line read at all, the lines adding up is enough: the invoice would be one line for its whole subtotal,
+    and nothing would say so. With them a warning that names the rows, always, and how the page reader's reading
+    compares (``agreement_check``)."""
+    from .line_items import agree, agreement_check, mark_agreed
+    from .transcript import layout_from_transcript
+
+    targets = _line_targets(fields)
+    if _adds_up(read, targets):
+        return [], [], None
+    on_page: list[LineReading] = []
+    lines = _labelled(read_line_items(layout, maybe=on_page), "words")
+    seen: list[LineReading] = []
+    vlm = _labelled(read_line_items(layout_from_transcript(page_text), maybe=seen), "vlm") if page_text else []
+    chosen = _choose_lines(layout, fields, lines, vlm)
+    rows = {(li.description, li.amount) for li in [*on_page, *seen]}  # (a scan's lines in the page reader's words)
+    at = [k for k, li in enumerate(chosen) if (li.description, li.amount) in rows]
+    if not at or not _adds_up(chosen, targets) or (read and any(_may_carry(chosen, k) for k in at)):
+        return [], [], None
+    named = [chosen[k] for k in at]
+    total = sum(li.amount or 0.0 for li in chosen)
+    words = ", ".join(f"“{li.description[:60]}” {li.amount:,.2f}" for li in named[:6])
+    more = f" and {len(named) - 6} more" if len(named) > 6 else ""
+    a_line, them = ("a line", "it") if len(named) == 1 else ("lines", "them")
+    warning = {"code": CARRIED_LINE_CHECK, "ok": True, "fields": [], "severity": "warning",
+               "detail": f"read as {a_line}, though a sum carried from another page starts with the same word: "
+                         f"{words}{more}. The lines add up to the invoice ({total:,.2f}) only with {them}; check that "
+                         f"the page bills {them} and that no page is missing"}  # fmt: skip
+    same = agree(lines, vlm)
+    if same:
+        mark_agreed(chosen, "words" if chosen[0].source == "vlm" else "vlm")
+    return chosen, [warning], agreement_check([lines], vlm, "words" if same else None)
+
+
 def _labelled(items: list[LineReading], source: str) -> list[LineReading]:
     for li in items:
         li.source = li.source or source
@@ -854,10 +908,14 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
         agreement = agreement_check(readings, vlm_items, agreeing[0].source if agreeing else None)
     if di_items:
         items = _with_di_lines(items, di_items)
+    proven, carried, compared = _carried_lines(layout, page_text if "vlm" in sources else [], fields, items)
+    if proven:
+        items, agreement = _with_di_lines(proven, di_items), compared or agreement
     if items is not words:
         fields, checks = fused(items)  # the lines-add-up check on the lines kept
     if agreement is not None:
         checks.append(agreement)
+    checks += carried
     if account:
         checks.append(account_rows_check(account))
     if "vlm" in sources and layout.source == "text":
