@@ -648,7 +648,8 @@ _DISCOUNT_SENTENCE = re.compile(r"(?i)^\W*\d{1,2}(?:[.,]\d{1,2})?\s*%\s*(?:disco
 
 # End of month, said of the net days themselves ("Net 30 EOM", "30 days end of month", "Net 30 days from end of
 # month", "within 30 days of month end", "2/10 EOM", "Net EOM"): not a month's end said of something else
-# ("Statements are issued at the end of the month").
+# ("Statements are issued at the end of the month"). "Fin du mois" is left to ``parse_terms``
+# (``coding.terms._eom_written_out``).
 _EOM_WORDS = r"(?:eom|e\.o\.m\.?|end\s*of\s*(?:the\s*)?month|month\s*end|fin\s*de\s*mois)"
 
 _EOM_ATTACHED = re.compile(
@@ -698,12 +699,17 @@ _UNGLUE = [
 _NET_ORDINAL_DAYS = re.compile(r"\bnet\s*(\d{1,3})(?:st|nd|rd|th)(?!\s*(?:prox|following|of|month))")
 
 
+# "Fin du mois   suivant": the next month's end, set wide, is one phrase and not the end of the invoice's month (B-3869).
+_NEXT_MONTHS_END = re.compile(r"(?i)(?<=mois)\s{2,}(?=suivant|prochain|qui\s*suit)")
+
+
 def _terms_phrase(text: str) -> str:
     """The terms phrase at the start of ``text`` (a terms label's value, or a sentence): up to the next sentence, wide
     gap or label, with a discount stated in the next sentence."""
     text = unicodedata.normalize("NFKC", text)  # a speck read as a middle dot is a space later, not a gap
     for rx, sub in _UNGLUE:
         text = rx.sub(sub, text)
+    text = _NEXT_MONTHS_END.sub(" ", text)
     label = _TERMS_LABEL_WORDS.match(text)
     start = label.end() if label else 0
     sentences = []
@@ -726,10 +732,11 @@ def _terms(text: str) -> str | None:
     """The terms printed in ``text``, in the short form the app counts the due date from ("Net 30", "2% 10 Net 30",
     "Net 30 EOM", "Net 10 prox", "Net 1 month", "2% 10 days", "Due on receipt"): what ``parse_terms`` reads in the
     terms phrase, written so that it reads the same in the short form."""
-    from ...coding.terms import parse_terms
+    from ...coding.terms import fractions_written_out, parse_terms
 
-    # OCR's full-width comma ("2%10，Net30") and a speck read as a middle dot ("Net·30")
-    text = plain(_terms_phrase(text))
+    # OCR's full-width comma ("2%10，Net30") and a speck read as a middle dot ("Net·30"); "1½%" as "1 1/2%" (NFKC would
+    # make it "11⁄2%")
+    text = plain(_terms_phrase(fractions_written_out(text)))
     # "2%10,.Net45", "2.10 net 30": a rate, its days and the net days as OCR runs them together.
     text = _TERMS[0][0].sub(
         lambda m: (

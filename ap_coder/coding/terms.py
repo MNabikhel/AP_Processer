@@ -21,6 +21,7 @@ import datetime as dt
 import functools
 import json
 import re
+import unicodedata
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -45,6 +46,29 @@ _RECEIPT = re.compile(
     re.IGNORECASE,
 )
 _EOM = re.compile(r"\b(eom|end of (the )?month|fin de mois)\b", re.I)
+# "EOM" spelled "E.O.M." (its last full stop too, so "E.O.M. 30" reads as "EOM 30") or "fin du mois", the latter only
+# alone, after the days or after "net": read as "EOM" only where it is said of the terms (``_eom_written_out``).
+_EOM_SPELLED = re.compile(r"\b(?:e\.\s?o\.\s?m\b\.?|(?P<fin>fin\s*du\s*mois\b))", re.I)
+_FIN_DU_MOIS_AFTER = re.compile(r"(?:\A\W*|\d\s*|\bjours?\s*|\bnet\s*)\Z", re.I)
+# Before it in its clause, only the words of terms: a statement, a delivery or a credit at the month's end moves no due
+# date. Nor does a rate alone ("2% E.O.M., net 30"), and "1 month E.O.M." is not the end of the invoice's own month.
+_TERMS_ONLY = re.compile(
+    r"(?:[\W\d_]|(?<![^\W\d_])(?:terms?|conditions?|payment|paiement|payable|paid|due|net|n|days?|jours?|j|"
+    r"from|after|the|of|at|by|within|in|if|dans|les|sous|[aà]|la|en|invoice|date|discount|escompte|or|ou|and|et)(?![^\W\d_]))*",
+    re.I,
+)
+_RATE_ALONE = re.compile(r"%\s*\Z")
+# After it, what makes it another month's end or a day after it ("fin du mois suivant", "E.O.M. following", "fin du
+# mois de livraison", "le 10", "M+1", "+ 10"), or a discount with no net days of its own ("E.O.M. 2/10").
+_ANOTHER_DAY = re.compile(
+    r"\W*(?:suivant|prochain|subs[ée]quent|ult[ée]rieur|qui\s*suit|apr[eè]s|d\W?apr[eè]s|following|next|after|of\b|"
+    r"d(?:e|u|es)\b(?!\s*(?:la\s+)?(?:date\s+)?(?:de\s+)?(?:la\s+|l\W\s*)?factur)|(?:le|au)\s*\d|m\s*\+|"
+    r"\d+\s*(?:/|(?:st|nd|rd|th|er|e|[eè]me)\b|d(?:u|e)\b|of\b))"
+    r"|\s*(?:\+|plus\b)\s*\d+(?!\d|\s*(?:days?|jours?|j)\b)",
+    re.I,
+)
+# After the days too, a number that is not a discount's: the day of the month it is paid ("30 jours fin du mois 10").
+_A_DAY_AFTER = re.compile(r"\W*\d+(?!\d|[.,]\d|\s*%)")
 # A discount: 2/10 net 30, 2/10 EOM net 30, 2/10 EOM, 1.5/15 n60 (a net part or EOM is required, and the rate
 # must look like a discount, so "Due 10/15 net 45" stays a date), 2% 10 net 30, 2% discount if paid within 10 days,
 # "Net 30, 2% 10" (the word "days" may be left out), 2/10/N30 (B-1461), 2/10 or net 30 (B-1485).
@@ -70,8 +94,12 @@ _DISCOUNT = [
         re.I,
     ),
 ]
-# A fraction of a percent: "1/2% 10 net 30" is a 0.5% discount (never 2%).
-_FRACTION_PCT = re.compile(r"(?<![\d/.,])(\d)\s*/\s*(\d)\s*%")
+# A fraction of a percent: "1/2% 10 net 30" is a 0.5% discount (never 2%); with a whole number before it, "1 1/2%"
+# or "1-1/2%", 1.5% (never 0.5%), unless that number is the net days ("Net 5 1/2% 10").
+_FRACTION_PCT = re.compile(r"(?<![\d/.,])(?:(\d)(?:\s+|\s*-\s*))?(\d)\s*/\s*(\d)\s*%")
+_NET_BEFORE = re.compile(r"\bn(?:et)?\s*[:/\-–]?\s*$", re.I)
+# A fraction printed as one sign before a percent ("1½%"); not after a longer number ("12½%": never 0.5%).
+_FRACTION_SIGN = re.compile(r"(?<!\d\d)(?<!\d[.,])[\u00bc-\u00be\u2150-\u215e](?=\s*%)")
 # A rate charged on late payment, not a discount: "1.5% 1 month interest", "2% 30 days past due".
 _INTEREST = re.compile(
     r"interest|int[ée]r[êe]ts?|per\s+month|par\s+mois|monthly|\blate\b|overdue|past\s+due|retard|arrears|penalt|"
@@ -97,6 +125,38 @@ def _discount_clause(text: str, start: int, end: int) -> str:
     after = _CLAUSE_END.search(text, end)
     first, last = before[-1] if before else 0, after.start() if after else len(text)
     return text[first : end if "%" in text[end:last] else last]
+
+
+def fractions_written_out(text: str) -> str:
+    """``text`` with a fraction sign before a percent written out: "1½%" is "1 1/2%" (``_FRACTION_PCT``)."""
+    return _FRACTION_SIGN.sub(lambda m: " " + unicodedata.normalize("NFKC", m.group()).replace("\u2044", "/"), text)
+
+
+def _fraction_pct(m: re.Match[str]) -> str:
+    whole, num, den = m.group(1), int(m.group(2)), int(m.group(3))
+    if not den:
+        return m.group(0)
+    if whole and _NET_BEFORE.search(m.string, 0, m.start()):  # "Net 5 1/2% 10": the net days, then the rate
+        return m.string[m.start() : m.start(2)] + f"{num / den:g}%"
+    return f"{int(whole or 0) + num / den:g}%"
+
+
+def _eom_written_out(text: str) -> str:
+    """``text`` with "E.O.M." and "fin du mois" as "EOM" where they are said of the terms; anywhere else they are left
+    as printed, which moves no due date."""
+
+    def said(m: re.Match[str]) -> str:
+        before, after = text[: m.start()], text[m.end() :]
+        if m["fin"] and not _FIN_DU_MOIS_AFTER.search(before):
+            return m.group()
+        clause = before[max((c.end() for c in _CLAUSE_END.finditer(before)), default=0) :]
+        if not _TERMS_ONLY.fullmatch(clause) or _RATE_ALONE.search(clause) or _ANOTHER_DAY.match(after):
+            return m.group()
+        if re.search(r"\d", before) and _A_DAY_AFTER.match(after):
+            return m.group()
+        return " EOM " if m["fin"] else "EOM "
+
+    return _EOM_SPELLED.sub(said, text)
 
 
 def _eom(text: str) -> bool:
@@ -276,12 +336,11 @@ def parse_terms(text: str | None) -> Terms:
 def _read_terms(text: str) -> Terms:
     if not text:
         return Terms()
+    text = _eom_written_out(text)
     eom = _eom(text)
     # "30 fin de mois", "end of month 30": read as "30 EOM" and "EOM 30" (B-674, D-62).
     text = _EOM.sub("EOM", text)
-    text = _FRACTION_PCT.sub(
-        lambda m: f"{int(m.group(1)) / int(m.group(2)):g}%" if int(m.group(2)) else m.group(0), text
-    )
+    text = _FRACTION_PCT.sub(_fraction_pct, fractions_written_out(text))
     text = _IN_WEEKS.sub(lambda m: f"{int(m.group(1)) * 7} days", text)
     text = _NET_THEN_SLASH.sub(r"\2 \1,", text)  # the net still ends its clause ("Net 1 month, 2/10 interest ...")
     if prox_discount := _prox_discount(text):

@@ -45,6 +45,7 @@ _TABLE = [
         ("Net 30 EOM", "Net 30 EOM"),
         ("Net 30 days end of month", "Net 30 EOM"),
         ("30 jours fin de mois", "Net 30 EOM"),
+        ("Conditions : Net 30 jours fin du mois", "Net 30 EOM"),  # (B-3815)
         ("Net 10th prox", "Net 10 prox"),
         ("Net 15th of the month", "Net 15th of the month"),  # (that day of the invoice's own month, B-3076)
         ("Net 1 month", "Net 1 month"),
@@ -54,6 +55,8 @@ _TABLE = [
         ("2% discount if paid within 10 days", "2% 10 days"),
         ("Net 45, 1% 15 days", "1% 15 Net 45"),
         ("2/10 EOM", "2% 10 Net 30 EOM"),
+        ("1 1/2% 10 net 30", "1.5% 10 Net 30"),  # one and a half percent, never 0.5% (B-3819)
+        ("Terms: 1½% 10 net 30", "1.5% 10 Net 30"),  # nor 2%
         # As before.
         ("Net 30", "Net 30"),
         ("NET 30", "Net 30"),
@@ -68,6 +71,13 @@ _TABLE = [
         ("Upon receipt", "Due on receipt"),
         ("Payable sur réception", "Due on receipt"),
         ("Net 30 - 1.5% per month on overdue accounts", "Net 30"),
+        ("Net 30 jours, relevé émis à la fin du mois", "Net 30"),  # a statement's date, not the terms (B-3815)
+        ("Conditions : Fin du mois suivant", None),  # the end of the next month, never the invoice's (B-3843)
+        ("Conditions : 30 jours fin du mois suivant", "Net 30"),  # (as before B-3815)
+        ("Conditions : Fin du mois de livraison", None),  # (B-3869)
+        ("Conditions : Fin du mois   suivant", None),
+        ("Conditions : 30 jours fin du mois le 10", "Net 30"),
+        ("30 jours fin du mois", "Net 30 EOM"),
         ("Visa", None),
     ],
 )

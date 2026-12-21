@@ -8,6 +8,7 @@ import pytest
 
 from ap_coder.coding.terms import Terms, describe, parse_terms, payment, payment_findings, terms_key
 from ap_coder.core.store import Store
+from ap_coder.erp.jde_voucher import sent_due
 from tests.conftest import SAMPLE_STEM, SAMPLES
 
 
@@ -162,6 +163,111 @@ def test_2_10_eom_counts_the_discount_and_the_net_from_month_end(terms):
 
 
 @pytest.mark.parametrize(
+    "terms, discount_by, due, key",
+    [
+        ("Net 30 E.O.M.", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("Net 30 E.O.M", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("30 days E.O.M.", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("2/10 Net 30 E.O.M.", dt.date(2026, 4, 10), dt.date(2026, 4, 30), "2/10 EOM Net 30"),
+        # the days after it, as "EOM 30" (B-674): never due at the end of March (B-3827)
+        ("E.O.M. 30", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+        ("E.O.M.30", None, dt.date(2026, 4, 30), "Net 30 EOM"),
+    ],
+)
+def test_eom_written_with_full_stops_counts_from_the_end_of_the_month(terms, discount_by, due, key):
+    """B-3813: end of month with full stops, as Azure or the chat model copies it, a person types it or the supplier
+    list has it, is "EOM": 30 days after March 31, never after the invoice date (the due date sent as VLDDJ, J-65)."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0, "subtotal": 1000.0}
+    p = payment(coding)
+    assert (p.discount_by, p.due, terms_key(terms)) == (discount_by, due, key)
+    assert sent_due(coding) == due
+    none_printed = {"invoice_date": "2026-03-10", "payment_terms": "", "grand_total": 1130.0}
+    assert payment(none_printed, vendor_terms=terms).due == due
+
+
+@pytest.mark.parametrize(
+    "terms, due",
+    [
+        ("Net 30 jours fin du mois", dt.date(2026, 4, 30)),
+        ("30 jours fin du mois", dt.date(2026, 4, 30)),
+        ("Net 30 fin du mois", dt.date(2026, 4, 30)),
+        ("Fin du mois", dt.date(2026, 3, 31)),
+        # a month's end said of something else: when a statement is sent or interest charged, not the terms
+        ("Net 30 jours, relevé émis à la fin du mois", dt.date(2026, 4, 9)),
+        ("Net 30 jours, intérêts de 2% par mois à la fin du mois sur les comptes en retard", dt.date(2026, 4, 9)),
+    ],
+)
+def test_french_fin_du_mois_with_the_days_counts_from_the_end_of_the_month(terms, due):
+    """B-3815: "fin du mois" is "fin de mois" with its article: "Net 30 jours fin du mois" is 30 days after March 31,
+    never after the invoice date (the due date sent as VLDDJ, J-65)."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0}
+    assert (payment(coding).due, sent_due(coding)) == (due, due)
+
+
+@pytest.mark.parametrize(
+    "terms",
+    [
+        "Fin du mois suivant",
+        "Net fin du mois suivant",
+        "fin du mois prochain",
+        "Fin du mois qui suit",
+        "Fin du mois le 10",
+    ],
+)
+def test_fin_du_mois_of_a_later_month_or_day_is_never_the_end_of_the_invoices_month(terms):
+    """B-3843: B-3815 read "Fin du mois suivant" (the end of the next month) as the end of the invoice's own month:
+    an invoice of 10 March fell due 31 March, sent as VLDDJ, a month early. Such terms stay not understood, as before
+    it: no due date is sent and JD Edwards takes the supplier's own terms."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0}
+    assert (terms_key(terms), payment(coding).source, sent_due(coding)) == ("", "default", None)
+
+
+@pytest.mark.parametrize(
+    "terms, due, sent",
+    [
+        # Another month's end, or a day after it: not understood, so no due date is sent
+        *[
+            (t, dt.date(2026, 4, 9), None)
+            for t in (
+                "Fin du mois (suivant)",
+                "Fin du mois de livraison",
+                "Fin du mois du mois suivant",
+                "Fin du mois, le 10",
+                "Fin du mois + 10",
+                "Fin du mois M+1",
+                "E.O.M. following",
+                "E.O.M. of next month",
+                "E.O.M. + 10",
+                "E.O.M. 2/10",
+                "1 month E.O.M.",
+            )
+        ],
+        # A month's end said of a statement, or a rate's own day: the terms stay Net 30, from the invoice date
+        *[
+            (t, dt.date(2026, 4, 9), dt.date(2026, 4, 9))
+            for t in (
+                "Net 30. Statements issued E.O.M.",
+                "Net 30, statements mailed at E.O.M.",
+                "Net 30 jours. Relevé émis le 30 fin du mois",
+                "2% E.O.M., net 30",
+                "30 jours fin du mois 10",
+                "30 jours fin du mois de livraison",
+            )
+        ],
+        # Said of the terms
+        ("Payable E.O.M.", dt.date(2026, 3, 31), dt.date(2026, 3, 31)),
+        ("30 jours fin du mois de facturation", dt.date(2026, 4, 30), dt.date(2026, 4, 30)),
+        ("Net 30 jours fin du mois, intérêts de 2 % par mois", dt.date(2026, 4, 30), dt.date(2026, 4, 30)),
+    ],
+)
+def test_a_new_spelling_of_end_of_month_said_of_something_else_reads_as_before(terms, due, sent):
+    """B-3869: "E.O.M." and "fin du mois" count as end of month only where they are said of the terms: before B-3813
+    and B-3815 no due date, or the right one, was sent for the others."""
+    coding = {"invoice_date": "2026-03-10", "payment_terms": terms, "grand_total": 1130.0}
+    assert (payment(coding).due, sent_due(coding)) == (due, sent)
+
+
+@pytest.mark.parametrize(
     "text, invoice_date, due",
     [
         ("Net 1 month", "2026-09-10", dt.date(2026, 10, 10)),
@@ -186,6 +292,28 @@ def test_net_months_are_calendar_months_never_days(text, invoice_date, due):
 def test_a_half_percent_discount_is_half_a_percent(text, pct, amount):
     p = payment({"invoice_date": "2026-09-10", "payment_terms": text, "grand_total": 10000, "subtotal": 10000})
     assert (p.terms.discount_pct, p.discount_amount) == (pct, amount)
+
+
+@pytest.mark.parametrize(
+    "text, pct, amount, key",
+    [
+        ("1 1/2% 10 days net 30", 1.5, 150.0, "1.5/10 Net 30"),  # one and a half, never half a percent
+        ("1-1/2% 10 net 30", 1.5, 150.0, "1.5/10 Net 30"),
+        ("1½% 10 net 30", 1.5, 150.0, "1.5/10 Net 30"),
+        ("Net 30, 2 1/2% 10", 2.5, 250.0, "2.5/10 Net 30"),
+        ("Net 30 1/2% 10", 0.5, 50.0, "0.5/10 Net 30"),  # the net days before a fraction are not its whole number
+        ("Net 5 1/2% 10", 0.5, 50.0, "0.5/10 Net 5"),
+    ],
+)
+def test_a_whole_number_and_a_fraction_of_a_percent_is_one_rate(text, pct, amount, key):
+    """B-3819: "1 1/2% 10 days net 30" is a 1.5% discount (150.00 on 10,000.00), never 0.5% with the 1 left over."""
+    p = payment({"invoice_date": "2026-09-10", "payment_terms": text, "grand_total": 10000, "subtotal": 10000})
+    assert (p.terms.discount_pct, p.discount_amount, terms_key(text)) == (pct, amount, key)
+
+
+def test_a_fraction_sign_after_a_longer_number_is_never_a_half_percent_discount():
+    """B-3869: "12½% 10 net 30" showed a discount of 0.5% after B-3819, none before it."""
+    assert parse_terms("12½% 10 net 30") == Terms(net_days=30)
 
 
 def test_interest_words_of_another_rate_do_not_veto_the_discount():
