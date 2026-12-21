@@ -578,6 +578,18 @@ def _tax_named_by_page(cands: dict[str, list[Reading]], text: str) -> None:
 _TWO_TAX_RATES = (0.11, 0.12, 0.14975)
 
 
+def _two_taxes_named(hit: _LabelHit, got: list[Reading], shared: list[Reading]) -> None:
+    """The readings ``got`` of a tax's label that names two: "PST/QST" (or "TVP/TVQ") is whichever of the two the
+    province charges (``EITHER_TAX``); a GST's on a line naming a province's tax too is added to ``shared``."""
+    if hit.field in ("pst_amount", "qst_amount") and (
+        _PST_OR_QST.search(hit.label_text) or _QST_OR_PST.match(plain(hit.line.text)[hit.start :])
+    ):
+        for r in got:
+            r.method += EITHER_TAX
+    if hit.field == "gst_amount" and _PROVINCE_TAX_NAMED.search(plain(hit.line.text)):
+        shared += got
+
+
 def _two_taxes_together(cands: dict[str, list[Reading]], shared: list[Reading]) -> None:
     """One amount printed for the GST and the province's tax together ("GST/PST 22.00" on 200.00 in Saskatchewan) is
     the total tax, for a person to split, not the GST its label starts with (D-437, B-3799). ``shared``: the GST's
@@ -684,13 +696,8 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
                     discounts.append(r)
                     if _PREPAYMENT.match(plain(hit.label_text)):
                         r.method += PREPAID
-            if field in ("pst_amount", "qst_amount") and (
-                _PST_OR_QST.search(hit.label_text) or _QST_OR_PST.match(plain(hit.line.text)[hit.start :])
-            ):
-                for r in got:
-                    r.method += EITHER_TAX
-            if field == "gst_amount" and _PROVINCE_TAX_NAMED.search(plain(hit.line.text)):
-                shared += got
+            if field in _TAX_FIELDS:
+                _two_taxes_named(hit, got, shared)
             if field == "invoice_number" and any(r.method.endswith("label-inline") for r in got):
                 dated = _dated_number(hit, page_lines.get(hit.line.box.page, []))
                 if dated:
