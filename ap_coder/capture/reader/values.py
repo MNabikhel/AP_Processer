@@ -699,8 +699,8 @@ _UNGLUE = [
 _NET_ORDINAL_DAYS = re.compile(r"\bnet\s*(\d{1,3})(?:st|nd|rd|th)(?!\s*(?:prox|following|of|month))")
 
 
-# "Fin du mois   suivant": the next month's end, set wide, is one phrase and not the end of the invoice's month (B-3869).
-_NEXT_MONTHS_END = re.compile(r"(?i)(?<=mois)\s{2,}(?=suivant|prochain|qui\s*suit)")
+# "30 jours fin du mois   suivant": the next month's end, set wide, is not the end of the invoice's month (B-3869).
+_NEXT_MONTHS_END = re.compile(r"(?i)fin\s*du\s*mois(?=\s{2,}(?:suivant|prochain|qui\s*suit))")
 
 
 def _terms_phrase(text: str) -> str:
@@ -709,7 +709,7 @@ def _terms_phrase(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)  # a speck read as a middle dot is a space later, not a gap
     for rx, sub in _UNGLUE:
         text = rx.sub(sub, text)
-    text = _NEXT_MONTHS_END.sub(" ", text)
+    text = _NEXT_MONTHS_END.sub("fin", text)
     label = _TERMS_LABEL_WORDS.match(text)
     start = label.end() if label else 0
     sentences = []
@@ -758,6 +758,8 @@ def _terms(text: str) -> str | None:
             return None
     text = _EOM_ANY.sub(" eom " if _EOM_ATTACHED.search(text) else " ", text)  # "month end" too, as "EOM"
     t = parse_terms(text)
+    if t.eom and t.net_days == 0 and "eom" not in text:
+        return None  # "Fin du mois" alone: "suivant" or "le 10" may be on the next line, or past a wide gap
     if t.discount_days is not None and not t.prox_day and not t.discount_prox_day:
         from ...coding.terms import _prox_day
 
