@@ -704,7 +704,7 @@ def _unit_to_guess(top: Candidate | None, prior: Prior | None, reference: Refere
     the line or its ship-to names or on the first otherwise; else "". A guess for a person to check, never coded
     alone (D-212)."""
     pairs = reference.pairs
-    if pairs is None or not pairs.settings.fill_usual_account or top is None or prior is None:
+    if pairs is None or not pairs.settings.fill_usual_account or top is None or prior is None or prior.several:
         return ""
     if top.guess or top.check or top.source not in OWN:
         return ""

@@ -173,6 +173,55 @@ def test_two_suppliers_of_one_name_and_one_gst_hst_number_still_count_together(s
     assert prior_for(store, store.find_vendor("Northstar Signs Inc", INC_GST), always=True).lines == 6
 
 
+@pytest.mark.parametrize(
+    ("first_gst", "second_gst", "printed"),
+    [
+        ("123456782RT0001", "123456782RT0002", "123456782"),  # two accounts of one business, the invoice's cut short
+        ("123456782RT0001", "", "123456782RT0001"),  # the second one's number was never filled in
+        ("123456782RT0001", "N/A", "123456782RT0001"),
+    ],
+)
+def test_a_supplier_whose_gst_hst_number_does_not_tell_it_apart_is_not_coded_from_the_first_ones_lines(
+    store, first_gst, second_gst, printed
+):
+    """B-3873: the invoice prints the second one's name, and its number is found under the first one, though it may
+    be the second one's too: the lines of both count, as before, and the line is left for a person. When the first
+    one has no line in the journal, the second one's are still not taken for its own (B-3832)."""
+    reference = load_chart(store)
+    store.import_vendor_master([
+        {"vendor_name": "NORTHSTAR SIGNS INC", "erp_id": "80001", "gst": first_gst, "status": "active"},
+        {"vendor_name": "Northstar Signs Ltd.", "erp_id": "80002", "gst": second_gst, "status": "active"},
+    ], by_erp_id=True)  # fmt: skip
+    second = monthly(80002, "NORTHSTAR SIGNS LTD", CARPET, "{month} signs", 6)
+    load_journal(store, second)
+    found = store.find_vendor("Northstar Signs Ltd.", printed)
+    assert found["erp_id"] == "80001"
+    assert prior_for(store, found, always=True).lines == 0
+    load_journal(store, [*monthly(80001, "NORTHSTAR SIGNS INC", JANITOR, "{month} signs", 6), *second], "both.csv")
+    assert prior_for(store, found, always=True).lines == 12
+    capture = _with_gst(captured("Northstar Signs Ltd.", "Sign repair"), printed)
+    line = code_from_capture(capture, reference, store.feedback_rows(), store).coding.line_items[0]
+    assert line.predicted_gl_code == "UNASSIGNED", line.reasoning_justification
+
+
+@pytest.mark.parametrize("units", [1, 2])
+def test_a_name_several_suppliers_share_is_not_coded_alone_from_what_was_approved_for_the_first(store, tmp_path, units):
+    """B-3873: nothing on the invoice says which of the two it is. The lines approved here for the first one are
+    offered, and code nothing with no one picking: without the first one's journal lines beside them (which went to
+    another account, or to the same one on another business unit) they looked like its one account."""
+    reference = load_chart(store)
+    _two_of_one_name(store)
+    before = JANITOR if units == 1 else f"{FACILITIES}.7420.4207"
+    load_journal(store, monthly(40212, "GREAT LAKES MECHANICAL INC", before, "{month} hvac", 6))
+    for n in range(3):
+        capture = _with_gst(captured("Great Lakes Mechanical Inc.", "Monthly service", number=f"A{n}"), INC_GST)
+        approve(store, tmp_path, code_from_capture(capture, reference, store.feedback_rows(), store).coding, [COURIER])
+    capture = captured("Great Lakes Mechanical", "Monthly service")
+    line = code_from_capture(capture, reference, store.feedback_rows(), store).coding.line_items[0]
+    assert line.predicted_gl_code == "UNASSIGNED", line.reasoning_justification
+    assert COURIER in [c["account"] for c in line.candidates]  # (offered)
+
+
 def _two_of_one_name_each_in_the_journal(store):
     """The journal prints each of the two under its address book name, with its branch: no name of it reads as the
     vendor's, so each is found by its number alone."""

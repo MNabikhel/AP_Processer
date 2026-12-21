@@ -57,7 +57,7 @@ from typing import Any
 from ..core import paths
 from ..core.caches import MB, Bounded
 from ..core.chart import clean, code_of, join_account, split_code
-from ..core.keys import same_tax_number
+from ..core.keys import norm_tax_number, other_tax_account, same_tax_number
 from ..core.memory import ACCEPTED, CODED, CORRECTED, _fold, _normalise, vendor_key
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import decided
@@ -192,6 +192,9 @@ class Prior:
     unit_words: Mapping[str, str] = field(default_factory=dict)
     # A supplier the journal does not have: the journal as a whole, what it is offered from (``from_book``, D-226).
     book: Book | None = field(default=None, compare=False, repr=False)
+    # Several suppliers in use go by the name, and nothing says which it is: what was approved here under the name is
+    # offered, and no line is coded by it with no one picking (B-3873).
+    several: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.accounts)
@@ -414,17 +417,29 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     return found[:1], False, ""
 
 
-def _told_apart(store: Any, key: str, number: str) -> frozenset[str]:
+def _told_apart(store: Any, key: str, number: str, used: bool) -> frozenset[str]:
     """The supplier numbers (``supplier_key``) the vendor list keeps as other suppliers in use under the name of
-    ``key`` besides ``number`` (``Store.vendors_sharing``, B-2161), each with a GST/HST number other than the one of
-    ``number``'s vendor, or none: told apart from it, never counted with it by name (B-3832). Two numbers of one
-    GST/HST number (one business set up twice) are not: nothing on an invoice says which, and ``find_vendor`` gives
-    the first in silence, so their lines are counted together, as before (B-3865)."""
+    ``key`` besides ``number`` (``Store.vendors_sharing``, B-2161) whose journal lines are never counted with its
+    own (B-3832). Not one with the GST/HST number of ``number``'s vendor (one business set up twice): nothing on an
+    invoice says which, and ``find_vendor`` gives the first in silence, so they count together (B-3865). When
+    ``number`` has journal lines of its own (``used``), nor one whose number may be the same (none in the list, or
+    another account of the business, which an invoice printing nine digits does not tell): counted together, they
+    leave the line for a person (B-3873). A vendor with no number of its own is only ever picked by hand."""
+
+    def known(gst: Any) -> bool:
+        return sum(c.isdigit() for c in norm_tax_number(gst)) >= 9  # (as ``find_vendor`` asks)
+
     shared = store.vendors_sharing(key.partition(" #")[0]) if key else []
     own = supplier_key(number)
     gst = next((v.get("expected_gst") for v in shared if supplier_key(v["erp_id"]) == own), None)
-    others = [v for v in shared if supplier_key(v["erp_id"]) != own]
-    return frozenset(supplier_key(v["erp_id"]) for v in others if not same_tax_number(v.get("expected_gst"), gst))
+
+    def apart(other: Any) -> bool:
+        if same_tax_number(other, gst):
+            return False
+        return not used or not known(gst) or (known(other) and not other_tax_account(other, gst))
+
+    return frozenset(supplier_key(v["erp_id"]) for v in shared
+                     if supplier_key(v["erp_id"]) != own and apart(v.get("expected_gst")))  # fmt: skip
 
 
 def _journal_lines(store: Any, names: _Names, name: str, number: str,
@@ -432,14 +447,15 @@ def _journal_lines(store: Any, names: _Names, name: str, number: str,
     """(the supplier's coding lines in the journal, the oldest first; how it was found: "number", "name" or ""; a
     note). Under the vendor's supplier number when it has one, and under any other number the journal prints with
     the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Never a
-    number the vendor list keeps as another supplier in use under the name of ``key`` (the vendor's) with a GST/HST
-    number other than the vendor's (``_told_apart``, B-2161): the number is the supplier, its own lines only."""
+    number the vendor list keeps as another supplier in use under the name of ``key`` (the vendor's), told apart
+    from it by its GST/HST number (``_told_apart``, B-2161): the number is the supplier, its own lines only."""
     by_name, whole, note = suppliers_by_name(names, name)
     numbers = [number] if number else []
+    read = {supplier_key(n): store.journal_lines_for(n) for n in numbers}
     if whole or not number:
-        others = _told_apart(store, key, number) if number and by_name else frozenset()
+        used = bool(number and read[supplier_key(number)])
+        others = _told_apart(store, key, number, used) if number and by_name else frozenset()
         numbers += [n for n, _ in by_name if supplier_key(n) not in others]
-    read: dict[str, list[dict[str, Any]]] = {}
     for n in numbers:
         if supplier_key(n) not in read:
             read[supplier_key(n)] = store.journal_lines_for(n)
@@ -690,7 +706,8 @@ def prior_for(store: Any, vendor: Any, always: bool = False, gst_number: Any = N
                        _WHOLE) if names else ""  # fmt: skip
         return replace(_built(str(lines[-1]["supplier_number"]).strip() if lines else "",
                               str(lines[-1]["supplier_name"]) if lines else "", found_by, note, lines,
-                              store.approved_coding(key), offices, latest), journal=bool(names))  # fmt: skip
+                              store.approved_coding(key), offices, latest), journal=bool(names),
+                       several=bool(shared))  # fmt: skip
 
     prior = _kept(("prior", str(store.path), key, number, "" if number else _plain(name), always, shared), stamp,
                   make)  # fmt: skip
