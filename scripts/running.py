@@ -48,6 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ap_coder.core import paths  # noqa: E402
 from ap_coder.core.paths import read_user_settings, same_folder, version_key, write_user_settings  # noqa: E402
 from ap_coder.ops.offline import listening as offline_listening  # noqa: E402  (standard library only)
 
@@ -256,6 +257,15 @@ def workers(data: Path | None) -> list[Worker]:
                             str(record.get("folder") or ""), note, build=str(record.get("build") or ""),
                             unsaid="build" not in record))  # fmt: skip
     return found
+
+
+def may_be_same_build(worker: Worker, root: Path, build: str) -> bool:
+    """``worker``'s build and ``build`` (``root``'s, as this start tells it) may be one build told two ways, though the
+    words differ. In a git checkout: git's short commit, longer as the repository grows; or the hash of the code,
+    where git did not answer the watch (its scheduled task's account) or this start, which then can't tell."""
+    if worker.build.startswith(build) or build.startswith(worker.build):
+        return True
+    return (root / ".git").exists() and paths._code_hash(root) in (worker.build, build)
 
 
 def ended(pid: int, timeout: float, every: float = 0.2) -> bool:
@@ -499,6 +509,13 @@ def take_over(root: Path, version: str, ports: list[int], data: Path | None,
         if here_only and not same_folder(worker.folder, root):
             continue
         verdict = judge(worker, root, version, build)  # (this folder's of another build too, as a server's)
+        if (
+            verdict == "older"
+            and worker.build
+            and judge(worker, root, version) == "same"
+            and may_be_same_build(worker, root, build)
+        ):
+            verdict = "same"  # (by its version and folder: a watch of the code there now is never stopped)
         if verdict == "same" and build and worker.unsaid:  # code from before B-3825: this folder's has changed since
             verdict = "older"
         if verdict != "older":

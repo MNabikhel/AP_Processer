@@ -331,6 +331,50 @@ def test_a_read_pages_from_before_workers_said_their_build_is_stopped_by_the_fir
         before.wait()
 
 
+def _git(folder: Path, *args: str) -> None:
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    subprocess.run(["git", "-C", str(folder), *who, *args], check=True, capture_output=True)
+
+
+@pytest.mark.parametrize("told", ["longer", "shorter", "watch without git", "start without git", "changed"])
+def test_a_watch_of_the_code_in_a_checkout_is_not_stopped_when_its_build_is_told_another_way(
+    running, tmp_path, monkeypatch, told
+):
+    """B-3868: in a git checkout one build can be told two ways: git's short commit grows as the repository does, and a
+    watch scheduled where git does not answer says the hash of its code instead. Its watch of the code there now was
+    stopped as another build's; it is left running, as before workers said their build. One whose code changed since
+    is still stopped."""
+    from ap_coder.core import paths
+
+    folder = _folder(tmp_path / "AP Coder")
+    (folder / "ap_coder" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    _git(folder, "init", "-q")
+    _git(folder, "add", ".")
+    _git(folder, "commit", "-q", "-m", "one")
+    asked = paths._git_build
+
+    def build(length: str, git: bool = True) -> str:
+        _git(folder, "config", "core.abbrev", length)
+        with monkeypatch.context() as m:
+            m.setattr(paths, "_git_build", asked if git else lambda folder: ("", ""))
+            return paths.install_identity(folder)["code"]
+
+    theirs = build("12" if told == "shorter" else "7", git=told != "watch without git")
+    if told == "changed":
+        (folder / "ap_coder" / "a.py").write_text("x = 2\n", encoding="utf-8")
+        _git(folder, "commit", "-q", "-a", "-m", "two")
+    ours = build("12" if told == "longer" else "7", git=told != "start without git")
+    assert theirs and ours and theirs != ours
+    version = paths.install_identity(folder)["version"]
+    watch = running.Worker(4242, "watch", version, str(folder), build=theirs)
+    ended: list[int] = []
+    monkeypatch.setattr(running, "workers", lambda data: [watch])
+    monkeypatch.setattr(running, "stop_worker", lambda worker: ended.append(worker.pid) or True)
+    said: list[str] = []
+    assert running.take_over(folder, version, [], tmp_path, say=said.append, build=ours) == ("clear", None)
+    assert ended == ([4242] if told == "changed" else []) and bool(said) == (told == "changed")
+
+
 def test_only_ap_coder_processes_are_ever_ended(running):
     assert running.is_ap_coder_process("python -m streamlit run C:\\AP Coder\\ap_coder\\dashboard.py", legacy=True)
     assert running.is_ap_coder_process('"C:\\x\\streamlit.exe" run "C:\\AP\\ap_coder\\dashboard.py"', legacy=True)

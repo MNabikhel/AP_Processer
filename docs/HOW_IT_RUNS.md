@@ -264,7 +264,8 @@ this folder's last, every install's last, 8501, and the one in `<data>/.ap_coder
 * **`watch` / `read-pages`** (`scripts/running.py:workers`): each leaves `<data>/.ap_coder_worker-<pid>.json` (pid,
   command, folder, version, build) while it runs (`ap_coder/ops/cli.py:running_note`). An older one, one from another
   folder, or this folder's of another build (a newer ZIP of the same version unzipped over it, as a dashboard's; a
-  note without a build, by an AP Coder from before B-3825, counts as another build, B-3853) is stopped
+  note without a build, by an AP Coder from before B-3825, counts as another build, B-3853; one build told two
+  ways in a git checkout does not, `may_be_same_build`, B-3868) is stopped
   (`stop_worker`: as Ctrl+C, then ended; only a process whose command line is AP Coder's
   `watch` / `read-pages`) before the clean-up deletes the `.venv` it runs from: it would otherwise mark every new
   invoice failed. A note whose process is gone is removed.
