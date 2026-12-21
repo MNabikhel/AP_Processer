@@ -120,8 +120,8 @@ def test_an_error_outside_one_invoice_does_not_stop_the_watcher(tmp_path, monkey
         checks.append(1)
         raise PermissionError("chart_of_accounts.csv is open in Excel")
 
-    def sleep(seconds):
-        if len(checks) >= 2:
+    def sleep(seconds):  # (B-3855: only the wait between checks, at least 5 s; a subprocess's short waits run on)
+        if seconds >= 5 and len(checks) >= 2:
             raise KeyboardInterrupt  # Ctrl+C after the second check
 
     monkeypatch.setattr(cli, "unpack_folder", unpack_folder)

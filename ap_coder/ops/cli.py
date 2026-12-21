@@ -33,7 +33,7 @@ from ..ai.pipeline import (
 from ..coding.tax import TaxRateTable, TaxSetup, load_tax_mapping
 from ..core import import_lock, ui
 from ..core.config import Settings
-from ..core.paths import PROJECT_DIR, env_path
+from ..core.paths import PROJECT_DIR, build_stamp, env_path
 from ..core.problems import went_wrong, works_again
 from ..core.reference_data import ReferenceData, load_reference_data, load_table, parse_policy_notes
 from ..core.schema import build_json_schema
@@ -928,11 +928,16 @@ WORKER_FILE = ".ap_coder_worker-{pid}.json"  # in the data folder while watch or
 @contextlib.contextmanager
 def running_note(command: str) -> Iterator[None]:
     """While ``watch`` or ``read-pages`` runs, ``<data folder>/.ap_coder_worker-<pid>.json`` says which AP Coder it is
-    (pid, command, folder, version, started), as the server's file does: a newer version's launcher stops an older
-    one before it updates (scripts/running.py), so old code never reads invoices into the same database. A note
-    that can't be written never stops the command."""
+    (pid, command, folder, version, build, started), as the server's file does: a newer version's launcher stops an
+    older one, or this folder's of another build, before it updates (scripts/running.py), so old code never reads
+    invoices into the same database. The build is told as the dashboard tells it (``build_stamp``'s commit, which the
+    launcher compares with its own). A note that can't be written never stops the command."""
     path: Path | None = private_dir() / WORKER_FILE.format(pid=os.getpid())
-    note = {"pid": os.getpid(), "command": command, "folder": str(PROJECT_DIR), "version": __version__,
+    try:
+        build = build_stamp(PROJECT_DIR)["commit"]
+    except Exception:  # noqa: BLE001 - e.g. git's words unreadable in the code page: left unsaid, the command runs
+        build = ""
+    note = {"pid": os.getpid(), "command": command, "folder": str(PROJECT_DIR), "version": __version__, "build": build,
             "started": dt.datetime.now().isoformat(timespec="seconds")}  # fmt: skip
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
