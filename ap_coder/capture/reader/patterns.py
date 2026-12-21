@@ -624,6 +624,19 @@ def _own_address(lines: list[Line], line: Line) -> bool:
             and bool(_STREET_START.match(plain(nxt.text).strip())))  # fmt: skip
 
 
+def _customers_below(lines: list[Line], names: list[Reading]) -> list[Reading]:
+    """Of the names at the top of the page, the customer's in a block with no "Bill to" over it, under the supplier's
+    larger name and address: each name is over an address of its own, and the smaller one below is the customer's ("Big
+    Spruce Rentals" over "Fernhill Ltd."). Each is scored down."""
+    blocks = [r for r in names if r.method == "top-of-page" and r.boxes and any(
+        ln.box.cy == r.boxes[0].cy and _own_address(lines, ln) for ln in lines)]  # fmt: skip
+    customers = [r for r in blocks if any(o.boxes[0].y1 < r.boxes[0].y0
+                 and o.boxes[0].height >= LETTERHEAD_LARGER * r.boxes[0].height for o in blocks)]  # fmt: skip
+    for r in customers:
+        r.score *= 0.3
+    return customers
+
+
 def _under_remit_label(page: PageLayout, label: Line) -> tuple[str, Box, float] | None:
     """The name on the first line under a remit-to label on its own ("PLEASE REMIT TO:" over "TEKSYSTEMS CANADA
     CORP"), its left edge lined up with the label's (or indented a little)."""
@@ -736,14 +749,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
             b = r.boxes[0] if r.boxes else None
             if r.method == "top-of-page" and b and b.page == sb.page and 0 < b.y0 - sb.y1 < 0.12 and b.x0 < sb.x1:
                 r.score *= 0.5
-    # The customer's block with no "Bill to" over it, under the supplier's larger name and address: each name is over an
-    # address of its own, and the smaller one below is the customer's ("Big Spruce Rentals" over "Fernhill Ltd.").
-    blocks = [r for r in out if r.method == "top-of-page" and r.boxes and any(
-        ln.box.cy == r.boxes[0].cy and _own_address(page.lines, ln) for ln in page.lines)]  # fmt: skip
-    customers = [r for r in blocks if any(o.boxes[0].y1 < r.boxes[0].y0
-                 and o.boxes[0].height >= LETTERHEAD_LARGER * r.boxes[0].height for o in blocks)]  # fmt: skip
-    for r in customers:
-        r.score *= 0.3
+    customers = _customers_below(page.lines, out)
     for pg in layout.pages[1:2]:
         # "... cheque or money order payable to Canada Post Corporation;" in the payment notes on the back: a
         # company's name only (notes say "payable to your bank" too).

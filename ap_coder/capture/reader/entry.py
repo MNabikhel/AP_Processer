@@ -644,15 +644,10 @@ def _several_days(hit: _LabelHit, by_page: dict[int, list[Line]]) -> bool:
     return len({r.value for ln in under if (r := _value_reading("invoice_date", ln, 0, 1.0, "x"))}) > 1
 
 
-def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
-    lines = list(layout.lines())
-    by_page: dict[int, list[Line]] = {}
-    for ln in lines:
-        by_page.setdefault(ln.box.page, []).append(ln)
-    under = {page for page, page_lines in by_page.items() if labels_under_values(page_lines)}
+def _field_hits(lines: list[Line], by_page: dict[int, list[Line]]) -> dict[str, list[_LabelHit]]:
+    """Every label of each field on the pages, but those over the line table's own columns."""
     hits: dict[str, list[_LabelHit]] = {}
     column_dates: list[_LabelHit] = []  # the line table's own "Date" headings
-    discounts: list[Reading] = []
     for ln in lines:
         in_table_head = None
         for hit in _label_hits(ln):
@@ -669,6 +664,17 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         # "Date" over the line table's first column (each fuel purchase's day) is the invoice's only when no other
         # date is, and the column prints one day.
         hits.setdefault("invoice_date", []).extend(h for h in column_dates if not _several_days(h, by_page))
+    return hits
+
+
+def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
+    lines = list(layout.lines())
+    by_page: dict[int, list[Line]] = {}
+    for ln in lines:
+        by_page.setdefault(ln.box.page, []).append(ln)
+    under = {page for page, page_lines in by_page.items() if labels_under_values(page_lines)}
+    hits = _field_hits(lines, by_page)
+    discounts: list[Reading] = []
     tabled = _row_tables(hits, by_page)
     if any(h.credit_only for h in hits.get("invoice_number", [])) and not credit_titled(layout):
         hits["invoice_number"] = [h for h in hits["invoice_number"] if not h.credit_only]  # "Memo No" on an invoice
