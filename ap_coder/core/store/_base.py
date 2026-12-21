@@ -579,7 +579,7 @@ def fold_text(value: Any) -> Any:
     return _folded(text)
 
 
-@functools.lru_cache(maxsize=8192)
+@functools.lru_cache(maxsize=2048)
 def _folded(text: str) -> str:
     """``fold_text`` of text beyond plain ASCII, kept: a chart has one description on each of its business units, and a
     search that finds nothing folds every one of them (B-3874)."""
