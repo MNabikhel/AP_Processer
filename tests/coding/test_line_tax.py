@@ -23,6 +23,7 @@ from ap_coder.coding.line_tax import (
     tax_code_of,
 )
 from ap_coder.coding.tax import build_gl_distribution, check_taxes
+from ap_coder.coding.taxmath import math_check
 from ap_coder.coding.validation import validate_coding
 from ap_coder.core.schema import InvoiceCoding, LineItem, TaxLine, build_json_schema
 from tests.conftest import SAMPLES
@@ -176,7 +177,7 @@ def test_the_legend_an_invoice_prints():
     assert parse_legend("E - Exempt; Z - Zero-rated; T = taxable item") == {"E": "exempt", "Z": "zero_rated",
                                                                             "T": "TAXABLE"}  # fmt: skip
     assert parse_legend("H: HST 13%, P: PST") == {"H": ("HST",), "P": ("PST",)}
-    assert parse_legend("Tax code: * = GST/HST applicable") == {"*": ("HST",)}
+    assert parse_legend("Tax code: * = GST/HST applicable") == {"*": ("GST", "HST")}  # the one charged: read_flags
     # Not a legend: words that only look like one
     assert parse_legend("PO: 1234\nRe: your order of May 4\nUnit 9 - 45 Main St") == {}
 
@@ -209,6 +210,177 @@ def test_the_legend_an_invoice_prints():
 def test_a_printed_tax_cell(cell, legend, charged, read):
     codes = parse_legend("Tax codes: G = GST 5%, R = Manitoba RST 7%") if legend == "MB" else None
     assert read_flags(cell, codes, charged) == read
+
+
+def test_a_gst_hst_legend_or_cell_is_the_federal_tax_the_invoice_charges(reference):
+    """B-3835: "GST/HST" names the federal tax, whichever applies where the invoice is supplied (T-38): the GST in
+    Alberta, BC or Quebec, the HST in Ontario. A made-up Alberta office supplier prints "* = GST/HST applicable",
+    paper and toner starred, a gift card not, GST 5% on 300.00: the starred lines were coded HST, the gift card given
+    the GST, and the Tax check said two differences on an invoice that adds up."""
+    lines = [_line(1, 200.0, description="Copy paper, 10 cases"), _line(2, 100.0, description="Toner cartridge"),
+             _line(3, 50.0, description="Gift card")]  # fmt: skip
+    legend = parse_legend("Tax code: * = GST/HST applicable")
+    gst = [_tax("GST", 0.05, 300.0)]
+    got = prefill(lines, gst, ["*", "*", ""], legend).lines
+    assert [tax_code_of(li) for li in got] == ["GST", "GST", "EXEMPT"]
+    assert math_check(_coding(got, gst, "AB"), reference.tax)["ok"]
+    hst = [_tax("HST", 0.13, 300.0, province="ON")]  # the same legend in Ontario: the HST, as always
+    got = prefill(lines, hst, ["*", "*", ""], legend).lines
+    assert [tax_code_of(li) for li in got] == ["HST", "HST", "EXEMPT"]
+    assert math_check(_coding(got, hst, "ON"), reference.tax)["ok"]
+    cells = [("GST/HST", ["GST"], ["GST"]), ("GST/HST", ["GST", "PST"], ["GST"]), ("TPS/TVH", ["GST", "QST"], ["GST"]),
+             ("GST/HST", ["HST"], ["HST"]), ("TPS/TVH", ["HST"], ["HST"]),
+             ("GST/HST + PST", ["GST", "PST"], ["GST", "PST"])]  # fmt: skip
+    for cell, charged, read in cells:
+        assert read_flags(cell, None, charged) == (read, ""), cell
+    # An invoice that charges both (lines for two provinces): "GST/HST" does not say which, the amounts do. One that
+    # charges neither: the HST, not charged, as before: said on the review screen (B-3877)
+    assert read_flags("GST/HST", None, ["GST", "HST"]) is None
+    assert read_flags("GST/HST", None, ["PST"]) == read_flags("TPS/TVH", None, ["PST"]) == (["HST"], "")
+    two = [_tax("GST", 0.05, 1000.0), _tax("HST", 0.13, 500.0, province="ON")]
+    got = prefill([_line(1, 1000.0), _line(2, 500.0)], two, ["GST/HST", "GST/HST"]).lines
+    assert [tax_code_of(li) for li in got] == ["GST", "HST"]
+
+
+@pytest.mark.parametrize("legend", [
+    "Tax codes: G = GST, P = PST, E = PST exempt",
+    "Tax codes: E - PST exempt; T - taxable",
+    "Codes: E = GST only (PST exempt)",
+    "Tax codes: E = exempt from PST, G = GST",
+])  # fmt: skip
+def test_a_line_printed_exempt_from_one_tax_only_carries_the_others(legend, reference):
+    """B-3838: a made-up Vancouver supplier with a PST number: office chairs 400.00 and consulting services 600.00
+    marked "E", its legend saying the E lines are exempt from the PST only. GST 5% on 1,000.00, PST 7% on 400.00: the
+    consulting carries the GST and is exempt from the PST (GST~PST). It was coded exempt from every tax, so the Tax
+    check said a GST difference on an invoice that adds up."""
+    lines = [_line(1, 400.0, description="Office chairs"), _line(2, 600.0, description="Consulting services")]
+    taxes = [_tax("GST", 0.05, 1000.0), _tax("PST", 0.07, 400.0, province="BC")]
+    got = prefill(lines, taxes, ["", "E"], parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == ["GST+PST", "GST~PST"]
+    assert math_check(_coding(got, taxes, "BC"), reference.tax)["ok"]
+    # printed, so neither an exemption inferred to confirm nor one learned; approved, it is remembered as GST~PST
+    assert not line_tax.exemption_to_confirm(got[1]) and not line_tax.tax_learned(got[1])
+    assert line_tax.approved_code(got[1]) == "GST~PST"
+    # a line the GST is not charged on either: exempt from both, as it always read
+    gst_on_chairs = [_tax("GST", 0.05, 400.0), taxes[1]]
+    got = prefill(lines, gst_on_chairs, ["", "E"], parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == ["GST+PST", "EXEMPT"]
+    assert not line_tax.tax_guessed(got[1]) and not line_tax.exemption_to_confirm(got[1])
+    assert math_check(_coding(got, gst_on_chairs, "BC"), reference.tax)["ok"]
+    # the only tax it names is the only one charged, or it names none charged: exempt from every tax, as before
+    assert read_flags("E", parse_legend(legend), ["PST"]) == ([], "exempt")
+    assert read_flags("E", parse_legend(legend), ["HST"]) == ([], "exempt")
+    assert read_flags("Exempt", None, ["GST", "PST"]) == ([], "exempt")
+
+
+@pytest.mark.parametrize("cell", ["E", "GE"])
+def test_a_one_tax_exemption_printed_by_a_vendor_out_of_the_province_still_needs_a_person(cell, reference):
+    """B-3852: a made-up Ontario supplier charging BC PST: office chairs 400.00 and consulting services 600.00
+    marked "E" ("E = PST exempt") or "GE", GST 5% on 1,000.00, PST 7% on 400.00. The PST a vendor out of the province
+    does not charge on a line is due (B-715), so a person looks (PROVINCIAL_TAX_NOT_CHARGED), as on a line printed "G"
+    or "GE" before; the printed PST exemption took that away (and from a "GE" line whose history says the PST is due).
+    A line printed exempt from one tax that carries none is Exempt, as it always read."""
+    legend = parse_legend("Tax codes: G = GST, P = PST, E = PST exempt")
+    lines = [_line(1, 400.0, description="Office chairs"), _line(2, 600.0, description="Consulting services")]
+    taxes = [_tax("GST", 0.05, 1000.0), _tax("PST", 0.07, 400.0, province="BC")]
+    away = prefill(lines, taxes, ["", cell], legend, vendor_collects={"PST": False}).lines
+    assert [tax_code_of(li) for li in away] == ["GST+PST", "GST"]
+    coding = _coding(away, taxes, "BC").model_copy(update={"supplier_province": "ON"})
+    assert math_check(coding, reference.tax)["ok"]
+    assert "PROVINCIAL_TAX_NOT_CHARGED" in _codes(check_taxes(coding, reference.tax))
+    # "GE" from a vendor that collects the PST, AP having approved its like line with the PST due: due, as before
+    if cell == "GE":
+        got = prefill(lines, taxes, ["", cell], legend, learned=["", "GST"], learned_alike=True).lines
+        assert [tax_code_of(li) for li in got] == ["GST+PST", "GST"]
+    # exempt from the GST only and charged no PST: Exempt, as before, not the PST due
+    on_chairs = [_tax("GST", 0.05, 400.0), taxes[1]]
+    for printed, said in (("GST exempt", None), ("E", "Tax codes: E = GST/HST exempt")):
+        got = prefill(lines, on_chairs, ["", printed], parse_legend(said or ""), vendor_collects={"PST": False}).lines
+        assert [tax_code_of(li) for li in got] == ["GST+PST", "EXEMPT"], printed
+        assert not line_tax.tax_guessed(got[1]) and not line_tax.exemption_to_confirm(got[1])
+
+
+def test_a_cell_printed_exempt_from_one_tax_and_zero_rated_reads_as_before(reference):
+    """B-3862: a made-up Vancouver grocer: office chairs 200.00, milk 200.00 printed "E Z" (its legend: E = PST
+    exempt, Z = zero-rated), paper 100.00; GST and PST on 300.00. The milk read zero-rated and the Tax check passed;
+    B-3838 dropped the Z with the PST exemption: the milk became Exempt and, the amounts tied, milk and chairs said
+    "check it"."""
+    legend = parse_legend("Tax codes: G = GST, P = PST, E = PST exempt, Z = zero-rated")
+    lines = [_line(1, 200.0, description="Office chairs"), _line(2, 200.0, description="Milk"),
+             _line(3, 100.0, description="Paper")]  # fmt: skip
+    taxes = [_tax("GST", 0.05, 300.0), _tax("PST", 0.07, 300.0, province="BC")]
+    for cell in ("E Z", "EZ"):
+        assert read_flags(cell, legend, ["GST", "PST"]) == ([], "zero_rated"), cell
+        got = prefill(lines, taxes, ["", cell, ""], legend).lines
+        assert [tax_code_of(li) for li in got] == ["GST+PST", "ZERO", "GST+PST"], cell
+        assert not any(line_tax.tax_guessed(li) for li in got), cell
+        assert math_check(_coding(got, taxes, "BC"), reference.tax)["ok"]
+    assert read_flags("Z E", legend, ["GST", "PST"]) == ([], "exempt")  # the last letter, as it always read
+
+
+@pytest.mark.parametrize("cell, legend, charged", [
+    ("Exonéré de la TPS et de la TVQ", "", ["GST", "QST"]),
+    ("X", "Codes de taxe : X = exonéré de la TPS et de la TVQ, T = taxable", ["GST", "QST"]),
+    ("exempt from GST and the PST", "", ["GST", "PST"]),
+    ("E", "Tax codes: E = GST & PST exempt, T = taxable", ["GST", "QST"]),  # PST, said of the QST in Quebec
+])  # fmt: skip
+def test_a_line_printed_exempt_from_both_taxes_is_exempt_from_both(cell, legend, charged, reference):
+    """B-3862: a line printed exempt from the GST and the provincial tax ("exonéré de la TPS et de la TVQ", or naming
+    the PST on a Quebec invoice) read as exempt from the GST only: the amounts tied (chairs and a course 200.00 each,
+    both taxes on 300.00), the course could carry the provincial tax, and it and the chairs said "check it" on an
+    invoice whose Tax check passed with the course Exempt."""
+    province = "QC" if "QST" in charged else "BC"
+    codes = parse_legend(legend)
+    assert read_flags(cell, codes, charged) == ([], "exempt")
+    lines = [_line(1, 200.0, description="Office chairs"), _line(2, 200.0, description="Training course"),
+             _line(3, 100.0, description="Paper")]  # fmt: skip
+    rate = 0.09975 if province == "QC" else 0.07
+    taxes = [_tax("GST", 0.05, 300.0), _tax(charged[1], rate, 300.0, province=province)]
+    got = prefill(lines, taxes, ["", cell, ""], codes).lines
+    both = "+".join(charged)
+    assert [tax_code_of(li) for li in got] == [both, "EXEMPT", both]
+    assert not any(line_tax.tax_guessed(li) for li in got)
+    assert math_check(_coding(got, taxes, province), reference.tax)["ok"]
+    # exempt from the provincial tax alone, in French: still the GST from its amounts (B-3838)
+    assert read_flags("Exonéré de la TVQ", None, ["GST", "QST"]) is None
+
+
+@pytest.mark.parametrize("cells, legend, amounts, bases, codes", [
+    # chairs and a course the same amount, the course printed exempt: it stays Exempt, the chairs carry both taxes
+    (["", "E", ""], "Tax codes: E = PST exempt", (200.0, 200.0, 100.0), (300.0, 300.0),
+     ["GST+PST", "EXEMPT", "GST+PST"]),
+    (["", "GST exempt", ""], "", (200.0, 200.0, 100.0), (300.0, 300.0), ["GST+PST", "EXEMPT", "GST+PST"]),
+    # a line for nothing, printed exempt
+    (["", "E"], "Tax codes: E = PST exempt", (300.0, 0.0), (300.0, 300.0), ["GST+PST", "EXEMPT"]),
+])  # fmt: skip
+def test_an_invoice_that_adds_up_with_the_plain_reading_keeps_it(cells, legend, amounts, bases, codes, reference):
+    """B-3877: a line printed exempt from one tax, read exempt from every tax as before B-3838, on an invoice whose
+    taxes then add up, keeps that code, sure: after B-3838 lines of the same amount could trade their taxes, or said
+    "check it"."""
+    lines = [_line(k, a, description=d) for k, (a, d) in
+             enumerate(zip(amounts, ("Office chairs", "Training course", "Paper"), strict=False), 1)]  # fmt: skip
+    taxes = [_tax("GST", 0.05, bases[0]), _tax("PST", 0.07, bases[1], province="BC")]
+    got = prefill(lines, taxes, cells, parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == codes
+    assert not any(line_tax.tax_guessed(li) for li in got)
+    assert math_check(_coding(got, taxes, "BC"), reference.tax)["ok"]
+
+
+@pytest.mark.parametrize("cells, legend, amounts, bases", [
+    # "GST/HST" says nothing of the PST charged: a starred line may carry it as well as the one with no star
+    (["", "*", "*"], "Tax code: * = GST/HST applicable", (100.0, 100.0, 100.0), (300.0, 100.0)),
+    # four lines and one guess
+    (["GST/HST", "", "GST/HST", "GST/HST"], "", (100.0, 200.0, 300.0, 100.0), (500.0, 200.0)),
+    # the PST worked out on a line printed exempt from the GST
+    (["T", "E", "T"], "Tax codes: E = GST/HST exempt, T = Taxable", (300.0, 120.0, 200.0), (500.0, 620.0)),
+])  # fmt: skip
+def test_a_closer_reading_that_is_not_sure_leaves_every_line_to_check(cells, legend, amounts, bases):
+    """B-3877: such invoices failed the Tax check before B-3835 and B-3838, so a person looked; read closer they add
+    up, with a PST exemption or a PST nothing printed says. Every line says "check it"."""
+    lines = [_line(k, a, description=f"Item {k}") for k, a in enumerate(amounts, 1)]
+    taxes = [_tax("GST", 0.05, bases[0]), _tax("PST", 0.07, bases[1], province="BC")]
+    got = prefill(lines, taxes, cells, parse_legend(legend)).lines
+    assert all(line_tax.tax_guessed(li) for li in got)
 
 
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():

@@ -408,7 +408,10 @@ advice: a company's tax team has the last word.
     beginning with E and where no PST or QST is due, it is information, and its lines are marked Exempt as it is read
     (`ai/pipeline.py` `_exempt_by_supplier`, D-410); in BC, Saskatchewan, Manitoba and Quebec nothing changes, and
     a line marked so as it was read goes back to "No tax charged" at the next check once the invoice is supplied
-    there (`_exempt_marks_that_stand`, B-3670).
+    there (`_exempt_marks_that_stand`, B-3670). A tax legend or cell that marks a line exempt from one tax only
+    ("E = PST exempt") makes it exempt from that tax alone, the others it carries worked out from its amounts
+    (`coding/line_tax.py` `_exempt_from`, B-3838); the PST of a vendor that does not collect it is still due on it
+    (B-715), a person looks, and one that carries no tax is Exempt (B-3852).
 
 ## Place of supply
 
@@ -442,6 +445,18 @@ advice: a company's tax team has the last word.
     province's HST on one invoice it is two pay items, held to key by hand, said as one province's HST with and
     without the rebate, the 5% pay item on the GST-only tax area (`_two_tax_areas`, B-3218). Not yet: the tax
     check does not tell which goods qualify, so it is said the same for a wrong tax charged.
+- **T-38** · confirmed · A taxable supply bears one federal rate, by its place of supply (T-14): the GST at 5% where
+  it is made in a non-participating province (Alberta, BC, Saskatchewan, Manitoba, Quebec, the territories), the HST
+  at the province's rate (its federal part included) where it is made in a participating one (Ontario 13%, Nova
+  Scotia 14%, New Brunswick, Newfoundland and Labrador and Prince Edward Island 15%); never both on one supply. The
+  CRA's own rate table has one "GST/HST" rate per province: "GST/HST" (in French "TPS/TVH") names that one tax,
+  whichever applies where the supply is made.
+  - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-place-supply.html>;
+    <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate/calculator.html>
+  - AP Coder: a tax legend or a line's tax cell that says "GST/HST" or "TPS/TVH" codes the line with the one of the
+    two the invoice charges; an invoice that charges both (lines for two provinces) leaves the line to its amounts,
+    and one that charges neither marks it with an HST not charged, which the checks say (`coding/line_tax.py`
+    `_federal`, B-3877).
 
 ## Between companies, holdbacks and construction
 
