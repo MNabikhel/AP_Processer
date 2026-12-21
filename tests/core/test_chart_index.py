@@ -3,7 +3,9 @@ the chart held in memory (``core/chart.AccountPairs``) does, never holding it wh
 
 import sqlite3
 import threading
+import unicodedata
 from contextlib import contextmanager
+from types import SimpleNamespace
 
 import pytest
 
@@ -142,6 +144,111 @@ def test_a_search_by_a_business_units_name_finds_one_companys_past_500_of_the_gr
     for typed in ("calgary", "yard", "calgary 5100"):
         assert len(pairs.search(typed, pairs.units_of("00200"))) == 30, typed
         assert len(IndexedPairs(store, ChartSettings(pilot=("00200",))).search(typed)) == 30, typed
+
+
+def _accented(tmp_path):
+    """A business unit and two accounts named in French, with their accents."""
+    from ap_coder.core.chart import BuRow, ChartRow
+
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units([BuRow("100200", "Bureau de Québec", "00100", "JB", "")])
+    store.import_chart([ChartRow("100200", "6420", "", "Entretien électrique", 7, "", "", "00100"),
+                        ChartRow("100200", "6430", "", "Électricité", 7, "", "", "00100")])  # fmt: skip
+    return store.account_pairs()
+
+
+def test_a_search_ignores_accents_and_the_case_of_any_letter(tmp_path):
+    """B-3812: the Account box's search of a chart searched as typed compared A to Z alone without their case:
+    "electrique" or "électricité" found nothing of "Entretien électrique" or "Électricité", "quebec" nothing on the
+    business unit "Bureau de Québec", as the same box's search in the browser (a small chart) does."""
+    pairs = _accented(tmp_path)
+    assert isinstance(pairs, IndexedPairs)
+    for typed in ("electrique", "ÉLECTRIQUE", "entretien électrique"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6420"], typed
+    for typed in ("électricité", "ELECTRICITE", "Électricité"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6430"], typed
+    for typed in ("quebec", "QUÉBEC", "québec élec"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6420", "100200.6430"], typed
+    assert [row[0] for row in pairs.search("quebec 6430")] == ["100200.6430"]
+    assert pairs.search("montreal") == []
+
+
+def test_a_search_word_of_nothing_but_accent_marks_is_left_out(tmp_path):
+    """B-3812: a word of accent marks alone folds to nothing: it is left out, as a space is (B-2555), not looked for."""
+    pairs = _accented(tmp_path)
+    assert [row[0] for row in pairs.search("entretien \u0301")] == ["100200.6420"]
+    assert [row[0] for row in pairs.search("\u00a8 entretien")] == ["100200.6420"]
+    assert pairs.search("\u0301") == [] and pairs.search("\u00a8 \u0301") == []
+
+
+def test_a_search_word_that_folds_to_digits_is_still_looked_for_in_the_description(tmp_path):
+    """B-3821: past B-3812 a word was taken for an account's code by its folded letters, "\u00bd" folding to "1\u20442":
+    "\u00bd" was looked for at the start of the business unit, object and subsidiary and found nothing of "Tuyau
+    \u00bd pouce", which it found before."""
+    from ap_coder.core.chart import BuRow, ChartRow
+
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units([BuRow("100200", "Bureau de Qu\u00e9bec", "00100", "JB", "")])
+    store.import_chart([ChartRow("100200", "6440", "", "Tuyau \u00bd pouce", 7, "", "", "00100"),
+                        ChartRow("100200", "6450", "", "Tuyau 1 pouce", 7, "", "", "00100")])  # fmt: skip
+    pairs = store.account_pairs()
+    assert isinstance(pairs, IndexedPairs)
+    for typed in ("\u00bd", "tuyau \u00bd", "\u00bd POUCE", "quebec \u00bd"):
+        assert [row[0] for row in pairs.search(typed)] == ["100200.6440"], typed
+    assert [row[0] for row in pairs.search("6440 \u00bd")] == ["100200.6440"]
+
+
+def test_a_search_folds_the_business_units_names_once_not_for_each_word_typed(tmp_path, monkeypatch):
+    """B-3850: past B-3812 each word typed folded every business unit's name again (``fold_text``), at each
+    keystroke: on a made-up chart of 30,000 business units named in French, six words took 1.3 s (0.16 s before
+    B-3812). The names are folded once, kept with the rest read once of the business units."""
+    from ap_coder.core.chart import BuRow, ChartRow
+    from ap_coder.core.store import chart_index
+
+    store = Store(tmp_path / "ap.db")
+    units = [BuRow(f"{100200 + i}", f"Chantier L\u00e9vis {i}", "00100", "JB", "") for i in range(40)]
+    store.import_business_units(units)
+    store.import_chart([ChartRow(u.code, "6420", "", "Entretien \u00e9lectrique", 7, "", "", "00100") for u in units])
+    pairs = store.account_pairs()
+    assert isinstance(pairs, IndexedPairs)
+    names = {u.name for u in units}
+    folded: list[str] = []
+
+    def counted(value):
+        if value in names:
+            folded.append(value)
+        return real(value)
+
+    real = chart_index.fold_text
+    monkeypatch.setattr(chart_index, "fold_text", counted)
+    for typed in ("chantier levis electrique", "l\u00e9vis 1002 entretien", "levis"):
+        assert pairs.search(typed, most=1000), typed
+    assert [row[0] for row in pairs.search("levis 100212 entretien")] == ["100212.6420"]
+    assert len(folded) <= len(names), f"{len(folded)} names folded for {len(names)} business units"
+
+
+def test_a_search_folds_a_description_once_not_on_each_business_unit_that_has_it(tmp_path, monkeypatch):
+    """B-3874: past B-3812 a search that finds nothing folded every description with an accent, one on each business
+    unit: ten times the time on a made-up chart of 100,000 accounts named in French. Each is folded once."""
+    from ap_coder.core.chart import BuRow, ChartRow
+    from ap_coder.core.store import _base
+
+    store = Store(tmp_path / "ap.db")
+    units = [BuRow(f"{100200 + i}", f"Yard {i}", "00100", "JB", "") for i in range(40)]
+    store.import_business_units(units)
+    store.import_chart([ChartRow(u.code, "6420", "", "Remblai \u00e9tanche", 7, "", "", "00100") for u in units])
+    pairs = store.account_pairs()
+    assert isinstance(pairs, IndexedPairs)
+    folded: list[str] = []
+
+    def counted(form, text):
+        folded.append(text)
+        return unicodedata.normalize(form, text)
+
+    monkeypatch.setattr(_base, "unicodedata", SimpleNamespace(normalize=counted, combining=unicodedata.combining))
+    assert pairs.search("zzzz") == []
+    assert len(pairs.search("etanche", most=1000)) == 40
+    assert folded == ["Remblai \u00e9tanche"]
 
 
 def test_a_business_units_report_with_its_companies_unpadded_gives_each_companys_units(tmp_path):
