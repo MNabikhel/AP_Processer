@@ -433,7 +433,7 @@ def blank_pages(settings: Settings, path: Path) -> tuple[set[int], int]:
     """(the pages, from 1, that OCR or the PDF's text finds (almost) no words on, the pages looked at). A blank page
     isn't shown to the page reader, which makes something up on one. None looked at when OCR isn't installed (a
     scan can't be told from a blank page then) or the file can't be read here. OCR takes seconds a page, the page
-    reader minutes."""
+    reader minutes. A page OCR failed on (``DocLayout.not_read``) isn't blank: it is shown to the page reader."""
     from ..capture import layout as capture_layout
     from ..core.paths import private_dir
 
@@ -447,7 +447,8 @@ def blank_pages(settings: Settings, path: Path) -> tuple[set[int], int]:
         return set(), 0
     if doc.source == "none":
         return set(), 0
-    return {page.number for page in doc.pages if len(page.words) < BLANK_WORDS}, len(doc.pages)
+    found = [page for page in doc.pages if page.number not in doc.not_read]  # OCR read them (or the PDF's text)
+    return {page.number for page in found if len(page.words) < BLANK_WORDS}, len(doc.pages)
 
 
 def decided(inv: dict[str, Any]) -> str:
