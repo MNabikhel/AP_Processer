@@ -949,7 +949,7 @@ def _unless_another_unit(description: str, ordered: list[Candidate], reference: 
 def _sure(top: Candidate, offered: dict[str, tuple[int, Candidate]], found: list[Suggestion],
           prior: Prior | None, description: str) -> bool:  # fmt: skip
     """Whether the first candidate may code the line ``description`` with no one picking (``candidates``)."""
-    if top.guess or any(s.check for s in found):
+    if top.guess or any(s.check for s in found) or (prior is not None and prior.several):
         return False
     first = found[0] if found else None
     if first is not None and first.source == "vendor" and top.code == first.gl_code:
@@ -1137,6 +1137,8 @@ def why_left(prior: Prior | None, ranked: list[Candidate], reference: ReferenceD
         return f"Not sure enough to code it (maybe {top.account}: {'; '.join(top.reasons[:2])}): pick the account."
     if top is not None and top.source == "vendor" and not top.guess:  # this vendor's own lines like it
         said = f"Not sure enough to code it (maybe {top.account}: {'; '.join(top.reasons[:3])})"
+    elif prior.several:
+        said = prior.note.removesuffix(": pick one") + ", and nothing on the invoice says which"
     elif not prior:
         said = "A new supplier: not in the past invoice coding" + (f" ({prior.note})" if prior.note else "")
     else:

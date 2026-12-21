@@ -470,7 +470,8 @@ def fill_remarks(coding: Any, store: Any, reference: ReferenceData, wanted: bool
         return
     prior = None
     if store is not None and hasattr(store, "prior_stamp"):
-        prior = prior_for(store, coding.vendor_name, always=reference.pairs is not None)
+        prior = prior_for(store, coding.vendor_name, always=reference.pairs is not None,
+                          gst_number=coding.gst_hst_registration_number)  # fmt: skip
     for line in coding.line_items:
         found = suggested(line, coding, prior, account_of(line), reference)
         first = _first_part(line, coding)

@@ -57,6 +57,7 @@ from typing import Any
 from ..core import paths
 from ..core.caches import MB, Bounded
 from ..core.chart import clean, code_of, join_account, split_code
+from ..core.keys import norm_tax_number, other_tax_account, same_tax_number
 from ..core.memory import ACCEPTED, CODED, CORRECTED, _fold, _normalise, vendor_key
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import decided
@@ -196,6 +197,9 @@ class Prior:
     unit_words: Mapping[str, str] = field(default_factory=dict)
     # A supplier the journal does not have: the journal as a whole, what it is offered from (``from_book``, D-226).
     book: Book | None = field(default=None, compare=False, repr=False)
+    # Several suppliers in use go by the name, and nothing says which it is: what was approved here under the name is
+    # offered, and no line is coded by it with no one picking (B-3873).
+    several: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.accounts)
@@ -338,25 +342,33 @@ def _kept(key: tuple[Any, ...], stamp: Any, make: Any, kept: Bounded = _KEPT) ->
     return made
 
 
-def _vendor(store: Any, vendor: Any) -> tuple[str, str, str]:
-    """(the name, the vendor's key, its supplier number or "") of ``vendor``: the vendor list's row, or the name an
-    invoice prints. Of two vendors whose names read alike, the one whose name is exactly the name printed."""
+def _vendor(store: Any, vendor: Any, gst_number: Any = None) -> tuple[str, str, str, tuple[str, ...]]:
+    """(the name, the vendor's key, its supplier number or "", the supplier numbers in use the name is shared by when
+    nothing says which: else ()) of ``vendor``: the vendor list's row, or the name an invoice prints. Of two vendors
+    whose names read alike, the one whose name is exactly the name printed; of several suppliers in use each under a
+    number of its own (B-2161), the one the invoice's GST/HST number ``gst_number`` is (``Store.find_vendor``), else
+    none of them, never the first in silence."""
     if isinstance(vendor, Mapping):
         name = str(vendor.get("display_name") or vendor.get("vendor_name") or "")
-        return name, str(vendor.get("vendor_key") or vendor_key(name)), str(vendor.get("erp_id") or "").strip()
+        return name, str(vendor.get("vendor_key") or vendor_key(name)), str(vendor.get("erp_id") or "").strip(), ()
     name = str(vendor or "")
     key = vendor_key(name)
     if not key:
-        return name, "", ""
+        return name, "", "", ()
     rows = store.vendors_named(key)
     if not rows:
         found = store.find_vendor(name)  # (a name AP corrected to this vendor's, a person's name written another way)
         rows = [found] if found else []
     if not rows:
-        return name, key, ""
+        return name, key, "", ()
+    if len(rows) > 1 and (shared := store.vendors_sharing(name)):
+        found = store.find_vendor(name, gst_number)
+        if found is None:
+            return name, key, "", tuple(str(v["erp_id"]).strip() for v in shared)
+        return name, str(found["vendor_key"]), str(found.get("erp_id") or "").strip(), ()
     exact = [r for r in rows if _plain(r.get("display_name")) == _plain(name)]
     row = (exact or [r for r in rows if r["vendor_key"] == key] or rows)[0]
-    return name, str(row["vendor_key"]), str(row.get("erp_id") or "").strip()
+    return name, str(row["vendor_key"]), str(row.get("erp_id") or "").strip(), ()
 
 
 @dataclass(frozen=True)
@@ -410,15 +422,45 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     return found[:1], False, ""
 
 
-def _journal_lines(store: Any, names: _Names, name: str, number: str) -> tuple[list[dict[str, Any]], str, str]:
+def _told_apart(store: Any, key: str, number: str, used: bool) -> frozenset[str]:
+    """The supplier numbers (``supplier_key``) the vendor list keeps as other suppliers in use under the name of
+    ``key`` besides ``number`` (``Store.vendors_sharing``, B-2161) whose journal lines are never counted with its
+    own (B-3832). Not one with the GST/HST number of ``number``'s vendor (one business set up twice): nothing on an
+    invoice says which, and ``find_vendor`` gives the first in silence, so they count together (B-3865). When
+    ``number`` has journal lines of its own (``used``), nor one whose number may be the same (none in the list, or
+    another account of the business, which an invoice printing nine digits does not tell): counted together, they
+    leave the line for a person (B-3873). A vendor with no number of its own is only ever picked by hand."""
+
+    def known(gst: Any) -> bool:
+        return sum(c.isdigit() for c in norm_tax_number(gst)) >= 9  # (as ``find_vendor`` asks)
+
+    shared = store.vendors_sharing(key.partition(" #")[0]) if key else []
+    own = supplier_key(number)
+    gst = next((v.get("expected_gst") for v in shared if supplier_key(v["erp_id"]) == own), None)
+
+    def apart(other: Any) -> bool:
+        if same_tax_number(other, gst):
+            return False
+        return not used or not known(gst) or (known(other) and not other_tax_account(other, gst))
+
+    return frozenset(supplier_key(v["erp_id"]) for v in shared
+                     if supplier_key(v["erp_id"]) != own and apart(v.get("expected_gst")))  # fmt: skip
+
+
+def _journal_lines(store: Any, names: _Names, name: str, number: str,
+                   key: str = "") -> tuple[list[dict[str, Any]], str, str]:  # fmt: skip
     """(the supplier's coding lines in the journal, the oldest first; how it was found: "number", "name" or ""; a
     note). Under the vendor's supplier number when it has one, and under any other number the journal prints with
-    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number."""
+    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Never a
+    number the vendor list keeps as another supplier in use under the name of ``key`` (the vendor's), told apart
+    from it by its GST/HST number (``_told_apart``, B-2161): the number is the supplier, its own lines only."""
     by_name, whole, note = suppliers_by_name(names, name)
     numbers = [number] if number else []
+    read = {supplier_key(n): store.journal_lines_for(n) for n in numbers}
     if whole or not number:
-        numbers += [n for n, _ in by_name]
-    read: dict[str, list[dict[str, Any]]] = {}
+        used = bool(number and read[supplier_key(number)])
+        others = _told_apart(store, key, number, used) if number and by_name else frozenset()
+        numbers += [n for n, _ in by_name if supplier_key(n) not in others]
     for n in numbers:
         if supplier_key(n) not in read:
             read[supplier_key(n)] = store.journal_lines_for(n)
@@ -637,15 +679,17 @@ def _unit_words(uses: Mapping[tuple[str, str], _Count], offices: frozenset[str])
             and word in offices}  # fmt: skip
 
 
-def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
+def prior_for(store: Any, vendor: Any, always: bool = False, gst_number: Any = None) -> Prior:
     """The prior of the supplier ``vendor`` is: the vendor list's row of an invoice's vendor (``Store.find_vendor``),
-    or the name the invoice prints. ``EMPTY`` when no journal is loaded, unless ``always`` (the caller codes to whole
-    account strings: a chart of accounts was imported): then it is counted from the vendor's approved lines alone,
-    and ``Prior.journal`` is False. A supplier the journal does not have still has a prior once lines of it were
-    approved here; ``Prior.found_by`` and ``note`` say how it was looked for. Kept in this process until the
-    journal, the vendor's lessons or the vendor list change. Shared: read it, don't change it. A supplier the
-    journal does not have carries the journal as a whole (``Prior.book``, D-226), kept with the priors."""
-    name, key, number = _vendor(store, vendor)
+    or the name the invoice prints, with its GST/HST number ``gst_number`` (it says which of several suppliers in use
+    that share the name the invoice is from; when nothing does, none of their journal lines are counted, B-3833).
+    ``EMPTY`` when no journal is loaded, unless ``always`` (the caller codes to whole account strings: a chart of
+    accounts was imported): then it is counted from the vendor's approved lines alone, and ``Prior.journal`` is
+    False. A supplier the journal does not have still has a prior once lines of it were approved here;
+    ``Prior.found_by`` and ``note`` say how it was looked for. Kept in this process until the journal, the vendor's
+    lessons or the vendor list change. Shared: read it, don't change it. A supplier the journal does not have
+    carries the journal as a whole (``Prior.book``, D-226), kept with the priors."""
+    name, key, number, shared = _vendor(store, vendor, gst_number)
     if not key:
         return EMPTY
     stamp = store.prior_stamp(key)
@@ -657,15 +701,21 @@ def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
         names = _journal_names(store, journal)
         if not names and not always:  # every journal was taken out again
             return EMPTY
-        lines, found_by, note = _journal_lines(store, names, name, number) if names else ([], "", "")
+        if shared:  # several suppliers in use go by the name, and nothing says which: none of their lines
+            lines, found_by = [], ""
+            note = f"{len(shared)} suppliers of the vendor list go by this name ({', '.join(shared[:4])}): pick one"
+        else:
+            lines, found_by, note = _journal_lines(store, names, name, number, key) if names else ([], "", "")
         offices = _offices(store, journal) if names else frozenset()
         latest = _kept(("latest", str(store.path)), journal, lambda: _whole(store, journal, LATEST),
                        _WHOLE) if names else ""  # fmt: skip
         return replace(_built(str(lines[-1]["supplier_number"]).strip() if lines else "",
                               str(lines[-1]["supplier_name"]) if lines else "", found_by, note, lines,
-                              store.approved_coding(key), offices, latest), journal=bool(names))  # fmt: skip
+                              store.approved_coding(key), offices, latest), journal=bool(names),
+                       several=bool(shared))  # fmt: skip
 
-    prior = _kept(("prior", str(store.path), key, number, "" if number else _plain(name), always), stamp, make)
+    prior = _kept(("prior", str(store.path), key, number, "" if number else _plain(name), always, shared), stamp,
+                  make)  # fmt: skip
     if prior.journal and not prior:  # a supplier the journal does not have: offered from the journal as a whole
         return replace(prior, book=_book(store, journal))
     return prior
