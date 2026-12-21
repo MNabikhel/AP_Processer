@@ -30,6 +30,7 @@ from typing import Any, NamedTuple
 
 from ..ai.supplier_prior import SURE_LINES, AccountUse, Prior, Remark, account_name, prior_for
 from ..core.chart import join_account, split_account
+from ..core.keys import SPLIT_PART
 from ..core.memory import _fold
 from ..core.reference_data import UNASSIGNED, ReferenceData
 
@@ -88,11 +89,6 @@ _FILLER = frozenset(
 )
 
 
-# A part of a split line (``review.split_line``): its reason names the line it was split from and its share, the mark
-# its description ends with ("Diesel - card 30419 (40%)").
-_SPLIT = re.compile(r"^Split from line (\d+) \((.+?)\)\.")
-
-
 class Period(NamedTuple):
     """The period an invoice is for: its year, month and quarter."""
 
@@ -131,11 +127,6 @@ def _get(thing: Any, name: str) -> Any:
     return thing.get(name) if isinstance(thing, Mapping) else getattr(thing, name, None)
 
 
-def split_part(line: Any) -> bool:
-    """Whether a line is a part of a split one (``review.split_line``), as its reason says."""
-    return bool(_SPLIT.match(str(_get(line, "reasoning_justification") or "")))
-
-
 def described(line: Any) -> str:
     """A line's description as the invoice prints it, on one line: a part of a split line without the split's mark."""
     return one_line(unsplit(line))
@@ -145,14 +136,14 @@ def unsplit(line: Any) -> str:
     """A line's description as it is, a part of a split line's without the split's mark (``review.split_line``'s
     "Diesel - card 30419 (40%)" is "Diesel - card 30419"): what the line memory learns of it (B-2519)."""
     text = str(_get(line, "description") or "")
-    part = _SPLIT.match(str(_get(line, "reasoning_justification") or ""))
+    part = SPLIT_PART.match(str(_get(line, "reasoning_justification") or ""))
     return text.rstrip().removesuffix(f"({part[2]})").rstrip() if part else text
 
 
 def _first_part(line: Any, coding: Any) -> Any:
     """The first part of the split line ``line`` is another part of (it keeps the line's number, and comes before
     it); None for a first part and for a line that is no part."""
-    part = _SPLIT.match(str(line.reasoning_justification or ""))
+    part = SPLIT_PART.match(str(line.reasoning_justification or ""))
     if not part or int(part[1]) == line.line_number:
         return None
     return next((li for li in coding.line_items if li.line_number == int(part[1])), None)
