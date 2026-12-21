@@ -57,6 +57,7 @@ from ._base import _held_connections, _in_list, fold_text
 HASH_KEY = "chart_hash"  # the chart's mark of its latest change (``chart.HASH_KEY``, which imports this module)
 OFFERED = "chart offered"  # what ``IndexedPairs._offered_once`` keeps in ``learned_whole`` (``Store.keep_learned``)
 ACCOUNTS_KEPT = 20_000  # the accounts asked lately, each kept with its description and posting edit code
+UNITS_KEPT = 20_000  # the business units of the GL codes asked lately (``bus_of``), of all of them together
 SEARCH_MOST = 50  # an Account box's search: the accounts it draws at most (more are found by typing more)
 
 
@@ -111,6 +112,7 @@ class IndexedPairs:
         # Every thread's own connection open now, for ``close`` (one of a thread that has ended is closed with it).
         self._own: weakref.WeakSet[_Own] = weakref.WeakSet()
         self._kept: OrderedDict[tuple[str, str], tuple[str, str, str] | None] = OrderedDict()
+        self._on: OrderedDict[str, tuple[str, ...]] = OrderedDict()  # (the business units of a GL code: ``bus_of``)
         self._units: tuple[dict[str, str], set[str], dict[str, str], dict[str, str], set[str]] | None = None
         self._offered: tuple[frozenset[str], tuple[str, ...]] | None = None
         self._of_company: dict[str, frozenset[str]] | None = None
@@ -328,8 +330,21 @@ class IndexedPairs:
 
     def bus_of(self, code: Any) -> tuple[str, ...]:
         """The business units a GL code is offered on, in order (``chart_accounts_code``; what may be posted to and is
-        not closed told by SQLite, the units held back for their name and the accounts never offered here)."""
+        not closed told by SQLite, the units held back for their name and the accounts never offered here). The codes
+        asked lately are kept, as the accounts are (``_found``; B-4254)."""
         code = _gl(code)
+        with self._lock:
+            if code in self._on:
+                self._on.move_to_end(code)
+                return self._on[code]
+        on = self._bus_of(code)
+        with self._lock:
+            self._on[code] = on
+            while len(self._on) > 1 and sum(len(units) + 1 for units in self._on.values()) > UNITS_KEPT:
+                self._on.popitem(last=False)
+        return on
+
+    def _bus_of(self, code: str) -> tuple[str, ...]:
         obj, sub = split_code(code)
         if not obj:
             return ()

@@ -741,7 +741,11 @@ class CaptureMixin:
     def evidence_counts(self) -> dict[str, tuple[int, int]]:
         """{evidence key: (values, right)}: how often each pattern of readers and checks
         (``capture.confidence.evidence_key``) gave the value AP approved on this company's own invoices (the
-        values AP saw, reader "fused"). The local calibration of confidence counts them."""
+        values AP saw, reader "fused"). The local calibration of confidence counts them, for each invoice read: kept
+        until a reader outcome changes (B-4253)."""
+        return dict(self.summary_memo("evidence_counts", self._evidence_counts, topic="", changes="readers"))
+
+    def _evidence_counts(self) -> dict[str, tuple[int, int]]:
         with self._conn() as conn:
             rows = conn.execute(
                 """SELECT evidence, COUNT(*) n, SUM(correct) ok FROM reader_outcomes

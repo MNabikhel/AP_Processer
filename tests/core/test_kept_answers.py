@@ -1086,6 +1086,37 @@ def test_the_readers_scorecard_follows_their_outcomes(tmp_path):
     assert fields() == [("rules", 1, 1)]
 
 
+def test_how_often_each_evidence_was_right_is_counted_once_until_an_outcome_changes(tmp_path, monkeypatch):
+    """B-4253: every invoice added counted every outcome of every reader again (a year's: 0.1 s of the processor, a
+    third of a text PDF's arrival), though they change only as AP approves. Kept on ``changes/readers``."""
+    store, other = Store(tmp_path / "ap.db"), Store(tmp_path / "ap.db")
+    counted, count = [], Store._evidence_counts
+    monkeypatch.setattr(Store, "_evidence_counts", lambda self: counted.append(1) or count(self))
+
+    def record(invoice: int, correct: bool) -> None:
+        row = {"reader": "fused", "field": "grand_total", "read_value": "1", "final_value": "1", "correct": correct,
+               "evidence": "grand_total|rules"}  # fmt: skip
+        other.record_reader_outcomes(invoice, [row], at=NOW)
+
+    def asked() -> tuple[int, dict]:
+        counted.clear()
+        found = store.evidence_counts()
+        return len(counted), found
+
+    assert asked()[1] == {}
+    record(1, True)
+    assert asked() == (1, {"grand_total|rules": (1, 1)})
+    assert asked() == (0, {"grand_total|rules": (1, 1)})
+    record(2, False)
+    assert asked() == (1, {"grand_total|rules": (2, 1)})
+    _plain(store, "UPDATE reader_outcomes SET correct = 1")
+    assert asked() == (1, {"grand_total|rules": (2, 2)})
+    _plain(store, "DELETE FROM reader_outcomes WHERE invoice_id = 1")
+    assert asked() == (1, {"grand_total|rules": (1, 1)})
+    store.evidence_counts().clear()  # (each caller has its own copy)
+    assert asked() == (0, {"grand_total|rules": (1, 1)})
+
+
 def _po_line(n: int, received: float) -> dict:
     return {"po_number": "PO-1", "vendor_name": "Acme Supply", "line_number": n, "description": f"Bolts size {n}",
             "quantity": 10.0, "unit_price": 2.0, "amount": 20.0, "received_quantity": received, "gl_code": "6010",
