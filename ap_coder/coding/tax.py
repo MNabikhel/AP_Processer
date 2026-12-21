@@ -786,18 +786,23 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
 def _taxes_together(check: _TaxCheck) -> bool:
     """Whether the one tax charged, of no type, is to the cent the GST and a province's own tax ("GST/PST 22.00"), at
     their rates on the whole subtotal or on all the invoice charges, in the place of supply or, failing that, another
-    province: said so, for a person to split (D-437). Never for a supplier outside Canada: its own country's sales tax
-    may come to the same rate."""
+    province, the supplier's first: said so, for a person to split (D-437). Never for a supplier outside Canada: its
+    own country's sales tax may come to the same rate; nor when a province's HST fits it better, or as well in
+    another province than the place of supply ("Tax 6.00" on 40.00 is the HST at 15%, a cent off Quebec's two taxes,
+    B-3886)."""
     coding, charged = check.coding, check.foreign
     if coding.supplier_province == OUTSIDE_CANADA or nil(charged):
         return False
-    for prov in sorted(REGIME, key=lambda p: p != check.prov):
+    hst = {rate for p in REGIME if (rate := check.setup.rates.rate_for("HST", p, check.on))}
+    for prov in sorted(REGIME, key=lambda p: (p != check.prov, p != coding.supplier_province)):
         rates = {t: check.setup.rates.rate_for(t, prov, check.on) for t in sorted(REGIME[prov])}
         if len(rates) != 2 or not all(rates.values()):
             continue
         for base in (coding.subtotal, coding.grand_total - charged):
             gst, own = (half_up(base * rate) for rate in rates.values())
-            if within(gst + own, charged, 0.011):
+            off = abs(gst + own - charged)
+            as_hst = min((abs(half_up(base * rate) - charged) for rate in hst), default=float("inf"))
+            if off <= 0.011 and off < as_hst + (0.005 if prov == check.prov else -0.005):
                 names = [tax_name(t, prov) for t in rates]
                 check.add(WARNING, "TAXES_TOGETHER",
                           f"one tax of {charged:,.2f} is charged: to the cent, {PROVINCE_NAMES[prov]}'s {names[0]} and "

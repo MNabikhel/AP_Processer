@@ -628,6 +628,29 @@ def test_a_label_naming_two_taxes_is_the_total_tax_only_when_the_amounts_prove_i
     assert (f[field].value, f[field].status, f["tax_total"].value) == (value, status, tax)
 
 
+@pytest.mark.parametrize(("where", "rows", "tax"), [
+    ("Regina, SK S4P 3Y2", [("Freight", "15.00"), ("GST/PST", "22.00")], 22.0),  # the freight not taxed
+    ("Regina, SK S4P 3Y2", [("GST & PST", "22.00"), ("Environmental handling fee", "5.00")], 22.0),
+    ("Laval, QC H7N 1A1", [("Transport", "15.00"), ("TPS/TVQ", "29.95")], 29.95),
+    ("Seattle, WA 98101", [("GST/PST", "24.00")], 24.0),  # a US supplier registered here
+    ("Moncton, NB E1C 1A1", [("GST/PST", "6.00")], 6.0),  # 15% of 40.00, the HST: 14.975% is 5.99
+    ("Halifax, NS B3J 1A1", [("GST/PST", "5.99")], 5.99),
+])  # fmt: skip
+def test_two_taxes_in_one_amount_the_tax_check_would_call_foreign_are_read_as_before(tmp_path, where, rows, tax):
+    """B-3886: the amount taken from the GST for the total tax with a charge beside it that is not taxed, or from a US
+    supplier, was then said to be a "non-Canadian tax", not recoverable: read as before, the GST at a rate that is not
+    its own, for a person. So is an amount within a cent of the HST: which it is, the province says, not the page."""
+    subtotal = 40.0 if tax < 6.01 else 200.0
+    total = subtotal + sum(float(v) for _l, v in rows)
+    cells = [(60, 40, "Prairie Fasteners Ltd."), (60, 54, f"88 Industrial Ave, {where}"), (400, 40, "INVOICE"),
+             (400, 54, "Invoice #: PF-10021"), (400, 68, "Date: 2026-04-15"), (380, 260, "Subtotal"),
+             (500, 260, f"{subtotal:.2f}")]  # fmt: skip
+    for k, (label, value) in enumerate([*rows, ("Total", f"{total:.2f}")]):
+        cells += [(380, 276 + 16 * k, label), (500, 276 + 16 * k, value)]
+    f = analyze(_pdf(tmp_path / "beside.pdf", cells), tables=False).fields
+    assert (f["gst_amount"].value, f["gst_amount"].status, f["grand_total"].value) == (tax, "likely", total)
+
+
 SUBTOTAL_HEAD = ["Acme Supply Ltd.", "123 Main St, Toronto, ON M5V 2T6", "GST/HST No. 123456782 RT0001", "INVOICE",
                  "Invoice No: INV-7001", "Invoice Date: 2026-10-20", "Bill To: Our Company Inc."]  # fmt: skip
 

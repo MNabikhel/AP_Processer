@@ -1303,3 +1303,22 @@ def test_the_gst_and_the_provinces_tax_in_one_amount_are_said_as_that_not_as_a_f
     if code == "TAXES_TOGETHER":
         assert "GST 5,000.00" in found[0].message and f"{amount - 5000:,.2f}" in found[0].message
         assert touchless_gates([{"code": code, "severity": "warning"}])
+
+
+@pytest.mark.parametrize(("base", "amount", "ship_to", "supplier", "named"), [
+    (40.0, 6.0, "NB", "NB", ""), (-40.0, -6.0, "NL", "NL", ""), (56.95, 8.54, "PE", "PE", ""),
+    (20.0, 3.0, "NB", "NB", ""),  # both come to 3.00: the place of supply's
+    (40.0, 6.0, "", "", ""), (40.0, 6.0, "BC", "", ""),
+    (40.0, 5.99, "QC", "QC", "Quebec's GST and QST"), (20.0, 3.0, "QC", "QC", "Quebec's GST and QST"),
+    (200.0, 24.0, "AB", "MB", "Manitoba's GST and RST"), (200.0, 24.0, "BC", "MB", "British Columbia's GST and PST"),
+])  # fmt: skip
+def test_an_hst_in_one_amount_is_not_said_to_be_the_gst_and_the_qst(base, amount, ship_to, supplier, named, reference):
+    """B-3886: "Tax 6.00" on 40.00 in New Brunswick is the HST at 15%, but within a cent of Quebec's 14.975%: a person
+    was told to enter a GST of 2.00 and a QST of 4.00. The HST that fits as well or better is not said to be the two;
+    and the two are named as the supplier's province has them when they are not the place of supply's."""
+    invoice = doc([line(1, base)], [tl("OTHER", "", round(amount / base, 5), base, amount)])
+    invoice.update(ship_to_province=ship_to, supplier_province=supplier)
+    findings = check_taxes(InvoiceCoding.model_validate(invoice), reference.tax, None)
+    said = [f.message for f in findings if f.code == "TAXES_TOGETHER"]
+    assert [named in m for m in said] == ([True] if named else [])
+    assert ("TAX_NON_CANADIAN" in {f.code for f in findings}) == (not named)
