@@ -220,75 +220,14 @@ def find_currency(text: str) -> str | None:
     return found[0] if found else None
 
 
-def _around(s: str, m: re.Match[str]) -> tuple[str, str]:
-    """The words of the sentence ``m`` is in, before it and after it: the sentence, not the line."""
+def _in_payment_note(s: str, m: re.Match[str]) -> bool:
+    """Whether the sentence ``m`` is in is a note on how the supplier may be paid ("Payments in US dollars
+    accepted"). The sentence, not the line: "All prices in Canadian dollars. Payments in USD accepted." states CAD."""
     start = s.rfind("\n", 0, m.start()) + 1
     end = s.find("\n", m.end())
     before = re.split(r"[.;!?]\s", s[start : m.start()])[-1]
     after = re.split(r"[.;!?](?:\s|$)", s[m.end() : end if end >= 0 else len(s)])[0]
-    return before, after
-
-
-def _in_payment_note(s: str, m: re.Match[str]) -> bool:
-    """Whether the sentence ``m`` is in is a note on how the supplier may be paid ("Payments in US dollars
-    accepted"). The sentence, not the line: "All prices in Canadian dollars. Payments in USD accepted." states CAD."""
-    before, after = _around(s, m)
     return bool(_PAYMENT_NOTE.search(before + m.group(0) + after))
-
-
-# A currency named by its code or in words ("Canadian equivalent", "en dollars canadiens", "US$"), for telling whose
-# figures a note given for reference is about.
-_NAMED_CURRENCY = re.compile(
-    _CODE + r"|(?P<cad>CANADIAN|CANADIENS?|\bCDN\b|\bCA?\$)"
-    r"|(?P<usd>AMERICAN|AM[EÉ]RICAINS?|\bU\.?S\.?\s*(?:DOLLARS?|FUNDS)|\bUS\$|\$\s?US\b)"
-)  # fmt: skip
-
-
-def _names_another_currency(text: str, code: str) -> bool:
-    """Whether ``text`` names a currency other than ``code``, by its code or in words."""
-    return any((n.group(1) or ("CAD" if n.group("cad") else "USD")) != code for n in _NAMED_CURRENCY.finditer(text))
-
-
-# A word between a statement and the words giving something for reference: they are about other figures ("Currency:
-# USD - converted amounts for reference only") or another matter ("please quote the invoice number for reference").
-_WORD = re.compile(r"[^\W\d_]")
-_REFERENCE_WORDS = re.compile(_FOR_REFERENCE.pattern + r"|\bONLY\b|\bSEULEMENT\b")
-# An amount with its cents ("824.82", "1,370.00", "1 370,00"): other figures are no amount ("PO 4471", "514-555-0100").
-_AMOUNT = re.compile(r"(?<!\d)\d{1,3}(?:[, ]\d{3})*[.,]\d{2}(?!\d)|(?<!\d)\d+[.,]\d{2}(?!\d)")
-
-
-def _only_its_amount(between: str, code: str) -> bool:
-    """Whether ``between`` holds only an amount, punctuation, the words giving it for reference or ``code``'s own name
-    ("US$ 824.82"): no other words or figures, no other currency."""
-    between = _AMOUNT.sub(" ", _REFERENCE_WORDS.sub(" ", between))
-    if _names_another_currency(between, code):
-        return False
-    rest = _NAMED_CURRENCY.sub(" ", between)
-    return not _WORD.search(rest) and not re.search(r"\d", rest)
-
-
-def _for_reference(s: str, m: re.Match[str], code: str) -> bool:
-    """Whether the statement ``m`` of ``code`` gives an amount in that currency for reference only ("Amount in USD
-    (for reference only): 98.21", "Montant en USD à titre indicatif", "For reference only - amount in USD 98.21"):
-    only its amount or punctuation between, no other words and no other currency, by its code or in words. "All
-    amounts in USD, CAD figures for reference only", "All amounts in USD, Canadian equivalent for reference only",
-    "Currency: USD - converted amounts for reference only" and "For information: amounts in USD" (no amount) still
-    state US dollars. What those words give must be only its amount too: "All amounts in USD | For reference: PO
-    4471", "Currency: USD - for information call 716-555-0100" and "All amounts in USD, for reference only: CAD
-    134.55" state US dollars; and a page ends the sentence, a bracket the words in it ("824.82 (for reference only)
-    Thank you")."""
-    before, after = _around(s, m)
-    before, after = before.rsplit("\f", 1)[-1], after.split("\f", 1)[0]
-    if (_FOR_REFERENCE.search(before) and not re.search(r"\d", before) and _AMOUNT.search(after)
-            and _only_its_amount(before, code) and _only_its_amount(after, code)):  # fmt: skip
-        return True
-    for r in _FOR_REFERENCE.finditer(after):
-        between, given = after[: r.start()], after[r.end() :]
-        if between.rstrip().endswith("("):
-            given = given.split(")", 1)[0]
-        if _only_its_amount(between, code) and _only_its_amount(given, code):
-            return True
-    return False
 
 
 def _codes_in_order(text: str) -> list[str]:
@@ -305,17 +244,11 @@ def currency_evidence(text: str) -> tuple[str, float] | None:
     invoice's amounts. Several codes and nothing to tell which the invoice is billed in ("1 USD = 1.37 CAD" in a note):
     the first printed is given, but not as sure."""
     s = text.upper()
-    # A statement in a note giving an amount for reference only ("Amount in USD (for reference only)") is none either.
-    stated = {
-        code
-        for m in _CURRENCY_STATEMENT.finditer(s)
-        if not _in_payment_note(s, m) and not _for_reference(s, m, code := m.group(1) or m.group(2))
-    }
+    stated = {m.group(1) or m.group(2) for m in _CURRENCY_STATEMENT.finditer(s) if not _in_payment_note(s, m)}
     stated |= {
-        code
+        "CAD" if m.group("cad") or m.group("cad2") else "USD"
         for m in _WORDS_STATEMENT.finditer(s)
         if not _in_payment_note(s, m)
-        and not _for_reference(s, m, code := "CAD" if m.group("cad") or m.group("cad2") else "USD")
     }
     if len(stated) == 1:
         return stated.pop(), 0.8
