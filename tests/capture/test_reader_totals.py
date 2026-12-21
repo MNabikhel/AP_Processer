@@ -221,6 +221,17 @@ def test_a_us_state_county_and_city_sales_tax_with_no_total_of_them_is_their_sum
                                                     "grand_total": total}  # fmt: skip
 
 
+def test_a_us_state_tax_beside_a_county_tax_is_never_the_likely_whole_tax_when_no_subtotal_is_read(tmp_path):
+    """B-4153: with the subtotal under a word no label knows ("Merchandise"), the state's and the county's tax were not
+    added up: the state's alone was the total tax, likely, and nothing said that it was not all of it."""
+    cells = [(60, 60, "Cascade Bearing & Drive Inc"), (60, 74, "401 Industrial Way, Spokane, WA 99202"),
+             (330, 300, "Merchandise"), (490, 300, "1,250.00"), (330, 315, "State Sales Tax 6.5%"), (490, 315, "81.25"),
+             (330, 330, "County Tax"), (490, 330, "6.25"),
+             (330, 345, "Total Due (USD)"), (490, 345, "$1,337.50")]  # fmt: skip
+    tax = analyze(_pdf(tmp_path / "us.pdf", cells)).fields["tax_total"]
+    assert tax.value == 87.5 or tax.status in ("check", "missing"), tax
+
+
 _CANADIAN_HEAD = [(60, 60, "Northern Supply Ltd."), (60, 74, "200 Ridge Road SW, Calgary AB T2P 1J9"),
                   (400, 60, "INVOICE"), (400, 74, "Invoice No: NS-1001"), (400, 88, "Invoice Date: 2026-05-04"),
                   (60, 120, "GST/HST No. 123456782RT0001")]  # fmt: skip
@@ -677,12 +688,14 @@ def _quebec(tmp_path, *rows, head=()):
              (40, 78, "Laval (Québec) H7L 4R9"), (330, 80, "Facture no :"), (430, 80, "57196"),
              (330, 96, "Date :"), (430, 96, "2026-09-25"), *head,
              (40, 200, "Description"), (480, 200, "Montant"), (40, 215, "Entretien"), (480, 215, "1 000,00 $"),
-             *((x, 300 + 15 * n, t) for n, row in enumerate(rows) for x, t in zip((330, 480), row, strict=True))]  # fmt: skip
+             *[(330, 300 + 15 * n, label) for n, (label, _) in enumerate(rows)],
+             *[(480, 300 + 15 * n, amount) for n, (_, amount) in enumerate(rows)]]  # fmt: skip
     return analyze(_pdf(tmp_path, items), tables=False).fields
 
 
 @pytest.mark.parametrize("total", ["Solde dû", "Solde à payer", "Amount Payable / Montant à payer",
-                                   "Pay this amount / Payer ce montant", "Total taxes incluses"])  # fmt: skip
+                                   "Pay this amount / Payer ce montant", "Total taxes incluses",
+                                   "Somme due"])  # fmt: skip
 @pytest.mark.parametrize("gst, qst", [("TPS (5 %)", "TVQ (9,975 %)"), ("TPS 123456782", "TVQ 1022334455"),
                                       ("Taxe fédérale (TPS)", "Taxe provinciale (TVQ)"),
                                       ("Taxe sur les produits et services", "Taxe de vente du Québec")])  # fmt: skip
@@ -696,8 +709,9 @@ def test_a_quebec_invoices_total_and_taxes_are_read_as_it_words_them(tmp_path, t
     assert got == [1000.0, 50.0, 99.75, 1149.75]
 
 
-@pytest.mark.parametrize("label", ["N° B.C. :", "B/C :", "V/Commande :", "Votre no de commande :", "No commande client :",
-                                   "PO / BC :"])  # fmt: skip
+@pytest.mark.parametrize("label", ["N° B.C. :", "B/C :", "V/Commande :", "Votre no de commande :",
+                                   "No commande client :",
+                                   "BC du client :", "PO / BC :"])  # fmt: skip
 def test_a_quebec_suppliers_short_forms_of_the_purchase_order_are_read(tmp_path, label):
     """B-4152: only "Bon de commande", "No de commande" and "B.C." were the PO's labels."""
     f = _quebec(tmp_path, ("Total", "1 000,00 $"), head=[(330, 112, label), (430, 112, "PO-52991")])

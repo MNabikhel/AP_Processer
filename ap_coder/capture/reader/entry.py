@@ -843,13 +843,23 @@ def _at(r: Reading) -> tuple[float, ...]:
     return (b.page, round(b.x0, 4), round(b.y0, 4)) if b else (id(r),)
 
 
+def _us_tax_row(line: Line, lines: list[Line]) -> bool:
+    """``line`` is a US sales tax's row: its label (``_US_TAX_ROW``), an amount at its right."""
+    return bool(_US_TAX_ROW.match(plain(line.text))) and any(
+        looks_like_money(_RATE.sub(" ", ln.text)) for ln in _right_of(lines, line)
+    )
+
+
 def _us_tax_rows(cands: dict[str, list[Reading]], by_page: dict[int, list[Line]], items: list[LineReading],
                  under: set[int]) -> list[Reading]:  # fmt: skip
     """The tax total's readings of a US invoice's state, county and city sales tax rows (``_US_TAX_ROW``), for the
     solver to add up (``totals._rows_summed``): only in the totals block, under a subtotal read and on no line item's
     row, each at the left of one amount alone on its row (B-2870, B-2874); one a label read already ("WA State Sales
-    Tax") is not read twice."""
+    Tax") is not read twice. With no subtotal read, two such rows or more leave the total tax to a person (B-4153)."""
     subtotals = [r.boxes[0] for r in cands.get("subtotal", []) if r.boxes]
+    if not subtotals and sum(_us_tax_row(ln, lines) for lines in by_page.values() for ln in lines) > 1:
+        for r in cands.get("tax_total", []):  # a state's tax beside a county's, not added up: not the whole for sure
+            r.method += UNMEASURED
     rows = [b for item in items for b in item.boxes]
     read = {_at(r) for r in cands.get("tax_total", []) if r.boxes}
     out: list[Reading] = []
