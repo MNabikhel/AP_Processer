@@ -98,7 +98,7 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (r"taxes\b(?!\s*incl)", 0.6), (r"(?:[a-z]{2,3}\s+)?(?:state\s*|county\s*|city\s*|local\s*)?sales\s*tax\b", 0.85), (r"(?:[a-z]{2,3}\s+)?general\s*excise\s*tax\b", 0.85), (r"tax\s*(?:amount)?\s*$", 0.55), (r"tax\s*:", 0.6), (r"tax\s*[(@]?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%", 0.85),
     ],
     "grand_total": [
-        (r"(?:invoice\s*)?total\s*(?:amount\s*)?(?:due|payable)", 1.0), (r"amount\s*due", 0.95), (r"balance\s*due", 0.85), (r"solde\s*(?:du|a\s*payer)\b(?!\s*(?:compte|dernier|mois|releve))", 0.85),
+        (r"(?:invoice\s*)?total\s*(?:amount\s*)?(?:due|payable)", 1.0), (r"amount\s*due", 0.95), (r"balance\s*due", 0.85), (r"solde\s*(?:du|a\s*payer)\b(?!\s*(?:compte|dernier|mois|releve|(?:le|au)\s*\d))", 0.85),
         (r"total\s*a\s*payer", 1.0), (r"montant\s*(?:total|du|a\s*payer)", 1.0), (r"grand\s*total", 1.0),
         (r"invoice\s*total", 1.0), (r"total\s*de\s*la\s*facture", 1.0), (r"total\s*(?:cad|usd|\$)", 0.95),
         (r"net\s*payable", 0.9), (r"please\s*pay", 0.85), (r"amount\s*payable", 0.95), (r"pay\s*this\s*amount", 0.9), (r"somme\s*due\b", 0.95), (r"total\s*(?:amount|invoice)", 0.95),
@@ -359,6 +359,10 @@ _PST_REG = re.compile(r"(?<![a-z])(?:p\.?s\.?t|r\.?s\.?t|t\.?v\.?p)(?![a-z])[\s.
                       r"(?:pst-?)?\d[\d-]{5,12}\d(?![\d.,%])")  # fmt: skip
 
 
+# "Commande émise le", "Soumission 881 émise le": the order's or the quote's date, not the invoice's (B-4171).
+_ORDERS = re.compile(r"(?<![a-z])(?:commande|soumission|devis|contrat|permis|bon)(?![a-z])(?!.*facture)")
+
+
 def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None = None) -> list[_LabelHit]:
     hits: list[_LabelHit] = []
     for field, pats in _LABELS.items():
@@ -394,7 +398,8 @@ def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None 
                     end = nxt.end()
                 label_text = text[st:end]
                 box_start = st if chained and st in chained else 0
-                if _distracted(field, text[st:]):
+                if _distracted(field, text[st:]) or (
+                        field == "invoice_date" and text.startswith("emis", st) and _ORDERS.search(text[:st])):  # fmt: skip
                     continue
                 both = _PST_OR_QST.match(text, end) if field == "pst_amount" else None
                 if field == "hst_amount" and "/" in label_text:

@@ -218,6 +218,24 @@ def test_a_numbered_company_is_the_supplier(tmp_path, name):
     assert _head(tmp_path, name).value == name
 
 
+@pytest.mark.parametrize("size", [10, 15])
+def test_a_trade_name_over_its_numbered_company_is_the_supplier(tmp_path, size):
+    """B-4172: with "9288-4410 Québec inc." under the shop's own name, the numbered company was the supplier, likely."""
+    items = [(40, 50, "Menuiserie Tardivel", size), (40, 65, "9288-4410 Québec inc."), (40, 80, "88, boul. Industriel"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+    assert got.value == "Menuiserie Tardivel"
+
+
+def test_a_name_in_the_page_s_one_size_over_its_address_is_a_likely_supplier(tmp_path):
+    """B-4172: a supplier with no "Inc." or "Ltd." on a page printed in one size was no longer likely (B-4151)."""
+    items = [(40, 50, "Hollowbrook Electric"), (40, 64, "77 Millrace Road"), (40, 78, "Guelph ON N1H 3T9"),
+             (330, 80, "Invoice No:"), (430, 80, "57196"), (330, 96, "Date:"), (430, 96, "2026-09-25"),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+    assert (got.value, got.status) == ("Hollowbrook Electric", LIKELY)
+
+
 def test_a_headers_words_are_never_a_likely_supplier_when_its_name_is_a_logo(tmp_path):
     """B-4151: with the supplier's name in a picture only, a header's cell ("Net 30 jours", "Camion", "Représentant")
     printed in the page's one size counted as large print, as a name is: it was the supplier, likely."""

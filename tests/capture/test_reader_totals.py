@@ -729,6 +729,27 @@ def test_a_due_date_worded_in_french_is_not_the_invoice_date(tmp_path, dated, du
     assert (f["invoice_date"].value, f["due_date"].value) == ("2026-09-25", "2026-10-25")
 
 
+@pytest.mark.parametrize("order", [(330, 112, "Commande émise le"), (330, 112, "Commande 881 émise le 2026-08-30")])
+def test_the_day_an_order_was_issued_is_not_the_invoice_date(tmp_path, order):
+    """B-4171: "Commande émise le 2026-08-30" was the invoice date, likely, or put the right one in doubt."""
+    items = [(40, 50, "Les Entreprises Boréal Rive inc.", 14), (330, 80, "Facture no :"), (450, 80, "57196"),
+             (330, 96, "Date"), (450, 96, "2026-09-25"), order,
+             *([] if "881" in order[2] else [(450, 112, "2026-08-30")]),
+             (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), tables=False).fields["invoice_date"]
+    assert (got.value, got.status) == ("2026-09-25", "likely")
+
+
+@pytest.mark.parametrize("when", ["le", "au"])
+def test_the_day_a_balance_is_due_is_not_its_amount(tmp_path, when):
+    """B-4171: "Solde dû le 2026-10-25" read the date's "-25" as the total, and put the taxes in doubt."""
+    rows = [("Sous-total", "1 000,00 $"), ("TPS (5 %)", "50,00 $"), ("TVQ (9,975 %)", "99,75 $"),
+            (f"Solde dû {when} 2026-10-25", "1 149,75 $")]  # fmt: skip
+    f = _quebec(tmp_path, *rows)
+    assert f["grand_total"].value in (None, 1149.75)
+    assert [f[k].status for k in ("subtotal", "gst_amount", "qst_amount")] == ["likely"] * 3
+
+
 def test_a_taxable_amount_below_the_subtotal_is_not_the_subtotal(tmp_path):
     """A mixed invoice: the subtotal, then the part of it that is taxed. The subtotal is the subtotal."""
     rows = [*SUBTOTAL_HEAD, "Subtotal 120.00", "Taxable amount 100.00", "HST 13.00", "Total 133.00"]

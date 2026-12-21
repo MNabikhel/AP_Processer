@@ -519,6 +519,24 @@ def test_a_two_digit_year_printed_first_is_settled_by_the_day_the_invoice_came_i
     assert (got["invoice_date"].value, got["due_date"].value) == ("2026-03-25", "2026-04-24")
 
 
+def test_an_old_invoice_brought_in_late_is_never_likely_dated_this_year(tmp_path):
+    """B-4170: an invoice of 26 September 2025 ("26-09-25", day first) dropped in a year later was dated 25 September
+    2026, likely: both are dates an invoice may have, and the day it came in is no proof. A person checks it."""
+    for dated, received in (("26-09-25", dt.date(2026, 10, 2)), ("26-09-25", dt.date(2027, 1, 9)),
+                            ("26-09-24", dt.date(2026, 10, 2)), ("26.12.25", dt.date(2026, 12, 30))):  # fmt: skip
+        got = _short_dated(tmp_path, dated, "", received)["invoice_date"]
+        assert got.status == CHECK, (dated, received, got)
+    # A period's "01-09-25" has its year last: the value stays too.
+    got = _short_dated(tmp_path, "26-09-25", "", dt.date(2026, 10, 2), (40, 200, "Du 01-09-25 au 30-09-25"))
+    assert (got["invoice_date"].value, got["invoice_date"].status) == ("2025-09-26", CHECK)
+    # Where the other way is no invoice's date (2007, 2028), the day it came in settles it.
+    for dated, day, received in (("26-09-07", "2026-09-07", dt.date(2026, 9, 10)),
+                                 ("26/09/28", "2026-09-28", dt.date(2026, 10, 1)),
+                                 ("26-12-29", "2026-12-29", dt.date(2027, 1, 5))):  # fmt: skip
+        got = _short_dated(tmp_path, dated, "", received)["invoice_date"]
+        assert (got.value, got.status) == (day, "likely"), (dated, got)
+
+
 def test_a_two_digit_year_first_or_last_beside_a_date_with_its_year_last_is_checked(tmp_path):
     """B-4150: with another date on the page that has its year last, "26-09-25" is not settled: a person checks it."""
     got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2026, 9, 28), (40, 700, "Imprimé 27/09/2026"))

@@ -212,6 +212,9 @@ def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, li
     return cands
 
 
+# An invoice older than this is flagged as too old (``confidence``): no date to weigh another against.
+BELIEVABLE_YEARS = 3
+
 _SHORT_DATE = re.compile(r"(\d{2})([-/.])(\d{2})\2(\d{2})")
 
 
@@ -220,22 +223,27 @@ def _year_first(
 ) -> dict[str, list[Reading]]:
     """26-09-25 on an invoice that came in at the end of September 2026 is 25 September 2026, the year first as many
     Quebec suppliers print it, not 26 September 2025. Read so only when the day it came in says so: the
-    invoice date the other way is months away from that day or after it. A date settled so is likely at best, as a
-    03/04/2026 is; with another date on the page that has its year last, the value stays and a person checks it."""
+    invoice date the other way is months away from that day or after it. Likely (at best, as a 03/04/2026 is) only when
+    the other way is no date an invoice has: after the day it came in, or more than ``BELIEVABLE_YEARS`` before it. Last
+    year's 26 September is one, on an old invoice brought in late: a person checks it (B-4170). With another date on
+    the page that has its year last, the value stays, for a person to check too."""
     top = (cands.get("invoice_date") or [None])[0]
     if received is None or top is None or not (first := _year_first_date(top)):
         return cands
     flipped = {"invoice_date": [dataclasses.replace(top, value=first)]}
     if _received_fit(cands, received) > 0 or _received_fit(flipped, received) <= 0:
         return cands
+    age = (received - dt.date.fromisoformat(top.value)).days
+    believable = 0 <= age <= BELIEVABLE_YEARS * 366
     printed = [m.groups() for m in _NUMERIC_DATE_PARTS.finditer(layout.text())]
-    # "14/05/2026", "05/14/26": the year is printed last
-    last = any(len(y) == 4 or not 1 <= int(m) <= 12 or not 1 <= int(y) <= 31 for _d, m, y in printed)
+    # "14/05/2026", "05/14/26", "01-09-25" on an invoice of 2026: the year is printed last
+    last = any(len(y) == 4 or not 1 <= int(m) <= 12 or not 1 <= int(y) <= 31
+               or abs(2000 + int(d) - received.year) > BELIEVABLE_YEARS for d, m, y in printed)  # fmt: skip
     for f in ("invoice_date", "due_date"):
         for r in cands.get(f, []):
             if first := _year_first_date(r):
                 r.method = r.method.replace("-ambiguous", "").replace("+received", "") + "+year-first"
-                r.method += "-ambiguous" if last else "+received"
+                r.method += "-ambiguous" if last or believable else "+received"
                 r.value = r.value if last else first
     return cands
 
