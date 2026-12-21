@@ -303,12 +303,16 @@ def _text_turn(page: Any) -> int:
     """The clockwise quarter turn that shows a page's text upright, when the PDF draws most of it sideways or upside
     down on a page that is not turned itself (a landscape invoice set on a portrait page, its text running up the
     page): 90, 180 or 270; 0 for text that runs across the page."""
+    import pymupdf
+
     if page.rotation:
         return 0
     chars: dict[tuple[int, int], int] = {}
     spread: dict[tuple[int, int], list[float]] = {}
     try:
-        blocks = page.get_text("dict").get("blocks", [])
+        # Its text alone: with its pictures, a scan's whole picture is made a file again for nothing (B-4252).
+        flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+        blocks = page.get_text("dict", flags=flags).get("blocks", [])
     except Exception:  # an odd page: read as it is
         return 0
     for block in blocks:

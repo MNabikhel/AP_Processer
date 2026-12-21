@@ -337,10 +337,12 @@ class Candidate:
 # What each process keeps (D-195): a supplier's prior by vendor and the words of each chart's account names; and apart
 # from them, so no prior lets them go, what is read of the journal as a whole, by database (its names, the words of
 # its offices, its latest date, the journal as a whole for a supplier it does not have: a large group's 50,000
-# suppliers' names 16 MB, its varied remarks' book 127 MB, kept alone a while); each while its stamp holds, the ones
+# suppliers' names 16 MB); its book apart from those too, which it would let go each time (B-4251: a big journal's
+# passes any of these bounds, 54 MB for 200,000 lines, and is then kept alone); each while its stamp holds, the ones
 # used longest ago let go first, and read back from the database (D-396).
 _KEPT = Bounded("supplier priors", 6 * MB)
-_WHOLE = Bounded("the journal as a whole", 20 * MB)
+_WHOLE = Bounded("the journal's names and offices", 17 * MB)
+_BOOK = Bounded("the journal as a whole", 6 * MB)
 _LOCK = threading.Lock()
 
 
@@ -930,7 +932,7 @@ class Book:
 def _book(store: Any, journal_stamp: tuple[Any, ...]) -> Book:
     """The ``Book`` of ``store``'s journal, read when a supplier it does not have is coded and kept with the priors
     while ``journal_stamp`` holds (the made-up year's 7,500 lines: 0.1 s, 1.5 MB)."""
-    return _kept(("book", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, BOOK), _WHOLE)
+    return _kept(("book", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, BOOK), _BOOK)
 
 
 SHAPES_KEPT = 100_000  # remarks whose words ``_Shaped`` keeps at once (a remark that names an office is one of many)
