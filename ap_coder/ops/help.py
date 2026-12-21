@@ -1322,7 +1322,8 @@ CHECKS: dict[str, CheckHelp] = {
         "of those words but print their own quantity and unit price, and the invoice's lines add up to its subtotal "
         "only with them, so they were read as lines (\"Suite 210 base rent\", \"Report preparation\").",
         "Check on the page that each is something the vendor bills. If it is a sum carried from another page, that "
-        "page is missing: ask the vendor for the whole invoice.",
+        "page is missing: ask the vendor for the whole invoice. If it is what an earlier invoice still owes, that "
+        "invoice pays it, not this one.",
     ),
     "LINE_AMOUNTS_TO_CHECK": CheckHelp(
         READING, "Line amounts to check against the page",

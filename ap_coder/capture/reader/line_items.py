@@ -55,6 +55,10 @@ _CARRIED = re.compile(r"^(a\s*reporter|report\b|reporte|carried\s*forward|brough
 # Of these, the words an item's description starts with too ("Suite 210 base rent", "Report preparation"). No words
 # tell the two apart: such a row is a line only when the invoice's own total says so (``capture._carried_lines``).
 _ITEM_TOO = re.compile(r"^(?:report|suite|continued)")
+# Said in such a row: what an earlier invoice owes, carried into this one ("Report du solde précédent"). Its subtotal
+# holds it, so it proves nothing: the row stays out, the lines short, and a person settles it.
+_EARLIER = re.compile(r"\b(?:soldes?|balances?|precedente?s?|anterieure?s?|previous|prior|impayee?s?|arrears|arrerages|"
+                      r"owing|owed|outstanding|overdue|unpaid|factures?|invoices?)\b")  # fmt: skip
 
 # A row of the supplier's account printed in the line table, as on a statement: what was owed before this invoice
 # and what was paid since. No line of the invoice (B-2270); "Late payment charge" is one.
@@ -974,9 +978,11 @@ def _no_line(segs: list[Line]) -> bool:
 
 def _maybe_line(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line) -> bool:
     """A row set aside as a sum carried over that may be a line: it starts with a word an item starts with too
-    (``_ITEM_TOO``), and its own quantity and unit price, in a table with a column for each, make its amount."""
+    (``_ITEM_TOO``), names no earlier balance (``_EARLIER``), and its own quantity and unit price, in a table with a
+    column for each, make its amount."""
     words = [plain(s.text).strip() for s in segs]
-    if any(_ACCOUNT_ROW.match(p) or (_CARRIED.match(p) and not _ITEM_TOO.match(p)) for p in words):
+    if any(_ACCOUNT_ROW.match(p) or _EARLIER.search(p) or (_CARRIED.match(p) and not _ITEM_TOO.match(p))
+           for p in words):  # fmt: skip
         return False
     cells = [s for s in segs if s is amt_seg or _NUMBER_CELL.match(s.text)]  # (not "Suite 210"'s own number)
     return {"quantity", "unit_price"} <= cols.keys() and _qty_times_price(
