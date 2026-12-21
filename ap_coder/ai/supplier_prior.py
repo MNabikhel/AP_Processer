@@ -50,14 +50,15 @@ import threading
 import weakref
 import zlib
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..capture.normalize import luhn_ok
 from ..core import paths
 from ..core.caches import MB, Bounded
 from ..core.chart import clean, code_of, join_account, split_code
-from ..core.keys import norm_tax_number, other_tax_account, same_tax_number
+from ..core.keys import BUSINESS_NUMBER, norm_tax_number, other_tax_account, same_tax_number
 from ..core.memory import ACCEPTED, CODED, CORRECTED, _fold, _normalise, vendor_key
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import decided
@@ -417,45 +418,51 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     return found[:1], False, ""
 
 
-def _told_apart(store: Any, key: str, number: str, used: bool) -> frozenset[str]:
-    """The supplier numbers (``supplier_key``) the vendor list keeps as other suppliers in use under the name of
-    ``key`` besides ``number`` (``Store.vendors_sharing``, B-2161) whose journal lines are never counted with its
-    own (B-3832). Not one with the GST/HST number of ``number``'s vendor (one business set up twice): nothing on an
-    invoice says which, and ``find_vendor`` gives the first in silence, so they count together (B-3865). When
-    ``number`` has journal lines of its own (``used``), nor one whose number may be the same (none in the list, or
-    another account of the business, which an invoice printing nine digits does not tell): counted together, they
-    leave the line for a person (B-3873). A vendor with no number of its own is only ever picked by hand."""
+def _left_out(store: Any, key: str, number: str, twins: Iterable[str], used: bool) -> frozenset[str]:
+    """Which of ``twins``, the other supplier numbers the journal prints with the vendor's whole name
+    (``supplier_key``), are not counted with ``number``, the vendor's own, when the vendor list keeps several suppliers
+    in use under the name of ``key`` (``Store.vendors_sharing``, B-2161); none when it is one supplier's.
 
-    def known(gst: Any) -> bool:
-        return sum(c.isdigit() for c in norm_tax_number(gst)) >= 9  # (as ``find_vendor`` asks)
+    Told apart by their GST/HST numbers, each has its own lines only (B-3832). A twin the numbers do not tell apart
+    (the same number, another account of the business, none or no real one in the list, or a supplier number the list
+    does not have) may be who sent the invoice, ``find_vendor`` giving the first in silence. So with one of those, in
+    the list or the journal, a vendor with lines of its own (``used``: in the journal; or approved here) has every twin
+    counted, as a name that is one supplier's has: its own lines alone never decide (B-3894). One with none takes none,
+    but of a supplier set up twice under one number when no other goes by the name (B-3865)."""
+
+    def real(gst: Any) -> bool:  # (not "000000000" or "123456789RT0001", typed where a number was asked for)
+        found = BUSINESS_NUMBER.fullmatch(norm_tax_number(gst))
+        return found is not None and len(set(found[1])) > 1 and luhn_ok(found[1])
 
     shared = store.vendors_sharing(key.partition(" #")[0]) if key else []
-    own = supplier_key(number)
-    gst = next((v.get("expected_gst") for v in shared if supplier_key(v["erp_id"]) == own), None)
-
-    def apart(other: Any) -> bool:
-        if same_tax_number(other, gst):
-            return False
-        return not used or not known(gst) or (known(other) and not other_tax_account(other, gst))
-
-    return frozenset(supplier_key(v["erp_id"]) for v in shared
-                     if supplier_key(v["erp_id"]) != own and apart(v.get("expected_gst")))  # fmt: skip
+    if not shared:
+        return frozenset()
+    listed = {supplier_key(v["erp_id"]): v.get("expected_gst") for v in shared}
+    listed.pop(supplier_key(number), None)
+    twins = frozenset(twins)
+    gst = (store.get_vendor(key) or {}).get("expected_gst")  # (its own row's, in use or stopped)
+    if used or store.approved_coding(key)["accounts"]:
+        told = all(real(listed.get(n)) and not same_tax_number(listed[n], gst) and not other_tax_account(listed[n], gst)
+                   for n in twins | listed.keys())  # fmt: skip
+        return twins if real(gst) and told else frozenset()
+    twice = real(gst) and all(same_tax_number(other, gst) for other in listed.values())
+    return frozenset() if twice else twins
 
 
 def _journal_lines(store: Any, names: _Names, name: str, number: str,
                    key: str = "") -> tuple[list[dict[str, Any]], str, str]:  # fmt: skip
     """(the supplier's coding lines in the journal, the oldest first; how it was found: "number", "name" or ""; a
     note). Under the vendor's supplier number when it has one, and under any other number the journal prints with
-    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Never a
-    number the vendor list keeps as another supplier in use under the name of ``key`` (the vendor's), told apart
-    from it by its GST/HST number (``_told_apart``, B-2161): the number is the supplier, its own lines only."""
+    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Not when
+    the vendor list keeps several suppliers in use under the name of ``key`` (the vendor's), told apart by their
+    GST/HST numbers (``_left_out``, B-2161): the number is the supplier, its own lines only."""
     by_name, whole, note = suppliers_by_name(names, name)
     numbers = [number] if number else []
     read = {supplier_key(n): store.journal_lines_for(n) for n in numbers}
     if whole or not number:
-        used = bool(number and read[supplier_key(number)])
-        others = _told_apart(store, key, number, used) if number and by_name else frozenset()
-        numbers += [n for n, _ in by_name if supplier_key(n) not in others]
+        twins = {supplier_key(n) for n, _ in by_name} - read.keys()
+        left_out = _left_out(store, key, number, twins, bool(read[supplier_key(number)])) if number and twins else ()
+        numbers += [n for n, _ in by_name if supplier_key(n) not in left_out]
     for n in numbers:
         if supplier_key(n) not in read:
             read[supplier_key(n)] = store.journal_lines_for(n)

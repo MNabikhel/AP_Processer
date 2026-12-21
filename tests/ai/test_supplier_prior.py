@@ -113,7 +113,7 @@ def test_two_suppliers_printed_with_the_same_26_characters_are_not_told_apart_by
     assert whole.note == "2 supplier numbers of the past invoice coding go by this name (2001, 2002)"
 
 
-INC_GST, LTD_GST = "123456782RT0001", "987654321RT0001"  # made up
+INC_GST, LTD_GST = "123456782RT0001", "987654324RT0001"  # made up, both with a right check digit
 
 
 def _two_of_one_name(store):
@@ -220,6 +220,68 @@ def test_a_name_several_suppliers_share_is_not_coded_alone_from_what_was_approve
     line = code_from_capture(capture, reference, store.feedback_rows(), store).coding.line_items[0]
     assert line.predicted_gl_code == "UNASSIGNED", line.reasoning_justification
     assert COURIER in [c["account"] for c in line.candidates]  # (offered)
+
+
+MECHANICAL = "GREAT LAKES MECHANICAL"
+
+
+def _left_for_a_person(store, printed, rows, *journal):
+    """An invoice printing ``MECHANICAL`` and the GST/HST number ``printed``, the vendor list's ``rows`` ((supplier
+    number, GST/HST number, what else)) all going by the name, the journal of ``journal``: the line it is coded as."""
+    reference = store.reference_data()
+    listed = [{"vendor_name": f"{MECHANICAL} {form}", "erp_id": number, "gst": gst, "status": "active"}
+              for form, (number, gst, _) in zip(("INC.", "LIMITED", "CORP"), rows, strict=False)]  # fmt: skip
+    store.import_vendor_master(listed, by_erp_id=True)
+    store.import_vendor_master([{**row, **more} for row, (_, _, more) in zip(listed, rows, strict=True)],
+                               by_erp_id=True)  # (what a later export says of them: a hold)  # fmt: skip
+    load_journal(store, [v for number, account in journal
+                         for v in monthly(number, MECHANICAL, account, "{month} hvac", 6)])  # fmt: skip
+    capture = _with_gst(captured("Great Lakes Mechanical Limited", "Boiler repair"), printed)
+    line = code_from_capture(capture, reference, store.feedback_rows(), store).coding.line_items[0]
+    assert line.predicted_gl_code == "UNASSIGNED", line.reasoning_justification
+
+
+@pytest.mark.parametrize("second_gst", ["", "123456782RT0002"])
+def test_a_supplier_known_by_its_approvals_alone_is_not_coded_by_them_when_its_twin_may_be_the_sender(
+    store, tmp_path, second_gst
+):
+    """B-3894: the first of two suppliers of one name has lines approved here and none in the journal; the second,
+    whose GST/HST number in the list does not tell it apart, has journal lines on another account. An invoice that may
+    be either's was coded with no one picking from the first one's approvals."""
+    reference = load_chart(store)
+    rows = [("40212", INC_GST, {}), ("40219", second_gst, {})]
+    store.import_vendor_master([{"vendor_name": f"{MECHANICAL} INC.", "erp_id": "40212", "gst": INC_GST}],
+                               by_erp_id=True)  # fmt: skip
+    for n in range(4):
+        capture = _with_gst(captured("Great Lakes Mechanical Inc.", "Monthly service", number=f"A{n}"), INC_GST)
+        approve(store, tmp_path, code_from_capture(capture, reference, store.feedback_rows(), store).coding, [COURIER])
+    _left_for_a_person(store, "123456782", rows, (40219, CARPET))
+
+
+@pytest.mark.parametrize(
+    ("printed", "rows", "journal"),
+    [
+        # the second one's number in the list is no real one: it says nothing of who it is
+        (INC_GST, [("40212", INC_GST, {}), ("40219", "000000000RT0001", {})], [(40212, JANITOR), (40219, CARPET)]),
+        (INC_GST, [("40212", INC_GST, {}), ("40219", "123456789RT0001", {})], [(40212, JANITOR), (40219, CARPET)]),
+        # the first found by the number is one JD Edwards stopped, the one in use has the same number
+        (INC_GST, [("40050", LTD_GST, {}), ("40100", INC_GST, {"hold": "Y"}), ("40212", INC_GST, {})],
+         [(40100, JANITOR), (40212, CARPET)]),
+        # found by the number with no line of its own: another account of the business has some, a third one others
+        ("123456782", [("40212", "123456782", {}), ("40219", "123456782RT0002", {}), ("40226", LTD_GST, {})],
+         [(40219, COURIER), (40226, JANITOR)]),
+        # a supplier number the list does not have may be an old one of either
+        (INC_GST, [("40212", INC_GST, {}), ("40219", LTD_GST, {})], [(39999, CARPET), (40219, JANITOR)]),
+        # the one that may have sent it has no line in the journal, the third one has
+        (INC_GST, [("40212", INC_GST, {}), ("40219", "", {}), ("40226", LTD_GST, {})],
+         [(40212, JANITOR), (40226, CARPET)]),
+    ],
+)  # fmt: skip
+def test_suppliers_that_share_a_name_are_coded_alone_only_when_certain(store, printed, rows, journal):
+    """B-3894: of suppliers that share a name, the lines of some left out made those of another look like the
+    supplier's one account, though the invoice does not say for certain that it is that one's."""
+    load_chart(store)
+    _left_for_a_person(store, printed, rows, *journal)
 
 
 def _two_of_one_name_each_in_the_journal(store):
