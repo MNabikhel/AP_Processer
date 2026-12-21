@@ -233,7 +233,7 @@
     <tr data-post-line="{{ r.line }}" data-gl="{{ r.gl_code }}" data-amount="{{ r.amount }}"{% if r.account and '.' in r.account %} data-ani="{{ r.account }}"{% endif %}><td class="c-kind"><span class="rvw-kind">{{ r.kind }}</span></td>
       <td class="c-gl"><div class="gl{{ ' todo' if r.todo else '' }}" title="{{ r.gl }} {{ r.gl_name }}">{{ r.gl }}<small>{{ r.gl_name }}</small></div></td>
       {% if show_cc %}<td class="c-cc">{{ r.cc }}</td>{% endif %}
-      {% if p.jde %}<td class="c-jde rvw-ani{{ ' bad' if r.account == 'not mapped' else ' muted' if r.account == 'posted by JD Edwards' else '' }}" data-ani>{{ r.account }}</td>{% endif %}
+      {% if p.jde %}<td class="c-jde rvw-ani{{ ' bad' if r.account == 'not mapped' else ' muted' if r.account == 'posted by JD Edwards' else '' }}" data-ani>{% for part in r.account.split(".") %}{% if not loop.first %}.<wbr>{% endif %}{{ part }}{% endfor %}</td>{% endif %}
       <td class="w c-desc">{{ r.description }}</td>
       <td class="r c-net">{{ r.net }}</td><td class="r c-net">{{ r.nonrec }}</td><td class="r c-amt"><b>{{ r.amount }}</b></td></tr>
   {% endfor %}</tbody>

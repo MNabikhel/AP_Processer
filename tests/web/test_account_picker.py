@@ -208,6 +208,33 @@ def test_in_a_browser_a_finding_goes_to_its_box_and_f8_to_the_place_of_supply_in
     assert not errors
 
 
+def test_in_a_browser_an_approved_invoice_shows_each_jde_account_whole(browser, chart_company):
+    """B-4207: beside the document on a 1366 laptop the JDE account of an approved invoice was cut with nothing to say
+    so: 0021061010.7420.4213 read "0021061010.742", another account to whoever copied it."""
+    page, _ = _review(browser, chart_company, "one_line")
+    store, invoice_id = chart_company.store, chart_company.invoices["one_line"][1]
+    account = page.input_value(FIRST)
+    page.keyboard.press("Control+Enter")
+    wait_until(page, lambda: store.get_invoice(invoice_id)["status"] == APPROVED, 10)
+    for width in (1920, 1366, 911, 683):
+        page.set_viewport_size({"width": width, "height": 768})
+        page.goto(f"{browser[1]}/review/{invoice_id}")
+        cell = page.locator(".inv-posting td.c-jde").first
+        assert cell.inner_text().replace("\n", "") == account
+        assert cell.evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
+
+
+def test_in_a_browser_the_approve_bars_reason_never_runs_under_its_buttons(browser, chart_company):
+    """B-4209: a long reason (two provinces' taxes on one voucher) ran on under Park and Reject."""
+    page, errors = _review(browser, chart_company, "four_lines")
+    page.evaluate("""() => { const bar = document.querySelector('[data-live=bar] .acct-bar');
+        bar.innerHTML = '<span class="apc-pill err inv-hard"><span class="t">' + 'To fix: a long reason '.repeat(20)
+          + '</span><span class="more">+1</span></span><span class="acct-bar-say">Approving posts.</span>'; }""")
+    reason, buttons = (page.locator(s).bounding_box() for s in (".inv-hard", ".inv-actionbar-right"))
+    assert reason["x"] + reason["width"] <= buttons["x"], (reason, buttons)
+    assert not errors
+
+
 def test_in_a_browser_with_something_to_check_the_first_ctrl_enter_says_what_and_the_second_approves(
     browser, chart_company
 ):

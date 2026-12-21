@@ -678,6 +678,7 @@ html:has(.inv-actionbar) {scroll-padding-bottom: 104px; scroll-padding-top: 12px
 .rvw-gl .c-amt {width: 128px; white-space: nowrap;}
 .rvw-gl th.c-gl, .rvw-gl th.c-jde, .rvw-gl th.c-net {white-space: nowrap; text-overflow: ellipsis;}
 .rvw-gl .gl, .rvw-gl .gl small {white-space: nowrap; overflow: hidden; text-overflow: ellipsis;}
+.rvw-gl td.c-jde {white-space: normal; overflow-wrap: anywhere;} /* never cut: a shorter one is another account (B-4207) */
 .rvw-gl td.c-desc {white-space: normal; overflow-wrap: anywhere; max-width: none;}
 .rvw-gl .c-foot {overflow: visible;}
 @container card (max-width: 840px) {.rvw-gl .c-desc {display: none;} .rvw-gl .c-gl {width: auto;}}
@@ -962,6 +963,7 @@ html:has(.inv-acct) .inv-actionbar {margin: 8px -12px -64px; padding: 8px 12px;}
 .acct-bar .apc-pill {white-space: normal; max-width: 100%;}
 .acct-bar .acct-ready {flex: none;}
 .acct-bar-check[hidden] {display: none;}
+html:has(.inv-acct) .inv-actionbar-left .rvw-post {max-width: 100%;} /* a long reason is cut before the buttons (B-4209) */
 html:has(.inv-acct) .inv-actionbar-left {flex: 1 1 0; min-width: 0;}
 html:has(.inv-acct) .inv-actionbar-left .rvw-post {flex: 1 1 auto;}
 /* ---- The Remark box (D-213, D-214): suggested and marked so (a dashed edge) until someone has been in it; the
