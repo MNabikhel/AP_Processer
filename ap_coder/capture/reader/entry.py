@@ -84,6 +84,7 @@ from .values import (
     _DAY_FIRST,
     _DEPOSIT,
     _DISCOUNT_SENTENCE,
+    _NAMED_DATE,
     _ON_RECEIPT,
     _amounts_in,
     _boxes,
@@ -636,6 +637,13 @@ def _row_tables(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]
     return tabled
 
 
+def _several_days(hit: _LabelHit, by_page: dict[int, list[Line]]) -> bool:
+    """The column under a line table's "Date" heading prints more than one day."""
+    box = hit.line.box
+    under = [ln for ln in by_page[box.page] if ln.box.y0 > box.y1 - 0.002 and abs(ln.box.x0 - box.x0) < 0.03]
+    return len({r.value for ln in under if (r := _value_reading("invoice_date", ln, 0, 1.0, "x"))}) > 1
+
+
 def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     lines = list(layout.lines())
     by_page: dict[int, list[Line]] = {}
@@ -643,16 +651,24 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         by_page.setdefault(ln.box.page, []).append(ln)
     under = {page for page, page_lines in by_page.items() if labels_under_values(page_lines)}
     hits: dict[str, list[_LabelHit]] = {}
+    column_dates: list[_LabelHit] = []  # the line table's own "Date" headings
     discounts: list[Reading] = []
     for ln in lines:
         in_table_head = None
         for hit in _label_hits(ln):
-            if hit.field in AMOUNT_FIELDS:
+            if hit.field in AMOUNT_FIELDS or hit.field == "invoice_date":
                 if in_table_head is None:
                     in_table_head = _table_header_line(ln, by_page.get(ln.box.page, []))
-                if in_table_head:
+                if in_table_head and hit.field == "invoice_date" and hit.strength < _NAMED_DATE:
+                    column_dates.append(hit)  # (not "Bill date", which names the invoice's wherever it is)
+                    continue
+                if in_table_head and hit.field in AMOUNT_FIELDS:
                     continue  # "Total" over the line-items' amount column is not the invoice total
             hits.setdefault(hit.field, []).append(hit)
+    if column_dates and not any(_labelled([h], by_page[h.line.box.page]) for h in hits.get("invoice_date", [])):
+        # "Date" over the line table's first column (each fuel purchase's day) is the invoice's only when no other
+        # date is, and the column prints one day.
+        hits.setdefault("invoice_date", []).extend(h for h in column_dates if not _several_days(h, by_page))
     tabled = _row_tables(hits, by_page)
     if any(h.credit_only for h in hits.get("invoice_number", [])) and not credit_titled(layout):
         hits["invoice_number"] = [h for h in hits["invoice_number"] if not h.credit_only]  # "Memo No" on an invoice

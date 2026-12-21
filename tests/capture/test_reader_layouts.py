@@ -116,6 +116,20 @@ def test_the_amount_a_tax_is_a_percent_of_is_not_the_tax(tmp_path):
     assert (got["hst_amount"].value, got["grand_total"].value) == (39.0, 439.0)
 
 
+def test_a_date_under_a_label_of_a_tight_grid_is_not_the_period_beside_it(tmp_path):
+    """B-4105: "Service period | Date issued | Due date" over values set close together: the period's first day was read
+    as the invoice date. A rental's "Date out" is not its date either."""
+    grid = [(50, 200, "Service period", 8), (175, 200, "Date issued", 8), (260, 200, "Due date", 8),
+            (50, 212, "2026-08-01 to 2026-08-31"), (175, 212, "2026-09-10"),
+            (260, 212, "2026-10-01")]  # fmt: skip
+    got = _read(_pdf(tmp_path, [*_VENDOR, *grid, *_TABLE])).fields
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2026-09-10", "2026-10-01")
+    rental = [(340, 200, "Date out: 2026-08-01"), (340, 214, "Date: 2026-09-10")]
+    assert (
+        _read(_pdf(tmp_path, [*_VENDOR, *rental, *_TABLE], name="r.pdf")).fields["invoice_date"].value == "2026-09-10"
+    )
+
+
 def test_one_label_under_its_value_with_a_quote_number_under_the_next(tmp_path):
     """A scan's tilt runs most of a labels-under grid's labels into one line, so the page is not seen to print its
     labels under their values; "Inv # / No de facture" still has its number just over it, and the number under it is
