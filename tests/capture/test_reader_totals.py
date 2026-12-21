@@ -672,6 +672,49 @@ def test_a_subtotal_labelled_before_the_tax_by_its_name_is_read(tmp_path, subtot
     assert fields["grand_total"].value == 113.0 and fields["grand_total"].status == "verified"
 
 
+def _quebec(tmp_path, *rows, head=()):
+    items = [(40, 50, "Les Entreprises Boréal Rive inc.", 14), (40, 64, "88, boul. Industriel"),
+             (40, 78, "Laval (Québec) H7L 4R9"), (330, 80, "Facture no :"), (430, 80, "57196"),
+             (330, 96, "Date :"), (430, 96, "2026-09-25"), *head,
+             (40, 200, "Description"), (480, 200, "Montant"), (40, 215, "Entretien"), (480, 215, "1 000,00 $"),
+             *((x, 300 + 15 * n, t) for n, row in enumerate(rows) for x, t in zip((330, 480), row, strict=True))]  # fmt: skip
+    return analyze(_pdf(tmp_path, items), tables=False).fields
+
+
+@pytest.mark.parametrize("total", ["Solde dû", "Solde à payer", "Amount Payable / Montant à payer",
+                                   "Pay this amount / Payer ce montant", "Total taxes incluses"])  # fmt: skip
+@pytest.mark.parametrize("gst, qst", [("TPS (5 %)", "TVQ (9,975 %)"), ("TPS 123456782", "TVQ 1022334455"),
+                                      ("Taxe fédérale (TPS)", "Taxe provinciale (TVQ)"),
+                                      ("Taxe sur les produits et services", "Taxe de vente du Québec")])  # fmt: skip
+def test_a_quebec_invoices_total_and_taxes_are_read_as_it_words_them(tmp_path, total, gst, qst):
+    """B-4152: "Solde dû", "Amount payable", "Pay this amount" were no total, "Total taxes incluses" was taken for a tax
+    (the subtotal was then the total, likely); the taxes written out, or beside the supplier's bare number, were not
+    read."""
+    rows = ("Montant imposable", "1 000,00 $"), (gst, "50,00 $"), (qst, "99,75 $"), (total, "1 149,75 $")
+    f = _quebec(tmp_path, *rows)
+    got = [f[k].value for k in ("subtotal", "gst_amount", "qst_amount", "grand_total")]
+    assert got == [1000.0, 50.0, 99.75, 1149.75]
+
+
+@pytest.mark.parametrize("label", ["N° B.C. :", "B/C :", "V/Commande :", "Votre no de commande :", "No commande client :",
+                                   "PO / BC :"])  # fmt: skip
+def test_a_quebec_suppliers_short_forms_of_the_purchase_order_are_read(tmp_path, label):
+    """B-4152: only "Bon de commande", "No de commande" and "B.C." were the PO's labels."""
+    f = _quebec(tmp_path, ("Total", "1 000,00 $"), head=[(330, 112, label), (430, 112, "PO-52991")])
+    assert f["po_number"].value == "PO-52991"
+
+
+@pytest.mark.parametrize("dated, due", [("Émise le :", "Exigible le :"), ("Facturé le :", "Payable le :"),
+                                        ("Facturé le :", "Date d'exigibilité :")])  # fmt: skip
+def test_a_due_date_worded_in_french_is_not_the_invoice_date(tmp_path, dated, due):
+    """B-4152: "Émise le" and "Facturé le" were not read, and "Date d'exigibilité" was then the invoice date, likely."""
+    items = [(40, 50, "Les Entreprises Boréal Rive inc.", 14), (330, 80, "Facture no :"), (450, 80, "57196"),
+             (330, 96, due), (450, 96, "2026-10-25"), (330, 112, dated), (450, 112, "2026-09-25"),
+             (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    f = analyze(_pdf(tmp_path, items), tables=False).fields
+    assert (f["invoice_date"].value, f["due_date"].value) == ("2026-09-25", "2026-10-25")
+
+
 def test_a_taxable_amount_below_the_subtotal_is_not_the_subtotal(tmp_path):
     """A mixed invoice: the subtotal, then the part of it that is taxed. The subtotal is the subtotal."""
     rows = [*SUBTOTAL_HEAD, "Subtotal 120.00", "Taxable amount 100.00", "HST 13.00", "Total 133.00"]

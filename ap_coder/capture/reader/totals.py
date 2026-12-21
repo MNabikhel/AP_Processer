@@ -231,12 +231,17 @@ def _solve_totals(cands: dict[str, list[Reading]], line_sum: float | None) -> di
     return out
 
 
+_BARE_NUMBER = re.compile(r"[\s:#]*(\d{3}\s?\d{3}\s?\d{3,4})(?![\d.,])")
+
+
 def _beside_number(hit: _LabelHit, lines: list[Line]) -> list[Reading]:
     """The money on the row of a tax's label that the supplier's GST/HST or QST number follows ("HST 13%
     (123456782RT0001)  26.00"), when the row prints nothing else: with any other word on it, whose amount it is stays
     a person's to say."""
     line, after = hit.line, hit.line.text[hit.end :]
     numbers = [(a, b) for _n, a, b, _ok in find_gst_numbers(after)] + [(a, b) for _n, a, b in find_qst_numbers(after)]
+    if not numbers and (bare := _BARE_NUMBER.match(after)):  # "TPS 123456782", without its RT or TQ part
+        numbers = [bare.span(1)]
     if not numbers:
         return []
     known = [(hit.end - len(hit.label_text), hit.end), *((hit.end + a, hit.end + b) for a, b in numbers)]
