@@ -1402,9 +1402,10 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "CURRENCY_TO_CONFIRM": CheckHelp(
         READING, "Currency to confirm",
-        "The page's own amounts contradict the currency read: its total is printed with another currency's code, or it "
-        "gives an amount in the currency read that is not the invoice's total (a US-dollar amount for reference on a "
-        "Canadian invoice). The currency is left as read. A warning: never approved without a person, nor in bulk.",
+        "The page's own amounts contradict the currency read: its total is printed with another currency's code, or "
+        "all that names the currency read is an amount that is not the invoice's total (a US-dollar amount for "
+        "reference on a Canadian invoice). The currency is left as read. A warning: never approved without a person, "
+        "nor in bulk.",
         "Look at the total on the page, and set the currency it is billed in.",
     ),
     "CURRENCY_NOT_FOUND": CheckHelp(

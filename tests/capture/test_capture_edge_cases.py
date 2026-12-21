@@ -926,6 +926,38 @@ def test_a_us_dollar_invoice_its_amounts_agree_with_is_not_questioned(tmp_path, 
     assert (currency, amount, said) == ("USD", 1000.0, [])
 
 
+@pytest.mark.parametrize("notes", [
+    [(50, 128, "All amounts in CAD"), (380, 308, "Deposit received"), (500, 308, "-500.00"),
+     (330, 324, "Balance due in Canadian dollars"), (500, 324, "630.00")],
+    [(50, 128, "All amounts in CAD"), (50, 330, "Contract price in CAD: 1,695.00")],
+    [(50, 128, "All prices in Canadian dollars. Minimum order $1,400.00")],
+    [(50, 128, "Tous les prix sont en dollars canadiens."),
+     (50, 330, "Prix du contrat en dollars canadiens : 1 695,00")],
+    [(330, 308, "Balance due in Canadian dollars"), (500, 308, "1,017.00")],  # less a 10% holdback
+])  # fmt: skip
+def test_another_amount_in_the_invoices_own_currency_is_not_questioned(tmp_path, notes):
+    """B-3885: a balance after a deposit or a holdback, a contract's price or a minimum order in the invoice's own
+    currency is no sign of another: a warning on each would teach a person to pass over it."""
+    currency, amount, said = _currency_to_confirm(tmp_path, "Total", *notes, coded="CAD")
+    assert (currency, amount, said) == ("CAD", 1130.0, [])
+
+
+@pytest.mark.parametrize("note", ["USD cheques: PO Box 14", "Wire USD: 004-10202"])
+def test_a_note_beside_the_total_is_not_its_currency(tmp_path, note):
+    """B-3885: the total's label and amount in one run of text, and a note on its row in the left column naming the
+    currency the supplier also takes: the note is not the total's label."""
+    items = [
+        (50, 60, "Lakeshore Print Shop Inc."), (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"),
+        (400, 92, "Date: 2026-04-15"), (50, 128, "All amounts in CAD"), (50, 160, "Description"), (500, 160, "Amount"),
+        (50, 178, "Business cards"), (500, 178, "1,000.00"), (380, 260, "Subtotal"), (500, 260, "1,000.00"),
+        (380, 276, "HST 13%"), (500, 276, "130.00"), (440, 292, "Total $1,130.00"),
+    ]  # fmt: skip
+    for left, warned in (([(50, 292, note)], False), ([], False), ([(400, 292, "USD")], True)):
+        r = analyze(_pdf(tmp_path, [*items, *left]), ocr=False, today=dt.date(2026, 10, 20), tables=False)
+        assert (r.fields["currency"].value, r.fields["grand_total"].value) == ("CAD", 1130.0)
+        assert any(c["code"] == "CURRENCY_OF_TOTAL" for c in r.checks) == warned, left
+
+
 @pytest.mark.parametrize("note", ["Thank you for your business", "Amount in USD (for reference only): 82.48"])
 def test_an_invoice_whose_currency_is_to_confirm_is_not_bulk_approved(tmp_path, store, note):
     from ap_coder.ai.pipeline import InvoicePipeline

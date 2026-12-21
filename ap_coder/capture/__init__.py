@@ -27,7 +27,7 @@ from .confidence import LABELS, TAKEN_OFF_REASON, TAX_FIELDS, fuse
 from .instructions import addressed_to_software
 from .layout import IMAGE_EXTENSIONS, CannotRead, build_layout, ocr_available, read_pages
 from .locate import OTHER_LABEL, OWN_LABEL, labels_beside, locate, ocr_copy
-from .normalize import _codes_in_order, currency_statements, find_amounts, looks_like_money
+from .normalize import _TOTAL_LABEL, _codes_in_order, currency_statements, find_amounts, looks_like_money
 from .not_invoice import not_an_invoice, several_invoices
 from .reader import (
     STRAIGHTEN_FROM,
@@ -552,22 +552,33 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
 CURRENCY_CHECK = "CURRENCY_OF_TOTAL"  # the page's amounts say another currency than the one read (``currency_check``)
 
 
+# An amount given in the currency read, over the total, when it may be that total converted: more for a Canadian amount
+# of a US-dollar or euro total, less for an amount in one of those of a Canadian total. Clear of a total less its
+# holdback and of a half paid as a deposit.
+CONVERTED_TO_CAD, CONVERTED_FROM_CAD = (1.17, 1.92), (0.52, 0.86)
+
+
 def _amounts(text: str) -> list[float]:
     return [abs(v) for v, a, b in find_amounts(text) if looks_like_money(text[a:b])]
 
 
 def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[str, Any] | None:
     """The check that a person confirms the currency read, when the page's own amounts contradict it: the total read is
-    printed with another currency's code ("Total CAD 1,130.00"), or the page prints an amount in the currency read that
-    is none of the invoice's own ("Amount in USD (for reference only): 824.82", its total 1,130.00). The currency stays
-    as read: no words tell which is right (a warning, ``bridge.review_issues``). None when nothing contradicts it."""
+    printed with another currency's code ("Total CAD 1,130.00"), or all that says the currency read is an amount the
+    total may convert to ("Amount in USD (for reference only): 824.82", its total 1,130.00; ``CONVERTED_FROM_CAD``).
+    Where the page says that currency elsewhere too ("All amounts in USD", "Total USD"), an amount in it is one more
+    amount: a balance after a deposit, a contract's price. The currency stays as read: no words tell which is right (a
+    warning, ``bridge.review_issues``). None when nothing contradicts it."""
     read, total = fields.get("currency"), fields.get("grand_total")
     if read is None or total is None or not read.value or not isinstance(total.value, (int, float)) or not total.value:
         return None
     said, due = str(read.value).upper(), abs(total.value)
     own = [abs(fr.value) for f in AMOUNT_FIELDS if (fr := fields.get(f)) and isinstance(fr.value, (int, float))]
     check = {"code": CURRENCY_CHECK, "ok": True, "fields": [], "severity": "warning", "currency": said}
-    words = re.compile(r"[^\W\d_]")
+    words, code_alone = re.compile(r"[^\W\d_]"), re.compile(r"\W*[A-Za-z]{3}\W*")
+    least, most = CONVERTED_TO_CAD if said == "CAD" else CONVERTED_FROM_CAD
+    converted: list[float] = []  # the amounts given in the currency read that the total may convert to
+    confirmed = False  # the currency read is said of the invoice, not only of such an amount
 
     def beside(page: Any, line: Any) -> tuple[list[Any], list[Any]]:
         """The other lines on its row: at its left and at its right, the nearest first."""
@@ -579,23 +590,29 @@ def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[st
         text, box = line.text.upper(), line.box
         of_total = any(b.page == page.number and box.y0 <= b.cy <= box.y1 and box.x0 <= b.cx <= box.x1
                        for b in total.boxes)  # fmt: skip
-        if of_total and len(_amounts(text)) == 1:  # its label is the nearest words at its left, a code may follow it
+        if of_total and len(_amounts(text)) == 1:  # a total's label at its left ("Wire USD" is none), a code after it
             left, right = beside(page, line)
             label = next((o.text for o in left if words.search(o.text)), "")
-            after = [o.text for o in right if re.fullmatch(r"\W*[A-Za-z]{3}\W*", o.text)]
-            codes = _codes_in_order(" ".join([label if not _amounts(label) else "", text, *after]).upper())
+            labelled = code_alone.fullmatch(label) or (_TOTAL_LABEL.search(label.upper()) and not _amounts(label))
+            after = [o.text for o in right if code_alone.fullmatch(o.text)]
+            codes = _codes_in_order(" ".join([label if labelled else "", text, *after]).upper())
             if len(codes) == 1 and codes[0] != said:
                 return {**check, "detail": f"the currency read is {said}, but the total of {due:,.2f} is marked "
                                            f"{codes[0]}: check which currency the invoice is billed in"}  # fmt: skip
+            confirmed = confirmed or codes == [said]
         for code, end in currency_statements(text):
-            given = _amounts(text[end:])
+            if code != said:
+                continue
+            given = _amounts(re.split(r"[.;!?]\s+(?=[^\W\d_])", text[end:])[0])  # its own sentence's
             if not given:  # its amount in the next column
                 given = [v for o in beside(page, line)[1][:1] if not words.search(o.text) for v in _amounts(o.text)]
-            # An amount the total could be converted to: not a rate ("1 USD = 1.37 CAD") nor a small charge.
-            other = [v for v in given if due / 3 <= v <= due * 3 and all(abs(v - o) >= 0.005 for o in own)]
-            if code == said and len(given) == 1 and other:
-                return {**check, "detail": f"the page gives {other[0]:,.2f} as its amount in {said}, but the total "
-                                           f"read is {due:,.2f}: check which currency that total is in"}  # fmt: skip
+            other = [v for v in given if all(abs(v - o) >= 0.005 for o in own)]
+            confirmed = confirmed or not other
+            if len(given) == 1 and other and least <= other[0] / due <= most:
+                converted.append(other[0])
+    if converted and not confirmed:
+        return {**check, "detail": f"the page gives {converted[0]:,.2f} as its amount in {said}, but the total "
+                                   f"read is {due:,.2f}: check which currency that total is in"}  # fmt: skip
     return None
 
 
