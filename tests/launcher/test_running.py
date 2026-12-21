@@ -183,9 +183,6 @@ def _fake_worker(tmp_path, command: str) -> subprocess.Popen:
     proc = subprocess.Popen([sys.executable, "-m", "ap_coder", command, "--every", "60"], cwd=fake,
                             stdout=subprocess.PIPE, text=True)  # fmt: skip
     assert proc.stdout.readline().strip() == "watching"
-    # Its end taken note of at once, as its own console's shell does: else this process's child stays listed once
-    # stopped, and the stop waits its whole 5 s for it to go.
-    threading.Thread(target=proc.wait, daemon=True).start()
     return proc
 
 
