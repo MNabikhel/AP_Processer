@@ -117,6 +117,19 @@ def test_its_po_with_its_supplier_decides_the_company(group, reference, ground_t
     assert "COMPANY_UNKNOWN" not in codes
 
 
+def test_a_po_its_supplier_has_orders_of_under_two_companies_decides_neither(group, reference, ground_truth):
+    """Never a guess between two: the supplier's orders of the PO's number are of two companies, so the invoice is
+    held for a person to pick one of them."""
+    line = {"po_number": "PO-88213", "vendor_name": "Northwind IT Solutions Inc.", "order_type": "OP",
+            "order_company": "00310", "line_number": 1, "description": "Dell Latitude 7450 laptop", "quantity": 3,
+            "unit_price": 1450.0, "amount": 4350.0, "status": "open"}  # fmt: skip
+    group.import_purchase_orders([line, {**line, "order_company": "00220"}])
+    output, codes, _report = _check(group, reference, _coding(ground_truth))
+    assert "company" not in output and codes["COMPANY_UNKNOWN"].severity == "error"
+    said = codes["COMPANY_UNKNOWN"].message
+    assert "00220" in said and "00310" in said, said
+
+
 def test_a_companys_name_on_the_page_decides_but_never_the_suppliers_own(group, reference, ground_truth):
     page = "Northwind IT Solutions Inc.\nBill to: MAPLE RIDGE CONSTRUCTORS LTD, 400 Pine St, Calgary AB\n"
     output, _codes, report = _check(group, reference, _coding(ground_truth), page)
@@ -510,6 +523,19 @@ def test_the_business_units_of_its_lines_decide_last(group, reference, ground_tr
     split.line_items[1].predicted_cost_center = "CC500"
     output, codes, _report = _check(group, reference, split)
     assert "company" not in output and "COMPANY_UNKNOWN" in codes
+
+
+def test_a_line_coded_to_a_business_unit_of_no_company_known_leaves_the_company_to_pick(group, reference,
+                                                                                        ground_truth):  # fmt: skip
+    """The business units decide only when each line's is known to be of the one company: a line coded to a business
+    unit the business unit master does not have holds the invoice to pick its company."""
+    group.import_business_units([BuRow("CC400", "Head office IT", "00210")])
+    group.import_chart([ChartRow("CC400", "6010", "", "Computers")])
+    coding = _coding(ground_truth)
+    coding.line_items[1].predicted_cost_center = "CC900"
+    output, codes, _report = _check(group, reference, coding)
+    assert "company" not in output and codes["COMPANY_UNKNOWN"].severity == "error"
+    assert "it could be 00210" in codes["COMPANY_UNKNOWN"].message
 
 
 def test_how_the_company_was_decided_is_kept_and_ap_coders_own_is_decided_again_as_the_facts_change(
