@@ -767,12 +767,12 @@ class VendorMasterMixin:
                              "(erp_bank != ?1 OR erp_hold != ?2)", kept)  # fmt: skip
             holds_as_listed(conn, holding)
 
-    def vendor_ids(self) -> dict[str, str]:
+    def vendor_ids(self, snapshot: bool = False) -> dict[str, str]:
         """{vendor_key: ERP vendor ID} from the vendor master, plus {"gst:<number>": ERP vendor ID} so an
         invoice whose vendor name differs but whose GST/HST number matches still gets its ID. Kept in each process
         until the vendor list changes (``changes/vendors``, D-159): each check asks it twice. Shared: read it, don't
-        change it."""
-        return self.summary_memo("vendor_ids", self._vendor_ids, topic="", changes="vendors")
+        change it. ``snapshot``: asked inside a read of one moment (``summary_memo``, B-4250)."""
+        return self.summary_memo("vendor_ids", self._vendor_ids, topic="", changes="vendors", snapshot=snapshot)
 
     def _vendor_ids(self) -> dict[str, str]:
         with self._conn() as conn:
