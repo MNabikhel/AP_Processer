@@ -341,6 +341,36 @@ def sign_to_confirm(layout: DocLayout) -> str:
     return ""
 
 
+def sign_read_differently(layout: DocLayout, transcript: DocLayout) -> str:
+    """Why the sign is for a person to confirm when the page reader's transcription is titled a credit and the page's
+    own words are not read so (a title OCR lost, or drawn as a picture in a PDF), or is titled an invoice on a page
+    read as a credit; "" when they agree. Only a title the page's own words do not hold at all counts: one they hold
+    was judged where it is printed, which a transcription no longer shows (a column's heading, an empty field). A
+    transcription with no title says nothing."""
+    if not layout.pages or not transcript.pages:
+        return ""
+    own = [_letters(ln.text) for ln in layout.pages[0].lines]
+    titles, as_credit = _top_titles(transcript), credit_titled(transcript)
+    if credit_titled(layout):
+        seen = [t for t in titles.invoice if _letters(t) not in own]
+        if as_credit or titles.credit or titles.numbered or not seen:
+            return ""
+        return (f"the page's words say it is a credit, but the page reader reads the title “{seen[0]}”: check on the "
+                "page which it is (a credit's amounts are negative, an invoice's are not)")  # fmt: skip
+    clues = titles.credit + titles.numbered + (titles.blank if as_credit else [])
+    clues = clues or ([total] if (total := _credit_total(transcript)) else [])
+    seen = [t for t in clues if not any(_letters(t) in line for line in own)]
+    if not seen:
+        return ""
+    return (f"the page reader reads “{seen[0]}”, which the page's own words were not read to say: check on the page "
+            "whether it is a credit, and if it is, that its amounts are negative")  # fmt: skip
+
+
+def _letters(text: str) -> str:
+    """A title's letters alone: OCR runs its words together ("CREDITMEMO")."""
+    return re.sub(r"[\W\d_]", "", plain(text))
+
+
 def credit_printed_positive(layout: DocLayout) -> bool:
     """A credit memo (titled so at the top of its first page) whose subtotal and total are printed without a sign:
     its amounts are credits however they are printed, and AP posts credits as negative amounts. The subtotal's and

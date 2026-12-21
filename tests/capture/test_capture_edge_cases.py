@@ -288,6 +288,52 @@ def test_credit_words_on_an_invoice_say_nothing_of_its_sign(tmp_path):
     assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
 
 
+def _written(cells: list[tuple[float, float, str]], *top: str) -> list[str]:
+    """What the page reader writes of a page of ``cells``, ``top`` first: a line each, the line table as a table."""
+    table = "<table>" + "".join("<tr>" + "".join(f"<td>{t}</td>" for _, y, t in cells if y == row) + "</tr>"
+                                for row in (200, 215)) + "</table>"  # fmt: skip
+    head = [t for _, y, t in cells if y < 200]
+    return ["\n\n".join([*top, *head, table, *(t for _, y, t in cells if y > 215)])]
+
+
+def test_a_credit_title_only_the_page_reader_reads_sends_the_sign_to_a_person(tmp_path):
+    """A credit whose title is drawn as a picture (or lost by OCR) reads as an invoice to pay. The page reader's
+    transcription holds the title: the sign goes to a person with the reason; no amount is turned round on it (B-3905)."""
+    untitled = [c for c in _titled("") if c[2]]
+    pdf = _pdf(tmp_path, untitled)
+    assert not _sign(analyze(pdf, ocr=False, today=TODAY))
+    for title in ("CREDIT NOTE", "NOTE DE CRÉDIT", "Credit Memo No: CR-2045"):
+        capture = analyze(pdf, ocr=False, today=TODAY, page_text=_written(untitled, title))
+        (said,) = _sign(capture)
+        assert title in said and "page reader" in said and not capture.credit_note
+    for titles in (["INVOICE"], []):  # an invoice's title, or none: nothing to confirm
+        assert not _sign(analyze(pdf, ocr=False, today=TODAY, page_text=_written(untitled, *titles)))
+
+
+def test_a_credit_the_page_reader_titles_an_invoice_sends_the_sign_to_a_person(tmp_path):
+    """The other way: read as a credit by the page's words, its amounts negative, titled INVOICE by the page reader. A
+    transcription titled a credit too, or with no title, leaves the credit as it was."""
+    cells = _titled("CREDIT NOTE")
+    pdf, body = _pdf(tmp_path, cells), [c for c in cells if c[2] != "CREDIT NOTE"]
+    capture = analyze(pdf, ocr=False, today=TODAY, page_text=_written(body, "INVOICE"))
+    (said,) = _sign(capture)
+    assert "INVOICE" in said and capture.credit_note and _totals(capture) == (-310.0, -15.5, -325.5)
+    for titles in (["CREDIT NOTE"], ["CREDIT NOTE", "INVOICE"], []):
+        assert not _sign(analyze(pdf, ocr=False, today=TODAY, page_text=_written(body, *titles)))
+
+
+def test_credit_words_the_page_prints_are_judged_where_they_are_printed(tmp_path):
+    """An invoice's form with "Credit memo no.:" left "N/A", or a way to pay "CREDIT": a transcription writes them on
+    lines of their own, but the page's words hold them already, so they say nothing new of the sign."""
+    base = [(x, y, "INVOICE" if t == "CREDIT MEMO" else t) for x, y, t in _credit_memo("CREDIT MEMO", "Total Due",
+            _RETURNED) if not t.startswith(("Credit Memo No", "Original"))]  # fmt: skip
+    for extra in ([(380, 145, "Credit memo no.:"), (470, 145, "N/A")],
+                  [(60, 145, "CASH"), (120, 145, "CHEQUE"), (200, 145, "CREDIT")]):  # fmt: skip
+        cells = sorted([*base, *extra], key=lambda c: (c[1], c[0]))
+        capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY, page_text=_written(cells))
+        assert not _sign(capture) and _totals(capture) == (310.0, 15.5, 325.5)
+
+
 @pytest.mark.parametrize("title", ["CREDIT MEMO", "CREDIT NOTE"])
 @pytest.mark.parametrize("label", ["Invoice #:", "Invoice:", "Invoice #"])
 def test_a_credit_naming_the_invoice_it_credits_stays_a_credit(title, label, tmp_path):

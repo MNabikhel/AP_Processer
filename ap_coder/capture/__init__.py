@@ -38,6 +38,7 @@ from .reader import (
     listed_items,
     read_fields,
     read_line_items,
+    sign_read_differently,
     sign_to_confirm,
     without_account_rows,
 )
@@ -922,6 +923,15 @@ def _held_back_total(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
         fr.reasons.append(TAKEN_OFF_REASON)
 
 
+def _sign_in_doubt(layout: DocLayout, page_text: list[str] | None) -> str:
+    """Why a person confirms whether the document is a credit ("" when nothing says so): the page's own titles, or the
+    page reader's transcription titled otherwise than the page's words were read."""
+    from .transcript import layout_from_transcript
+
+    said = sign_to_confirm(layout)
+    return said or (sign_read_differently(layout, layout_from_transcript(page_text)) if page_text else "")
+
+
 def _coarse_scan(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
     """Every field of a scan coarser than ``COARSE_DPI`` marked for a person to check."""
     coarse = min((page.dpi for page in layout.pages if page.dpi), default=0.0)
@@ -1034,8 +1044,8 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
             if positive and fr.status not in (CHECK, MISSING):
                 fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
                 fr.reasons.append("read as a positive amount on a credit note: check its sign on the page")
-    sign = "" if credit else sign_to_confirm(layout)
-    if sign:  # titled both invoice and credit, or by a credit-like title not known: read as printed, for a person
+    sign = _sign_in_doubt(layout, page_text if "vlm" in sources else None)
+    if sign:  # titled both invoice and credit, by a credit-like title not known, or read differently: for a person
         checks.append({"code": SIGN_CHECK, "ok": True, "fields": [], "severity": "warning", "detail": sign})
     _held_back_total(layout, fields)
     balance = account_balance_check(layout, fields)
