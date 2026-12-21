@@ -383,6 +383,45 @@ def test_a_closer_reading_that_is_not_sure_leaves_every_line_to_check(cells, leg
     assert all(line_tax.tax_guessed(li) for li in got)
 
 
+@pytest.mark.parametrize("province, cells, legend, amounts, gst_on, provincial_on", [
+    # the second line printed exempt from the GST only, and no PST or QST on it either: nothing printed says why
+    ("BC", ["GST/HST + PST", "GST exempt"], "", (60.0, 2800.0), 60.0, 60.0),
+    ("QC", ["TPS/TVH + TVQ", "TPS exonérée"], "", (60.0, 2800.0), 60.0, 60.0),
+    # two lines marked the same (exempt from the PST), one with the GST and one without
+    ("BC", ["GP", "E", "E"], "Tax codes: G = GST, P = PST, E = PST exempt", (100.0, 50.0, 30.0), 150.0, 100.0),
+    # the first line, with nothing printed beside it, carries no QST
+    ("QC", ["", "T", "E"], "Codes de taxe : E = TVQ exonérée, T = taxable", (1700.0, 600.0, 900.0), 3200.0, 600.0),
+    # the lines the GST applies to are starred: the gift card is not, and is charged it
+    ("AB", ["*", "*", ""], "Tax code: * = GST/HST applicable", (200.0, 100.0, 50.0), 350.0, 0.0),
+])  # fmt: skip
+def test_a_closer_reading_of_a_tax_nothing_printed_explains_leaves_every_line_to_check(
+        province, cells, legend, amounts, gst_on, provincial_on):  # fmt: skip
+    """B-3890: a tax not charged on a line, or charged on it, that its cell does not say. These failed
+    the Tax check before B-3835 and B-3838, so a person looked; read closer they passed with nobody told."""
+    lines = [_line(k, a, description=f"Item {k}") for k, a in enumerate(amounts, 1)]
+    taxes = [_tax("GST", 0.05, gst_on)]
+    if provincial_on:
+        kind, rate = ("QST", 0.09975) if province == "QC" else ("PST", 0.07)
+        taxes.append(_tax(kind, rate, provincial_on, province=province))
+    got = prefill(lines, taxes, cells, parse_legend(legend)).lines
+    assert all(line_tax.tax_guessed(li) for li in got)
+
+
+@pytest.mark.parametrize("cells, legend, amounts, gst_on, pst_on, codes", [
+    (["", "E"], "Tax codes: E = PST exempt", (400.0, 600.0), 1000.0, 400.0, ["GST+PST", "GST~PST"]),
+    (["*", "*", ""], "Tax code: * = GST/HST applicable", (200.0, 100.0, 50.0), 300.0, 0.0, ["GST", "GST", "EXEMPT"]),
+    (["GP", "G", "E"], "Tax codes: G = GST/HST, P = PST, E = exempt", (200.0, 100.0, 50.0), 300.0, 200.0,
+     ["GST+PST", "GST~PST", "EXEMPT"]),
+])  # fmt: skip
+def test_a_closer_reading_the_cells_explain_line_by_line_is_sure(cells, legend, amounts, gst_on, pst_on, codes):
+    """The invoices B-3835 and B-3838 are for: what each line carries is what is printed, no line to check."""
+    lines = [_line(k, a, description=f"Item {k}") for k, a in enumerate(amounts, 1)]
+    taxes = [_tax("GST", 0.05, gst_on), *([_tax("PST", 0.07, pst_on, province="BC")] if pst_on else [])]
+    got = prefill(lines, taxes, cells, parse_legend(legend)).lines
+    assert [tax_code_of(li) for li in got] == codes
+    assert not any(line_tax.tax_guessed(li) for li in got)
+
+
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():
     """B-2541: the "0%" at the end of "5.0%" or "13.0%" read as zero-rated, so a legend "G = GST 5.0%" gave every
     line the code ZERO; a rate of 0% or 0.0% still is zero-rated."""

@@ -764,14 +764,31 @@ def prefill(
 def _not_sure(closer: Prefill, read: Sequence[tuple[tuple[list[str], str] | None, list[str]]],
               charged: Sequence[str]) -> bool:  # fmt: skip
     """Whether the closer reading of the cells (``read``, ``read_cell``'s) leaves a doubt: a line guessed; a PST or QST
-    charged that no cell says anything of (all say "GST/HST": the lines so marked may carry it too); or one put on a
-    line printed exempt from the GST or HST, which is mostly exempt from every tax."""
+    charged that no cell says anything of (all say "GST/HST": the lines so marked may carry it too); or a tax on a
+    line, or missing from it, that nothing printed explains (``_unexplained``)."""
     provincial = set(PROVINCIAL) & set(charged)
     said = {t for flags, exempt in read for t in (*(flags[0] if flags else ()), *exempt)}
+    printed = {t for flags, _ in read for t in (flags[0] if flags else ())}
     return bool(closer.check or (provincial and not provincial & said)) or any(
-        {"GST", "HST"} & set(exempt) and provincial & set(_get(li, "taxes_applied") or [])
-        for li, (_, exempt) in zip(closer.lines, read, strict=True)
+        how != "kept" and flags is None and _unexplained(li, exempt, printed, set(charged))
+        for li, how, (flags, exempt) in zip(closer.lines, closer.how, read, strict=True)
     )
+
+
+def _unexplained(line: Any, exempt: Sequence[str], printed: set[str], charged: set[str]) -> bool:
+    """Whether a line whose cell does not say the taxes it carries has one, or lacks one, that nothing printed
+    explains. Printed exempt from the PST or QST only (``exempt``), it carries every other tax charged; exempt from
+    the GST or HST, it is mostly exempt from every tax: never sure. With nothing printed, it carries every tax charged
+    where no other line prints one (``printed``: the taxes the cells say are charged), and none where they print
+    them all ("* = GST/HST applicable": a line with no star; B-3890)."""
+    if {"GST", "HST"} & set(exempt):
+        return True
+    if nil(float(_get(line, "amount") or 0)):
+        return False
+    carried = set(_get(line, "taxes_applied") or [])
+    if exempt:
+        return carried != charged - set(exempt)
+    return bool(carried & printed or carried != charged) if carried else printed != charged
 
 
 def _cells(lines: Sequence[Any], printed: Sequence[str] | None, legend: dict[str, Meaning] | None) -> list[str]:
