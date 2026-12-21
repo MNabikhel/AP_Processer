@@ -11,6 +11,7 @@ import time
 from email.message import EmailMessage
 from email.mime.application import MIMEApplication
 from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
 import pytest
 
@@ -19,6 +20,7 @@ from ap_coder.core.store import Store, load_sample_setup
 from ap_coder.intake import inbox, triage
 from ap_coder.intake.mailbox import (
     PERSON_FOLDER,
+    SIGNED_NOTHING,
     SMIME,
     STATEMENTS_FOLDER,
     read_eml,
@@ -173,6 +175,25 @@ def test_a_signed_msg_whose_signed_email_is_cut_off_waits_for_a_person_as_the_sa
     assert as_msg.triage.kind == as_eml.triage.kind
     person = tmp_path / "emails" / PERSON_FOLDER
     assert (person / "a.msg").exists() and (person / "a.eml").exists()
+
+
+def test_a_signed_email_that_gives_no_invoice_still_waits_for_a_person_beside_another_attachment(tmp_path):
+    # Read, but nothing came out of it (its parts can't be told apart, cut before its first part, words only): with an
+    # invoice beside it the email was filed as done and nobody told, where before B-3823 it waited for a person (B-3878).
+    entity = _signed_invoice_email()
+    head, rest = entity.split(b"\n\n", 1)
+    no_parts = head + b"\n\n" + rest.replace(b"--=", b"--x")  # (its boundary line never comes)
+    words = MIMEMultipart("signed", protocol="application/pkcs7-signature")
+    words.attach(MIMEText("Invoice INV-4472: total 99.00, due in 30 days."))
+    for i, data in enumerate([no_parts, head + b"\n\n", words.as_bytes()]):
+        msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                                attachments=[Attachment("INV-4471.pdf", INVOICE),
+                                             Attachment("smime.p7m", data, "multipart/signed")]))  # fmt: skip
+        assert read_msg_mail(msg).left_out == [f"smime.p7m {SIGNED_NOTHING}"], i
+        (tmp_path / f"{i}.msg").write_bytes(msg)
+        result = unpack(tmp_path / f"{i}.msg")
+        assert [p.name for p in result.saved] == [f"{i} - INV-4471.pdf"] and result.triage.needs_person
+        assert (tmp_path / "emails" / PERSON_FOLDER / f"{i}.msg").exists()
 
 
 def test_a_large_attachment_outside_the_mini_stream(tmp_path):

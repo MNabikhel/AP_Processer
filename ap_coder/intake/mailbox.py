@@ -59,6 +59,7 @@ MAX_BOUNDARY_LINES = 5_000  # lines starting "--" (each part has one): an email 
 LOGO = "(a small or inline picture, e.g. a logo)"
 SIGNATURE = "(a digital signature or contact card)"
 SMIME = "(a signed or encrypted email, S/MIME, that AP Coder cannot open)"
+SIGNED_NOTHING = "(a signed email, S/MIME, in which AP Coder found no invoice)"
 NO_INVOICE = "(the email's own text or a calendar invite)"
 CUT_OFF = "the end of the email (missing: it was cut off, or still being copied, when it was read)"
 OUTLOOK_FORMATTING = "(Outlook's formatting, winmail.dat)"  # it holds the attachments when nothing else came
@@ -324,7 +325,11 @@ def read_msg_mail(raw: bytes, depth: int = 0, opened: _Opened | None = None) -> 
         if kind:
             inner = _open_attached(mail, a.name, kind, a.data, depth, opened)
             # That attachment is this email itself: its end missing is this email's, as in the same .eml (B-3846).
-            mail.cut_off |= signed and inner is not None and inner.cut_off
+            if signed and inner is not None:
+                mail.cut_off |= inner.cut_off
+                # Nothing came out of it: a person looks, as when it was not opened (damaged, or words only: B-3878).
+                if not (inner.found or inner.sheets or inner.left_out or inner.cut_off):
+                    mail.skipped.append(f"{a.name or 'an unnamed attachment'} {SIGNED_NOTHING}")
         else:
             _keep(mail, a.name, a.content_type, a.data, inline=a.inline)
     return mail
