@@ -19,6 +19,7 @@ from ap_coder.bench.msgwriter import Attachment, Message, build_msg
 from ap_coder.core.store import Store, load_sample_setup
 from ap_coder.intake import inbox, triage
 from ap_coder.intake.mailbox import (
+    ATTACHED_CUT_OFF,
     PERSON_FOLDER,
     SIGNED_NOTHING,
     SMIME,
@@ -175,6 +176,30 @@ def test_a_signed_msg_whose_signed_email_is_cut_off_waits_for_a_person_as_the_sa
     assert as_msg.triage.kind == as_eml.triage.kind
     person = tmp_path / "emails" / PERSON_FOLDER
     assert (person / "a.msg").exists() and (person / "a.eml").exists()
+
+
+@pytest.mark.parametrize("outer", ["msg", "eml"])
+def test_a_forwarded_msg_whose_signed_email_is_cut_off_waits_for_a_person(tmp_path, outer):
+    # The signed .msg attached to another email: its signed email's end is missing and with it a second invoice, so a
+    # person is told, never the first invoice queued and the email filed as done (B-3884).
+    entity = _signed_invoice_email()
+    entity = entity[: entity.rindex(b"\n--", 0, entity.index(b"smime.p7s"))]  # cut where a next part would start
+    inner = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                              attachments=[Attachment("SMIME.p7m", entity, "multipart/signed")]))  # fmt: skip
+    if outer == "msg":
+        raw = build_msg(Message(subject="Fwd: Invoice INV-4471", sender_email="pm@acme.example", body="For AP.",
+                                attachments=[Attachment("Invoice.msg", inner)]))  # fmt: skip
+    else:
+        email = EmailMessage()
+        email["Subject"], email["From"] = "Fwd: Invoice INV-4471", "pm@acme.example"
+        email.set_content("For AP.")
+        email.add_attachment(inner, maintype="application", subtype="vnd.ms-outlook", filename="Invoice.msg")
+        raw = email.as_bytes()
+    (tmp_path / f"fwd.{outer}").write_bytes(raw)
+    result = unpack(tmp_path / f"fwd.{outer}")
+    assert [p.name for p in result.saved] == ["fwd - INV-4471.pdf"]
+    assert result.triage.needs_person and (tmp_path / "emails" / PERSON_FOLDER / f"fwd.{outer}").exists()
+    assert result.triage.left_out == [f"Invoice.msg {ATTACHED_CUT_OFF}"]
 
 
 def test_a_signed_email_that_gives_no_invoice_still_waits_for_a_person_beside_another_attachment(tmp_path):
