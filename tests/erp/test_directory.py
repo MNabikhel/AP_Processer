@@ -104,6 +104,25 @@ def test_po_gl_status_and_has_or_has_not(store):
     assert ids(store, batch="*") == [] and len(ids(store, batch="!*")) == len(gls)
 
 
+def test_gl_has_one_or_has_none_is_what_the_gl_accounts_column_shows(tmp_path):
+    """B-3842: an invoice whose lines have no GL account yet (UNASSIGNED) shows none in the GL accounts column, but "!*"
+    (has none) left it out and "*" (has one) found it."""
+    own = Store(tmp_path / "ap.db")
+    pdf = tmp_path / "x.pdf"
+    pdf.write_bytes(b"%PDF-1.4")
+    line = {"line_number": 1, "description": "Gravel", "quantity": 1, "unit_price": 100.0, "amount": 100.0}
+    coded = own.add_invoice(pdf, {"vendor_name": "Northern Gravel Ltd.", "invoice_number": "G-1", "grand_total": 105,
+                                  "line_items": [{**line, "predicted_gl_code": "5410"}]}, {})  # fmt: skip
+    uncoded = own.add_invoice(pdf, {"vendor_name": "Prairie Fuel Stop", "invoice_number": "F-2", "grand_total": 63,
+                                    "line_items": [{**line, "predicted_gl_code": "UNASSIGNED"}]}, {})  # fmt: skip
+    shown = {r["id"]: d.cell(r, "gl") for r in d.run(own, d.Query(), everything=True).rows}
+    assert shown == {coded: "5410", uncoded: None}  # the GL accounts column
+    assert ids(own, gl="!*") == ids(own, gl="!") == [uncoded]  # has none
+    assert ids(own, gl="*") == [coded]  # has one
+    assert ids(own, gl="unassigned") == [uncoded]  # the word typed still finds them
+    assert ids(own, gl="!5410") == [uncoded]
+
+
 def test_filters_that_cannot_be_read_are_explained_and_left_out(store):
     result = d.run(store, d.Query(filters={"total": "lots", "invoice_date": "yesterday", "vendor": ">north",
                                            "id": "abc", "where": "x"}))  # fmt: skip
