@@ -28,7 +28,8 @@ def builder(store):
     store.import_business_units([BuRow(code, name, "00310", "JB", status) for code, (name, status) in UNITS.items()])
     store.import_chart([row for code in UNITS for row in (
         ChartRow(code, "5110", "03100", "Concrete Supply", 8),
-        ChartRow(code, "5310", "31230", "Haulage", 8), ChartRow(code, "5410", "26050", "Electrical", 8))])  # fmt: skip
+        ChartRow(code, "5310", "31230", "Haulage", 8), ChartRow(code, "5410", "26050", "Electrical", 8))]
+        + [ChartRow(ALDER, "5990", "02000", "Vault Survey", 8)])  # fmt: skip
     store.import_vendor_master([{"vendor_name": VENDOR, "erp_id": "7001", "status": "active"}], by_erp_id=True)
     load_journal(store, [*monthly(7001, VENDOR, f"{DUNMORE}.{CONCRETE}", "concrete Farrow", 6),
                          *monthly(7001, VENDOR, f"{QUARRY}.{CONCRETE}", "concrete Okonjo", 4),
@@ -128,6 +129,15 @@ def test_a_line_goes_by_the_job_it_names_itself(builder):
     text = f"{VENDOR}\nJob #: {DUNMORE}\n"
     one, two = _coded(builder, text, "Ready mix - job 24118", "Ready mix 30 MPa").line_items
     assert _units(one)[0] == ALDER and _units(two)[0] == DUNMORE
+
+
+def test_a_new_job_gets_the_suppliers_own_account_never_one_whose_name_shares_a_word_with_the_line(builder):
+    """A line saying "vault" on a job new to the concrete supplier: an account only that job has, its name a word
+    match alone ("Vault Survey"), went before the supplier's own object.subsidiary there."""
+    for text, line in ((f"{VENDOR}\nJob #: {ALDER}\n", "Mix for the vault"),
+                       (VENDOR, "Mix for the vault - Alder Creek Interchange")):  # fmt: skip
+        offered = _coded(builder, text, line).line_items[0].candidates
+        assert offered[0]["account"] == f"{ALDER}.{CONCRETE}"
 
 
 def test_a_table_with_a_job_on_each_line_names_them_all(builder):

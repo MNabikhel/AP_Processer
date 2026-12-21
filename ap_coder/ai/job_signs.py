@@ -320,14 +320,14 @@ def _saying(c: Candidate, said: str) -> Candidate:
 
 
 def _on_unit(sign: Sign, found: list[Candidate], reference: ReferenceData) -> list[Candidate]:
-    """The accounts offered on the business unit of ``sign``: the order's own and the line's there, else the
-    line's first object.subsidiary on it; only what may be posted to."""
+    """The accounts offered on the business unit of ``sign``: the order's own and the supplier's there, else
+    its first object.subsidiary on it; only what may be posted to."""
     pairs = reference.pairs
     there = {c.code: c for c in found if c.business_unit == sign.unit}
-    codes = [*sign.codes, *there]
+    codes = [*sign.codes, *(code for code, c in there.items() if c.source in OWN)]
     if not codes:  # (a job new to the supplier: what its lines went to elsewhere, else what the words say)
         own = [c.code for c in found if c.source in OWN]
-        codes = list(dict.fromkeys(own or (c.code for c in found)))[:CODES_ON_A_JOB]
+        codes = list(dict.fromkeys(own or [*there, *(c.code for c in found)]))[:CODES_ON_A_JOB]
     out = []
     for code in dict.fromkeys(codes):
         if not code or not pairs.offered(sign.unit, code):
