@@ -337,6 +337,10 @@ _QST_OR_PST = re.compile(r"\s*(?:q\.?s\.?t|t\.?v\.?q)\.?\s*/\s*(?:p\.?s\.?t|t\.?
 
 _PST_OR_QST = re.compile(rf"\s*/\s*(?:{_A('qst')}|{_A('tvq')})")
 
+# A province's own tax, dotted or not: a GST label's line that names one too ("GST/PST 22.00", "TPS et TVQ") may print
+# one amount for the two (``entry._two_taxes_together``, D-437).
+_PROVINCE_TAX_NAMED = re.compile(rf"(?<![a-z])(?:{_A('pst')}|{_A('rst')}|{_A('qst')}|{_A('tvp')}|{_A('tvq')})")
+
 # The supplier's QST or PST registration number, as printed beside its label: the province's tax it charges.
 _QST_REG = re.compile(
     r"(?<![a-z])(?:q\.?s\.?t|t\.?v\.?q)(?![a-z])[\s.:#]*(?:(?:no|n°|reg|registration)\.?[\s:#]*)?\d{10}"

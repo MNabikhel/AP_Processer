@@ -742,7 +742,9 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
     # Every line says why it carries no tax (exempt, zero-rated, out of scope): no provincial tax was due either.
     all_stated = bool(coding.line_items) and all(not li.taxes_applied and li.tax_status for li in coding.line_items)
     elected = bool(check.elected & {"GST", "HST"})  # its supplier in the closely related election (T-16)
-    if not charged and not nil(check.foreign):
+    if not charged and _taxes_together(check):
+        pass  # the GST and the province's tax in one amount, said as that
+    elif not charged and not nil(check.foreign):
         # A foreign vendor's own tax, none of Canada's: one finding, not "no sales tax charged" beside it (B-814).
         owed = " and ".join(tax_name(t, prov) for t in sorted(expected_types))
         check.add(
@@ -779,6 +781,32 @@ def _regime_of_the_place_of_supply(check: _TaxCheck) -> None:
         _provincial_tax_due(check, expected_types, name, all_stated)
     if charged and not check.two_provinces:
         _hst_where_it_applies(check, expected_types, name)
+
+
+def _taxes_together(check: _TaxCheck) -> bool:
+    """Whether the one tax charged, of no type, is to the cent the GST and a province's own tax ("GST/PST 22.00"), at
+    their rates on the whole subtotal or on all the invoice charges, in the place of supply or, failing that, another
+    province: said so, for a person to split (D-437). Never for a supplier outside Canada: its own country's sales tax
+    may come to the same rate."""
+    coding, charged = check.coding, check.foreign
+    if coding.supplier_province == OUTSIDE_CANADA or nil(charged):
+        return False
+    for prov in sorted(REGIME, key=lambda p: p != check.prov):
+        rates = {t: check.setup.rates.rate_for(t, prov, check.on) for t in sorted(REGIME[prov])}
+        if len(rates) != 2 or not all(rates.values()):
+            continue
+        for base in (coding.subtotal, coding.grand_total - charged):
+            gst, own = (half_up(base * rate) for rate in rates.values())
+            if within(gst + own, charged, 0.011):
+                names = [tax_name(t, prov) for t in rates]
+                check.add(WARNING, "TAXES_TOGETHER",
+                          f"one tax of {charged:,.2f} is charged: to the cent, {PROVINCE_NAMES[prov]}'s {names[0]} and "
+                          f"{names[1]} together. Check the page and enter them as two taxes, {names[0]} {gst:,.2f} and "
+                          f"{names[1]} {charged - gst:,.2f}: as one amount, no input tax credit is claimed for it and "
+                          "all of it is added to the expense lines")  # fmt: skip
+                check.foreign = 0.0
+                return True
+    return False
 
 
 def _elected_charged(check: _TaxCheck) -> None:
@@ -870,7 +898,7 @@ def _hst_where_it_applies(check: _TaxCheck, expected_types: set[str], name: str)
 
 def _foreign_tax(check: _TaxCheck) -> None:
     """A non-Canadian tax charged beside Canada's (said with the regime when it is the only tax)."""
-    if not nil(check.foreign):
+    if not nil(check.foreign) and (check.charged or not _taxes_together(check)):
         check.add(WARNING, "TAX_NON_CANADIAN",
                   f"non-Canadian tax of {check.foreign:.2f} charged (e.g. US sales tax); it is not recoverable here "
                   "and is added to the expense lines. Confirm it should have been charged")  # fmt: skip
