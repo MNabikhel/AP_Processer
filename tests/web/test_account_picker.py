@@ -169,6 +169,45 @@ def test_in_a_browser_the_screen_opens_on_the_first_thing_to_fix_else_on_approve
     assert not errors and not more
 
 
+def test_in_a_browser_down_in_an_empty_account_box_reaches_the_first_offer_and_enter_takes_it(browser, chart_company):
+    """B-4203: the first arrow down only opened the list, and Enter then closed it with nothing picked."""
+    page, errors = _review(browser, chart_company, "credit_note")
+    offered = chart_company.store.get_invoice(chart_company.invoices["credit_note"][1])["ai_output"]
+    assert _focused(page) == "account 1"
+    page.keyboard.press("ArrowDown")
+    page.wait_for_selector(f"{LIST} .pk-option[aria-selected=true]")
+    assert page.input_value(FIRST) == ""  # only highlighted: nothing is picked by opening the list
+    page.keyboard.press("Enter")
+    assert page.input_value(FIRST) == offered["line_items"][0]["candidates"][0]["account"]
+    assert chart_company.store.get_invoice(chart_company.invoices["credit_note"][1])["status"] == REVIEW
+    filled, more = _review(browser, chart_company, "one_line")  # a box that holds an account: Enter keeps it
+    before = filled.input_value(FIRST)
+    filled.focus(FIRST)
+    filled.keyboard.press("ArrowDown")
+    filled.wait_for_selector(LIST)
+    filled.keyboard.press("Enter")
+    assert filled.input_value(FIRST) == before
+    assert not errors and not more
+
+
+def test_in_a_browser_a_finding_goes_to_its_box_and_f8_to_the_place_of_supply_in_error(browser, chart_company):
+    """B-4201: the tax of another province was said at the top, and F8 went round the remarks instead of the place of
+    supply; the screen never opens on that list, where a letter typed changes the province."""
+    page, errors = _review(browser, chart_company, "one_line")
+    named = "document.activeElement.name"
+    page.fill('[name="tax_total"][form="inv"]', "624.00")  # 13% of 4,800.00: Ontario's rate, not Alberta's
+    page.fill('[name="grand_total"][form="inv"]', "5424.00")
+    page.keyboard.press("Tab")
+    page.wait_for_selector('[data-live=checks] li.err[data-field-of="ship_to_province"]')
+    page.focus("#vendor-name")
+    page.keyboard.press("F8")
+    assert page.evaluate(named) == "ship_to_province"
+    page.focus("#vendor-name")
+    page.click('[data-goto-field="ship_to_province"]')
+    assert page.evaluate(named) == "ship_to_province"
+    assert not errors
+
+
 def test_in_a_browser_with_something_to_check_the_first_ctrl_enter_says_what_and_the_second_approves(
     browser, chart_company
 ):

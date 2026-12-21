@@ -562,7 +562,11 @@ class Picker {
     }
     if (k === "ArrowDown" || k === "ArrowUp") {
       e.preventDefault();
-      if (!open) this.open();
+      if (!open) {
+        this.open();
+        // an empty Account box: ↓ opens its list on the first account offered, Enter takes it (B-4203)
+        if (k === "ArrowDown" && !e.altKey && this.maker() && this.empty()) this.move(1);
+      }
       else if (e.altKey && k === "ArrowUp") this.close();
       else if (!e.altKey) this.move(k === "ArrowDown" ? 1 : -1);
       return;

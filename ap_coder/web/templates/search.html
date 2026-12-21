@@ -17,7 +17,7 @@
     <input type="hidden" name="dir" value="{{ 'desc' if query.descending else 'asc' }}">
     {% if query.rule %}<input type="hidden" name="rule" value="{{ query.rule }}">{% if query.rule_was %}<input type="hidden" name="was" value="1">{% endif %}{% endif %}
     <label class="search"><span class="ms" aria-hidden="true">search</span>
-      <input type="search" name="q" value="{{ query.q }}" placeholder="Quick search: northwind 0912 · 18,017.85 · PO-88213"
+      <input type="search" name="q" value="{{ query.q }}" placeholder="Quick search: northwind 0912 · 18,017.85 · PO-88213"{% if not filtered %} autofocus{% endif %}
              aria-label="Quick search: vendor, invoice or PO number, or amount"></label>
     <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">filter_alt</span>Find</button>
     {% if filtered %}<a class="btn" href="/search?{{ query.query_string(filters={}, q='', rule=0, page=1) }}#directory"><span class="ms" aria-hidden="true">filter_alt_off</span>Clear filters</a>{% endif %}

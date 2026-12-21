@@ -260,6 +260,27 @@ def test_what_to_fix_is_one_group_first_each_item_marked_must_be_fixed_or_approv
                       "INVOICE_DATE_NOT_FOUND": "Check before approving"}  # fmt: skip
 
 
+def test_a_document_that_may_not_be_an_invoice_is_said_before_the_accounts_to_pick():
+    """B-4200: a statement of account opened on "To fix before approving: no account yet: pick one", with "This may
+    not be an invoice" the last line under it: its lines were coded first, then it was rejected. As the queue says it
+    first (``review.SAID_FIRST``), so does its screen; nothing else about the checks changes."""
+    from ap_coder.coding.validation import WARNING, Issue
+    from ap_coder.web.invoice_findings import MUST, checks_summary
+
+    warnings = [Issue(WARNING, "GL_UNASSIGNED", "no GL account yet: pick one", 1),
+                Issue(WARNING, "NO_TAX_CHARGED", "no sales tax charged"),
+                Issue(WARNING, "NOT_AN_INVOICE", "this may not be an invoice: its title is a statement's")]  # fmt: skip
+    report = SimpleNamespace(requires_review=True, adjusted_confidence=0.9, review_threshold=0.85, issues=warnings,
+                             checks={})  # fmt: skip
+    c = checks_summary(report, [], warnings)
+    shown = [(g["title"], [i["code"] for i in g["items"]]) for g in c["groups"]]
+    assert shown == [("Before anything else (1)", ["NOT_AN_INVOICE"]),
+                     ("To fix before approving (1)", ["GL_UNASSIGNED"]),
+                     ("Check before approving (1)", ["NO_TAX_CHARGED"])]  # fmt: skip
+    assert c["tone"] == "err" and c["groups"][1]["items"][0]["mark"] == MUST  # what must be fixed still must
+    assert [g["title"] for g in c["read_groups"]] == ["Before anything else (1)", "Check before approving (1)"]
+
+
 # --- The demo invoices on Import invoices: said while they are loaded, never asked to be removed (was B-468) ----------
 
 

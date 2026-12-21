@@ -78,7 +78,7 @@ from ap_coder.web.core import (
     server_mode,
 )
 from ap_coder.web.identity import shown_path
-from ap_coder.web.invoice_findings import confidence_pct, hard_reasons, is_hard
+from ap_coder.web.invoice_findings import SAID_FIRST, confidence_pct, hard_reasons, is_hard
 from ap_coder.web.invoice_reading import document_kind
 
 router = page_router()  # each plain handler: one connection a request
@@ -203,12 +203,6 @@ def attention(store: Store, reference: ReferenceData | None, pending: list[dict[
             # flagged when its review screen last checked it, nothing standing today: opening it checks it again
             out[inv["id"]] = (why[0][0].upper() + "; ".join(why)[1:]) if why else FLAGGED_BEFORE
     return out
-
-
-# Said before anything else there is to fix: nothing else matters for a document that is not an invoice, or a file to
-# split into its invoices (D-261), and nothing on one with text addressed to software is to be trusted unchecked
-# (D-259).
-SAID_FIRST = frozenset({"NOT_AN_INVOICE", "TEXT_ADDRESSED_TO_SOFTWARE", "SEVERAL_INVOICES"})
 
 
 def _said(issue: dict[str, Any], say: Callable[[str, str], str] | None = None) -> str:

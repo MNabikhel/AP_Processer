@@ -2054,6 +2054,8 @@ document.addEventListener("click", (e) => {
   if (e.target.closest?.("[data-goto-pick]")) goToPick();
   const line = e.target.closest?.("[data-goto-line]");
   if (line) goToLine(line.dataset.gotoLine, line.dataset.line);
+  const detail = e.target.closest?.("[data-goto-field]"); // a finding about an invoice detail (B-4201)
+  if (detail) goToField(detail.dataset.gotoField);
 });
 
 document.addEventListener("keydown", (e) => {
@@ -2082,6 +2084,9 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "F8" && chartScreen && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.("dialog, [role=dialog]")) {
     e.preventDefault();
     const fix = toFix();
+    // the place of supply in error (a tax that is not its province's) is beside the lines, not among the details; only
+    // on this key, never as the screen opens: a letter or an arrow typed in its list changes the province (B-4201)
+    if (document.querySelector('[data-live=checks] li.err[data-field-of="ship_to_province"]')) fix.unshift(input("ship_to_province"));
     goToNext(fix.length ? fix : toCheck(), e.shiftKey ? -1 : 1);
     return;
   }
@@ -3371,10 +3376,12 @@ function focusFirstToCheck(always = false) {
   if (always) box.scrollIntoView({ block: "nearest" }); // after an Undo: where the work is
   else {
     // Half under the approve bar, it looks lost: brought just above it (the scroll padding is the bar's height).
-    // Wholly below it, the page stays at its top, as above (B-992).
+    // Wholly below it, the page stays at its top, as above (B-992); so it does with something said before anything
+    // else (it may not be an invoice): its heading was scrolled off (B-4200).
     const bar = document.querySelector(".inv-actionbar")?.getBoundingClientRect();
     const r = box.getBoundingClientRect();
-    if (bar && r.top < bar.top && r.bottom > bar.top - 4) box.scrollIntoView({ block: "nearest" });
+    const saidFirst = document.querySelector("[data-live=checks] [data-said-first]");
+    if (bar && !saidFirst && r.top < bar.top && r.bottom > bar.top - 4) box.scrollIntoView({ block: "nearest" });
     reachApprovalUndo(box);
   }
   return true;

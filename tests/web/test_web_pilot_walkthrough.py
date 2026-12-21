@@ -332,6 +332,20 @@ def test_in_a_browser_the_queue_gives_the_reason_room_on_a_wide_screen(browser, 
     assert errors == []
 
 
+def test_in_a_browser_the_queue_says_why_on_a_laptop_and_on_a_phone(browser, store):
+    """B-4204: on a 1366 px laptop the reason was cut after two short lines ("Invoice 4651464 from this supplier is
+    already in the..."), and on a phone neither it nor "Needs attention" was shown."""
+    page, errors = _open(browser, "/review", {"width": 1366, "height": 768})
+    assert page.locator(".rq-row .c-status .why").first.evaluate("e => getComputedStyle(e).webkitLineClamp") == "3"
+    page.set_viewport_size({"width": 390, "height": 844})
+    row = page.locator(".rq-row.attn").first
+    assert row.locator(".c-status .why").is_visible()
+    name, status = row.locator(".c-vendor").bounding_box(), row.locator(".c-status").bounding_box()
+    assert status["y"] >= name["y"] + name["height"] - 1, (name, status)  # under the supplier
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    assert errors == []
+
+
 # --- Second round: what the walk left (N-136 to N-141) and the attention list -------------------------------------
 
 
