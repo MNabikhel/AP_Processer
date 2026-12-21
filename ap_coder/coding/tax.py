@@ -798,10 +798,10 @@ def _taxes_together(check: _TaxCheck) -> bool:
         rates = {t: check.setup.rates.rate_for(t, prov, check.on) for t in sorted(REGIME[prov])}
         if len(rates) != 2 or not all(rates.values()):
             continue
-        for base in (coding.subtotal, coding.grand_total - charged):
-            gst, own = (half_up(base * rate) for rate in rates.values())
+        for base in (coding.subtotal, half_up(coding.grand_total - charged)):
+            gst, own = (times(base, rate) for rate in rates.values())
             off = abs(gst + own - charged)
-            as_hst = min((abs(half_up(base * rate) - charged) for rate in hst), default=float("inf"))
+            as_hst = min((abs(times(base, rate) - charged) for rate in hst), default=float("inf"))
             if off <= 0.011 and off < as_hst + (0.005 if prov == check.prov else -0.005):
                 names = [tax_name(t, prov) for t in rates]
                 check.add(WARNING, "TAXES_TOGETHER",
