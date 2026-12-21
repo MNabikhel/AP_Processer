@@ -286,3 +286,70 @@ def test_the_customer_under_any_bill_to_style_label_is_never_the_vendor(tmp_path
              (380, 416, "HST 13% 13.00"), (380, 432, "Total 113.00")]  # fmt: skip
     vendor = analyze(_pdf(tmp_path, cells, name="logo.pdf"), ocr=False, tables=False).fields["vendor_name"]
     assert vendor.value != "Our Company Inc.", vendor
+
+
+_LARGE_HEADING = [
+    (330, 330, "Total before tax"), (500, 330, "1,900.00"), (330, 345, "GST 5%"), (500, 345, "95.00"),
+    (330, 360, "Total"), (500, 360, "1,995.00"), (60, 200, "Date:"), (120, 200, "2026-01-20"),
+    (60, 215, "No:"), (120, 215, "AT-7731"), (36, 700, "GST/HST Reg. No. 734316789 RT0001"),
+]  # fmt: skip
+
+
+def _large_heading(tmp_path: Path, title: str, size: float, small: list[tuple], font: str = "cobo"):
+    """A page whose heading is set in a large type beside rows of small text."""
+    import pymupdf
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    page.insert_text((36, 63), title, fontsize=size, fontname=font)
+    for x, y, text in [*small, *_LARGE_HEADING]:
+        page.insert_text((x, y), text, fontsize=9, fontname="cour" if font == "cobo" else "helv")
+    doc.save(tmp_path / "heading.pdf")
+    return tmp_path / "heading.pdf"
+
+
+_LETTERHEAD = [(330, 56, "Juniper Lane Training Institute Inc."), (330, 79, "2004 Portage Ave"),
+               (330, 91, "Red Deer, AB T3J 7M2")]  # fmt: skip
+
+
+@pytest.mark.parametrize("title", ["CREDIT NOTE", "CREDIT MEMO", "NOTE DE CRÉDIT"])
+def test_a_credits_large_heading_beside_small_text_is_one_heading(tmp_path, title):
+    """B-3891: the space in a large "CREDIT NOTE" (a typewriter face's is as wide as a letter) was measured against the
+    small text at its right, so the heading came apart into "CREDIT" and "NOTE", and the credit was read as an invoice
+    of the same amount, "verified", with nothing said."""
+    got = _read(_large_heading(tmp_path, title, 22, _LETTERHEAD))
+    assert (got.fields["grand_total"].value, got.fields["gst_amount"].value) == (-1995.0, -95.0)
+
+
+def test_the_word_tax_of_a_large_heading_is_no_label(tmp_path):
+    """B-3891: of a large "TAX INVOICE" that came apart, "TAX" was a label, and the street number under it the tax."""
+    address = [(36, 162, "Maple Ridge Holdings Ltd."), (36, 174, "5506 Main St"), (36, 186, "Lethbridge, AB T8N 8A5")]
+    got = _read(_large_heading(tmp_path, "TAX INVOICE", 34, [*_LETTERHEAD, *address])).fields
+    assert (got["tax_total"].value, got["gst_amount"].value, got["grand_total"].value) == (95.0, 95.0, 1995.0)
+
+
+@pytest.mark.parametrize("font", ["cobo", "hebo", "tibo"])
+@pytest.mark.parametrize("company", ["Prairie Fasteners Ltd.", "Gravel & Sons Ltd."])
+def test_two_rows_of_small_text_beside_a_tall_heading_stay_two_rows(tmp_path, font, company):
+    """B-3891: a heading as tall as two rows of the header grid beside it put them on one row, their words mixed by
+    where they stand across ("Invoice Customer No: PO:"): no invoice number or PO read, or no supplier."""
+    grid = [(420, 61, "Invoice No:"), (510, 61, "AT-5512"), (420, 71, "Customer PO:"), (510, 71, "4500012345"),
+            (420, 82, "Due Date:"), (510, 82, "2026-02-19")]  # fmt: skip
+    size = 24 if font == "cobo" else 32
+    got = _read(_large_heading(tmp_path, company, size, grid, font)).fields
+    assert (got["invoice_number"].value, got["po_number"].value, got["due_date"].value) == (
+        "AT-5512", "4500012345", "2026-02-19")  # fmt: skip
+    assert got["vendor_name"].value == company
+
+
+def test_rows_of_one_size_of_type_are_put_together_as_before():
+    """The sizes count only where they differ by half and more: words of one row whose boxes differ a little (OCR's)
+    and a dash with a box of its own height stay on the row, and its columns stay apart."""
+    from ap_coder.capture.layout import group_lines
+    from ap_coder.capture.types import Box, Word
+
+    words = [Word(t, Box(1, x0, y0, x1, y1), 1.0, "ocr") for t, x0, y0, x1, y1 in [
+        ("Invoice", 0.10, 0.100, 0.16, 0.112), ("no", 0.165, 0.103, 0.18, 0.112), ("-", 0.185, 0.106, 0.19, 0.108),
+        ("A12", 0.195, 0.100, 0.22, 0.113), ("Total", 0.60, 0.100, 0.64, 0.112), ("95.00", 0.70, 0.101, 0.74, 0.112),
+    ]]  # fmt: skip
+    assert sorted(ln.text for ln in group_lines(words, 1)) == ["95.00", "Invoice no - A12", "Total"]

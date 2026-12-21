@@ -250,9 +250,19 @@ def _page_outline(small: Any) -> Any | None:
 # ---------------------------------------------------------------- lines
 
 
+TYPE_SIZE = 1.5  # a word this many times as tall as another is set in a larger type (a heading beside small text)
+
+
+def _smaller(a: Word, b: Word) -> bool:
+    """``a``, holding a letter or a digit (a dash's own box may be a hair high), is set in a smaller type than ``b``."""
+    return b.box.height > TYPE_SIZE * a.box.height and any(c.isalnum() for c in a.text)
+
+
 def group_lines(words: list[Word], page: int) -> list[Line]:
     """Words -> line segments: same baseline band, split at gaps over ~1.6 x the text height, or over
-    0.9 x when that is at least twice the row's ordinary word space."""
+    0.9 x when that is at least twice the row's ordinary word space. Where a row mixes sizes of type (a large heading
+    beside the supplier's name, B-3891), a gap counts at the size of the words it is between, the smaller of the two;
+    and a small word is on the row of the small words it is level with, not of the two rows a heading is as tall as."""
     if not words:
         return []
     ws = sorted(words, key=lambda w: (w.box.cy, w.box.x0))
@@ -260,7 +270,10 @@ def group_lines(words: list[Word], page: int) -> list[Line]:
     for w in ws:
         placed = False
         for row in reversed(rows[-6:]):  # rows are sorted by height; only nearby rows can match
-            ref = row[0].box
+            first = row[0]
+            if _smaller(w, first):
+                first = next((r for r in row if not _smaller(w, r)), first)
+            ref = first.box
             overlap = min(ref.y1, w.box.y1) - max(ref.y0, w.box.y0)
             if overlap > 0.5 * min(ref.height, w.box.height):
                 row.append(w)
@@ -277,9 +290,13 @@ def group_lines(words: list[Word], page: int) -> list[Line]:
         seg = [row[0]]
         for w in row[1:]:
             gap = w.box.x0 - seg[-1].box.x1
+            size = h
+            low, high = sorted((seg[-1], w), key=lambda x: x.box.height)
+            if _smaller(low, high) or low.box.height > TYPE_SIZE * h:
+                size = low.box.height
             # A wide gap ends a segment; so does a gap well over the row's ordinary word space
             # (two column labels of a header grid set close together).
-            if gap > 1.6 * h or (gap > 0.9 * h and gap > 2.0 * space):
+            if gap > 1.6 * size or (gap > 0.9 * size and gap > 2.0 * space * size / h):
                 lines.append(_line(seg, page))
                 seg = [w]
             else:
