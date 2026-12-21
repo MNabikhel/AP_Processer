@@ -131,6 +131,11 @@ def _get(thing: Any, name: str) -> Any:
     return thing.get(name) if isinstance(thing, Mapping) else getattr(thing, name, None)
 
 
+def split_part(line: Any) -> bool:
+    """Whether a line is a part of a split one (``review.split_line``), as its reason says."""
+    return bool(_SPLIT.match(str(_get(line, "reasoning_justification") or "")))
+
+
 def described(line: Any) -> str:
     """A line's description as the invoice prints it, on one line: a part of a split line without the split's mark."""
     return one_line(unsplit(line))

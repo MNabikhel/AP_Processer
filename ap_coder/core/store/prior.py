@@ -174,8 +174,9 @@ class PriorMixin:
         "final_cc", "description", "outcome", "lines", "newest"}, the newest first), "remarks": the latest different
         remarks approved with them ({"final_gl", "final_cc", "final_remark", "remark_from", "outcome", "lines",
         "newest"}, the newest first; D-213), "ledgers": the subledgers and units approved with them ({"final_gl",
-        "final_cc", "final_subledger", "final_subledger_type", "final_units", "ledger_from" ("person": typed),
-        "outcome", "lines", "newest"}, the newest first; B-2830)}. Lines left without an account are not counted."""
+        "final_cc", "final_subledger", "final_subledger_type", "final_units", "ledger_from" ("person": typed; "split": a
+        split line's share of its units), "outcome", "lines", "newest"}, the newest first; B-2830)}. Lines left without
+        an account are not counted."""
         with self._conn() as conn:
             return {"accounts": fetch_rows(conn, _APPROVED, (key,)),
                     "descriptions": fetch_rows(conn, _DESCRIPTIONS, (key, DESCRIPTIONS_READ)),

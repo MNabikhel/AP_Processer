@@ -7,13 +7,14 @@ import pandas as pd
 import pytest
 
 from ap_coder.ai.pipeline import finalise_coding
+from ap_coder.coding import posting_edits
 from ap_coder.coding.review import coding_from_inputs, is_blank, split_line
 from ap_coder.core.chart import BuRow, ChartRow
 from ap_coder.core.config import Settings
 from ap_coder.core.store import Store, load_sample_setup
 from ap_coder.web import invoice_grid
 from ap_coder.web.invoice_form import Draft, lines_frame, tax_frame
-from tests.coding.test_posting_edits import MAIN, _chart, _coding
+from tests.coding.test_posting_edits import MAIN, _chart, _coding, _found, _journal
 from tests.conftest import SAMPLE_STEM, SAMPLES
 from tests.webclient import client_for, draft_form, follow, post
 from tests.webclient import gt as _gt
@@ -184,3 +185,39 @@ def test_a_fuel_line_split_over_two_yards_sends_its_litres_once(store):
     assert problems == []
     final, _ = finalise_coding(coding, reference, Settings(), store=store)
     assert [li.get("units") for li in final["line_items"]] == [500.0, 500.0]
+
+
+def _split_and_approved(store, tmp_path, coding, parts, **typed):
+    """``coding``'s line 1 with ``typed`` in its boxes, split into ``parts`` and approved: the lines approved."""
+    reference = store.reference_data()
+    read, _ = finalise_coding(coding, reference, Settings(), store=store)
+    draft = Draft.stored({**read, "line_items": [{**read["line_items"][0], **typed}]})
+    header = {k: read[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency", "subtotal",
+                                   "tax_total", "grand_total", "ship_to_province")}  # fmt: skip
+    lines = invoice_grid.split(draft, 1, parts, has_cc=True)
+    split, problems = coding_from_inputs(header, lines_frame(lines), tax_frame(draft.taxes), read, "")
+    assert problems == []
+    final, _ = finalise_coding(split, reference, Settings(), store=store)
+    filled = posting_edits.filled_in(split, store, reference, None, read["line_items"])
+    invoice_id = store.add_invoice(tmp_path / "split.pdf", read, {"requires_review": True})
+    store.approve_invoice(invoice_id, final, "pat", filled=filled)
+    return final["line_items"]
+
+
+@pytest.mark.parametrize(("quantity", "typed", "shared"), [(0, {}, 20.0), (0, {"units": 95.0}, 47.5), (120, {}, 60.0)])
+def test_a_split_lines_share_of_the_units_is_never_offered_for_the_suppliers_next_line(
+    store, tmp_path, quantity, typed, shared
+):
+    """A line on a units account split half and half, its units shared (B-3851), taught the half as the supplier's
+    usual units: its next whole line with no quantity got 20 units, not 40, with nothing said. What was shared is not
+    what a line takes: a person is asked for that line's units (B-3881)."""
+    reference = _chart(store)
+    if not quantity:
+        _journal(store, *[("5490", 50.0, "", "", 40.0)] * 2)
+    parts = _split_and_approved(store, tmp_path, _coding(("5490", 180.0, quantity)),
+                                [("5490", MAIN, 50.0), ("5410", MAIN, 50.0)], **typed)  # fmt: skip
+    assert [li.get("units") for li in parts] == [shared, None]
+    output, report = finalise_coding(_coding(("5490", 200.0, 0)), reference, Settings(), store=store)
+    assert output["line_items"][0].get("units") is None and _found(report) == [(1, "JDE_UNITS_NEEDED")]
+    output, report = finalise_coding(_coding(("5490", 200.0, 130)), reference, Settings(), store=store)
+    assert output["line_items"][0]["units"] == 130 and _found(report) == []
