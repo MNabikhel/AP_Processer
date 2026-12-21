@@ -174,11 +174,54 @@ def test_three_way_match_flags_quantities_not_received(store, reference):
     assert ("PO_NOT_RECEIVED", 4) in issues
 
 
+def _hours(hours, number):
+    """A Northwind invoice on PO-88213 that bills only ``hours`` of its consulting (PO line 4: 12 ordered, 8
+    received)."""
+    doc = _gt(NW)
+    doc["invoice_number"] = number
+    doc["line_items"] = [{**doc["line_items"][3], "quantity": hours, "amount": 150.0 * hours}]
+    doc["subtotal"] = 150.0 * hours
+    return doc
+
+
+def test_what_earlier_invoices_billed_counts_against_what_was_received(store, reference, tmp_path):
+    """5 hours billed, then 5 more on a second invoice: each is within the 8 received, together they are not, so the
+    second waits for a person (and is within the 12 ordered)."""
+    assert "PO_NOT_RECEIVED" not in _codes(store, _hours(5, "NW-2026-0901"), reference)
+    first = store.add_invoice(tmp_path / "a.pdf", _hours(5, "NW-2026-0901"), {})
+    store.approve_invoice(first, _hours(5, "NW-2026-0901"), "jane")
+    issues, report = _issues(store, _hours(5, "NW-2026-0902"), reference)
+    assert ("PO_NOT_RECEIVED", 4) in issues and ("PO_QTY_OVER", 4) not in issues
+    assert "10 billed but only 8 received" in next(i.message for i in report.issues if i.code == "PO_NOT_RECEIVED")
+
+
 def test_price_above_the_po_price(store, reference):
     issues, report = _issues(store, _gt("prairie_SK_GST_PST_PNS-104882"), reference)
     assert ("PO_PRICE_OVER", 1) in issues  # 1,180 billed vs 1,150 on the PO
     message = next(i.message for i in report.issues if i.code == "PO_PRICE_OVER")
     assert "$1,150.00" in message and "+2.6%" in message
+
+
+def test_a_price_more_than_50_cents_above_a_po_price_of_a_few_dollars_is_flagged(tmp_path):
+    """On a PO price of 12.50, 2% is 25 cents, so the price may be up to 50 cents above it: 60 cents above is
+    flagged, even on one unit, whose amount is within a line's own tolerance (2% and a dollar)."""
+    store = Store(tmp_path / "ap.db")
+    record = {"po_number": "PO-500", "vendor_name": "Acme Fasteners Ltd", "line_number": "1",
+              "description": "Anchor bolt 3/4 in", "quantity": "10", "unit_price": "12.50", "amount": "125.00",
+              "received_quantity": "10", "gl_code": "6010", "cost_center": "", "status": "open"}  # fmt: skip
+    store.import_purchase_orders(rows_from_records([record], map_columns(list(record)))[0])
+
+    def found(price):
+        coding = InvoiceCoding.model_validate({
+            "vendor_name": "Acme Fasteners Ltd", "invoice_number": "AF-1", "invoice_date": "2026-10-02",
+            "po_number": "PO-500", "currency": "CAD", "subtotal": price, "tax_total": 0.0, "grand_total": price,
+            "confidence_score": 0.9,
+            "line_items": [{"line_number": 1, "description": "Anchor bolt 3/4 in", "quantity": 1, "unit_price": price,
+                            "amount": price, "predicted_gl_code": "6010"}]})  # fmt: skip
+        return [f[1] for f in match_invoice(coding, store).findings]
+
+    assert found(13.10) == ["PO_PRICE_OVER"]
+    assert found(12.95) == ["PO_MATCHED"]
 
 
 def test_quantities_add_up_across_invoices_and_credits_subtract(store, reference, tmp_path):
@@ -202,6 +245,13 @@ def test_quantities_add_up_across_invoices_and_credits_subtract(store, reference
     assert "PO_QTY_OVER" not in _codes(store, second, reference)  # 3 - 1 returned + 1 = 3
 
 
+def test_one_more_than_was_ordered_is_flagged(store, reference):
+    """4 laptops billed on a line of 3 ordered (and 3 received), well within the PO's total: over the quantity
+    ordered, never let through as within it."""
+    assert {c for c in _codes(store, _laptops(3), reference) if c.startswith("PO_")} == {"PO_MATCHED"}
+    assert {c for c in _codes(store, _laptops(4), reference) if c.startswith("PO_")} == {"PO_QTY_OVER"}
+
+
 def test_lines_not_on_the_po_and_coding_hints(store, reference):
     doc = _gt("redriver_MB_GST_RST_RRO-55821")
     doc["line_items"][0]["predicted_gl_code"] = "6900"
@@ -220,6 +270,14 @@ def test_unknown_closed_and_other_vendor_pos(store, reference):
     assert "PO_VENDOR_MISMATCH" in _codes(store, doc, reference)
     store.set_po_status(po_key("PO-88213"), "closed")
     assert "PO_CLOSED" in _codes(store, _gt(NW), reference)
+
+
+def test_a_po_billed_by_another_supplier_sharing_a_word_of_its_name_is_flagged(store, reference):
+    """PO-88213 was raised for Northwind IT Solutions Inc.: an invoice of Northwind Janitorial Ltd. quoting it is
+    another supplier's, though both names start with Northwind."""
+    doc = _gt(NW)
+    doc["vendor_name"] = "Northwind Janitorial Ltd."
+    assert "PO_VENDOR_MISMATCH" in _codes(store, doc, reference)
 
 
 def test_missing_po_number_is_mentioned_when_the_vendor_has_open_pos(store, reference):
