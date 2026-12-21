@@ -403,6 +403,29 @@ def test_a_the_commonest_shape_wins_in_its_latest_wording_and_a_line_with_no_uni
     assert suggest_remark(line("Plan"), MAY, prior, "7510.5107", reference)[0] == "KT May.cellphone"
 
 
+def test_b_a_line_on_a_business_unit_new_to_the_supplier_never_takes_another_units_or_another_accounts_remark(store):
+    """B-4300: a line on a job the supplier never worked on took the supplier's commonest remark whatever its account
+    ("janitorial" for a courier's line), and one ending with another job's word ("courier charges Alder")."""
+    reference = load_chart(store)
+    load_journal(store, [
+        *monthly(6400, "TWO TRADES LTD", COURIER, "courier charges", 4),
+        *monthly(6400, "TWO TRADES LTD", JANITOR, "janitorial", 9),
+        *monthly(6500, "TWO PLACE COURIER", COURIER, "courier charges Alder", 5),
+        *monthly(6500, "TWO PLACE COURIER", f"{FACILITIES}.7340.3307", "janitorial", 2),
+        *monthly(6600, "ANOTHER SUPPLIER", JANITOR, "janitorial Alder", 3),
+        *monthly(6600, "ANOTHER SUPPLIER", CELL, "phones Alder", 3),
+    ])  # fmt: skip
+    there = f"{FACILITIES}.7420.4207"
+    assert suggest_remark(line("Waybill 77"), MAY, prior_for(store, "Two Trades Ltd"), there, reference) == (
+        "courier charges",
+        "this supplier's usual remark for 7420.4207 on other business units, 4 of its 4 lines (none for this account "
+        "yet)",
+    )
+    two = prior_for(store, "Two Place Courier")
+    assert suggest_remark(line("Waybill 77"), MAY, two, COURIER, reference)[0] == "courier charges Alder"
+    assert suggest_remark(line("Waybill 77"), MAY, two, there, reference) == ("Waybill 77", "from the invoice's line")
+
+
 def test_b_an_account_with_no_remark_yet_takes_the_suppliers_one_shape_only_when_it_is_on_most_lines(books, store):
     _, reference, prior = books
     assert suggest_remark(line("Recycling pick-up"), MAY, prior, f"{FACILITIES}.7340.3307", reference) == (

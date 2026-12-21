@@ -7,6 +7,7 @@ Document Intelligence once an Admin turns it on (``azure_check``, ``di_http``). 
 model), ``local_llm`` (LM Studio or Ollama found, its model picked), ``prompts``; with no model ``offline_coder``.
 Second opinions: ``verifier`` (the AI reviewer) and ``corrections`` (the ones the math confirms). Learning:
 ``suggest`` (GL accounts from past approvals), ``line_match``, ``lessons`` (AP's corrections with their reasons),
-``supplier_prior`` (a supplier's past account strings), ``history`` (the ERP's past coding), ``training_export``.
+``supplier_prior`` (a supplier's past account strings), ``job_signs`` (the job an invoice names),
+``history`` (the ERP's past coding), ``training_export``.
 Accuracy: ``evaluation``, ``labels``.
 """
