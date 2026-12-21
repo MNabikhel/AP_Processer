@@ -98,7 +98,11 @@ def content_kind(path: str | Path) -> str:
     """What a file is by its first bytes, whatever its name says: ".pdf", a picture's extension (".png", ".jpg",
     ".tif", ".bmp", ".gif", ".webp", ".heic"), ".html" for a web page, "" when none of these."""
     with open(path, "rb") as fh:
-        head = fh.read(1024)
+        return kind_of_head(fh.read(1024))
+
+
+def kind_of_head(head: bytes) -> str:
+    """What a file is by its first 1,024 bytes, as ``content_kind`` says (an email's attachment, B-3848)."""
     if b"%PDF-" in head:  # a few stray bytes may come before it (readers accept that)
         return ".pdf"
     for magic, kind in _PICTURE_MAGIC:

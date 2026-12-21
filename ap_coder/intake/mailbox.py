@@ -16,7 +16,8 @@ Signature logos and other small inline pictures are left out: an image reference
 text (a Content-ID) or smaller than ``MIN_IMAGE_BYTES`` is not an invoice, nor is Exchange's ATT00001.htm, a calendar
 invite or Outlook's winmail.dat next to the invoice. Any other attachment left out (a zip, a Word file, one that
 cannot be read) makes the email wait for a person, with the reason (``Mail.left_out``). An email attached as a file
-(.eml, .msg) is opened like a forwarded one.
+(.eml, .msg) is opened like a forwarded one. A picture sent with a PDF's name (a phone's photo) is kept as the picture
+it is, as in the invoices folder.
 
 An email that cannot be read (damaged, far too large, or emails forwarded inside each other hundreds of
 times) moves to ``emails/could not read`` with the reason, so it never stops the other files. One still being copied
@@ -41,10 +42,12 @@ from email.message import EmailMessage
 from pathlib import Path
 
 from ..ai.extraction import DOCUMENT_EXTENSIONS
+from ..capture.layout import IMAGE_EXTENSIONS
 from ..core.paths import try_lock
 from . import triage
 from .files import EMAIL_EXTENSIONS, folder_names  # noqa: F401  (EMAIL_EXTENSIONS: imported from here too)
 from .msgfile import MsgError, html_to_text, read_msg
+from .pictures import kind_of_head
 
 MIN_IMAGE_BYTES = 15_000
 MAX_LOGO_BYTES = 150_000  # an inline picture larger than this is a photo of an invoice, not a signature logo
@@ -190,18 +193,35 @@ def _keep(mail: Mail, name: str, content_type: str, content: bytes, inline: bool
     if not suffix:
         mail.skipped.append(f"{label} {_not_read(name, content_type, content)}")
         return
-    if suffix == ".pdf" and not content.lstrip()[:1024].startswith(b"%PDF") and b"%PDF" not in content[:1024]:
-        mail.skipped.append(f"{label} (named as a PDF but is not one)")
-        return
+    not_pdf = suffix == ".pdf" and not content.lstrip()[:1024].startswith(b"%PDF") and b"%PDF" not in content[:1024]
+    if not_pdf:
+        suffix = _picture_kind(content)  # a picture named as a PDF (a phone's photo): kept as what it is (B-3848)
     # A TIFF is a scan or a fax, never a logo: a page in black and white is often under MIN_IMAGE_BYTES.
     small = len(content) < MIN_IMAGE_BYTES or (inline and len(content) < MAX_LOGO_BYTES)
-    if suffix not in (".pdf", ".tif", ".tiff") and small:
+    small = small and suffix not in (".pdf", ".tif", ".tiff")
+    if not_pdf and (small or not suffix):  # (no logo is named .pdf: a small picture so named is said too, B-3880)
+        mail.skipped.append(f"{label} (named as a PDF but is not one)")
+        return
+    if small:
         mail.skipped.append(f"{label} {LOGO}")
         return
     safe = safe_name(name or f"attachment{suffix}")
     if Path(safe).suffix.lower() != suffix:  # keep a type the invoices folder picks up
         safe = f"{safe if Path(safe).suffix.lower() not in DOCUMENT_EXTENSIONS else Path(safe).stem}{suffix}"
     mail.found.append((safe, content))
+
+
+# The sizes of a BMP's own header after its "BM" (Pillow's BmpImagePlugin reads these, no other)
+_BMP_HEADERS = {12, 40, 52, 56, 64, 108, 124}
+
+
+def _picture_kind(content: bytes) -> str:
+    """The extension of the picture ``content`` is, whatever its name says, else "". "BM" alone starts many a text
+    ("BM-77 remittance"): a BMP is one only with its own header after it (B-3858)."""
+    kind = kind_of_head(content[:1024])
+    if kind == ".bmp" and int.from_bytes(content[14:18], "little") not in _BMP_HEADERS:
+        return ""
+    return kind if kind in IMAGE_EXTENSIONS else ""
 
 
 def _not_read(name: str, content_type: str, content: bytes = b"") -> str:
