@@ -385,6 +385,20 @@ def test_an_earlier_balance_carried_into_the_invoice_is_never_a_line_the_subtota
     assert (lines, said) == ([("Site visit", 640.0), ("Lab analysis", 310.0)], [])
 
 
+@pytest.mark.parametrize("label", ["Report du solde précédent", "Report on water balance", "Report facture HP-2104"])
+def test_an_earlier_balance_is_named_when_every_row_starts_as_a_carried_sum_does(tmp_path, label):
+    """B-3895: B-3889 left the balance's row out here too: no row was read, and the invoice was one line for its whole
+    subtotal, the 200.00 in it, and nothing said so. Each row is a line, and the warning names them."""
+    rent, balance = ("Suite 210 base rent", 1, 4250.0, 4250.0), (label, 1, 200.0, 200.0)
+    for rows in ([rent, balance], [balance, rent], [balance]):
+        lines, said = _lines_said(_pages(tmp_path, rows, subtotal=sum(row[3] for row in rows)))
+        assert lines == [(d, amount) for d, _, _, amount in rows], rows
+        assert len(said) == 1 and all(row[0] in said[0] for row in rows) and "earlier invoice's balance" in said[0]
+    # The subtotal without it: no line, as beside other lines.
+    lines, said = _lines_said(_pages(tmp_path, [rent, balance], subtotal=4250.0))
+    assert lines == [("Suite 210 base rent", 4250.0)] and len(said) == 1 and label not in said[0]
+
+
 def test_a_line_starting_with_a_carried_word_is_compared_with_the_page_readers_reading_of_it(tmp_path):
     """OvisOCR2 leaves the row out as the page's reading does: both are read again with it, and compared again."""
     pdf = _pages(tmp_path, [VISIT, ("Report preparation", 34, 125.0, 4250.0), LAB], subtotal=5200.0)
