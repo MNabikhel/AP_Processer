@@ -1338,6 +1338,32 @@ def test_a_line_of_words_under_a_dated_title_leaves_the_page_s_columns_found(key
     assert df.values.tolist() == [["A-1", "Paper", "Open"]]
 
 
+@pytest.mark.parametrize(
+    "line", [["Supplier Number", "Supplier Name", "Currency"], ["Company", "Business Unit", "Currency"]]
+)
+def test_a_line_of_another_report_s_names_under_a_dated_title_leaves_the_page_s_columns_found(line):
+    """B-3879: a page that knows its columns finds them under any title rows (B-2411): a line of labels above them that
+    are another report's names was taken for the column names, so the statement's own were lost."""
+    from ap_coder.erp.import_specs import SPECS
+    from ap_coder.web.files import read_sheet
+
+    names = ["Invoice", "Reference", "Memo"]
+    rows = [["Statement of account", "", "Printed 2026-12-01"], line, names, ["INV-1", "PO 7", "Open"]]
+    df, _ = read_sheet("statement.xlsx", xlsx(rows), specs=[SPECS["statements"]])
+    assert list(df.columns) == names
+    assert df.values.tolist() == [["INV-1", "PO 7", "Open"]]
+
+
+def test_a_list_with_no_column_names_under_a_dated_title_keeps_its_first_line():
+    """B-3879: a line of data one of whose words is a column's name somewhere ("Bank") was taken for the column names,
+    so the list lost it."""
+    from ap_coder.web.files import read_sheet
+
+    rows = [["GL accounts", "", "Printed 2026-12-01"], ["Cash", "Bank", "Asset"], ["Rent", "Office", "Expense"]]
+    df, _ = read_sheet("accounts.xlsx", xlsx(rows))
+    assert df.values.tolist() == rows[1:]
+
+
 def test_a_sheet_whose_first_row_is_its_column_names_is_read_as_before():
     from ap_coder.web.files import read_sheet
 
