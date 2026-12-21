@@ -27,13 +27,14 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..core.chart import join_account
+from ..core.keys import SPLIT_UNITS
 from ..core.memory import pair_lines
 from ..core.reference_data import UNASSIGNED, ReferenceData
 
 SUBLEDGER, UNITS = "L", "U"  # the posting edit codes: a subledger is required; units are required
 SUMMARIZED = "S"  # a subledger is required too, the postings summarized (J-21, J-26): asked for as L's
 SUBLEDGER_MOST, TYPE_MOST = 8, 1  # characters JD Edwards keeps (GLSBL, GLSBLT)
-ERROR = "error"
+ERROR, WARNING = "error", "warning"
 
 
 def _code(value: Any) -> str:
@@ -126,7 +127,8 @@ def filled_in(coding: Any, store: Any, reference: ReferenceData, invoice_id: int
 
 def findings(coding: Any, reference: ReferenceData) -> list[tuple[str, str, str, int]]:
     """(severity, code, message, line number) for each line whose account's posting edit code requires what the line
-    has not got, or has too long for JD Edwards."""
+    has not got, or has too long for JD Edwards; and a warning for a split line's part whose amount was changed since
+    and its units not (the parts put back together by hand: B-3893)."""
     out = []
     for li in coding.line_items:
         edit = _edit(reference, li)
@@ -143,4 +145,9 @@ def findings(coding: Any, reference: ReferenceData) -> list[tuple[str, str, str,
         elif want == UNITS and not li.units:
             out.append((ERROR, "JDE_UNITS_NEEDED", f"account {account} takes a posting only with units (its posting "
                         "edit code is U): type them under the line", li.line_number))  # fmt: skip
+        elif want == UNITS and (share := SPLIT_UNITS.search(li.reasoning_justification or "")):
+            if f"{li.units:.15g}" == share[1] and f"{li.amount:.2f}" != share[2]:
+                out.append((WARNING, "JDE_UNITS_NEEDED", f"its {share[1]} units are its share of the line it was split "
+                            f"from, for {share[2]}, and its amount is now {li.amount:.2f}: type the units it has now",
+                            li.line_number))  # fmt: skip
     return out

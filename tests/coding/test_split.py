@@ -221,3 +221,31 @@ def test_a_split_lines_share_of_the_units_is_never_offered_for_the_suppliers_nex
     assert output["line_items"][0].get("units") is None and _found(report) == [(1, "JDE_UNITS_NEEDED")]
     output, report = finalise_coding(_coding(("5490", 200.0, 130)), reference, Settings(), store=store)
     assert output["line_items"][0]["units"] == 130 and _found(report) == []
+
+
+@pytest.mark.parametrize(("quantity", "units"), [(1000, None), (1, 40.0), (0, 40.0)])
+def test_the_units_of_a_split_put_back_together_by_hand_are_asked_for(store, quantity, units):
+    """B-3893: a line on a units account split, then one part deleted and the whole amount and quantity typed back on
+    the other (not Undo): it kept its share of the units, 500 of 1,000 litres, with nothing said (all of them before
+    B-3851). It is said until the units are typed; a part left as it was split has nothing to say."""
+    reference = _chart(store)
+    coding = _coding(("5490", 1500.0, quantity))
+    coding.line_items[0].units = units
+    read, _ = finalise_coding(coding, reference, Settings(), store=store)
+    whole = read["line_items"][0]["units"]
+    draft = Draft.stored(read)
+    parts = invoice_grid.split(draft, 1, [("5490", MAIN, 60.0), ("5490", MAIN, 40.0)], has_cc=True)
+    header = {k: read[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency", "subtotal",
+                                   "tax_total", "grand_total", "ship_to_province")}  # fmt: skip
+
+    def said(lines):
+        coding, problems = coding_from_inputs(header, lines_frame(lines), tax_frame(draft.taxes), read, "")
+        assert problems == []
+        output, report = finalise_coding(coding, reference, Settings(), store=store)
+        found = [(i.line_number, i.severity) for i in report.issues if i.code == "JDE_UNITS_NEEDED"]
+        return [li["units"] for li in output["line_items"]], found
+
+    assert said(parts) == ([whole * 0.6, whole * 0.4], [])
+    back = {**parts[0], "amount": 1500.0, "quantity": quantity}
+    assert said([back]) == ([whole * 0.6], [(1, "warning")])
+    assert said([{**back, "units": whole}]) == ([whole], [])

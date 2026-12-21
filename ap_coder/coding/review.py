@@ -314,6 +314,8 @@ def split_line(
         if units is not None:
             new["units"] = half_up(units - units_given, 4) if last else times(units, pct / 100, 4)
             units_given += new["units"]
+            if new["units"]:  # (said, for the check to name when the parts are put back together by hand: B-3893)
+                new["reasoning_justification"] += f" Its {new['units']:.15g} units are for {part_amount:.2f}."
         new_rows.append(new)
     # The parts replace the line where it is, the first with its number; every other line keeps its number
     # (renumbering would pair lines wrongly with the AI's when learning from the approval).

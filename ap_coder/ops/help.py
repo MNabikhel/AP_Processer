@@ -989,7 +989,8 @@ CHECKS: dict[str, CheckHelp] = {
     "JDE_UNITS_NEEDED": CheckHelp(
         CODING, "Units needed",
         f"{CHART_LOADED}: the line's account has posting edit code U, so JD Edwards takes a posting to it only with "
-        "units (litres, hours...). AP Coder takes the line's quantity; this line has none.",
+        "units (litres, hours...). AP Coder takes the line's quantity; this line has none, or only its share of a "
+        "line that was split, and its amount was changed since.",
         "Type the units in the box under the line, from the invoice, or pick another account.",
     ),
     "ACCOUNT_CONTROL": CheckHelp(
