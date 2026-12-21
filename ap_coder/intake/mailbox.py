@@ -193,14 +193,16 @@ def _keep(mail: Mail, name: str, content_type: str, content: bytes, inline: bool
     if not suffix:
         mail.skipped.append(f"{label} {_not_read(name, content_type, content)}")
         return
-    if suffix == ".pdf" and not content.lstrip()[:1024].startswith(b"%PDF") and b"%PDF" not in content[:1024]:
+    not_pdf = suffix == ".pdf" and not content.lstrip()[:1024].startswith(b"%PDF") and b"%PDF" not in content[:1024]
+    if not_pdf:
         suffix = _picture_kind(content)  # a picture named as a PDF (a phone's photo): kept as what it is (B-3848)
-        if not suffix:
-            mail.skipped.append(f"{label} (named as a PDF but is not one)")
-            return
     # A TIFF is a scan or a fax, never a logo: a page in black and white is often under MIN_IMAGE_BYTES.
     small = len(content) < MIN_IMAGE_BYTES or (inline and len(content) < MAX_LOGO_BYTES)
-    if suffix not in (".pdf", ".tif", ".tiff") and small:
+    small = small and suffix not in (".pdf", ".tif", ".tiff")
+    if not_pdf and (small or not suffix):  # (no logo is named .pdf: a small picture so named is said too, B-3880)
+        mail.skipped.append(f"{label} (named as a PDF but is not one)")
+        return
+    if small:
         mail.skipped.append(f"{label} {LOGO}")
         return
     safe = safe_name(name or f"attachment{suffix}")

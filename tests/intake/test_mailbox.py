@@ -5,6 +5,8 @@ from email.message import EmailMessage
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from ap_coder.intake.mailbox import (
     CUT_OFF_SECONDS,
     MAX_FORWARD_DEPTH,
@@ -364,10 +366,10 @@ def test_a_photo_named_as_a_pdf_in_an_email_goes_to_the_review_queue_as_in_the_i
     assert not result.triage.needs_person and (tmp_path / "emails" / "Invoice NG-4521.eml").exists()
 
 
-def test_each_kind_of_picture_named_as_a_pdf_is_kept_as_what_it_is_and_logos_web_pages_and_text_are_not():
+def test_each_kind_of_picture_named_as_a_pdf_is_kept_as_what_it_is_and_small_ones_web_pages_and_text_are_not():
     """B-3848: a picture of each kind AP Coder reads, sent with a ".pdf" name, is kept under its own
-    extension; a small or inline one is still a logo, a scan (TIFF) never is, and a web page or text with a ".pdf"
-    name is still left out."""
+    extension; a scan (TIFF) however small, but a small or inline one of another kind is left out for a person
+    (B-3880), as is a web page or text with a ".pdf" name."""
     pad = b"0" * 40_000
     pictures = {"jpg": b"\xff\xd8\xff\xe0" + pad, "png": b"\x89PNG\r\n\x1a\n" + pad, "tif": b"II*\x00" + pad,
                 "bmp": b"BM" + bytes(12) + (40).to_bytes(4, "little") + pad, "gif": b"GIF89a" + pad,
@@ -387,8 +389,8 @@ def test_each_kind_of_picture_named_as_a_pdf_is_kept_as_what_it_is_and_logos_web
     mail = read_eml(m.as_bytes())
     assert [n for n, _ in mail.found] == [f"scan {kind}.{kind}" for kind in pictures] + ["fax.tif"]
     assert mail.skipped == [
-        "logo.pdf (a small or inline picture, e.g. a logo)",
-        "sign.pdf (a small or inline picture, e.g. a logo)",
+        "logo.pdf (named as a PDF but is not one)",
+        "sign.pdf (named as a PDF but is not one)",
         "portal.pdf (named as a PDF but is not one)",
         "notes.pdf (named as a PDF but is not one)",
     ]
@@ -415,3 +417,30 @@ def test_text_named_as_a_pdf_that_starts_with_bm_is_still_left_out_for_a_person_
     assert [n for n, _ in mail.found] == ["INV-77.pdf", "scan.bmp"]
     assert mail.skipped == ["note.pdf (named as a PDF but is not one)", "78.pdf (named as a PDF but is not one)"]
     assert mail.left_out == mail.skipped  # the email waits for a person, as before B-3848
+
+
+@pytest.mark.parametrize("inline", [False, True])
+def test_a_small_picture_named_as_a_pdf_is_left_out_for_a_person_not_taken_for_a_logo(tmp_path, inline):
+    """B-3880: a small scan of an invoice (black and white: 5 KB) or an inline photo of one, sent as "INV-78.pdf"
+    beside another invoice, was left out as a logo with nobody told, where before B-3848 the email waited for a person.
+    No logo is named .pdf."""
+    import io
+
+    from PIL import Image, ImageDraw
+
+    page = Image.new("1", (1700, 2200), 1)
+    ImageDraw.Draw(page).text((80, 80), "INVOICE INV-78  TOTAL 50.00", fill=0)
+    out = io.BytesIO()
+    page.save(out, "PNG")
+    content = _photo() if inline else out.getvalue()
+    assert (len(content) > 15_000) == inline
+    m = EmailMessage()
+    m["Subject"] = "Invoices"
+    m.set_content("Attached.")
+    m.add_attachment(b"%PDF-1.4 invoice", maintype="application", subtype="pdf", filename="INV-77.pdf")
+    as_inline = {"cid": "<page>", "disposition": "inline"} if inline else {}
+    m.add_attachment(content, maintype="application", subtype="pdf", filename="INV-78.pdf", **as_inline)
+    (tmp_path / "two.eml").write_bytes(m.as_bytes())
+    result = unpack(tmp_path / "two.eml")
+    assert [p.name for p in result.saved] == ["two - INV-77.pdf"]
+    assert result.triage.left_out == ["INV-78.pdf (named as a PDF but is not one)"] and result.triage.needs_person
