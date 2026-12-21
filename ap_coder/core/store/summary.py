@@ -691,8 +691,8 @@ class SummaryMixin:
         return out
 
     def summary_memo(self, name: str, compute: Callable[[], Any], topic: str = "all", events: str = "",
-                     changes: str = "", asked: Any = None, settle: float = 0.0,
-                     snapshot: bool = False) -> Any:  # fmt: skip
+                     changes: str = "", asked: Any = None, settle: float = 0.0, snapshot: bool = False
+                     ) -> Any:  # fmt: skip
         """``compute()``, kept in this process and worked out again only once what it depends on changed (D-159),
         whoever changed it (another process, plain SQL), as a stamp read from the database before the work says: the
         database's ``summary_id`` (new after a restore, or a summary built again); with ``topic``, the generation of
@@ -707,9 +707,7 @@ class SummaryMixin:
         Inside a write under way (or a read transaction: ``conn.in_transaction``) it is worked out afresh, neither
         kept nor taken from what is kept, nor waiting for another page working it out: that write may yet be undone,
         and another page's work may need its lock. So is one that brought the summary up to date (the next keeps it).
-        ``snapshot``: the transaction under way only reads (``one_snapshot``): what is kept is taken in it when its
-        stamp is the one that read sees, exactly (no ``settle``), else worked out afresh, not kept (B-4250).
-        The value is shared: read it, don't change it."""
+        ``snapshot``: it only reads (``one_snapshot``): what is kept of its stamp is taken. Shared: don't change it."""
         reads, args = ["(SELECT value FROM settings WHERE key = 'summary_id')"], []
         if topic:
             reads.append("(SELECT value FROM settings WHERE key = ?)")
@@ -726,10 +724,6 @@ class SummaryMixin:
             stamp = (*conn.execute(f"SELECT {', '.join(reads)}", args).fetchone(), asked)
             writing = conn.in_transaction
         key = (str(self.path), name)
-        if writing:
-            with _MEMO_LOCK:
-                hit = _MEMO.get(key) if snapshot else None
-            return hit[1] if hit is not None and hit[0] == stamp else compute()
         working = (*key, hash(repr(asked)))
         with _MEMO_LOCK:
             hit = _MEMO.get(key)
@@ -737,6 +731,8 @@ class SummaryMixin:
             if len(_COMPUTING) > COMPUTING_KEPT:
                 for idle in [k for k, lock in _COMPUTING.items() if k != working and not lock.locked()]:
                     del _COMPUTING[idle]
+        if writing and not (snapshot and hit is not None and hit[0] == stamp):
+            return compute()
         if hit is not None and _holds(hit, stamp, settle):
             return hit[1]
         # One page works it out; the others asking the same meanwhile wait for it (not all at once, after each change:

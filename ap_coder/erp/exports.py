@@ -33,6 +33,10 @@ from collections.abc import Collection, Iterable
 from itertools import chain, islice
 from typing import Any
 
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+
 from ..coding.tax import PLACE_OF_SUPPLY, TaxRateTable, TaxSetup, TaxTreatment, build_gl_distribution
 from ..coding.vendors import master_vendor_id
 from ..core.chart import join_account
@@ -248,8 +252,6 @@ def build_xlsx(
     vendor_ids: dict[str, str] | None = None, tax_treatments: dict[str, TaxTreatment] | None = None,
     bank_accounts: dict[str, dict[str, Any]] | None = None, joined: bool = False, supplier_first: bool = False,
 ) -> bytes:  # fmt: skip
-    from openpyxl import Workbook  # (here, as below: 200 modules no page needs as AP Coder starts, B-4255)
-
     lines = line_rows(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts)
     wb = Workbook()
     _sheet(wb.active, "Invoices", INVOICE_COLUMNS,
@@ -266,9 +268,6 @@ def build_xlsx(
 
 
 def _sheet(ws: Any, title: str, columns: list[tuple[str, str]], rows: list[dict[str, Any]]) -> None:
-    from openpyxl.styles import Alignment, Font, PatternFill
-    from openpyxl.utils import get_column_letter
-
     ws.title = title
     ws.append([label for _, label in columns])
     dated = {key for key, label in columns if label in DATE_HEADERS}
@@ -343,7 +342,6 @@ def sheet_workbook(out: Any, title: str, columns: list[tuple[str, str]], rows: I
     from xml.sax.saxutils import escape
 
     from openpyxl.cell.cell import ERROR_CODES
-    from openpyxl.utils import get_column_letter
     from openpyxl.utils.datetime import to_excel
     from openpyxl.writer.theme import theme_xml
 
