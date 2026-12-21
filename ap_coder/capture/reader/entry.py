@@ -595,7 +595,9 @@ def _two_taxes_together(cands: dict[str, list[Reading]], shared: list[Reading]) 
     the total tax, for a person to split, not the GST its label starts with (D-437, B-3799). ``shared``: the GST's
     readings whose line names a province's tax too. The words prove nothing ("GST 5% / PST exempt 10.00" is the GST);
     the amounts do: it is the only tax read, the subtotal and the total add up with it, and to the cent it is the two
-    taxes' rates together, not the GST's. Otherwise it stays as read."""
+    taxes' rates together on all that is charged before it, which is what the tax check holds it to
+    (``coding.tax._taxes_together``; else it would say a foreign tax, B-3886), and not the GST's or the HST's (15% of
+    a small amount is within a cent of Quebec's 14.975%). Otherwise it stays as read."""
     if [f for f in _TAX_FIELDS if cands.get(f)] != ["gst_amount"]:
         return
     tax = cands["gst_amount"][0]
@@ -604,12 +606,13 @@ def _two_taxes_together(cands: dict[str, list[Reading]], shared: list[Reading]) 
     printed = cands.get("tax_total")
     if printed and abs(printed[0].value - tax.value) > 0.011:
         return  # another total tax is printed
-    bases = (cands["subtotal"][0].value, cands["grand_total"][0].value - tax.value)  # without the freight, or with it
+    charged = cands["grand_total"][0].value - tax.value  # the subtotal, with any charge beside it
 
-    def at(*rates: float) -> bool:
-        return any(abs(tax.value - rate * base) <= 0.011 for rate in rates for base in bases)
+    def off(rates: tuple[float, ...], *bases: float) -> float:
+        return min(abs(tax.value - rate * base) for rate in rates for base in (charged, *bases))
 
-    if at(*_TWO_TAX_RATES) and not at(*_RATES["gst_amount"]):
+    one_tax = off((*_RATES["gst_amount"], *_RATES["hst_amount"]), cands["subtotal"][0].value)
+    if off(_TWO_TAX_RATES) <= 0.011 < one_tax:
         cands["gst_amount"] = []
         if not printed:
             cands["tax_total"] = [Reading("tax_total", tax.value, tax.raw, list(tax.boxes), tax.score, tax.method)]
@@ -776,7 +779,8 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     line_sum = round(sum(i.amount for i in items if i.amount is not None), 2) if items else None
     cands = _solved_totals(cands, line_sum, items)
     _tax_named_by_page(cands, plain(layout.text()))
-    _two_taxes_together(cands, shared)
+    if not _us_vendor(layout):  # (a US supplier's is said to be a foreign tax: read as it was)
+        _two_taxes_together(cands, shared)
     for field, readings in cands.items():
         readings.sort(key=lambda r: -r.score) if field not in AMOUNT_FIELDS else None
         cands[field] = _dedupe(readings)
