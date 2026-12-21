@@ -460,6 +460,11 @@ _FX_RATE = re.compile(
 _GLUED_WORD = re.compile(r"/[A-Z][a-z]{3,}$")  # a capitalised word after a slash ending an ID: "/Contract"
 
 
+_FIGURES_DATE = re.compile(
+    r"(?<![\d.,/-])(?:20\d\d([-/])\d{1,2}\1\d{1,2}|\d{1,2}([-/])\d{1,2}\2(?:20)?\d\d)(?![\d.,/-]*\d)"
+)
+
+
 def _value_reading(field: str, line: Line, start: int, base: float, method: str) -> Reading | None:
     """Read ``field`` from ``line.text[start:]``."""
     text = line.text
@@ -529,6 +534,8 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
                 r"[a-z]{3}", plain(cleaned[da:db])
             ):  # "AMOUNT DUE ON April 1, 2022": the date's year is no amount
                 cleaned = cleaned[:da] + " " * (db - da) + cleaned[db:]
+        # "Please pay by 2026-03-09 $857.90": a date in figures is no amount either.
+        cleaned = _FIGURES_DATE.sub(lambda m: " " * len(m.group(0)), cleaned)
         if field.endswith("_amount") or field == "tax_total":
             # "GST/HST Reg. No. 123456789RT0001" is a registration number, not an amount.
             if (
@@ -542,7 +549,7 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
         amounts = _amounts_in(cleaned)
         if field in _TAX_FIELDS or field == "tax_total":
             # "HST 13% on $1,000.00": the amount the tax is charged on, not the tax (further right, or the next column)
-            amounts = [x for x in amounts if not _TAX_BASE.search(cleaned[: x[1]])]
+            amounts = [x for x in amounts if not _TAX_BASE.search(rest[: x[1]])]
         if not amounts:
             return None
         money = [a for a in amounts if looks_like_money(cleaned[a[1] : a[2]])]

@@ -90,6 +90,32 @@ def test_the_larger_name_over_its_own_address_is_the_supplier_not_the_customers_
     assert f.value == name and f.status != VERIFIED
 
 
+@pytest.mark.parametrize("words", ["Total charges this period", "This month's charges", "Charges for this month"])
+def test_a_bills_charges_of_this_period_are_its_total_not_the_amount_due_with_an_earlier_balance(tmp_path, words):
+    """B-4101: the period's charges in these words were no total: the amount due, an earlier balance in it, was read as
+    the invoice's, or none; and "before taxes" after them is the subtotal."""
+    got = _read(_bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Previous balance", "$500.00"), ("Payments received", "-$200.00"),
+        ("New charges before taxes", "$400.00"),
+        ("HST", "$52.00"), (words, "$452.00"), ("Please pay by 2026-10-01", "$752.00")))).fields  # fmt: skip
+    assert (got["subtotal"].value, got["hst_amount"].value, got["grand_total"].value) == (400.0, 52.0, 452.0)
+
+
+def test_a_date_in_figures_beside_a_totals_label_is_no_amount(tmp_path):
+    """B-4102: "Please pay by 2026-10-09 | $452.00" read the date's day as the total, -9.00."""
+    got = _read(_bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Subtotal", "$400.00"), ("HST 13%", "$52.00"),
+        ("Please pay by 2026-10-09", "$452.00")))).fields  # fmt: skip
+    assert got["grand_total"].value == 452.0
+
+
+def test_the_amount_a_tax_is_a_percent_of_is_not_the_tax(tmp_path):
+    """B-4103: "HST (13% of 300.00) | 39.00", a tax on some of the charges only, read 300.00 as the HST."""
+    got = _read(_bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Subtotal", "400.00"), ("HST (13% of 300.00)", "39.00"), ("Total", "439.00")))).fields  # fmt: skip
+    assert (got["hst_amount"].value, got["grand_total"].value) == (39.0, 439.0)
+
+
 def test_one_label_under_its_value_with_a_quote_number_under_the_next(tmp_path):
     """A scan's tilt runs most of a labels-under grid's labels into one line, so the page is not seen to print its
     labels under their values; "Inv # / No de facture" still has its number just over it, and the number under it is

@@ -40,7 +40,8 @@ _LABEL_SHAPE = re.compile(
 
 _TAX_FIELDS = ("gst_amount", "hst_amount", "pst_amount", "qst_amount")
 
-_TAX_BASE = re.compile(r"(?i)\b(?:on|sur)\s*\$?\s*$")  # "13% on $1,000.00", "5 % sur 1 000,00 $"
+# "13% on $1,000.00", "5 % sur 1 000,00 $", "13% of 1,000.00" (never the "of" of "includes HST of 130.00")
+_TAX_BASE = re.compile(r"(?i)(?:\b(?:on|sur)|%\s*of)\s*\$?\s*$")
 
 _HEAD = {
     "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars)"),
