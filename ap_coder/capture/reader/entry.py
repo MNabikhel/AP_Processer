@@ -153,12 +153,12 @@ def read_fields(layout: DocLayout, received: dt.date | None = None) -> dict[str,
     right of its label sits a row lower, level with the next label's. The boxes are given on the page as scanned."""
     skews = {page.number: page.skew for page in layout.pages if abs(page.skew) >= STRAIGHTEN_FROM}
     if not skews:
-        return _read_fields_on(layout, received)
+        return _year_first(_read_fields_on(layout, received), layout, received)
     level = straightened(layout)
     level = DocLayout([dataclasses.replace(p, skew=0.0, turn=page.turn, dpi=page.dpi) for p, page in
                        zip(level.pages, layout.pages, strict=True)], layout.source, layout.pages_left_out,
                       layout.pages_unread_locally)  # fmt: skip
-    cands = _read_fields_on(level, received)
+    cands = _year_first(_read_fields_on(level, received), level, received)
     for readings in cands.values():
         for r in readings:
             r.boxes = [_on_tilted_page(b, skews[b.page]) if b.page in skews else b for b in r.boxes]
@@ -212,11 +212,50 @@ def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, li
     return cands
 
 
+_SHORT_DATE = re.compile(r"(\d{2})([-/.])(\d{2})\2(\d{2})")
+
+
+def _year_first(
+    cands: dict[str, list[Reading]], layout: DocLayout, received: dt.date | None
+) -> dict[str, list[Reading]]:
+    """26-09-25 on an invoice that came in at the end of September 2026 is 25 September 2026, the year first as many
+    Quebec suppliers print it, not 26 September 2025. Read so only when the day it came in says so: the
+    invoice date the other way is months away from that day or after it. A date settled so is likely at best, as a
+    03/04/2026 is; with another date on the page that has its year last, the value stays and a person checks it."""
+    top = (cands.get("invoice_date") or [None])[0]
+    if received is None or top is None or not (first := _year_first_date(top)):
+        return cands
+    flipped = {"invoice_date": [dataclasses.replace(top, value=first)]}
+    if _received_fit(cands, received) > 0 or _received_fit(flipped, received) <= 0:
+        return cands
+    printed = [m.groups() for m in _NUMERIC_DATE_PARTS.finditer(layout.text())]
+    # "14/05/2026", "05/14/26": the year is printed last
+    last = any(len(y) == 4 or not 1 <= int(m) <= 12 or not 1 <= int(y) <= 31 for _d, m, y in printed)
+    for f in ("invoice_date", "due_date"):
+        for r in cands.get(f, []):
+            if first := _year_first_date(r):
+                r.method = r.method.replace("-ambiguous", "").replace("+received", "") + "+year-first"
+                r.method += "-ambiguous" if last else "+received"
+                r.value = r.value if last else first
+    return cands
+
+
+def _year_first_date(r: Reading) -> str | None:
+    """The date ``r`` was read from, its two-digit year first (YYYY-MM-DD); None when it is printed another way."""
+    m = _SHORT_DATE.fullmatch(str(r.raw).strip())
+    try:
+        return dt.date(2000 + int(m[1]), int(m[3]), int(m[4])).isoformat() if m else None
+    except ValueError:
+        return None
+
+
 def _dotted_dates(text: str) -> bool:
     """The page's numeric dates (day, month and year) are printed with points: 05.03.2018."""
     seps = [m.group(0)[len(m.group(1))] for m in _NUMERIC_DATE.finditer(text)]
     return bool(seps) and seps.count(".") > len(seps) / 2
 
+
+_NUMERIC_DATE_PARTS = re.compile(r"(?<![\d.,/-])(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?![\d.,/-])")
 
 _NUMERIC_DATE = re.compile(r"(?<!\d)(?<!\d[.,/-])(\d{1,2})[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})(?!\d)(?![.,/-]\d)")
 
