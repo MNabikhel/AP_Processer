@@ -986,14 +986,23 @@ jobs:
     # workbooks and what the windows said are kept as the run's artifact "windows-demo".
     name: the demo on Windows (docs/DEMO_RUN_SHEET.md, scripts\demo.bat, in Chromium)
     runs-on: windows-latest
-    timeout-minutes: 20  # MINUTES
+    timeout-minutes: 20  # about 4 minutes in a passing run: a hang ends here, not after 6 hours
     env:
-      PYTHONUTF8: "1"  # this job's own Python: AP Coder must not need it
+      PYTHONUTF8: "1"  # this job's own Python: demo_walk.py does not hand it on to AP Coder
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.14"  # what a new laptop gets from python.org
+      - name: Leave Python 3.14 as the only Python the launcher finds
+        # As in windows-pilot-launcher: APProcessor.bat asks the py launcher for 3.12 first, which the image has too.
+        shell: pwsh
+        run: |
+          foreach ($root in 'HKLM:\SOFTWARE\Python\PythonCore', 'HKCU:\SOFTWARE\Python\PythonCore', 'HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore') {
+            if (-not (Test-Path $root)) { continue }
+            Get-ChildItem $root | Where-Object { $_.PSChildName -notlike '3.14*' } | Remove-Item -Recurse -Force
+          }
+          if (Get-Command py -ErrorAction SilentlyContinue) { py -0p }
       - name: GitHub's ZIP of this version, unzipped
         shell: pwsh
         run: |

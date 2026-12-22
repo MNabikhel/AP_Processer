@@ -55,7 +55,7 @@ def check(ok: object, text: str) -> None:
 def child_env(user: Path, opened: Path) -> dict[str, str]:
     """The presenter's own: a user folder with nothing of AP Coder's in it, no AP Coder setting but the release
     question switched off. The "browser" writes the address it is given into ``opened``."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("AP_") and k not in ("PYTHONPATH", "BROWSER")}
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AP_", "PYTHON")) and k != "BROWSER"}
     writes = opened.with_name("browser.py")
     writes.write_text("import sys\nopen(sys.argv[1], 'a', encoding='utf-8').write(sys.argv[2] + '\\n')\n", "utf-8")
     browser = " ".join(f'"{Path(p).as_posix()}"' for p in (sys.executable, writes, opened)) + " %s"
