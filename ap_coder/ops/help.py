@@ -543,8 +543,8 @@ CHECKS: dict[str, CheckHelp] = {
         READING, "Credit or invoice: sign to confirm",
         "The first page is titled both an invoice and a credit (\"INVOICE\" with a credit memo's number, or a total "
         "labelled a credit), or carries a title that may say credit but is not one AP Coder reads a credit by "
-        "(\"CREDIT ADJUSTMENT\", \"RETURN CREDIT\"). One clue never turns the signs round: the amounts are read as "
-        "printed.",
+        "(\"CREDIT ADJUSTMENT\", \"RETURN CREDIT\"), or OvisOCR2 reads a title on the page (\"CREDIT NOTE\", "
+        "\"INVOICE\") that says otherwise than the page's own words. One clue never turns the signs round.",
         "Look at the page: if it is a credit, make its amounts negative (or confirm they are); if it is an invoice to "
         "pay, nothing to change.",
     ),
