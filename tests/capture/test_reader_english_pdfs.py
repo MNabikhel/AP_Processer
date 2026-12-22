@@ -221,7 +221,8 @@ def test_a_numbered_company_is_the_supplier(tmp_path, name):
 
 @pytest.mark.parametrize("y", [50, 90, 150])
 @pytest.mark.parametrize("name", ["9417-2288 Québec inc.", "2876543 Ontario Limited"])
-@pytest.mark.parametrize("account", [(), ((330, 144, "Client : 30112"),)])
+@pytest.mark.parametrize("account", [(), ((330, 144, "Client : 30112"),),
+                                     ((330, 144, "Client"), (430, 144, "30112"))])  # fmt: skip
 def test_a_numbered_customer_under_a_logo_is_for_a_person_to_check(tmp_path, name, y, account):
     """B-3991: the supplier's name in a picture only, and a numbered company as the customer with no "Bill to" over it:
     the customer was read as the supplier, likely and nobody told. With its own tax number under it, it is one."""
@@ -779,6 +780,8 @@ def test_a_deposit_or_holdback_under_a_printed_total_holds_the_total_for_a_perso
         ("Paid to date", "Total Due"),
         ("Retainer on file", "Balance owing"),
         ("Déjà versé", "Solde à payer"),
+        ("Avance", "Somme due"),  # B-3992
+        ("Less retainer", "Pay this amount"),
     ],
 )
 def test_a_smaller_amount_to_pay_under_the_total_holds_the_total_for_a_person_to_check(tmp_path, taken, asked):

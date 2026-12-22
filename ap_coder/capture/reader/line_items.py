@@ -2242,9 +2242,10 @@ def _listed_above(page: PageLayout, end: Line, found: list[tuple[float, float, f
             # "Remise totale", "Balance brought forward") are sums, not items, as the subtotal over the total is; one
             # amount with no words is the subtotal printed twice.
             words = [plain(li.description).strip() for li in lines]
+            sums = [ln for ln in page.lines if any(abs(ln.box.cy - f[0]) < 0.7 * height for f in column[:k])
+                    and _totals_row(ln, page.lines)]  # fmt: skip
             if any(_TAX_ROW.search(p) or _RUNNING.search(p) or _ACCOUNT_ROW.match(p) or _CHARGES_SUM.match(p)
-                   for p in words) or (len(lines) == 1 and not lines[0].description) or any(
-                    _totals_row(row[3], page.lines) for row in column[:k]):  # fmt: skip
+                   for p in words) or sums or (len(lines) == 1 and not lines[0].description):  # fmt: skip
                 return []
             return lines
     return []

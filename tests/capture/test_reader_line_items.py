@@ -3,6 +3,8 @@ the other rows a line table prints that are no lines. Small generated pages: one
 
 from pathlib import Path
 
+import pytest
+
 from ap_coder.capture import _page_lines, layout
 from ap_coder.capture.reader import listed_items, read_line_items
 from ap_coder.capture.types import Box, DocLayout, FieldResult, PageLayout, Word
@@ -169,11 +171,12 @@ def test_a_bills_totals_above_its_total_are_not_listed_items():
     assert listed_items(_layout(again, source="ocr"), [1200.0]) == []
 
 
-def test_a_subtotal_over_the_same_total_is_not_a_listed_item():
+@pytest.mark.parametrize("x", [0.23, 0.80])
+def test_a_subtotal_over_the_same_total_is_not_a_listed_item(x):
     """B-3990: an invoice that bills in sentences, with no table and no tax: its "Subtotal: EUR 153,389.40" over "TOTAL:
     EUR 153,389.40" was its one line, which "added up", and nobody was told the real lines were not read."""
-    page = _words(("Subtotal: EUR", 0.10, 0.22, 0.60), ("153,389.40", 0.23, 0.33, 0.60),
-                  ("TOTAL: EUR", 0.10, 0.20, 0.66), ("153,389.40", 0.21, 0.31, 0.66))  # fmt: skip
+    page = _words(("Subtotal: EUR", 0.10, 0.22, 0.60), ("153,389.40", x, x + 0.1, 0.60),
+                  ("TOTAL: EUR", 0.10, 0.20, 0.66), ("153,389.40", x, x + 0.1, 0.66))  # fmt: skip
     assert listed_items(_layout(page), [153389.4]) == []
 
 

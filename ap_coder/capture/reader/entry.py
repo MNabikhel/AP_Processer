@@ -1203,7 +1203,7 @@ def _solved_totals(
 
 _TO_PAY = re.compile(
     r"(?:invoice\s*)?(?:(?:total|net)\s*)?(?:(?:amount|balance)\s*)?(?:due|payable|owing)|please\s*(?:pay|remit)|"
-    r"(?:solde|montant|total)\s*(?:du|a\s*payer)"
+    r"pay\s*this\s*amount|(?:solde|montant|total|somme)\s*(?:du|a\s*payer)"
 )
 
 # "Amount due if paid by 15 December 257.25": the terms' price, not what is left to pay.

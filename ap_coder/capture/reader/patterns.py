@@ -775,11 +775,20 @@ _NOT_BILLED = re.compile(r"ship|deliver|livr|expedi|service|attn|attention")  # 
 
 def _names_the_customer(p: str) -> bool:
     """``p`` (a line's plain text) is a bill-to label, alone or with the name after its colon; not a field's that starts
-    with the same word ("Customer PO", "Client ID") nor an account number ("Client : 30112")."""
+    with the same word ("Customer PO", "Client ID")."""
     m = _BILL_TO.match(p)
-    if not m or _NOT_BILLED.match(p) or re.fullmatch(r"\S*\d", p[m.end() :].strip(" :")):
-        return False
-    return m.group(0).endswith(":") or p[m.end() :].strip()[:1] in ("", ":")
+    return bool(m) and not _NOT_BILLED.match(p) and (m.group(0).endswith(":") or p[m.end() :].strip()[:1] in ("", ":"))
+
+
+def _labels_a_customer(page: PageLayout) -> bool:
+    """A bill-to label is printed on the page; not one with the customer's account number ("Client : | 30112")."""
+    for line in page.lines:
+        p = plain(line.text).strip()
+        if _names_the_customer(p):
+            beside = [plain(o.text) for o in _right_of(page.lines, line)[:1]]
+            if not any(re.fullmatch(r"\W*[a-z]{0,3}-?\d[\d-]*", v) for v in (p.partition(":")[2], *beside)):
+                return True
+    return False
 
 
 def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
@@ -789,7 +798,7 @@ def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
     either way."""
     if not out or out[0].method != "top-of-page" or not out[0].boxes:
         return
-    if any(_names_the_customer(plain(ln.text).strip()) for ln in page.lines):
+    if _labels_a_customer(page):
         return
     best, b = out[0], out[0].boxes[0]
     addresses = [
@@ -821,8 +830,7 @@ def _numbered_customer(page: PageLayout, out: list[Reading]) -> None:
     best = out[0] if out else None
     if best is None or best.method != "top-of-page" or not _NUMBERED_COMPANY.match(plain(str(best.value))):
         return
-    labelled = any(_names_the_customer(plain(ln.text).strip()) for ln in page.lines)
-    if not labelled and (not best.boxes or _seller_signs(page.lines, best) < 2):
+    if not _labels_a_customer(page) and (not best.boxes or _seller_signs(page.lines, best) < 2):
         best.method += UNMEASURED
 
 
