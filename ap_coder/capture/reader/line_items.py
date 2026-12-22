@@ -174,8 +174,25 @@ class _Titles:
 
 # A credit's title but its last word or two, as OCR cuts a large one into pieces: "CREDIT" | "MEMO", "NOTE DE" | "CRÉDIT".
 _TITLE_BEGUN = re.compile(r"^(?:credit|(?:note|avis)(?:\s+de)?)$")
-_TITLE_WHOLE = re.compile(r"^(?:credit\s(?:note|memo(?:randum)?)|(?:note|avis)\sde\scredit)\W*$")
+_TITLE_WHOLE = re.compile(r"^(?:credit\s(?:note|memo(?:randum)?)|(?:note|avis)\sde\scredit)[^\w:]*$")
 _TITLE_TALLER = 1.25  # a title in pieces is set this much larger than the page's ordinary line: two cells are not
+
+
+def _set_large(page: PageLayout, ln: Line) -> bool:
+    return ln.box.height >= _TITLE_TALLER * statistics.median(o.box.height for o in page.lines)
+
+
+def _without_speck(page: PageLayout, ln: Line, p: str) -> str:
+    """A large title without the speck a scan put before it (".CREDITMEMO"); ``p`` as it is when it is no title alone or
+    with its number, or is set as small as the rest: a sentence's "'Credit memo' must be asked for", a form's
+    "|CREDIT MEMO" box."""
+    bare = p.lstrip(" .,:;'`|")
+    if bare == p or not _set_large(page, ln):
+        return p
+    m = _CREDIT_TITLE.match(bare)
+    rest = bare[m.end() :].strip() if m else ""
+    alone = _INVOICE_TITLE.match(bare) or (m and (_NO_NUMBER.match(rest) or _a_document_number(rest)))
+    return bare if alone else p
 
 
 def _title_in_pieces(page: PageLayout, ln: Line) -> str:
@@ -184,8 +201,7 @@ def _title_in_pieces(page: PageLayout, ln: Line) -> str:
     said = ln.text.strip()
     if not _TITLE_BEGUN.match(plain(said).strip()):
         return ""
-    tall = statistics.median(o.box.height for o in page.lines)
-    if ln.box.height < _TITLE_TALLER * tall:
+    if not _set_large(page, ln):
         return ""
     last = ln
     while _TITLE_BEGUN.match(plain(said).strip()):
@@ -219,7 +235,7 @@ def _top_titles(layout: DocLayout) -> _Titles:
         if ln.box.cy >= 0.35:
             continue
         said = _title_in_pieces(page, ln) or ln.text.strip()
-        p = plain(said).lstrip(" .,:;'`|").rstrip()  # a scan's speck before the title: ".CREDITMEMO"
+        p = _without_speck(page, ln, plain(said).strip())
         m = _CREDIT_TITLE.match(p)
         if m:
             rest = p[m.end() :]

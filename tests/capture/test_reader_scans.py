@@ -533,6 +533,38 @@ def test_the_invoices_own_po_and_date_come_before_the_coding_stamps(tmp_path):
         assert (fields["po_number"].value, fields["invoice_date"].value) == (po, "2026-10-20")
 
 
+@pytest.mark.parametrize("rows", [
+    [("GST 5%:", "15.50"), ("Total:", "325.50"), ("Approved by", "J Moss"), ("Date", "2026-10-22")],
+    [("TPS 5%:", "15.50"), ("Total:", "325.50"), ("Approuvé par", ""), ("Date", "")],
+])  # fmt: skip
+def test_the_suppliers_totals_signed_off_under_them_are_no_coding_stamp(tmp_path, rows):
+    """B-3929: a service form prints "Approved by" and "Date" right under its own totals: both were lost."""
+    block = [cell for cell in _stamp(0.62, 0.45, *rows) if cell[2]]
+    fields = analyze(tmp_path / "form.pdf", layout=_ocr_page(_PRINTED[:12] + block), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert [fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [310.0, 15.5, 325.5]
+
+
+def test_the_tax_that_makes_up_the_total_is_kept_though_it_stands_in_a_signed_block(tmp_path):
+    """B-3929: the total is set apart in its own box: only the tax stands in the block with the sign-off."""
+    block = _stamp(0.62, 0.45, ("GST 5%:", "15.50"), ("Approved by", "J Moss"), ("Date", "2026-10-22"))
+    page = _ocr_page([*_PRINTED[:12], *block, (0.62, 0.56, "Total:"), (0.84, 0.56, "325.50")])
+    fields = analyze(tmp_path / "form.pdf", layout=page, tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert [fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [310.0, 15.5, 325.5]
+
+
+def test_a_labelled_date_is_not_given_up_for_a_date_and_time_with_no_label(tmp_path):
+    """B-3929: a subcontractor's own job block holds the date, the invoice's number is in its title: a printing time
+    elsewhere on the page was read as the invoice's date in its place."""
+    printed = [cell for cell in _PRINTED if cell[1] not in (0.05, 0.12, 0.14)]
+    block = _stamp(0.62, 0.12, ("Date:", "2026-10-20"), ("Job No:", "49188"), ("Cost Code:", "02-4410"))
+    rows = [*printed, *block, (0.62, 0.05, "INVOICE # NW-20881"), (0.08, 0.27, "2026-10-11 13:59")]
+    fields = analyze(tmp_path / "own.pdf", layout=_ocr_page(rows), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert fields["invoice_date"].value == "2026-10-20"
+
+
 def test_a_suppliers_own_block_naming_the_cost_code_is_no_stamp(tmp_path):
     """A subcontractor prints the customer's job and cost code among its own fields: they are read as printed."""
     printed = [cell for cell in _PRINTED if cell[1] not in (0.12, 0.14)]
@@ -586,6 +618,18 @@ def test_a_large_credit_title_ocr_cut_into_pieces_is_the_title_it_makes(tmp_path
 ])  # fmt: skip
 def test_credit_and_memo_that_make_no_one_title_turn_no_sign(tmp_path, pieces):
     capture = analyze(tmp_path / "invoice.pdf", layout=_with_large_title(pieces), tables=False, second_read=False,
+                      today=dt.date(2026, 11, 1))  # fmt: skip
+    assert not capture.credit_note and capture.fields["grand_total"].value == 325.5
+
+
+@pytest.mark.parametrize("words", [
+    [(0.36, 0.14, 0.014, "'Credit memo' must be asked for within 30 days")],  # a sentence's quotation mark
+    [(0.36, 0.14, 0.014, "|CREDIT MEMO")],  # one box of a form, as small as the rest
+    [(0.36, 0.05, 0.022, "CREDIT"), (0.36, 0.085, 0.022, "NOTE:")],  # a heading, and a note's label
+])  # fmt: skip
+def test_a_mark_before_credit_memo_in_ordinary_print_turns_no_sign(tmp_path, words):
+    """B-3929: an invoice with no title of its own came out as a credit, every amount negative and shown as verified."""
+    capture = analyze(tmp_path / "invoice.pdf", layout=_with_large_title(words), tables=False, second_read=False,
                       today=dt.date(2026, 11, 1))  # fmt: skip
     assert not capture.credit_note and capture.fields["grand_total"].value == 325.5
 

@@ -248,8 +248,9 @@ def _stamp_row(page: PageLayout, line: Line, at: int, label_end: int) -> list[Wo
 
 def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
     """The fields as the supplier printed them: a scan's coding stamp is the customer's writing, and its date, amounts and
-    tax are none of the invoice's. The PO number written there is read where the page prints none, and its date where
-    the page's own is not found, as before (a person checks both)."""
+    tax are none of the invoice's. The PO number and the date written there are read where the page prints none under a
+    label, as before (a person checks both). A block that holds the page's only total, or the tax that makes up its
+    total, is the supplier's own print signed off under it ("GST / Total / Approved by / Date"): read as printed."""
     stamps = {p.number: _coding_stamp(p) for p in layout.pages if any(w.source == "ocr" for w in p.words[:1])}
     if not any(stamps.values()):
         return _read_as_printed(layout, received)
@@ -260,12 +261,28 @@ def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, li
             page = dataclasses.replace(page, words=words, lines=group_lines(words, page.number))
         pages.append(page)
     cands = _read_as_printed(dataclasses.replace(layout, pages=pages), received)
-    if not all(cands.get(f) for f in ("po_number", "invoice_date")):
-        whole = _read_as_printed(layout, received)
-        for f in ("po_number", "invoice_date"):
-            if not cands.get(f) and whole.get(f):
-                cands[f] = whole[f]
+    whole = _read_as_printed(layout, received)
+    if whole.get("grand_total") and not cands.get("grand_total"):
+        return whole
+    if not _adds_up(cands):
+        amounts = ("subtotal", *_TAX_FIELDS, "tax_total") if _adds_up(whole) else ()
+        if not amounts and not any(cands.get(f) for f in _TAX_FIELDS):
+            amounts = _TAX_FIELDS  # nothing tells whose tax it is: read as before, for a person to check
+        cands.update({f: whole[f] for f in amounts if whole.get(f)})
+    for f in ("po_number", "invoice_date"):
+        if whole.get(f) and not any(not _UNLABELLED.match(r.method) for r in cands.get(f, [])[:1]):
+            cands[f] = whole[f]
     return cands
+
+
+_UNLABELLED = re.compile(r"weak-|date-time|letter-dated")  # how a value with no label of its own is read
+
+
+def _adds_up(cands: dict[str, list[Reading]]) -> bool:
+    """The subtotal and the taxes read make the total read, with one tax at least."""
+    first = {f: cands[f][0].value for f in ("subtotal", "grand_total", *_TAX_FIELDS) if cands.get(f)}
+    total, sub = first.pop("grand_total", None), first.pop("subtotal", None)
+    return bool(total and sub and first) and abs(sub + sum(first.values()) - total) < 0.005
 
 
 def _read_as_printed(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
