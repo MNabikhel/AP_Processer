@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import re
+import time
+
 import pytest
 
 from ap_coder.core.store import Store
@@ -64,6 +67,17 @@ def test_only_invoices_with_both_times_measured_are_compared(demo):
     assert (changed["accounts"], changed["others"]) == (1, 1) and changed["of_accounts"] == len(final["line_items"])
 
 
+def test_an_invoice_approved_from_the_queue_is_left_out(demo):
+    """B-4343: opened for 3 seconds, then approved with others from the queue, whose time nobody measures: it was
+    compared as approved in 3 seconds."""
+    invoice = add(demo)
+    time_saved.add_open_time(demo, invoice, "1", 3.0)
+    demo.approve_invoice(invoice, gt(), "Sam", bulk=True)
+    s = time_saved.compute(demo, Assumptions())
+    assert s["rows"] == [] and s["untimed"] == 1
+    assert "approved from the queue" in client_for(demo).get("/time-saved").text
+
+
 def test_the_page_says_so_with_nothing_approved_then_compares_and_its_assumptions_can_be_changed(demo):
     client = client_for(demo)
     assert "Nothing to compare yet" in client.get("/time-saved").text
@@ -81,6 +95,32 @@ def test_the_page_says_so_with_nothing_approved_then_compares_and_its_assumption
         assert post(client, "/time-saved/assumptions", {**values, "key_seconds": wrong}).status_code == 400
     for wrong in ({"visit": "x", "seconds": "1"}, {"visit": "1", "seconds": "nan"}, {"visit": "1", "seconds": "-1"}):
         assert post(client, f"/time-saved/open/{invoice}", wrong).status_code == 400
+
+
+def test_a_measured_time_is_never_said_as_less_than_it_was(demo):
+    """B-4345: 42.4 seconds were said as "42 seconds", and two such invoices as less than they took together."""
+    invoice = add(demo)
+    time_saved.add_open_time(demo, invoice, "1", 39.4)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    page = client_for(demo).get("/time-saved").text
+    assert "1 invoice took <b>43 seconds</b> with AP Coder" in page
+    assert "<b>43 seconds</b></div>" in page and "<b>43 seconds</b><div" in page and "on screen 40 seconds" in page
+
+
+def test_the_page_says_how_much_of_a_long_break_counts_and_who_is_left_out(demo):
+    """B-4346: "a longer break is not counted", when its first 5 minutes are; and of several invoices left out, "it
+    was approved from the queue"."""
+    client = client_for(demo)
+    for number in ("Q-1", "Q-2"):
+        demo.approve_invoice(add(demo, invoice_number=number), gt(), "Sam", bulk=True)
+    page = client.get("/time-saved").text
+    assert "2 approved invoices left out" in page and "because it was" not in page
+    invoice = add(demo)
+    time_saved.add_open_time(demo, invoice, "1", 10.0)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    page = " ".join(client.get("/time-saved").text.split())
+    assert "only the first 5 min count" in page and "a longer break is not counted" not in page
+    assert "because it was" not in page
 
 
 def test_the_estimate_is_a_range_and_the_saving_said_is_never_more_than_it_shows(demo):
@@ -149,9 +189,48 @@ def test_times_in_words():
         "0 seconds", "7 seconds", "40 seconds", "1 min 10 s", "1 min 50 s", "3 min 20 s", "3 min 40 s"]  # fmt: skip
 
 
-def test_in_a_browser_a_long_pause_is_not_counted(demo, chromium):
-    """Ten seconds of work, twenty minutes away, ten more: the pause counts for its first minute only."""
+def counted(store: Store, invoice: int) -> float:
+    return sum(store.get_json(time_saved.OPEN_SETTING, {}).get(str(invoice), {}).values())
+
+
+def look_away(page, seconds: int) -> None:
+    """Another tab in front for ``seconds``, then this one again (said to the page: a headless one is never hidden)."""
+    for hidden in ("true", "false"):
+        page.evaluate(f"""() => {{
+            Object.defineProperty(document, "hidden", {{ value: {hidden}, configurable: true }});
+            document.dispatchEvent(new Event("visibilitychange"));
+        }}""")
+        if hidden == "true":
+            page.clock.run_for(seconds * 1000)
+
+
+def test_in_a_browser_a_known_time_is_the_time_shown(demo, chromium):
+    """B-4340: 10 seconds of work, 2 minutes reading with no hand on the mouse, 30 seconds looking something up in
+    another tab, 5 more: 165 seconds, and 3 to read it. The page said 1 min 18 s."""
     invoice = add(demo)
+    client = client_for(demo)
+    with browser_on(chromium, client.app) as (browser, base):
+        page = browser.new_page()
+        page.clock.install()
+        page.goto(f"{base}/review/{invoice}")
+        settle(page)
+        page.clock.run_for(10_000)
+        page.mouse.move(200, 200)
+        page.clock.run_for(120_000)
+        look_away(page, 30)
+        page.clock.run_for(5_000)
+        page.goto(f"{base}/exports")
+        # (not settle: the page left sends its last time as it goes; Chromium never tells Playwright it was answered)
+        wait_until(page, lambda: counted(demo, invoice) >= 165)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    said = re.search(r"1 invoice took <b>(\d+) min(?: (\d+) s)?</b> with AP Coder", client.get("/time-saved").text)
+    assert said and 168 <= int(said[1]) * 60 + int(said[2] or 0) <= 180
+
+
+def test_in_a_browser_a_long_break_is_not_counted(demo, chromium):
+    """Ten seconds of work, twenty minutes away, ten more: the break counts for its first five minutes only. A tab
+    opened behind this one and not looked at counts nothing."""
+    invoice, behind = add(demo), add(demo, invoice_number="BEHIND")
     with browser_on(chromium, client_for(demo).app) as (browser, base):
         page = browser.new_page()
         page.clock.install()
@@ -163,10 +242,68 @@ def test_in_a_browser_a_long_pause_is_not_counted(demo, chromium):
         page.mouse.move(300, 300)
         page.clock.run_for(10_000)
         page.goto(f"{base}/exports")
+        wait_until(page, lambda: counted(demo, invoice) >= 318)
+        page.add_init_script('Object.defineProperty(document, "hidden", { value: true, configurable: true })')
+        page.goto(f"{base}/review/{behind}")
+        settle(page)
+        page.clock.run_for(60_000)
+        look_away(page, 60)
+        page.clock.run_for(8_000)
+        page.goto(f"{base}/exports")
+        wait_until(page, lambda: counted(demo, behind) >= 8)
+    assert 318 <= counted(demo, invoice) <= 330
+    assert 8 <= counted(demo, behind) <= 20
 
-        def counted() -> float:
-            return sum(demo.get_json(time_saved.OPEN_SETTING, {}).get(str(invoice), {}).values())
 
-        # (not settle: the page left sends its last time as it goes; Chromium never tells Playwright it was answered)
-        wait_until(page, lambda: counted() >= 78)
-    assert 78 <= counted() <= 90
+def test_in_a_browser_an_invoice_left_while_it_loads_counts_once_the_person_is_back(demo, chromium):
+    """B-4344: opened in front, then another tab at once, before the page's scripts ran: it was taken for a tab nobody
+    had looked at, and the time until the person came back was left out."""
+    invoice = add(demo)
+    with browser_on(chromium, client_for(demo).app) as (browser, base):
+        page = browser.new_page()  # (in front: the browser's own record says so; the page is told it is hidden)
+        page.add_init_script('Object.defineProperty(document, "hidden", { value: true, configurable: true })')
+        page.goto(f"{base}/review/{invoice}")
+        settle(page)
+        page.wait_for_timeout(6000)  # longer than a send is apart: what is counted from the return alone is under 5 s
+        assert counted(demo, invoice) == 0
+        page.evaluate("""() => {
+            Object.defineProperty(document, "hidden", { value: false, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+        }""")
+        wait_until(page, lambda: counted(demo, invoice) > 0)
+    assert counted(demo, invoice) >= 6
+
+
+def test_in_a_browser_a_time_not_saved_is_sent_again(demo, chromium):
+    """B-4341: a time AP Coder did not answer for was taken as saved: with nobody at the page after it, it was lost."""
+    invoice = add(demo)
+    with browser_on(chromium, client_for(demo).app) as (browser, base):
+        page = browser.new_page()
+        page.clock.install()
+        page.route("**/time-saved/open/*", lambda route: route.fulfill(status=503, body="{}"))
+        page.goto(f"{base}/review/{invoice}")
+        settle(page)
+        page.clock.run_for((time_saved.IDLE_SECONDS + 10) * 1000)
+        settle(page)
+        assert counted(demo, invoice) == 0
+        page.unroute("**/time-saved/open/*")
+        page.clock.run_for(10_000)
+        wait_until(page, lambda: counted(demo, invoice) > 0)
+    assert time_saved.IDLE_SECONDS - 1 <= counted(demo, invoice) <= time_saved.IDLE_SECONDS + 1
+
+
+def test_in_a_browser_the_wait_for_the_page_is_counted(demo, chromium):
+    """B-4342: the time began once the review screen was drawn, not when it was asked for."""
+    invoice = add(demo)
+
+    def slowly(route) -> None:
+        time.sleep(3)
+        route.continue_()
+
+    with browser_on(chromium, client_for(demo).app) as (browser, base):
+        page = browser.new_page()
+        page.route(f"**/review/{invoice}", slowly)
+        page.goto(f"{base}/review/{invoice}")
+        page.goto(f"{base}/exports")
+        wait_until(page, lambda: counted(demo, invoice) > 0)
+    assert counted(demo, invoice) >= 3

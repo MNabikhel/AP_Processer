@@ -11,14 +11,14 @@
 {% block content %}
 {% if not s.rows %}
 <section class="card">{{ ui.empty_state("Nothing to compare yet", "Open an invoice under To review, check it and approve it: its times show here.") }}
-  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
+  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out, not timed: approved from the queue, never opened on the review screen in this demo, or loaded already read.</p>{% endif %}
 </section>
 {% else %}
 <section class="card">
-  <p class="an-say">{{ s.rows | length | plural("invoice") }} took <b>{{ spell(s.app) }}</b> with AP Coder. Keying {{ "it" if s.rows | length == 1 else "them" }} by hand would take about <b>{{ spell_range(s.low, s.hand) }}</b>, by our estimate.</p>
+  <p class="an-say">{{ s.rows | length | plural("invoice") }} took <b>{{ measured(s.app) }}</b> with AP Coder. Keying {{ "it" if s.rows | length == 1 else "them" }} by hand would take about <b>{{ spell_range(s.low, s.hand) }}</b>, by our estimate.</p>
   {% set longest = [s.hand, s.app, 1] | max %}{# the same two times drawn, for a room: the words above say them #}
   <ul class="an-bars an-times" aria-hidden="true">
-    <li><div class="an-bar-head"><span>With AP Coder, measured</span><b>{{ spell(s.app) }}</b></div>
+    <li><div class="an-bar-head"><span>With AP Coder, measured</span><b>{{ measured(s.app) }}</b></div>
       <div class="an-time"><i style="width: {{ (100 * s.app / longest) | round(1) }}%"></i></div></li>
     <li><div class="an-bar-head"><span>By hand, estimated</span><b>{{ spell_range(s.low, s.hand) }}</b></div>
       <div class="an-time"><i class="hand" style="width: {{ (100 * s.low / longest) | round(1) }}%"></i><i class="maybe" style="width: {{ (100 * (s.hand - s.low) / longest) | round(1) }}%"></i></div></li>
@@ -37,14 +37,15 @@
       {% for r in s.rows %}
       <tr><td class="w"><a href="/review/{{ r.id }}">{{ r.vendor }}</a><div class="muted small">{{ r.number }}</div></td>
         <td class="w" data-label="By hand (estimated)"><b>about {{ spell_range(r.low, r.hand) }}</b><div class="muted small">{{ r["values"] | plural("value") }}, {{ r["keys"] }} keys, {{ r.lines | plural("line") }}, {{ r.accounts | plural("account") }} to look up</div></td>
-        <td class="w" data-label="With AP Coder (measured)"><b>{{ spell(r.app) }}</b><div class="muted small">read in {{ "%.1f" | format(r.read) }} s, on screen {{ spell(r.open) }}</div></td>
+        <td class="w" data-label="With AP Coder (measured)"><b>{{ measured(r.app) }}</b><div class="muted small">read in {{ "%.1f" | format(r.read) }} s, on screen {{ measured(r.open) }}</div></td>
         <td class="w" data-label="Filled in or changed by you">{{ r.changed.accounts }} of {{ r.changed.of_accounts | plural("account") }}<div class="muted small">{{ r.changed.others }} of {{ r.changed.of_others }} other values</div></td></tr>
       {% endfor %}
     </tbody>
   </table></div>
-  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
-  <p class="muted">On screen: from opening the invoice until it is approved, all visits together. The time stops when you go
-    to another tab, and {{ idle }} seconds after the last key, click, scroll or mouse move, so breaks are not counted.
+  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out, not timed: approved from the queue, never opened on the review screen in this demo, or loaded already read.</p>{% endif %}
+  <p class="muted">On screen: from opening the invoice until it is approved, all visits together. A look at another
+    tab counts once you come back. The time stops {{ spell(idle) }} after the last key, click, scroll or mouse move, so
+    of a longer break, or a longer look with no hand on the mouse, only the first {{ spell(idle) }} count.
     Adding the files, moving between invoices and exporting are not timed, and are not in either column.</p>
 </section>
 {% endif %}
