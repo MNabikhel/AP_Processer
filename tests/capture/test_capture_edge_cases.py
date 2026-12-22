@@ -280,6 +280,65 @@ def test_a_title_ending_credit_note_or_memo_is_a_credit(title, tmp_path):
     assert not _sign(capture)
 
 
+@pytest.mark.parametrize("title", [
+    "C R E D I T  N O T E", "C R E D I T   M E M O", "N O T E  D E  C R E D I T", "A V O I R",
+])  # fmt: skip
+def test_a_credit_title_set_with_its_letters_apart_is_a_credit(title, tmp_path):
+    """B-3900: a title whose letters are set wide apart, as a designed template sets it, comes out of the PDF as single
+    letters: the credit was read as an invoice to pay, with nothing said."""
+    capture = analyze(_pdf(tmp_path, _titled(title)), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    first, *rest = title.split("  ")  # its words further apart: cells of their own on the row
+    apart = [(400, 60, first), *((500 + 60 * i, 60, w.strip()) for i, w in enumerate(rest))]
+    capture = analyze(_pdf(tmp_path, [*_titled(""), *apart], "apart.pdf"), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+
+
+@pytest.mark.parametrize("title", [
+    "VENDOR CREDIT", "Supplier Credit", "CREDIT STATEMENT", "CREDIT-NOTE", "INVOICE - CREDIT", "FACTURE CREDIT",
+    "BON DE CREDIT", "NOTE CREDIT", "REFUND", "REFUND NOTE", "REMBOURSEMENT", "D'AVOIR",
+])  # fmt: skip
+def test_more_titles_that_may_say_credit_are_for_a_person(title, tmp_path):
+    """B-3900: a credit under one of these titles was read as an invoice to pay, with nothing said of its sign."""
+    capture = analyze(_pdf(tmp_path, _titled(title)), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and not capture.credit_note
+    (said,) = _sign(capture)
+    assert title in said
+
+
+@pytest.mark.parametrize("title", [
+    "Kestrel Industrial Ltd. CREDIT NOTE", "ORIGINAL CREDIT NOTE", "*** CREDIT MEMO ***",
+])  # fmt: skip
+def test_a_large_line_ending_in_a_credits_title_is_for_a_person(title, tmp_path):
+    """B-3900: a supplier's name and the title beside it in one large type are read as one line, which no title
+    matched: a credit read as an invoice to pay. The same words in small print ("Refer to credit memo") say nothing."""
+    cells = [c for c in _titled("") if c[2]]
+    capture = analyze(_pdf(tmp_path, [*cells, (60, 40, title, 18)]), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and _sign(capture)
+    small = analyze(_pdf(tmp_path, [*cells, (60, 40, "Refer to credit memo")], "small.pdf"), ocr=False, today=TODAY)
+    assert _totals(small) == (310.0, 15.5, 325.5) and not _sign(small)
+
+
+@pytest.mark.parametrize("line", ["Refund", "Supplier credit", "Remboursement", "Invoice credit"])
+def test_an_invoices_own_refund_line_says_nothing_of_its_sign(line, tmp_path):
+    """B-3900: a line of an ordinary invoice near the top of its page ("Refund" at -50.00) is no title."""
+    cells = [c for c in _ACME if c[1] not in (250, 265)] + [
+        (60, 180, "Description"), (300, 180, "Qty"), (500, 180, "Amount"), (60, 195, "Toner cartridges"),
+        (300, 195, "2"), (500, 195, "1,050.00"), (60, 210, line), (300, 210, "1"), (500, 210, "-50.00"),
+    ]  # fmt: skip
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
+@pytest.mark.parametrize("words", [
+    "Supplier credit terms: net 30", "Refund policy: 30 days", "No refund", "Refund:", "Credit application",
+])  # fmt: skip
+def test_words_of_credit_and_refund_on_an_invoice_are_no_title(words, tmp_path):
+    """B-3900's titles are whole lines: a policy, a condition or a field's label near the top raises nothing."""
+    capture = analyze(_pdf(tmp_path, [*_ACME, (400, 60, "INVOICE"), (60, 150, words)]), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
 def test_credit_words_on_an_invoice_say_nothing_of_its_sign(tmp_path):
     """ "Credit card payments accepted", "Net 30 on approved credit" and a "Less credit memo" line keep an invoice an
     invoice, and say nothing."""
