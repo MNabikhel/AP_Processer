@@ -65,6 +65,7 @@ def test_a_job_the_page_names_is_offered_first_though_the_supplier_never_worked_
 
 @pytest.mark.parametrize("printed", [
     "Tel: 403-241-24118", "Customer No.: 24118", "Work Order: 24118", "PO Box 24118", "Our Order #: 24118",
+    "Date du projet : 24118", "Adresse du chantier : 24118 rue Principale",
     "Job site: 24118 Range Road 12", "Project total: 24,118.00", "Contract: 241.18", "Project management 24118",
 ])  # fmt: skip
 def test_a_number_that_is_not_said_to_be_a_job_is_never_read_as_one(builder, printed):
@@ -84,7 +85,7 @@ def test_two_jobs_on_a_page_are_both_offered_neither_with_certainty(builder, pri
 def test_a_closed_job_is_said_closed_and_never_offered_nor_one_marked_do_not_use(builder):
     line = _coded(builder, f"{VENDOR}\nJob #: {SHUT}\n").line_items[0]
     assert SHUT not in _units(line) and line.reasoning_justification.endswith(
-        "“Job #: 23107” is business unit 23107 Stonegate Pumphouse, which is closed.")  # fmt: skip
+        "“Job #: 23107” is the number of business unit 23107 Stonegate Pumphouse, which is closed.")  # fmt: skip
     line = _coded(builder, f"{VENDOR}\nProject: Stonegate Pumphouse\n").line_items[0]
     assert SHUT not in _units(line) and "which is closed" in line.reasoning_justification
     line = _coded(builder, f"{VENDOR}\nJob #: {SHUT}\nJob #: {ALDER}\n").line_items[0]  # an open one beside it
@@ -94,12 +95,54 @@ def test_a_closed_job_is_said_closed_and_never_offered_nor_one_marked_do_not_use
 
 def test_a_number_that_may_be_the_suppliers_own_is_never_offered_first(builder):
     """Under the supplier's own label, or a short number on a job it never worked on: offered after its usual ones."""
-    for printed, unit in (("Our Job No.: 24118", ALDER), ("Job #: 2411", MILL)):
+    for printed, unit in (("Our Job No.: 24118", ALDER), ("Vendor Job #: 24118", ALDER), ("Job #: 2411", MILL)):
         line = _coded(builder, f"{VENDOR}\n{printed}\n").line_items[0]
         assert _units(line)[0] == DUNMORE and unit in _units(line)
         assert "supplier's own number" in next(c for c in line.candidates if c["business_unit"] == unit)["reason"]
     named = _coded(builder, f"{VENDOR}\nJob #: 2411 Old Mill Repairs\n").line_items[0]
     assert _units(named)[0] == MILL  # (its name beside it: ours)
+
+
+def test_a_job_only_a_number_says_is_never_said_for_certain(builder):
+    """A supplier prints its own number as "Job #" too: one that is by chance a job of ours says to check it, whether
+    the supplier worked there or not, and names the job its lines went to most when that is another."""
+    often = "its lines went most often to 24205 Dunmore Arena"
+    for number, never in ((QUARRY, False), (ALDER, True)):
+        for text, line in ((f"{VENDOR}\nJob #: {number}\n", "Ready mix"), (VENDOR, f"Ready mix - job # {number}")):
+            first = _coded(builder, text, line).line_items[0].candidates[0]
+            assert first["business_unit"] == number and first["guess"]
+            assert "check it is not the supplier's own number" in first["reason"] and often in first["reason"]
+            assert ("no line of this supplier went there before" in first["reason"]) is never
+    usual = _coded(builder, f"{VENDOR}\nJob #: {DUNMORE}\n").line_items[0].candidates[0]
+    assert "check it is not" in usual["reason"] and "most often" not in usual["reason"]
+    # its name beside it, or in the ship-to, says it too: nothing to check
+    for text in (f"Job #: {ALDER} Alder Creek Interchange\n", f"Job #: {ALDER}\nShip To:\nAlder Creek Interchange\n"):
+        first = _coded(builder, f"{VENDOR}\n{text}").line_items[0].candidates[0]
+        assert first["business_unit"] == ALDER and "check it" not in first["reason"] and "guess" not in first
+    first = _coded(builder, VENDOR, po=ALDER).line_items[0].candidates[0]
+    assert first["business_unit"] == ALDER and "check it is not an order's number" in first["reason"]
+
+
+def test_a_job_with_a_letter_after_its_number_and_a_number_beside_another_jobs_name(builder):
+    units = {**UNITS, "24118A": ("Alder Phase Two", "ACT")}
+    builder.import_business_units([BuRow(code, name, "00310", "JB", status) for code, (name, status) in units.items()])
+    builder.import_chart([ChartRow(code, obj, sub, "Concrete Supply", 8) for code in units
+                          for obj, _, sub in (c.partition(".") for c in (CONCRETE, HAULAGE, POWER))])  # fmt: skip
+    for printed, named in (("Job: 24118-A", {"24118A", ALDER}), ("Job #: 24118A", {"24118A"}),
+                           ("Job #: 24118 Quarry Hill Library", {ALDER, QUARRY})):  # fmt: skip
+        found = page_signs(printed, None, builder.reference_data()).named
+        assert {s.unit for s in found} == named, printed
+
+
+def test_a_job_past_the_accounts_worked_out_is_not_said_new_to_the_supplier(builder, monkeypatch):
+    monkeypatch.setattr(offline_coder, "OFFERED", 1)
+    first = _coded(builder, f"{VENDOR}\nJob #: {QUARRY}\n").line_items[0].candidates[0]
+    assert first["business_unit"] == QUARRY and "went there before" not in first["reason"]
+
+
+def test_a_long_run_of_numbers_after_a_label_is_no_job(builder):
+    reference = builder.reference_data()
+    assert not page_signs("Job # 24118" + " 1" * 40, None, reference).named
 
 
 def test_the_loaded_order_the_page_quotes_offers_its_jobs_another_suppliers_order_nothing(builder):

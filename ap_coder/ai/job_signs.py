@@ -11,13 +11,15 @@ supplier's object.subsidiary there, when it may be posted to.
 
 It only orders and adds to what a person is offered: no line is coded by it, and what the chat model chooses among and
 the guess a setting fills (``offline_coder._unit_to_guess``) are worked out without it. Several jobs named are all
-offered, each saying so; a job under the supplier's own label ("Our Job No.") is never put first; a closed one is
-never offered, and the line says it is closed (``Signs.closed``).
+offered, each saying so; a job under the supplier's own label ("Our Job No.") is never put first; one only a number
+says is never said for certain (``_checked``: a supplier prints its own number as "Job #" too); a closed one is never
+offered, and the line says it is closed (``Signs.closed``).
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
@@ -31,17 +33,24 @@ from .supplier_prior import UNIT_NUMBER_DIGITS, Candidate, Prior, account_name, 
 SIGNS_MOST = 3  # business units named at most: more of them say nothing of which (a list of jobs, a statement)
 OWN = ("vendor", "supplier")  # the sources of a supplier's own accounts
 CODES_ON_A_JOB = 2  # accounts offered on a job the supplier's lines never went to
-NEVER_THERE = " (no line of this supplier went there before: check it is not the supplier's own number)"
+OWN_NUMBER = "check it is not the supplier's own number"  # what is said of a job only a number says
 SHORTEST = 3  # digits of a number after "Job" or "Project"; after another label ``UNIT_NUMBER_DIGITS``
 
 _OURS = r"jobs?|projects?|proj\.|projet|chantier|business\s+unit"  # (the words for a job; a shorter number is enough)
 _ELSE = r"contract|contrat|job\s*site|work\s*site|site|cost\s+cent(?:er|re)|centre\s+de\s+co[uû]ts?"
 _NO = r"(?:numbers?|num[ée]ro|num\b\.?|nos?\b\.?|n[°º]\.?|nbr\b\.?|name|nom|code|id\b|\#)"
 _LABEL = re.compile(
-    rf"(?i)(?<![\w-])(?:(?P<theirs>our|notre)\s+)?(?:{_NO}\s*(?:de\s+la|de|du|d['’])\s*)?"
+    rf"(?i)(?<![\w-])(?:(?P<theirs>our|notre|supplier(?:['’]s)?|vendor(?:['’]s)?|shop|internal)\s+)?(?:{_NO}\s*(?:de\s+la|de|du|d['’])\s*)?"
     rf"(?:(?P<else>{_ELSE})|(?P<job>{_OURS}))(?![\w-])(?P<no>(?:\s*(?:/\s*)?{_NO})*)(?P<sep>\s*[:.#–-]*)\s*"
 )
-_RUN = re.compile(r"\W*((?:[A-Za-z]{1,2}-?)?\d[\dA-Za-z]*(?:(?:\s?[-./]\s?|\s)\d[\dA-Za-z]*)*)(?![\w,]*\d)")
+_RUN = re.compile(
+    r"\W*((?:[A-Za-z]{1,2}-?)?\d[\dA-Za-z]*(?:(?:\s?[-./]\s?|\s)\d[\dA-Za-z]*)*"
+    r"(?:\s?[-/ ]\s?[A-Za-z](?!\w))?)(?![\w,]*\d)"
+)  # ("24118-A": a job of its own beside 24118)
+_PARTS = 8  # of a number at most: a longer run of digits is no job's number
+_OF = re.compile(
+    r"(?i)\b(?:du|de(?:\s+la)?|of(?:\s+the)?)\s+$"
+)  # "Date du projet", "Adresse du chantier": no number of a job
 _LIST = re.compile(r"(?i)\W*\d{5,}\s*(?:[,&/;+]|and\b|et\b)\s*\d{5,}(?![\d.,])")  # "24118, 24131"
 _PHONE = re.compile(r"\(?\b\d{3}\)?[-. ]\d{3}[-. ]\d{4}\b")
 # A date ("Project 10/24/2025"), an amount of money: never a job's number.
@@ -54,12 +63,14 @@ _ORDERED = re.compile(r"(?i)\b(?:ordered|requested|authori[sz]ed|received|comman
 
 class Sign(NamedTuple):
     """A business unit the page names, and how it is said to a person; ``codes``: its accounts on the order;
-    ``number``: how many digits said it, 0 when a name or an order says it (too)."""
+    ``number``: how many digits said it, 0 when a name or an order says it (too); ``check``: what a person checks
+    when only a number says it."""
 
     unit: str
     said: str
     codes: tuple[str, ...] = ()
     number: int = 0
+    check: str = OWN_NUMBER
 
 
 @dataclass(frozen=True)
@@ -97,6 +108,8 @@ def _numbers(value: _Value, text: str) -> list[str]:
     if value.address and text[run.end() :].strip(" .,;"):
         return []
     parts = [p for p in re.split(r"[-./\s]+", run[1]) if p]
+    if len(parts) > _PARTS:
+        return []
     found = [_key("".join(parts[:n])) for n in range(len(parts), 0, -1)]
     return [k for n, k in enumerate(found) if len(k) >= value.shortest and not (n and re.fullmatch(r"(19|20)\d\d", k))]
 
@@ -153,7 +166,8 @@ def _values(text: str, layout: DocLayout | None) -> list[_Value]:
             shown = f"{label[0].strip()} {(texts or ('',))[0]}".strip()
             if not texts:
                 continue
-            value = _Value(shown[:60], texts, SHORTEST if label["job"] else UNIT_NUMBER_DIGITS,
+            shortest = SHORTEST if label["job"] else UNIT_NUMBER_DIGITS
+            value = _Value(shown[:60], texts, 99 if _OF.search(printed[: label.start()]) else shortest,
                            bool(label["theirs"]), bool(label["else"]) and not label["no"].strip())  # fmt: skip
             out.append(value)
             if not after and line is not None and ":" not in label["sep"]:
@@ -181,21 +195,26 @@ def page_signs(text: str, layout: DocLayout | None, reference: ReferenceData, ad
     asked = {number for v in values for t in v.texts for number in (*_numbers(v, t), *_others(v, t))}
     if len(quoted := _key(po_number)) >= UNIT_NUMBER_DIGITS:
         asked.add(quoted)
+    within = pairs.units_of(company) if company else frozenset()
     units: dict[str, list[str]] = {}
     shut: dict[str, str] = {}
     if asked:  # (one pass over the business units' numbers, nothing kept)
         for unit in pairs.business_units():
             if (key := _key(unit)) in asked:
                 units.setdefault(key, []).append(unit)
-        shut = {_key(unit): unit for unit in pairs.closed_units() if _key(unit) in asked}
-    within = pairs.units_of(company) if company else frozenset()
+        shut = {key: unit for unit in pairs.closed_units() if (key := _key(unit)) in asked
+                and (not within or unit in within)}  # fmt: skip
     named: dict[str, Sign] = {}
     unsure: dict[str, Sign] = {}
     closed = ""
 
-    def add(unit: str, said: str, codes: Iterable[str] = (), to: dict[str, Sign] = named, number: int = 0) -> None:
-        if not within or unit in within:
-            to.setdefault(unit, Sign(unit, said, tuple(dict.fromkeys(codes)), number))
+    def add(unit: str, said: str, codes: Iterable[str] = (), to: dict[str, Sign] = named, number: int = 0,
+            check: str = OWN_NUMBER) -> None:  # fmt: skip
+        if within and unit not in within:
+            return
+        if unit in to and to[unit].number and not number:  # its number, and now its name or an order: both said
+            to[unit] = Sign(unit, f"{to[unit].said}; {said}", tuple(dict.fromkeys(codes)))
+        to.setdefault(unit, Sign(unit, said, tuple(dict.fromkeys(codes)), number, check))
 
     for value in values:
         for printed in value.texts:
@@ -207,8 +226,10 @@ def page_signs(text: str, layout: DocLayout | None, reference: ReferenceData, ad
                     + (", but that label is usually the supplier's own number" if value.theirs else ""),
                     to=unsure if value.theirs else named, number=0 if unit in by_name else len(number))  # fmt: skip
             if number and number not in units and not value.theirs:
-                closed = closed or f"“{value.label}” is business unit {_called(pairs, shut[number])}, which is closed"
-            for unit in by_name if not number else ():
+                closed = closed or (f"“{value.label}” is the number of business unit {_called(pairs, shut[number])}, "
+                                    "which is closed")  # fmt: skip
+            # (the number of one job and the name of another: both named)
+            for unit in by_name if not set(by_name) & set(units.get(number, ())) else ():
                 add(unit, f"“{value.label}” on the invoice names the business unit {_name(pairs, unit)}")
             if not (number or by_name or value.theirs):
                 gone = _closed_named(pairs, printed)
@@ -231,7 +252,7 @@ def page_signs(text: str, layout: DocLayout | None, reference: ReferenceData, ad
             add(unit, said, codes)
     for unit in units.get(quoted, ()) if not named else ():
         add(unit, f"the PO number the invoice prints, {po_number.strip()}, is the number of the business unit "
-            f"{_name(pairs, unit)}", number=len(quoted))  # fmt: skip
+            f"{_name(pairs, unit)}", number=len(quoted), check="check it is not an order's number")  # fmt: skip
     ordered = "\n".join(ln for ln in text.splitlines() if _ORDERED.search(ln))
     if len(named) > SIGNS_MOST:
         named = {}
@@ -285,9 +306,11 @@ def offer(kept: list[Candidate], found: list[Candidate], description: str, signs
                       f"AP's remarks for this supplier's lines on {_called(reference.pairs, unit)} alone did")
                  for unit, words in said.items()]  # fmt: skip
     used = {c.business_unit for c in found if c.source in OWN}
-    # A number on a job this supplier never worked on may be the supplier's own: said, and a short one never first.
+    used |= {u.business_unit for u in prior.accounts} if prior else set()  # (``found`` is the first of them alone)
+    # A number may be the supplier's own: said, and a short one on a job this supplier never worked on never first.
     fresh = {s.unit for s in named if s.number and s.unit not in used} if len(named) == 1 else set()
-    named = [s._replace(said=f"{s.said}{NEVER_THERE}") if s.unit in fresh else s for s in named]
+    alone = len(named) == 1 and named[0].number > 0
+    named = [_checked(named[0], named[0].unit in fresh, reference, prior)] if alone else named
     unsure = [*signs.unsure, *(s for s in named if s.unit in fresh and s.number < UNIT_NUMBER_DIGITS)]
     named = [s for s in named if s not in unsure]
     # the best account of each unit first, so each job named is among the first offered
@@ -296,6 +319,7 @@ def offer(kept: list[Candidate], found: list[Candidate], description: str, signs
     if len(named) > 1:  # (all of them said, one with no account to offer too)
         which = " and ".join(_called(reference.pairs, sign.unit) for sign in named)
         first = [_saying(c, f"the invoice names {len(named)} business units, {which}: check which") for c in first]
+    if len(named) > 1 or alone:
         for c in first:
             c.guess = True
     there = {c.account for c in first}
@@ -308,6 +332,19 @@ def offer(kept: list[Candidate], found: list[Candidate], description: str, signs
         elif c.account not in there and (first or rest):
             rest.append(c)
     return [*first, *rest]
+
+
+def _checked(sign: Sign, fresh: bool, reference: ReferenceData, prior: Prior | None) -> Sign:
+    """``sign``, a job only a number says, saying what to check: whether the supplier's lines never went there
+    (``fresh``), and the job most of them went to when that is another."""
+    lines: Counter[str] = Counter()
+    for use in prior.accounts if prior else ():
+        if use.business_unit:
+            lines[use.business_unit] += use.lines
+    usual = max(lines, key=lambda unit: lines[unit], default="")
+    never = "no line of this supplier went there before: " if fresh else ""
+    where = f" (its lines went most often to {_called(reference.pairs, usual)})" if usual not in ("", sign.unit) else ""
+    return sign._replace(said=f"{sign.said}; {never}{sign.check}{where}")
 
 
 def _one(text: str) -> str:

@@ -13,7 +13,8 @@ One of them cannot be told: the supplier's own number under a bare "Job #" that 
 
 Counted for each line left for a person, over the accounts it keeps (``LineItem.candidates``): the right business
 unit first; among the first three; nothing offered; a wrong one first, its reason saying the page (or the order) names
-it. Lines coded with no one picking are counted too: finding the job never codes a line.
+it, and of those the ones said for certain (its reason does not say what to check).
+Lines coded with no one picking are counted too: finding the job never codes a line.
 """
 
 from __future__ import annotations
@@ -44,6 +45,8 @@ COSTS = (("5110", "03100", "Concrete Supply", "Ready mix concrete 30 MPa"),
          ("5410", "26050", "Electrical Work", "Temporary power hookup"))  # fmt: skip
 SELLERS = ("Ironbark", "Redfern", "Kettle", "Windrow", "Marlowe", "Sable", "Thistle", "Orchard", "Granary", "Pinnock",
            "Bellwether", "Cordwood", "Juniper", "Lantern", "Mossbank", "Osprey")  # fmt: skip
+# A reason that says so and what to check: the number may be the supplier's own, several jobs are named.
+CHECK = re.compile(r"\bcheck (?:it is not|which)\b")
 PEOPLE = ("Whitlock", "Farrow", "Okonjo", "Lindqvist", "Pelletier", "Dragan")
 # A reason that says the page, or the order, names the business unit (not how the supplier was coded before).
 SAID = re.compile(r"\bnames\b|\bsays “|\bprints\b|\bis for\b", re.I)
@@ -283,6 +286,8 @@ def count(rows: list[dict[str, Any]]) -> Counter[str]:
         found["three"] += any(u in right for u in units[:3])
         found["nothing"] += not units
         found["wrong said"] += bool(units) and units[0] not in right and bool(SAID.search(row["why"]))
+        found["certain"] += (bool(units) and units[0] not in right and bool(SAID.search(row["why"]))
+                             and not CHECK.search(row["why"]))  # fmt: skip
         found["closed"] += bool(row["closed"])
     return found
 
@@ -293,11 +298,11 @@ def table(rows: list[dict[str, Any]]) -> str:
     groups += [("ALL, written with the code in mind", [r for r in rows if not r["held"]]),
                ("ALL, held back", [r for r in rows if r["held"]])]  # fmt: skip
     lines = ["| what the page says | invoices | right first | in the first 3 | nothing | wrong first, said named | "
-             "coded alone |", "|---|---:|---:|---:|---:|---:|---:|"]  # fmt: skip
+             "of them for certain | coded alone |", "|---|---:|---:|---:|---:|---:|---:|---:|"]  # fmt: skip
     for name, mine in (g for g in groups if g[1]):
         c = count(mine)
         lines.append(f"| {name} | {c['invoices']} | {c['first']} | {c['three']} | {c['nothing']} | {c['wrong said']} "
-                     f"| {c['coded']} |")  # fmt: skip
+                     f"| {c['certain']} | {c['coded']} |")  # fmt: skip
     return "\n".join(lines)
 
 
