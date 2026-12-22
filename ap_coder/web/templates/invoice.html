@@ -163,7 +163,7 @@
           <details class="pop inv-vendor-add" data-vendor-add>
             <summary class="btn sm ghost"><span class="ms" aria-hidden="true">person_add</span>{{ "Add new vendor…" | words }}</summary>
             <div class="pop-body stack">
-              <p class="small muted">{{ "A vendor not in the vendor list. AP Coder never approves its invoices on its own: each one is checked by a person, who approves it with “Approve anyway”, until the vendor is set up in JD Edwards and the vendor list is imported again." | words }}</p>
+              <p class="small muted">{{ ("A vendor not in the vendor list. AP Coder never approves its invoices on its own: each one is checked by a person, who approves it with “Approve anyway”, until the vendor is " ~ ("in" if live_demo else "set up in JD Edwards and") ~ " the vendor list" ~ ("" if live_demo else " is imported again") ~ ".") | words }}</p>
               <label class="field">{{ "Vendor name" | words }}<input type="text" data-new="name" autocomplete="off"></label>
               <div class="row">
                 <label class="field grow">GST/HST #<input type="text" data-new="gst" placeholder="123456789RT0001"></label>

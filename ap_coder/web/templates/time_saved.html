@@ -18,6 +18,7 @@
   <p class="an-say">{{ s.rows | length | plural("invoice") }} took <b>{{ spell(s.app) }}</b> with AP Coder. Keying {{ "it" if s.rows | length == 1 else "them" }} by hand would take about <b>{{ spell(s.hand, True) }}</b>, by our estimate.</p>
   <p class="muted">{% if s.hand > s.app %}About {{ spell(s.hand - s.app, True) }} less, as an estimate.{% else %}No time saved on {{ "this one" if s.rows | length == 1 else "these" }}, by that estimate.{% endif %}
     The time with AP Coder was measured here. Nobody was timed keying by hand.</p>
+  <p class="muted">A few clean, made-up invoices, approved by somebody who knows them: a demonstration, not a forecast for other invoices.</p>
 </section>
 <section class="card">
   <h4>Invoice by invoice</h4>
@@ -35,7 +36,7 @@
   {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
   <p class="muted">On screen: from opening the invoice until it is approved, all visits together. The time stops when you go
     to another tab, and {{ idle }} seconds after the last key, click, scroll or mouse move, so breaks are not counted.
-    Adding the files and exporting them are not timed, and are not in either column.</p>
+    Adding the files, moving between invoices and exporting are not timed, and are not in either column.</p>
 </section>
 {% endif %}
 <section class="card" id="assumptions">

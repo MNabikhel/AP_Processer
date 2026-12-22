@@ -38,11 +38,10 @@ def _demo_only(request: Request) -> None:
 
 
 def spell(seconds: float, about: bool = False) -> str:
-    """A time in words: "42 seconds", "3 min 5 s"; ``about`` (an estimate) to ten seconds, and to the half
-    minute from two minutes on."""
-    whole = round(seconds, -1) if about else round(seconds)
-    if about and whole >= 120:
-        return f"{round(seconds / 30) / 2:g} minutes"
+    """A time in words: "42 seconds", "3 min 5 s"; ``about`` (an estimate): to ten seconds, never rounded up."""
+    whole = int(seconds) if about else round(seconds)
+    if about and whole >= 10:
+        whole -= whole % 10
     minutes, rest = divmod(int(whole), 60)
     if not minutes:
         return ui.plural(rest, "second")

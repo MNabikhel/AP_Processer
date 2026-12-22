@@ -491,6 +491,10 @@ def review_page(request: Request, tab: str = "review", show: str = "all", q: str
     hello = f"{ui.greeting()}, {first_name()}"
     waiting = f"{ui.plural(len(pending), 'invoice')} waiting, about {ui.plural(minutes, 'minute')} of review"
     lead = f"{hello} · {waiting}" if pending else f"{hello} · your queue is clear."
+    figures = kpis(store, pending, flagged, awaiting, settings)
+    if in_live_demo(store):  # no rule of thumb beside its measured times, no accuracy from a handful of lines (D-441)
+        lead = f"{ui.plural(len(pending), 'invoice')} waiting" if pending else "Nothing is waiting."
+        figures = figures[:2]
 
     tabs = [("review", f"To review · {len(pending)}")]
     if awaiting or store.approval_limit():
@@ -506,7 +510,7 @@ def review_page(request: Request, tab: str = "review", show: str = "all", q: str
     unnamed = reviewer() if name_step()[0] != "ok" else ""  # approvals carry the computer login until a name is given
     context: dict[str, Any] = {"tab": tab, "tabs": tabs, "lead": lead, "show": show, "q": q, "sort": sort,
                                "unnamed": unnamed,
-                               "kpis": kpis(store, pending, flagged, awaiting, settings),
+                               "kpis": figures,
                                "today": today_pills(store, invoices, can(request, "/review/1/final-approve")),
                                "shows": SHOWS, "sorts": SORTS, "view_url": view_url}  # fmt: skip
     context["bulk_job"] = bulk_notice(store)  # the person's bulk approval under way, or ended since (D-185)

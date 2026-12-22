@@ -37,8 +37,8 @@ def test_what_a_clerk_would_key_is_counted_and_an_account_is_looked_up_once():
     count = keyed(DOC)
     # typed: 11 + 3 + 6, the date 8, the amounts 6 + 6 + 4, then the lines 30 + 5 + 5 + 5 + 4 + 4
     assert count == {"values": 13, "keys": 97 + 13, "lines": 2, "accounts": 1}
-    a = Assumptions(key_seconds=1, field_seconds=10, account_seconds=100, math_seconds=1000, handling_seconds=10000)
-    assert by_hand(count, a) == 110 + 130 + 100 + 1000 + 10000
+    a = Assumptions(key_seconds=1, field_seconds=10, account_seconds=100, math_seconds=1000)
+    assert by_hand(count, a) == 110 + 130 + 100 + 1000
 
 
 def test_only_invoices_with_both_times_measured_are_compared(demo):
@@ -72,6 +72,7 @@ def test_the_page_says_so_with_nothing_approved_then_compares_and_its_assumption
     demo.approve_invoice(invoice, gt(), "Sam")
     page = client.get("/time-saved").text
     assert "1 invoice took <b>42 seconds</b> with AP Coder" in page and "by our estimate" in page
+    assert "not a forecast" in page and "made-up invoices" in page
     values = dict.fromkeys(time_saved.SOURCES, "0")
     page = follow(client, post(client, "/time-saved/assumptions", values))
     assert "about <b>0 seconds</b>" in page and "No time saved on this one" in page
@@ -103,8 +104,9 @@ def test_exports_links_to_it_once_a_batch_is_made(demo):
 
 def test_times_in_words():
     assert [spell(s) for s in (1, 59.4, 59.6, 185)] == ["1 second", "59 seconds", "1 min", "3 min 5 s"]
-    assert [spell(s, True) for s in (42, 71, 116, 130, 220)] == [
-        "40 seconds", "1 min 10 s", "2 minutes", "2 minutes", "3.5 minutes"]  # fmt: skip
+    # an estimate to ten seconds, never rounded up: the invoices' add up to no less than their total
+    assert [spell(s, True) for s in (0, 7, 42, 79, 119, 206, 229)] == [
+        "0 seconds", "7 seconds", "40 seconds", "1 min 10 s", "1 min 50 s", "3 min 20 s", "3 min 40 s"]  # fmt: skip
 
 
 def test_in_a_browser_a_long_pause_is_not_counted(demo, chromium):

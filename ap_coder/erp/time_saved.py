@@ -34,7 +34,6 @@ class Assumptions:
     field_seconds: float = 1.2
     account_seconds: float = 10.0
     math_seconds: float = 20.0
-    handling_seconds: float = 10.0
 
     @classmethod
     def load(cls, store: Store) -> Assumptions:
@@ -54,8 +53,6 @@ SOURCES = {
     "account_seconds": ("Looking up an account", "10: our assumption, no published figure. Counted once for each "
                         "different account on an invoice, not for each line."),
     "math_seconds": ("Checking the taxes and the total", "20 an invoice: our assumption, no published figure."),
-    "handling_seconds": ("Opening the invoice and moving to the next", "10 an invoice: our assumption, no published "
-                         "figure."),
 }  # fmt: skip
 
 
@@ -75,9 +72,10 @@ def keyed(doc: dict[str, Any]) -> dict[str, int]:
 
 
 def by_hand(count: dict[str, int], a: Assumptions) -> float:
-    """The estimated seconds to key an invoice by hand (``keyed``'s counts times the assumptions)."""
+    """The estimated seconds to key an invoice by hand (``keyed``'s counts times the assumptions). Picking it up and
+    moving to the next is in neither side: with AP Coder, the queue between two invoices is not timed."""
     return (count["keys"] * a.key_seconds + count["values"] * a.field_seconds + count["accounts"] * a.account_seconds
-            + a.math_seconds + a.handling_seconds)  # fmt: skip
+            + a.math_seconds)  # fmt: skip
 
 
 def add_open_time(store: Store, invoice_id: int, visit: str, seconds: float) -> None:

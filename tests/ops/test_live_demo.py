@@ -118,6 +118,31 @@ def test_the_run_sheet_from_the_sample_invoices_to_excel_and_back_to_the_beginni
         assert _codes(store, "PO-77120")[1] == ["6000", "UNASSIGNED", "6000"]
 
 
+def test_the_demos_pages_show_no_figure_from_three_lines_and_no_setup_of_the_enterprise_parts(demo):
+    """B-3936, seen giving the demo: "Coding accuracy 100.0%" right after a line had to be filled in, "about 10 minutes of
+    review" (a rule of thumb) beside a measured time, a Reading tools button about LM Studio, exports for "the ERP"."""
+    app, client, store = demo
+    _add(app, client)
+    pacific, _ = _codes(store, "PO-77120")
+    invoice = client.get(f"/review/{pacific}").text
+    assert "Line 2: no GL account yet" in invoice  # (the page itself, not an error)
+    assert "Reading tools" not in invoice and "LM Studio" not in invoice and "JD Edwards" not in invoice
+
+    def coded(rows):
+        rows[1]["predicted_gl_code"] = "6010"
+        return rows
+
+    assert client.post(f"/review/{pacific}/approve", data=form_of(store, pacific, coded), headers=PAGE).json()["ok"]
+    queue = client.get("/review").text
+    assert "7 invoices waiting" in queue and "Approved today" in queue
+    for hidden in ("Coding accuracy", "Coding memory", "of review", "AI model"):
+        assert hidden not in queue, hidden
+    made = client.post("/exports/create", data={"fmt": "xlsx", "ids": [str(pacific)]}, headers=PAGE).json()
+    exports = client.get(made["redirect"]).text
+    assert "ERP" not in re.sub(r"(?s)<!--.*?-->", "", exports)
+    assert 0 < exports.index("See the time saved") < exports.index('id="ready"')  # on the first screen, not below it
+
+
 def test_the_sample_dates_move_to_this_week_and_nothing_else_changes():
     import pymupdf
 
@@ -152,6 +177,7 @@ def test_an_ordinary_new_folder_has_nothing_of_the_demo(folder, monkeypatch):
     page = client.get("/process").text
     assert "live-demo" not in page and "Start the demo again" not in page and "JD Edwards files" in _menu(page)
     assert not store.list_accounts("gl_accounts") and not store.history_count()
+    assert "to the ERP in batches" in client.get("/exports").text
     for address in ("/demo/samples", "/demo/restart"):
         assert client.post(address, headers=PAGE).json().get("ok") is not True
     assert not store.list_invoices(APPROVED) and not store.has_invoices()
@@ -166,7 +192,7 @@ def test_both_launchers_start_the_demo_and_the_run_sheet_names_what_is_on_the_sc
     sheet = (ROOT / "docs" / "DEMO_RUN_SHEET.md").read_text(encoding="utf-8")
     pages = "".join(p.read_text(encoding="utf-8") for p in Path(ROOT / "ap_coder" / "web" / "templates").glob("*.html"))
     for label in ("Add the sample invoices", "Go to the review queue", "Approve & teach", "Add its next invoice",
-                  "Start the demo again"):  # fmt: skip
+                  "See the time saved", "Start the demo again"):  # fmt: skip
         assert f"**{label}**" in sheet and label in pages.replace("&amp;", "&"), label
     assert len(sheet.splitlines()) <= 50 and "JD Edwards" not in sheet
 

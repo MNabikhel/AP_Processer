@@ -11,7 +11,7 @@
        else has it open and whether it is out of date (doc.watch, D-184): the panel is hidden when there is no
        Reading tools to show it in. #}
     {% set reader_attrs %}data-reader data-state="{{ doc.reader.state }}"{% if doc.reader.poll %} data-reading data-poll="{{ poll_seconds }}"{% elif doc.watch %} data-poll="{{ watch_seconds }}"{% endif %} data-tag="{{ doc.reader_tag }}"{% endset %}
-    {% set tools = mode == "review" and (lm_off or doc.reader.lines or doc.reader.queue or doc.reviewer.lines or doc.reviewer.again or doc.lines_note) %}
+    {% set tools = mode == "review" and not live_demo and (lm_off or doc.reader.lines or doc.reader.queue or doc.reviewer.lines or doc.reviewer.again or doc.lines_note) %}
     {% if not tools and doc.watch %}<div {{ reader_attrs }} hidden></div>{% endif %}
     {% if tools %}
     {# The readers and the AI reviewer, for the person setting up: folded away from the clerk's view (D-75). #}

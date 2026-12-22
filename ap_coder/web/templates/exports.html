@@ -3,6 +3,7 @@
 {% import "_import.html" as imp with context %}
 {% block head %}<link rel="stylesheet" href="{{ static_url('/static/data.css') }}">
 <link rel="stylesheet" href="{{ static_url('/static/imports.css') }}">{% endblock %}
+{% block subtitle %}{% if live_demo %}Approved invoices, to Excel. Each invoice goes out once; any export can be downloaded again.{% else %}{{ meta.subtitle }}{% endif %}{% endblock %}
 {% block content %}
 {% macro format_tabs() -%}
 <div class="row">
@@ -21,6 +22,11 @@
   ui.tile("Last export", live[0].created_at[:10] if live else "—", "event", "green",
           ("batch " ~ live[0].id ~ " by " ~ (live[0].actor or "?")) if live else "nothing yet", text=True),
 ]) }}
+
+{% if time_saved and live %}{# a demo only (pages/time_saved.py): above the lists, on the first screen #}
+<section class="card"><div class="row"><span>How long did these invoices take, and how long by hand?</span>
+  <a class="btn" href="/time-saved"><span class="ms" aria-hidden="true">schedule</span>See the time saved</a></div></section>
+{% endif %}
 
 <section class="card" id="ready">
   <h4>Ready to export</h4>
@@ -90,7 +96,7 @@
   <p class="muted">Read it, or print it, while typing each voucher into JD Edwards (Standard Voucher Entry). Its
     invoices are on keying sheet {{ just.id }} from now on, no longer in Ready to export: to change one, {{ undo_text }}.</p>
   {% else %}
-  <p class="muted">Import this file into your ERP. If the import fails, {{ undo_text }} and export again.</p>
+  <p class="muted">{% if live_demo %}Open it in Excel. To change an invoice, {{ undo_text }} and export again.{% else %}Import this file into your ERP. If the import fails, {{ undo_text }} and export again.{% endif %}</p>
   {% endif %}
   {% if just.format == jde_format %}{# a POST: the download is recorded (D-134, D-135) #}
   <form method="post" action="/exports/batches/{{ just.id }}/download?fmt={{ just.format }}" data-busy="Downloading…">
@@ -101,11 +107,6 @@
     <span class="ms" aria-hidden="true">download</span>{{ "Download it again" if auto_download else "Download batch " ~ just.id }}</a>
   {% endif %}
 </section>
-{% endif %}
-
-{% if time_saved and live %}{# a demo only (pages/time_saved.py) #}
-<section class="card"><div class="row"><span>How long did these invoices take, and how long by hand?</span>
-  <a class="btn" href="/time-saved"><span class="ms" aria-hidden="true">schedule</span>See the time saved</a></div></section>
 {% endif %}
 
 {# The custom layout and the ERP's invoice list, then the duplicate audit: in the Simple screens folded under "Other
@@ -358,14 +359,14 @@
     {% endif %}
     {% if can("/exports/batches/1/approved-pdfs.zip", "GET") %}
     <a class="btn" href="/exports/batches/{{ chosen.id }}/approved-pdfs.zip" download
-       title="Each invoice of the batch with an APPROVED stamp and its coding page: to attach in the ERP.">
+       title="Each invoice of the batch with an APPROVED stamp and its coding page{% if not live_demo %}: to attach in the ERP{% endif %}.">
       <span class="ms" aria-hidden="true">approval</span>Approved PDFs (ZIP)</a>
     {% endif %}
     {% if can("/exports/batches/1/undo") %}
     <details class="pop">
       <summary class="btn"><span class="ms" aria-hidden="true">undo</span>Undo this batch…</summary>
       <div class="pop-body">
-        <p>Put the invoices of batch {{ chosen.id }} back in <i>Ready to export</i> (e.g. the ERP import failed). The batch
+        <p>Put the invoices of batch {{ chosen.id }} back in <i>Ready to export</i> {% if not live_demo %}(e.g. the ERP import failed){% endif %}. The batch
           stays in this list, marked as undone.</p>
         <form method="post" action="/exports/batches/{{ chosen.id }}/undo" data-confirm="Undo batch {{ chosen.id }}? Its invoices go back to Ready to export.">
           <button class="btn primary" type="submit">Undo batch</button>
