@@ -163,7 +163,7 @@
           <details class="pop inv-vendor-add" data-vendor-add>
             <summary class="btn sm ghost"><span class="ms" aria-hidden="true">person_add</span>{{ "Add new vendor…" | words }}</summary>
             <div class="pop-body stack">
-              <p class="small muted">{{ "A vendor not in the vendor list. AP Coder never approves its invoices on its own: each one is checked by a person, who approves it with “Approve anyway”, until the vendor is set up in JD Edwards and the vendor list is imported again." | words }}</p>
+              <p class="small muted">{{ ("A vendor not in the vendor list. AP Coder never approves its invoices on its own: each one is checked by a person, who approves it with “Approve anyway”, until the vendor is " ~ ("in" if live_demo else "set up in JD Edwards and") ~ " the vendor list" ~ ("" if live_demo else " is imported again") ~ ".") | words }}</p>
               <label class="field">{{ "Vendor name" | words }}<input type="text" data-new="name" autocomplete="off"></label>
               <div class="row">
                 <label class="field grow">GST/HST #<input type="text" data-new="gst" placeholder="123456789RT0001"></label>
@@ -205,6 +205,7 @@
         {% set flags = live.flags or {} %}
         {# Our bank account it is paid from (D-66): a list only, of the accounts set up on GL accounts & tax. With a
            chart of accounts it is the voucher's "Bank account", in the header once one is entered (D-220). #}
+        {% if pay_from.any or not live_demo %}{# (the live demo has no bank accounts and leaves it out) #}
         <label class="field wide inv-pay-from{% if 'pay_from_account' in flags %} is-flagged{% endif %}{% if 'pay_from_account' in (live.flag_errors or []) %} is-error{% endif %}" data-field="pay_from_account">
           <span class="lbl">{{ label or labels["pay_from_account"] }} <span class="rvw-hint" title="Your company's bank account that pays this invoice. It follows the invoice's currency (the default account of that currency, or the one this vendor was last paid from)."><span class="ms" aria-hidden="true">info</span></span></span>
           {% if pay_from.any %}
@@ -217,6 +218,7 @@
           {% endif %}
           <span class="inv-flag small" data-flag{% if 'pay_from_account' not in flags %} hidden{% endif %}><span class="ms" aria-hidden="true">error</span><span data-flag-text>{{ flags.get("pay_from_account", "") }}</span></span>
         </label>
+        {% endif %}
       {%- endmacro %}
       {% macro company_field() -%}
         {% set flags = live.flags or {} %}
@@ -254,7 +256,7 @@
         </div>
       {%- endmacro %}
       {% macro pay_note() -%}
-      {% if not pay_from.any and can("/accounts/bank/save") %}<p class="small muted inv-pay-note"><span class="ms" aria-hidden="true">account_balance</span><span>To choose which of your bank accounts pays (Pay from), <a class="link" href="/accounts?tab=bank">add your bank accounts</a> on GL accounts &amp; tax.</span></p>{% endif %}
+      {% if not pay_from.any and not live_demo and can("/accounts/bank/save") %}<p class="small muted inv-pay-note"><span class="ms" aria-hidden="true">account_balance</span><span>To choose which of your bank accounts pays (Pay from), <a class="link" href="/accounts?tab=bank">add your bank accounts</a> on GL accounts &amp; tax.</span></p>{% endif %}
       {%- endmacro %}
       {% if grid.account %}
       {# With a chart of accounts (D-214): what is checked on every invoice first, the rest under More details (it
@@ -690,4 +692,5 @@
 
 {% block scripts %}
 <script type="module" src="{{ static_url('/static/js/invoice.js') }}"></script>
+{% if time_open %}<script type="module" src="{{ static_url('/static/js/time_open.js') }}" id="time-open" data-invoice="{{ inv.id }}" data-idle="{{ time_open }}"></script>{% endif %}{# a demo only #}
 {% endblock %}

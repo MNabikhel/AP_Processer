@@ -1,0 +1,132 @@
+"""The demo's Time saved page (/time-saved): by hand estimated, with AP Coder measured, in a demo only (D-440)."""
+
+from __future__ import annotations
+
+import pytest
+
+from ap_coder.core.store import Store
+from ap_coder.erp import time_saved
+from ap_coder.erp.time_saved import Assumptions, by_hand, keyed
+from ap_coder.web.pages.time_saved import spell
+from tests.browser import browser_on, settle, wait_until
+from tests.conftest import SAMPLES
+from tests.webclient import client_for, follow, gt, post
+
+DOC = {"vendor_name": "Maple Paper", "invoice_number": "A-1", "invoice_date": "2026-10-02", "payment_terms": "Net 30",
+       "subtotal": 100.0, "grand_total": 105.0, "tax_lines": [{"tax_amount": 5.0}],
+       "line_items": [{"description": "x" * 80, "amount": 60.0, "predicted_gl_code": "6000"},
+                      {"description": "Toner", "amount": 40.0, "predicted_gl_code": "6000"}]}  # fmt: skip
+
+
+@pytest.fixture
+def demo(tmp_path, monkeypatch):
+    folder = tmp_path / "APCoder-demo"
+    monkeypatch.setenv("AP_DEMO", "1")
+    monkeypatch.setenv("AP_PRIVATE_DIR", str(folder))
+    store = Store(folder / "ap_coder.db")
+    store.save_accounts("gl_accounts", [{"code": "6000", "description": "Office supplies"}])
+    return store
+
+
+def add(store: Store, meta: dict | None = None, **changes) -> int:
+    return store.add_invoice(SAMPLES / "x.pdf", {**gt(), **changes}, {"requires_review": False},
+                             meta=meta or {"timings_seconds": {"extraction": 2.0, "inference": 1.0}})  # fmt: skip
+
+
+def test_what_a_clerk_would_key_is_counted_and_an_account_is_looked_up_once():
+    count = keyed(DOC)
+    # typed: 11 + 3 + 6, the date 8, the amounts 6 + 6 + 4, then the lines 30 + 5 + 5 + 5 + 4 + 4
+    assert count == {"values": 13, "keys": 97 + 13, "lines": 2, "accounts": 1}
+    a = Assumptions(key_seconds=1, field_seconds=10, account_seconds=100, math_seconds=1000)
+    assert by_hand(count, a) == 110 + 130 + 100 + 1000
+
+
+def test_only_invoices_with_both_times_measured_are_compared(demo):
+    timed = add(demo)
+    unopened = add(demo, invoice_number="NOT-OPENED")
+    ready_made = add(demo, {"demo": True, "timings_seconds": {"extraction": 4.5}}, invoice_number="READY-MADE")
+    waiting = add(demo, invoice_number="WAITING")
+    final = {**gt(), "invoice_date": "2026-01-31"}
+    final["line_items"][0]["predicted_gl_code"] = "6999"
+    demo.approve_invoice(timed, final, "Sam")
+    demo.approve_invoice(unopened, gt(), "Sam")
+    demo.approve_invoice(ready_made, gt(), "Sam")
+    for invoice in (timed, ready_made, waiting):
+        time_saved.add_open_time(demo, invoice, "1", 10.0)
+    time_saved.add_open_time(demo, timed, "1", 30.0)  # the same visit, further on
+    time_saved.add_open_time(demo, timed, "1", 20.0)  # one sent late
+    time_saved.add_open_time(demo, timed, "2", 5.0)
+    s = time_saved.compute(demo, Assumptions())
+    assert [(r["id"], r["read"], r["open"], r["app"]) for r in s["rows"]] == [(timed, 3.0, 35.0, 38.0)]
+    assert s["untimed"] == 2 and s["app"] == 38.0 and s["hand"] == s["rows"][0]["hand"] > 0
+    changed = s["rows"][0]["changed"]
+    assert (changed["accounts"], changed["others"]) == (1, 1) and changed["of_accounts"] == len(final["line_items"])
+
+
+def test_the_page_says_so_with_nothing_approved_then_compares_and_its_assumptions_can_be_changed(demo):
+    client = client_for(demo)
+    assert "Nothing to compare yet" in client.get("/time-saved").text
+    invoice = add(demo)
+    assert 'id="time-open"' in client.get(f"/review/{invoice}").text
+    assert post(client, f"/time-saved/open/{invoice}", {"visit": "7", "seconds": "39"}).status_code == 200
+    demo.approve_invoice(invoice, gt(), "Sam")
+    page = client.get("/time-saved").text
+    assert "1 invoice took <b>42 seconds</b> with AP Coder" in page and "by our estimate" in page
+    assert "not a forecast" in page and "made-up invoices" in page
+    values = dict.fromkeys(time_saved.SOURCES, "0")
+    page = follow(client, post(client, "/time-saved/assumptions", values))
+    assert "about <b>0 seconds</b>" in page and "No time saved on this one" in page
+    for wrong in ("", "-1", "nan", "inf", "3601", "x"):
+        assert post(client, "/time-saved/assumptions", {**values, "key_seconds": wrong}).status_code == 400
+    for wrong in ({"visit": "x", "seconds": "1"}, {"visit": "1", "seconds": "nan"}, {"visit": "1", "seconds": "-1"}):
+        assert post(client, f"/time-saved/open/{invoice}", wrong).status_code == 400
+
+
+def test_outside_a_demo_there_is_no_page_and_nobody_is_timed(demo, monkeypatch):
+    invoice = add(demo)
+    monkeypatch.delenv("AP_DEMO")
+    client = client_for(demo)
+    assert client.get("/time-saved").status_code == 404
+    assert post(client, f"/time-saved/open/{invoice}", {"visit": "1", "seconds": "5"}).status_code == 404
+    assert post(client, "/time-saved/assumptions", dict.fromkeys(time_saved.SOURCES, "0")).status_code == 404
+    assert "time_open.js" not in client.get(f"/review/{invoice}").text
+    assert "/time-saved" not in client.get("/exports").text
+    assert demo.get_setting(time_saved.OPEN_SETTING) in (None, "")
+
+
+def test_exports_links_to_it_once_a_batch_is_made(demo):
+    client = client_for(demo)
+    assert "/time-saved" not in client.get("/exports").text
+    invoice = add(demo)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    assert 'href="/time-saved"' in follow(client, post(client, "/exports/create", {"fmt": "xlsx", "ids": [invoice]}))
+
+
+def test_times_in_words():
+    assert [spell(s) for s in (1, 59.4, 59.6, 185)] == ["1 second", "59 seconds", "1 min", "3 min 5 s"]
+    # an estimate to ten seconds, never rounded up: the invoices' add up to no less than their total
+    assert [spell(s, True) for s in (0, 7, 42, 79, 119, 206, 229)] == [
+        "0 seconds", "7 seconds", "40 seconds", "1 min 10 s", "1 min 50 s", "3 min 20 s", "3 min 40 s"]  # fmt: skip
+
+
+def test_in_a_browser_a_long_pause_is_not_counted(demo, chromium):
+    """Ten seconds of work, twenty minutes away, ten more: the pause counts for its first minute only."""
+    invoice = add(demo)
+    with browser_on(chromium, client_for(demo).app) as (browser, base):
+        page = browser.new_page()
+        page.clock.install()
+        page.goto(f"{base}/review/{invoice}")
+        settle(page)
+        page.clock.run_for(10_000)
+        page.mouse.move(200, 200)
+        page.clock.run_for(20 * 60_000)
+        page.mouse.move(300, 300)
+        page.clock.run_for(10_000)
+        page.goto(f"{base}/exports")
+
+        def counted() -> float:
+            return sum(demo.get_json(time_saved.OPEN_SETTING, {}).get(str(invoice), {}).values())
+
+        # (not settle: the page left sends its last time as it goes; Chromium never tells Playwright it was answered)
+        wait_until(page, lambda: counted() >= 78)
+    assert 78 <= counted() <= 90

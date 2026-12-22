@@ -1,4 +1,5 @@
-"""The demo run sheet (docs/DEMO_RUN_SHEET.md), step by step, as the dashboard does it: the sample GL accounts, the ten
+"""A day with the sample invoices, step by step, as the dashboard does it (the demo as it is given:
+test_live_demo.py): the sample GL accounts, the ten
 sample invoices imported, read and coded; Pacific Office Supply's PO-77120 corrected and approved; its next invoice
 (samples/demo_day/) coded from that approval; the same invoice sent again stopped as a duplicate; the Excel export.
 CI runs it on Linux and Windows, and in the Windows offline bundle job on the unzipped bundle. With AP_DEMO_DAY_URL
@@ -91,7 +92,8 @@ def test_the_demo_run_sheet_works_from_import_to_the_excel_export(demo):
     app, client, store = demo
 
     # Before the meeting: the sample GL accounts, then the ten sample invoices imported
-    assert client.post("/review/sample-gl", data={"back": "/process"}, headers=PAGE).json()["ok"]
+    if not store.list_accounts("gl_accounts"):  # (a new demo folder opens with them)
+        assert client.post("/review/sample-gl", data={"back": "/process"}, headers=PAGE).json()["ok"]
     result = _import(app, client, *sorted(SAMPLES.glob("*.pdf")))
     assert result["ok"] == 10 and result["failed"] == 0
     assert len(store.list_invoices(REVIEW)) == 10

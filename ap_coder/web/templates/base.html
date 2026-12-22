@@ -44,7 +44,7 @@
       <nav class="nav" aria-label="Pages">
         {% for item in rail.main %}{{ nav_link(item) }}{% endfor %}
         {% if simple_screens %}
-        <div class="nav-group" id="nav-setup">Setup</div>
+        {% if rail.setup %}<div class="nav-group" id="nav-setup">Setup</div>{% endif %}{# (none in the live demo) #}
         {% for item in rail.setup %}{{ nav_link(item) }}{% endfor %}
         {% else %}
         {% set in_more = rail.more | selectattr("page.key", "equalto", page) | list %}
@@ -55,6 +55,7 @@
         <script src="{{ static_url('/static/js/nav_more.js') }}"></script>{# not inline: the server's Content-Security-Policy runs AP Coder's own files only #}
         {% endif %}
       </nav>
+      {% if rail.pinned or admin_link %}{# (none in the live demo) #}
       <nav class="nav nav-pinned" aria-label="Settings and help">
         {% if admin_link %}{# where people sign in, for whoever may open the Admin panel (D-249) #}
         <a href="/admin" class="nav-link{% if page == 'admin' %} on{% endif %}" title="Admin"{% if page == 'admin' %} aria-current="page"{% endif %}>
@@ -62,8 +63,15 @@
         {% endif %}
         {% for item in rail.pinned %}{{ nav_link(item) }}{% endfor %}
       </nav>
+      {% endif %}
       <div class="rail-foot">
         {% if demo_count %}<div class="rail-demo">{% if can("/demo/remove") and can("/settings/data", "GET") %}<a href="/settings/data#demo" title="Remove the demo invoices: Settings → Data &amp; backups">{{ ui.pill("Demo invoices loaded", "gray", "science") }}</a>{% else %}{{ ui.pill("Demo invoices loaded", "gray", "science") }}{% endif %}</div>{% endif %}
+        {% if live_demo and can("/demo/restart") %}{# the demo's reset, on every page (ops/live_demo.py) #}
+        <form method="post" action="/demo/restart" class="rail-restart" data-busy="Starting again…"
+              data-confirm="Start the demo again? Its invoices, approvals and exports go, and what it learned.">
+          <button class="btn sm" type="submit" title="Put the demo back to its beginning"><span class="ms" aria-hidden="true">restart_alt</span>Start the demo again</button>
+        </form>
+        {% endif %}
         {% if server_mode %}
         <div class="apc-env"{% if is_admin %} title="{{ data_folder }}"{% endif %}>{{ ui.status("Offline · Data stays on this server", "ok") }}</div>
         {% else %}

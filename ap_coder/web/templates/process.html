@@ -1,6 +1,7 @@
 {% extends "base.html" %}
-{% block aside %}{{ ui.status("Ready to read invoices", "ok") if ready else ui.status("Setup not finished", "warn") }}
-{%- if steps_done < steps_needed and can("/settings/start", "GET") %} <a class="link" href="/settings/start">Getting started <span class="ms" aria-hidden="true">arrow_forward</span></a>{% endif %}{% endblock %}
+{% block subtitle %}{% if live_demo %}Each invoice is read, coded and checked, then waits for a person to review it.{% else %}{{ meta.subtitle }}{% endif %}{% endblock %}
+{% block aside %}{% if not live_demo %}{{ ui.status("Ready to read invoices", "ok") if ready else ui.status("Setup not finished", "warn") }}
+{%- if steps_done < steps_needed and can("/settings/start", "GET") %} <a class="link" href="/settings/start">Getting started <span class="ms" aria-hidden="true">arrow_forward</span></a>{% endif %}{% endif %}{% endblock %}
 {% block content %}
 <div class="grid-3-2">
   <div class="col">
@@ -70,13 +71,13 @@
         <a href="/statements#emailed">See the statements</a></div></div>
     {% endif %}
 
-    {% include "_next_step.html" %}
+    {% if live_demo %}{% include "_live_demo.html" %}{% else %}{% include "_next_step.html" %}{% endif %}
     <section class="card">
       <div class="card-head">
         <h4>Upload invoices</h4>
         <a class="link" href="/process/uploads" id="view-uploads">View uploads <span class="ms" aria-hidden="true">arrow_forward</span></a>
       </div>
-      {% if first_invoices %}
+      {% if first_invoices and not live_demo %}
       <div class="flash info" role="status"><span class="ms" aria-hidden="true">flag</span>
         <div><b>Start here:</b> choose one invoice or a few, then click <b>Process</b>. They wait for you in the review
           queue.</div></div>
@@ -124,6 +125,7 @@
       {% endif %}
     </section>
 
+    {% if not live_demo %}
     <section class="card">
       <div class="card-head">
         <h4>Invoices folder</h4>
@@ -182,6 +184,7 @@
       {% endif %}
       {% endif %}
     </section>
+    {% endif %}
   </div>
 
   <div class="col">

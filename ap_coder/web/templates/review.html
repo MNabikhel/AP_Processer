@@ -13,7 +13,7 @@
 <div class="flash {{ bulk_job.tone }}" role="status"><span class="ms" aria-hidden="true">{{ bulk_job.icon }}</span>
   <div>{{ bulk_job.text }} <a href="/review/bulk">{{ bulk_job.link }} <span class="ms" aria-hidden="true">arrow_forward</span></a></div></div>
 {% endif %}
-<div class="rq-kpis apc-anim" role="group" aria-label="The queue at a glance">
+<div class="rq-kpis{% if live_demo %} two{% endif %} apc-anim" role="group" aria-label="The queue at a glance">
   {% for k in kpis %}
   <div class="rq-kpi">
     <div class="l">{{ k.label }}</div>

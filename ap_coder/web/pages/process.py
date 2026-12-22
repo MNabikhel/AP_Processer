@@ -57,6 +57,7 @@ from ap_coder.intake.mailbox import (
     wait_for_pickup,
 )
 from ap_coder.intake.pictures import still_being_written
+from ap_coder.ops import live_demo
 from ap_coder.ops.help import SERVER_LM_STUDIO
 from ap_coder.web import identity
 from ap_coder.web.access import is_admin
@@ -68,6 +69,7 @@ from ap_coder.web.core import (
     flash_message,
     get_settings,
     get_store,
+    in_live_demo,
     invoice_dir,
     local_url,
     open_folder_here,
@@ -623,7 +625,7 @@ def ready_to_read(steps: list[tuple[str, str, str]]) -> bool:
 def queued_note(settings: Settings, store: Store, queued: int) -> str:
     """After processing: when OvisOCR2 double-checks the invoices just queued for it ("" when none were). They are
     ready to review now: nothing waits for it (F1: "they wait for it" read as if they could not be reviewed)."""
-    if queued <= 0:
+    if queued <= 0 or live_demo.models_off(store):
         return ""
     them = "it" if queued == 1 else "them"
     status = reading_status_or_none(settings, store)
@@ -961,6 +963,7 @@ def process_page(request: Request) -> HTMLResponse:
         request, "process.html", "process",
         # (Demo invoices loaded are said on the page from every page's ``demo_count``: a notice, never asked to be
         # removed, with your own invoices there or not; removed in Settings → Data & backups, D-221.)
+        demo_step=live_demo.step(store) if in_live_demo(store) else "",  # the live demo's card (``_live_demo.html``)
         steps_done=steps_done,  # (the checklist itself is on Settings → Getting started, D-427)
         steps_needed=steps_needed,
         next=coming if coming and coming["href"] != "/process" else None,  # (this page's own step: choose files)
@@ -1457,6 +1460,38 @@ def demo_load(request: Request, back: str = Form("/process")) -> JSONResponse:
     return done(request, local_url(back, "/process"),
                 flash_message(f"Demo ready: {result['to_review']} invoices to review, {result['approved']} already "
                               "approved.", "ok", icon="science"))  # fmt: skip
+
+
+@router.post("/demo/samples")
+def demo_samples(request: Request) -> JSONResponse:
+    """The live demo's next invoices (``ops/live_demo.py``): the sample invoices, then the corrected supplier's next
+    one, saved to the invoices folder and put in line as an upload is."""
+    store = get_store(request)
+    step = live_demo.step(store) if in_live_demo(store) else ""
+    if step not in ("add", "next"):
+        return refuse("There is no sample invoice to add just now. Reload the page.")
+    folder = invoice_dir(store)
+    found = live_demo.samples(live_demo.FIRST if step == "add" else live_demo.NEXT)
+    saved = [noted(save_upload(folder, name, content), content) for name, content in found]
+    return _started(queue_files(request, saved, source="upload"))
+
+
+@router.post("/demo/restart")
+def demo_restart(request: Request) -> JSONResponse:
+    """The live demo put back to its beginning (``live_demo.start_again``)."""
+    from ap_coder.web.pages.invoice_drafts import forget_all_drafts
+
+    store = get_store(request)
+    if not in_live_demo(store):
+        return refuse("This is not the demo: nothing was changed.")
+    if any(store.imports_open(READER).values()):
+        return refuse("Invoices are being read just now: start again once they are done.")
+    try:
+        live_demo.start_again(store, reviewer())
+    except (OSError, ValueError) as exc:
+        return refuse(f"Not started again: {exc}.")
+    forget_all_drafts(request)  # (edits made on the invoices gone would open on the next ones)
+    return done(request, "/process", "The demo is back at its beginning.")
 
 
 @router.post("/demo/remove")
