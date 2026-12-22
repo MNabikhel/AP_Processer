@@ -122,10 +122,19 @@ function applySections(answer, posted = null) {
 
 const chartScreen = Boolean(document.querySelector(".inv-split.inv-acct"));
 
+/** Where the keys go for a place of supply in error: the button of its finding, whose Enter goes to its list; the list
+    itself only once the focus is there. A letter or an arrow typed in that list changes the province (B-4211). */
+function supplyToFix() {
+  const box = input("ship_to_province");
+  if (document.activeElement === box) return box;
+  return document.querySelector('[data-live=checks] li.err[data-field-of="ship_to_province"] [data-goto-field]') || box;
+}
+
 /** The boxes of what must be fixed before approving, in screen order: an invoice detail in error, a line with no
     account or one the chart refuses, a remark longer than JD Edwards keeps. */
 function toFix() {
-  const details = [...document.querySelectorAll(".inv-details [data-field].is-error")].map((f) => input(f.dataset.field));
+  const details = [...document.querySelectorAll(".inv-details [data-field].is-error")]
+    .map((f) => (f.dataset.field === "ship_to_province" ? supplyToFix() : input(f.dataset.field)));
   const lines = gridRows().flatMap((row) => [
     row.classList.contains("is-fix") ? accountBox(row) : null,
     row.querySelector("input[data-remark-box].is-over"),
@@ -2054,6 +2063,8 @@ document.addEventListener("click", (e) => {
   if (e.target.closest?.("[data-goto-pick]")) goToPick();
   const line = e.target.closest?.("[data-goto-line]");
   if (line) goToLine(line.dataset.gotoLine, line.dataset.line);
+  const detail = e.target.closest?.("[data-goto-field]"); // a finding about an invoice detail (B-4201)
+  if (detail) goToField(detail.dataset.gotoField);
 });
 
 document.addEventListener("keydown", (e) => {
@@ -2082,6 +2093,12 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "F8" && chartScreen && !e.ctrlKey && !e.metaKey && !e.altKey && !e.target.closest?.("dialog, [role=dialog]")) {
     e.preventDefault();
     const fix = toFix();
+    // a tax that is not levied in the place of supply marks no box (B-4201); one marked is there already, and twice in
+    // the round F8 never got past it (B-4211)
+    if (document.querySelector('[data-live=checks] li.err[data-field-of="ship_to_province"]')) {
+      const supply = supplyToFix();
+      if (supply && !fix.includes(supply)) fix.unshift(supply);
+    }
     goToNext(fix.length ? fix : toCheck(), e.shiftKey ? -1 : 1);
     return;
   }
@@ -3008,7 +3025,7 @@ function lineRowByNumber(number) {
 /** An invoice detail's box, focused in view. */
 function goToField(name) {
   const box = input(name);
-  box?.closest("details[data-more-details]:not([open])")?.setAttribute("open", ""); // folded under More details
+  box?.closest("details:not([open])")?.setAttribute("open", ""); // under More details, or the place of supply's Change
   if (!box || !box.getClientRects().length) return false;
   const target = box.closest(".pk")?.querySelector(".pk-input") || box;
   target.scrollIntoView({ block: "center", behavior: "smooth" });
@@ -3371,10 +3388,12 @@ function focusFirstToCheck(always = false) {
   if (always) box.scrollIntoView({ block: "nearest" }); // after an Undo: where the work is
   else {
     // Half under the approve bar, it looks lost: brought just above it (the scroll padding is the bar's height).
-    // Wholly below it, the page stays at its top, as above (B-992).
+    // Wholly below it, the page stays at its top, as above (B-992); so it does with something said before anything
+    // else (it may not be an invoice): its heading was scrolled off (B-4200).
     const bar = document.querySelector(".inv-actionbar")?.getBoundingClientRect();
     const r = box.getBoundingClientRect();
-    if (bar && r.top < bar.top && r.bottom > bar.top - 4) box.scrollIntoView({ block: "nearest" });
+    const saidFirst = document.querySelector("[data-live=checks] [data-said-first]");
+    if (bar && !saidFirst && r.top < bar.top && r.bottom > bar.top - 4) box.scrollIntoView({ block: "nearest" });
     reachApprovalUndo(box);
   }
   return true;

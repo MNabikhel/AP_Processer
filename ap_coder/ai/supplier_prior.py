@@ -50,13 +50,15 @@ import threading
 import weakref
 import zlib
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
+from ..capture.normalize import luhn_ok
 from ..core import paths
 from ..core.caches import MB, Bounded
 from ..core.chart import clean, code_of, join_account, split_code
+from ..core.keys import BUSINESS_NUMBER, norm_tax_number, other_tax_account, same_tax_number
 from ..core.memory import ACCEPTED, CODED, CORRECTED, _fold, _normalise, vendor_key
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import decided
@@ -90,10 +92,25 @@ _MONTHS = (
     "january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|"
     "aug|sept|sep|oct|nov|dec|janvier|fevrier|mars|avril|mai|juin|juillet|aout|septembre|octobre|novembre|decembre"
 )
+# French written short (``remark._FR_SHORT``): with its full stop, or a year after a space or / ' - ("AVR25": a part),
+# but "avr" and "fev": with their full stop alone ("AVR 25 kVA", ``remark._PARTS``)
+_FR_SHORT = "janv|fevr|juill|juil"
+_YEAR = r"\s*[/'-]?\s*(?:20)?\d\d(?!\d)"
 _PERIOD = re.compile(
-    rf"(?<![a-z0-9])(?:(?:{_MONTHS})(?![a-z])\.?(?:\s*[/'-]?\s*(?:20)?\d\d(?!\d))?|q[1-4](?![a-z0-9])|"
-    r"(?:19|20)\d\d(?!\d)|\d{5,})"
+    rf"(?<![a-z0-9])(?:(?:{_MONTHS})(?![a-z])\.?(?:{_YEAR})?|(?:{_FR_SHORT})(?![a-z])(?:\.(?:{_YEAR})?|(?=[\s/'-]){_YEAR})|"
+    rf"(?:avr|fev)\.(?:{_YEAR})?|"
+    r"q[1-4](?![a-z0-9])|(?:19|20)\d\d(?!\d)|\d{5,})"
 )
+
+# "AVR." and "FEV." in capitals: a regulator's or a test's name at a sentence's end ("Replace gen AVR.") as likely as a
+# month, which they are only before a year in a text all in capitals ("LOYER AVR. 2026")
+_PART = re.compile(r"(?<![^\W_])(?:AVR|FEV)\b\.?(?P<year>\s*[/'-]?\s*(?:20)?2\d(?!\d))?")
+
+
+def is_part(text: str, at: int) -> bool:
+    """Whether the "AVR" or "FEV" in capitals at ``text[at]`` is a part's name, not a French month written short."""
+    found = _PART.match(text, at)
+    return bool(found) and not (found["year"] and text.isupper())
 
 
 _NOT_SHAPE = re.compile(r"[^0-9a-z&/#-]+")  # what a remark's shape does not keep
@@ -116,7 +133,9 @@ def remark_shape(remark: Any) -> str:
     """A remark without what changes from one voucher to the next: lower case, the month ("Jul", "July 24"), the
     quarter ("Q3"), the year and numbers of five digits or more taken out, the rest as written: "KT Jul.cellphone"
     and "KT Aug.cellphone" are both "kt cellphone"; the office a remark ends with stays ("janitorial 410 elm")."""
-    text = _PERIOD.sub(" ", _fold(str(remark or "")))
+    text = str(remark or "")
+    text = _PART.sub(lambda m: m[0].replace(".", " ") if is_part(text, m.start()) else m[0], text)
+    text = _PERIOD.sub(" ", _fold(text))
     return " ".join(_NOT_SHAPE.sub(" ", text).split()).strip(" -/&#")
 
 
@@ -158,7 +177,7 @@ class AccountUse:
     newest: int = 0  # the id of the latest lesson of a line a person approved to it here (0: none)
     # What the journal's lines to it and the lines approved here were keyed with (D-268, B-2830): the commonest
     # subledger and its type, by what each counts for; the units when every line that had units had the same, or
-    # every line a person typed units for here ("" and None: none)
+    # every line a person typed units for here ("" and None: none; none once a line's were split, B-3881)
     subledger: str = ""
     subledger_type: str = ""
     units: float | None = None
@@ -191,6 +210,9 @@ class Prior:
     unit_words: Mapping[str, str] = field(default_factory=dict)
     # A supplier the journal does not have: the journal as a whole, what it is offered from (``from_book``, D-226).
     book: Book | None = field(default=None, compare=False, repr=False)
+    # Several suppliers in use go by the name, and nothing says which it is: what was approved here under the name is
+    # offered, and no line is coded by it with no one picking (B-3873).
+    several: bool = False
 
     def __bool__(self) -> bool:
         return bool(self.accounts)
@@ -315,10 +337,12 @@ class Candidate:
 # What each process keeps (D-195): a supplier's prior by vendor and the words of each chart's account names; and apart
 # from them, so no prior lets them go, what is read of the journal as a whole, by database (its names, the words of
 # its offices, its latest date, the journal as a whole for a supplier it does not have: a large group's 50,000
-# suppliers' names 16 MB, its varied remarks' book 127 MB, kept alone a while); each while its stamp holds, the ones
+# suppliers' names 16 MB); its book apart from those too, which it would let go each time (B-4251: a big journal's
+# passes any of these bounds, 54 MB for 200,000 lines, and is then kept alone); each while its stamp holds, the ones
 # used longest ago let go first, and read back from the database (D-396).
 _KEPT = Bounded("supplier priors", 6 * MB)
-_WHOLE = Bounded("the journal as a whole", 20 * MB)
+_WHOLE = Bounded("the journal's names and offices", 17 * MB)
+_BOOK = Bounded("the journal as a whole", 6 * MB)
 _LOCK = threading.Lock()
 
 
@@ -333,25 +357,33 @@ def _kept(key: tuple[Any, ...], stamp: Any, make: Any, kept: Bounded = _KEPT) ->
     return made
 
 
-def _vendor(store: Any, vendor: Any) -> tuple[str, str, str]:
-    """(the name, the vendor's key, its supplier number or "") of ``vendor``: the vendor list's row, or the name an
-    invoice prints. Of two vendors whose names read alike, the one whose name is exactly the name printed."""
+def _vendor(store: Any, vendor: Any, gst_number: Any = None) -> tuple[str, str, str, tuple[str, ...]]:
+    """(the name, the vendor's key, its supplier number or "", the supplier numbers in use the name is shared by when
+    nothing says which: else ()) of ``vendor``: the vendor list's row, or the name an invoice prints. Of two vendors
+    whose names read alike, the one whose name is exactly the name printed; of several suppliers in use each under a
+    number of its own (B-2161), the one the invoice's GST/HST number ``gst_number`` is (``Store.find_vendor``), else
+    none of them, never the first in silence."""
     if isinstance(vendor, Mapping):
         name = str(vendor.get("display_name") or vendor.get("vendor_name") or "")
-        return name, str(vendor.get("vendor_key") or vendor_key(name)), str(vendor.get("erp_id") or "").strip()
+        return name, str(vendor.get("vendor_key") or vendor_key(name)), str(vendor.get("erp_id") or "").strip(), ()
     name = str(vendor or "")
     key = vendor_key(name)
     if not key:
-        return name, "", ""
+        return name, "", "", ()
     rows = store.vendors_named(key)
     if not rows:
         found = store.find_vendor(name)  # (a name AP corrected to this vendor's, a person's name written another way)
         rows = [found] if found else []
     if not rows:
-        return name, key, ""
+        return name, key, "", ()
+    if len(rows) > 1 and (shared := store.vendors_sharing(name)):
+        found = store.find_vendor(name, gst_number)
+        if found is None:
+            return name, key, "", tuple(str(v["erp_id"]).strip() for v in shared)
+        return name, str(found["vendor_key"]), str(found.get("erp_id") or "").strip(), ()
     exact = [r for r in rows if _plain(r.get("display_name")) == _plain(name)]
     row = (exact or [r for r in rows if r["vendor_key"] == key] or rows)[0]
-    return name, str(row["vendor_key"]), str(row.get("erp_id") or "").strip()
+    return name, str(row["vendor_key"]), str(row.get("erp_id") or "").strip(), ()
 
 
 @dataclass(frozen=True)
@@ -405,15 +437,51 @@ def suppliers_by_name(names: _Names, name: str) -> tuple[list[tuple[str, str]], 
     return found[:1], False, ""
 
 
-def _journal_lines(store: Any, names: _Names, name: str, number: str) -> tuple[list[dict[str, Any]], str, str]:
+def _left_out(store: Any, key: str, number: str, twins: Iterable[str], used: bool) -> frozenset[str]:
+    """Which of ``twins``, the other supplier numbers the journal prints with the vendor's whole name
+    (``supplier_key``), are not counted with ``number``, the vendor's own, when the vendor list keeps several suppliers
+    in use under the name of ``key`` (``Store.vendors_sharing``, B-2161); none when it is one supplier's.
+
+    Told apart by their GST/HST numbers, each has its own lines only (B-3832). A twin the numbers do not tell apart
+    (the same number, another account of the business, none or no real one in the list, or a supplier number the list
+    does not have) may be who sent the invoice, ``find_vendor`` giving the first in silence. So with one of those, in
+    the list or the journal, a vendor with lines of its own (``used``: in the journal; or approved here) has every twin
+    counted, as a name that is one supplier's has: its own lines alone never decide (B-3894). One with none takes none,
+    but of a supplier set up twice under one number when no other goes by the name (B-3865)."""
+
+    def real(gst: Any) -> bool:  # (not "000000000" or "123456789RT0001", typed where a number was asked for)
+        found = BUSINESS_NUMBER.fullmatch(norm_tax_number(gst))
+        return found is not None and len(set(found[1])) > 1 and luhn_ok(found[1])
+
+    shared = store.vendors_sharing(key.partition(" #")[0]) if key else []
+    if not shared:
+        return frozenset()
+    listed = {supplier_key(v["erp_id"]): v.get("expected_gst") for v in shared}
+    listed.pop(supplier_key(number), None)
+    twins = frozenset(twins)
+    gst = (store.get_vendor(key) or {}).get("expected_gst")  # (its own row's, in use or stopped)
+    if used or store.approved_coding(key)["accounts"]:
+        told = all(real(listed.get(n)) and not same_tax_number(listed[n], gst) and not other_tax_account(listed[n], gst)
+                   for n in twins | listed.keys())  # fmt: skip
+        return twins if real(gst) and told else frozenset()
+    twice = real(gst) and all(same_tax_number(other, gst) for other in listed.values())
+    return frozenset() if twice else twins
+
+
+def _journal_lines(store: Any, names: _Names, name: str, number: str,
+                   key: str = "") -> tuple[list[dict[str, Any]], str, str]:  # fmt: skip
     """(the supplier's coding lines in the journal, the oldest first; how it was found: "number", "name" or ""; a
     note). Under the vendor's supplier number when it has one, and under any other number the journal prints with
-    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number."""
+    the same whole name: a supplier set up twice is one vendor in the vendor list, which keeps one number. Not when
+    the vendor list keeps several suppliers in use under the name of ``key`` (the vendor's), told apart by their
+    GST/HST numbers (``_left_out``, B-2161): the number is the supplier, its own lines only."""
     by_name, whole, note = suppliers_by_name(names, name)
     numbers = [number] if number else []
+    read = {supplier_key(n): store.journal_lines_for(n) for n in numbers}
     if whole or not number:
-        numbers += [n for n, _ in by_name]
-    read: dict[str, list[dict[str, Any]]] = {}
+        twins = {supplier_key(n) for n, _ in by_name} - read.keys()
+        left_out = _left_out(store, key, number, twins, bool(read[supplier_key(number)])) if number and twins else ()
+        numbers += [n for n, _ in by_name if supplier_key(n) not in left_out]
     for n in numbers:
         if supplier_key(n) not in read:
             read[supplier_key(n)] = store.journal_lines_for(n)
@@ -446,6 +514,7 @@ class _Count:
         self.ledgers: Counter[tuple[str, str]] = Counter()
         self.units: set[float] = set()
         self.typed_units: set[float] = set()
+        self.units_shared = False  # (a line's units shared over the parts it was split into: B-3881)
 
 
 class _Counted:
@@ -541,7 +610,8 @@ class _Counted:
     def ledgered(self, rows: list[dict[str, Any]], pair_of: Any) -> None:
         """The subledgers and units approved here with the vendor's lines (B-2830), counted with the journal's as a
         remark is: one a person typed counts as a correction, one a person approved as filled as an approval, one
-        nobody looked at as a line of the journal."""
+        nobody looked at as a line of the journal. The units of a split line's part are its share, never the units of
+        the supplier's next line: none is suggested on that account from then on, a person types them (B-3881)."""
         for row in rows:
             use = self.uses.get(pair_of(row))
             if use is None:
@@ -551,13 +621,15 @@ class _Counted:
             if clean(row["final_subledger"]):
                 use.ledgers[(clean(row["final_subledger"]), clean(row["final_subledger_type"]))] += (
                     int(row["lines"]) * weight)  # fmt: skip
-            if row["final_units"]:
+            if row["final_units"] and row["ledger_from"] == "split":
+                use.units_shared = True
+            elif row["final_units"]:
                 (use.typed_units if typed else use.units).add(float(row["final_units"]))
 
 
 def _use(pair: tuple[str, str], u: _Count, weight: float) -> AccountUse:
     ledger = u.ledgers.most_common(1)[0][0] if u.ledgers else ("", "")
-    units = u.typed_units or u.units
+    units = set() if u.units_shared else u.typed_units or u.units
     shapes = u.shapes.most_common(TEXTS_KEPT)
     said = u.shapes + u.kept  # the journal's remarks and the ones approved here, the heaviest shape first
     usual = sorted(said, key=lambda shape: u.shapes[shape] * JOURNAL_WEIGHT + u.kept_weight[shape], reverse=True)
@@ -632,15 +704,17 @@ def _unit_words(uses: Mapping[tuple[str, str], _Count], offices: frozenset[str])
             and word in offices}  # fmt: skip
 
 
-def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
+def prior_for(store: Any, vendor: Any, always: bool = False, gst_number: Any = None) -> Prior:
     """The prior of the supplier ``vendor`` is: the vendor list's row of an invoice's vendor (``Store.find_vendor``),
-    or the name the invoice prints. ``EMPTY`` when no journal is loaded, unless ``always`` (the caller codes to whole
-    account strings: a chart of accounts was imported): then it is counted from the vendor's approved lines alone,
-    and ``Prior.journal`` is False. A supplier the journal does not have still has a prior once lines of it were
-    approved here; ``Prior.found_by`` and ``note`` say how it was looked for. Kept in this process until the
-    journal, the vendor's lessons or the vendor list change. Shared: read it, don't change it. A supplier the
-    journal does not have carries the journal as a whole (``Prior.book``, D-226), kept with the priors."""
-    name, key, number = _vendor(store, vendor)
+    or the name the invoice prints, with its GST/HST number ``gst_number`` (it says which of several suppliers in use
+    that share the name the invoice is from; when nothing does, none of their journal lines are counted, B-3833).
+    ``EMPTY`` when no journal is loaded, unless ``always`` (the caller codes to whole account strings: a chart of
+    accounts was imported): then it is counted from the vendor's approved lines alone, and ``Prior.journal`` is
+    False. A supplier the journal does not have still has a prior once lines of it were approved here;
+    ``Prior.found_by`` and ``note`` say how it was looked for. Kept in this process until the journal, the vendor's
+    lessons or the vendor list change. Shared: read it, don't change it. A supplier the journal does not have
+    carries the journal as a whole (``Prior.book``, D-226), kept with the priors."""
+    name, key, number, shared = _vendor(store, vendor, gst_number)
     if not key:
         return EMPTY
     stamp = store.prior_stamp(key)
@@ -652,15 +726,21 @@ def prior_for(store: Any, vendor: Any, always: bool = False) -> Prior:
         names = _journal_names(store, journal)
         if not names and not always:  # every journal was taken out again
             return EMPTY
-        lines, found_by, note = _journal_lines(store, names, name, number) if names else ([], "", "")
+        if shared:  # several suppliers in use go by the name, and nothing says which: none of their lines
+            lines, found_by = [], ""
+            note = f"{len(shared)} suppliers of the vendor list go by this name ({', '.join(shared[:4])}): pick one"
+        else:
+            lines, found_by, note = _journal_lines(store, names, name, number, key) if names else ([], "", "")
         offices = _offices(store, journal) if names else frozenset()
         latest = _kept(("latest", str(store.path)), journal, lambda: _whole(store, journal, LATEST),
                        _WHOLE) if names else ""  # fmt: skip
         return replace(_built(str(lines[-1]["supplier_number"]).strip() if lines else "",
                               str(lines[-1]["supplier_name"]) if lines else "", found_by, note, lines,
-                              store.approved_coding(key), offices, latest), journal=bool(names))  # fmt: skip
+                              store.approved_coding(key), offices, latest), journal=bool(names),
+                       several=bool(shared))  # fmt: skip
 
-    prior = _kept(("prior", str(store.path), key, number, "" if number else _plain(name), always), stamp, make)
+    prior = _kept(("prior", str(store.path), key, number, "" if number else _plain(name), always, shared), stamp,
+                  make)  # fmt: skip
     if prior.journal and not prior:  # a supplier the journal does not have: offered from the journal as a whole
         return replace(prior, book=_book(store, journal))
     return prior
@@ -852,7 +932,7 @@ class Book:
 def _book(store: Any, journal_stamp: tuple[Any, ...]) -> Book:
     """The ``Book`` of ``store``'s journal, read when a supplier it does not have is coded and kept with the priors
     while ``journal_stamp`` holds (the made-up year's 7,500 lines: 0.1 s, 1.5 MB)."""
-    return _kept(("book", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, BOOK), _WHOLE)
+    return _kept(("book", str(store.path)), journal_stamp, lambda: _whole(store, journal_stamp, BOOK), _BOOK)
 
 
 SHAPES_KEPT = 100_000  # remarks whose words ``_Shaped`` keeps at once (a remark that names an office is one of many)

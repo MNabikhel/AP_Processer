@@ -1,0 +1,18 @@
+#!/bin/bash
+# AP Coder for a demo, on a Mac or Linux: the same as scripts\demo.bat on Windows. The same AP Coder as
+# APProcessor.command, with a data folder of its own (APCoder-demo in your home folder) that opens ready to give and
+# never mixes with your own invoices, approvals and settings. Close the usual AP Coder window first (one AP Coder runs
+# at a time). "Start the demo again", at the foot of the menu, puts it back to its beginning. The run sheet:
+# docs/DEMO_RUN_SHEET.md.
+export AP_PRIVATE_DIR="$HOME/APCoder-demo"
+# A demo: it never cleans up your own AP Coder folder or moves its desktop shortcut (B-1510).
+export AP_DEMO=1
+# The per-user settings (your name, the installs) as a copy for the demo, kept beside the real file (B-1505).
+notes="$HOME/.ap_coder"
+if [ ! -e "$notes/demo_settings.json" ] && [ -e "$notes/settings.json" ]; then
+  cp "$notes/settings.json" "$notes/demo_settings.json"
+fi
+export AP_USER_SETTINGS="$notes/demo_settings.json"
+# Whose name the approvals carry, when none was ever saved in Settings on this computer.
+export AP_REVIEWER="${AP_REVIEWER:-Demo reviewer}"
+exec "$(dirname "$0")/../APProcessor.command" "$@"

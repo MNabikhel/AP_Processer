@@ -313,13 +313,15 @@ def _group_terms(final: dict[str, Any], settings: jde_settings.JdeSettings, an8:
 
 
 def _ledger(entry: dict[str, Any], line: dict[str, Any] | None) -> tuple[str, str, float | None]:
-    """A G/L line's subledger, its type and its units (D-268): the invoice line's own (its account's L or U), else
-    the account mapping's subledger."""
+    """A G/L line's subledger, its type and its units (D-268): the invoice line's own subledger (its account's L),
+    else the account mapping's; the line's units (its account's U) either way, as F0911Z1 sends them
+    (``jde_zfiles._ledger``)."""
     line = line or {}
-    if line.get("subledger") or line.get("units"):
-        return str(line.get("subledger") or ""), str(line.get("subledger_type") or ""), line.get("units") or None
+    units = line.get("units") or None
+    if line.get("subledger"):
+        return str(line["subledger"]), str(line.get("subledger_type") or ""), units
     account = entry.get("account")
-    return (account.sbl, account.sblt, None) if account is not None else ("", "", None)
+    return (account.sbl, account.sblt, units) if account is not None else ("", "", units)
 
 
 def po_matches(store: Any, invoices: list[dict[str, Any]], charge_account: str = "") -> dict[int, po_mod.VoucherMatch]:

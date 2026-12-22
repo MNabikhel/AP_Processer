@@ -230,6 +230,14 @@ def _in_payment_note(s: str, m: re.Match[str]) -> bool:
     return bool(_PAYMENT_NOTE.search(before + m.group(0) + after))
 
 
+def currency_statements(text: str) -> list[tuple[str, int]]:
+    """The statements of the currency in ``text`` (upper case): (code, where its words end), a note on how the supplier
+    may be paid left out."""
+    found = [(m.group(1) or m.group(2), m) for m in _CURRENCY_STATEMENT.finditer(text)]
+    found += [("CAD" if m.group("cad") or m.group("cad2") else "USD", m) for m in _WORDS_STATEMENT.finditer(text)]
+    return [(code, m.end()) for code, m in found if not _in_payment_note(text, m)]
+
+
 def _codes_in_order(text: str) -> list[str]:
     """The currency codes in ``text``, each once, in the order they are printed."""
     return list(dict.fromkeys(m.group(1) for m in re.finditer(_CODE, text)))
@@ -244,12 +252,7 @@ def currency_evidence(text: str) -> tuple[str, float] | None:
     invoice's amounts. Several codes and nothing to tell which the invoice is billed in ("1 USD = 1.37 CAD" in a note):
     the first printed is given, but not as sure."""
     s = text.upper()
-    stated = {m.group(1) or m.group(2) for m in _CURRENCY_STATEMENT.finditer(s) if not _in_payment_note(s, m)}
-    stated |= {
-        "CAD" if m.group("cad") or m.group("cad2") else "USD"
-        for m in _WORDS_STATEMENT.finditer(s)
-        if not _in_payment_note(s, m)
-    }
+    stated = {code for code, _end in currency_statements(s)}
     if len(stated) == 1:
         return stated.pop(), 0.8
     lines = [ln for ln in s.splitlines() if not _EXCHANGE.search(ln) and not _FOR_REFERENCE.search(ln)]

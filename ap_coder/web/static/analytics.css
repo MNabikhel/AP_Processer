@@ -61,3 +61,12 @@
 .an-supplier-actions > details.tech {flex: 1; min-width: 0;}
 .an-supplier-actions > details.tech > * + * {margin-top: 10px;}
 .an-supplier .apc-rrow {padding-top: 0;}
+.an-say {font-size: clamp(20px, 2.4vw, 30px); line-height: 1.3; margin: 4px 0 8px;}
+/* Time saved on a phone: each invoice's figures under one another, none past the edge */
+@media (max-width: 760px) {
+  .an-stack thead {display: none;}
+  .apc-table.an-stack tr, .apc-table.an-stack td {display: block; min-width: 0; height: auto;}
+  .an-stack tr {padding: 8px 0; border-bottom: 1px solid var(--lg-hairline);}
+  .apc-table.an-stack tbody td {border: 0; padding: 4px 0;}
+  .an-stack td[data-label]::before {content: attr(data-label); display: block; color: var(--lg-muted); font-size: 12px;}
+}

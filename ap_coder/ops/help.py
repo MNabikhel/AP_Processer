@@ -989,7 +989,8 @@ CHECKS: dict[str, CheckHelp] = {
     "JDE_UNITS_NEEDED": CheckHelp(
         CODING, "Units needed",
         f"{CHART_LOADED}: the line's account has posting edit code U, so JD Edwards takes a posting to it only with "
-        "units (litres, hours...). AP Coder takes the line's quantity; this line has none.",
+        "units (litres, hours...). AP Coder takes the line's quantity; this line has none, or only its share of a "
+        "line that was split, and its amount was changed since.",
         "Type the units in the box under the line, from the invoice, or pick another account.",
     ),
     "ACCOUNT_CONTROL": CheckHelp(
@@ -1159,6 +1160,12 @@ CHECKS: dict[str, CheckHelp] = {
         "before GST.",
         "Ask the vendor for a corrected invoice.",
     ),
+    "TAXES_TOGETHER": CheckHelp(
+        TAX, "Two taxes in one amount",
+        "The invoice prints one amount for the GST and the province's tax (GST/PST, TPS/TVQ). Until it is split, no "
+        "GST is claimed back and the whole amount is added to the cost of the lines.",
+        "Enter the two taxes, each with its own amount. The finding says what they come to at the province's rates.",
+    ),
     "TAX_NON_CANADIAN": CheckHelp(
         TAX, "Foreign tax",
         "A non-Canadian tax (e.g. US sales tax) was charged. It cannot be recovered and is added to the cost of "
@@ -1308,6 +1315,16 @@ CHECKS: dict[str, CheckHelp] = {
         "Nothing to do when the invoice's own total is right. An earlier balance still owing is that earlier "
         "invoice's to pay, not this one's: check that the total here is this invoice's alone.",
     ),
+    "CARRIED_WORD_LINE": CheckHelp(
+        READING, "A line that starts like a sum carried over",
+        "On a long invoice, a row starting with \"Continued\", \"Report\" or \"Suite\" (French for the last two) often "
+        "carries the sum of the lines from one page to the next, and is no line. The rows named here start with one "
+        "of those words but print their own quantity and unit price, and the invoice's lines add up to its subtotal "
+        "only with them, so they were read as lines (\"Suite 210 base rent\", \"Report preparation\").",
+        "Check on the page that each is something the vendor bills. If it is a sum carried from another page, that "
+        "page is missing: ask the vendor for the whole invoice. If it is what an earlier invoice still owes, that "
+        "invoice pays it, not this one.",
+    ),
     "LINE_AMOUNTS_TO_CHECK": CheckHelp(
         READING, "Line amounts to check against the page",
         "The lines were left as they were read from the invoice's table and they do not add up to the invoice: the "
@@ -1399,6 +1416,14 @@ CHECKS: dict[str, CheckHelp] = {
         "period and the sales tax period follow from that date.",
         "Find the invoice's date (on the page, in the email it came with, or from the vendor) and put it in before "
         "approving.",
+    ),
+    "CURRENCY_TO_CONFIRM": CheckHelp(
+        READING, "Currency to confirm",
+        "The page's own amounts contradict the currency read: its total is printed with another currency's code, or "
+        "all that names the currency read is an amount that is not the invoice's total (a US-dollar amount for "
+        "reference on a Canadian invoice). The currency is left as read. A warning: never approved without a person, "
+        "nor in bulk.",
+        "Look at the total on the page, and set the currency it is billed in.",
     ),
     "CURRENCY_NOT_FOUND": CheckHelp(
         READING, "Currency not printed",

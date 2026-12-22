@@ -39,6 +39,7 @@ import csv
 import datetime as dt
 import functools
 import io
+import re
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Sequence
@@ -49,7 +50,7 @@ from ..core.chart import SEPARATOR, clean, code_of, join_account, split_account,
 from ..core.csvio import sniff_delimiter
 from ..core.headers import header_key, jde_names, match_columns
 from ..core.keys import company_code
-from ..core.parsing import infer_day_first, parse_amount, parse_date
+from ..core.parsing import date_candidates, infer_day_first, parse_amount, parse_date
 from ..core.ui import plural
 
 REPORT = "R09321"
@@ -231,6 +232,9 @@ class Journal:
     ledgers: tuple[tuple[str, int], ...] = ()
     titles_totals: tuple[int, int] = (0, 0)
     left_out: int = 0  # (the account ledger as a table) its rows neither a line kept nor a void's (B-3486)
+    # its G/L dates (of the table, the pull's) that may be written year first, read with the year last
+    # (``year_first_said``, B-3797, B-3882), for ``jde import`` to say: its chunks' notes nobody reads
+    year_first: tuple[str, ...] = ()
 
     @property
     def undated(self) -> tuple[int, ...]:
@@ -452,16 +456,67 @@ def _told(texts: Iterable[str]) -> bool:
     return (True in kinds) != (False in kinds)
 
 
-def _date_order(rows: list[list[str]], pos: dict[str, int]) -> tuple[bool, str]:
-    """``gl_date_order`` of the vouchers' G/L dates of a file's rows."""
-    return gl_date_order(_cell(row, pos["gl_date"]) for row in rows if SEPARATOR in _cell(row, pos["account"]))
+_TWO_DIGIT_YEAR = re.compile(r"(\d{1,2})[-/. ](\d{1,2})[-/. ](\d{2})")
+
+
+def _today() -> dt.date:
+    """Today: what a G/L date read year first or with the year last is weighed against (``_year_first``)."""
+    return dt.date.today()
+
+
+def _year_first(texts: Iterable[str]) -> tuple[str, ...]:
+    """The G/L dates of ``texts`` (a file's or a pull's) that may be written year first: a user profile's Date Format
+    YMD writes 5 March 2026 as 26/03/05, which reads day first too, as 26 March 2005 (J-73). Nothing in a file tells
+    one from the other but how far apart its dates are and when: every date with a two-digit year reads year first
+    and, read with the year last, they would be further apart than read year first (26/03/05, 26/03/20 and 26/04/30:
+    2005 to 2030, or all in 2026), one of them in a year after next (2030, read in 2026) and none read year first
+    (B-3797, B-3806); each date only if it reads as another day the other way (26/03/26 does not). They are read with
+    the year last all the same, as ever, and said: a journal printed day or month first with one date typed years
+    ahead looks the same, and a voucher read with no date by one pull and with one by the next is kept twice
+    (B-3882)."""
+    found = {}
+    for text in dict.fromkeys(texts):
+        if m := _TWO_DIGIT_YEAR.fullmatch(text.strip()):
+            found[text] = (int(m[1]), int(m[2]), int(m[3]))
+    try:
+        first = {text: dt.date(2000 + a, b, c).isoformat() for text, (a, b, c) in found.items()}
+    except ValueError:  # (a date that does not read year first, 11/30/25: the year is last)
+        return ()
+    years, last = [a for a, _, _ in found.values()], [c for _, _, c in found.values()]
+    if not found or max(years) - min(years) >= max(last) - min(last):
+        return ()
+    if not 2000 + max(years) <= _today().year + 1 < 2000 + max(last):  # (no G/L date is in a year after next)
+        return ()
+    return tuple(text for text, day in first.items() if {iso for iso, _ in date_candidates(text)} - {day})
+
+
+def year_first_said(maybe: Sequence[str]) -> str:
+    """What is said of the G/L dates ``maybe`` written year first (``_year_first``), "" when there are none."""
+    if not maybe:
+        return ""
+    a, b, c = (int(n) for n in re.split(r"[-/. ]", maybe[0].strip()))
+    days = [dt.date(2000 + a, b, c), *(dt.date.fromisoformat(iso) for iso, _ in date_candidates(maybe[0]))]
+    ways = " or ".join(dict.fromkeys(f"{d.day} {calendar.month_name[d.month]} {d.year}" for d in days))
+    return (f"{plural(len(maybe), 'G/L date')} with a two-digit year may be written year first ({maybe[0]}: {ways}). "
+            "They were read with the year last, which puts one of them years ahead: nothing in the file tells which "
+            "is right. If the year is last, check the date years ahead. If it is first, export the G/L lines with "
+            "four-digit years (a Date Format of DME, MDE or EMD in the user's profile in JD Edwards), forget what "
+            "was loaded of them before (or pull with --mode replace) and load them again, or they are counted "
+            "twice.")  # fmt: skip
 
 
 def gl_date_order(texts: Iterable[str]) -> tuple[bool, str]:
     """How a file (or a pull of several, ``jde import``: B-3187) prints its G/L dates ``texts``, from those that read
     one way only (25/03/2026: day first), month first when none tells (or they mix); and, when a date reads two ways,
     the note that says how it was read and why (a wrong guess can be seen); no note when the file says it prints month
-    first, as journals always read."""
+    first, as journals always read. Dates that may be written year first are said too (``_year_first``)."""
+    every = list(dict.fromkeys(texts))
+    day_first, said = _date_order(every)
+    return day_first, " ".join(note for note in (said, year_first_said(_year_first(every))) if note)
+
+
+def _date_order(texts: Iterable[str]) -> tuple[bool, str]:
+    """``gl_date_order`` with nothing said of dates that may be written year first."""
     dates = dict.fromkeys(texts)
     told: dict[bool | None, str] = {}
     for text in dates:
@@ -507,7 +562,8 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
     start = 0 if header is None else header + 1
     seen = _Seen(titles=sum(1 for row in rows[:start] if any(cell.strip() for cell in row)), no_header=header is None)
     drafts: list[_Draft] = []
-    day_first, seen.dates = _date_order(rows[start:], pos)
+    texts = [_cell(row, pos["gl_date"]) for row in rows[start:] if SEPARATOR in _cell(row, pos["account"])]
+    day_first, seen.dates = gl_date_order(texts)
     for n, row in enumerate(rows[start:], start=start + 1):
         if SEPARATOR not in _cell(row, pos["account"]):
             _not_data(row, pos, seen)
@@ -532,7 +588,12 @@ def read_journal(data: bytes, *, payable_objects: PayableObjects, tax_objects: I
     vouchers = tuple(_voucher(draft, intercompany, retainage) for draft in drafts if draft.lines)
     totals = _totals(vouchers, seen)
     return Journal(
-        vouchers, tuple(_notes(vouchers, totals, seen)), totals, day_first, unreadable=tuple(seen.unreadable)
+        vouchers,
+        tuple(_notes(vouchers, totals, seen)),
+        totals,
+        day_first,
+        unreadable=tuple(seen.unreadable),
+        year_first=_year_first(texts),
     )
 
 
@@ -568,9 +629,9 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
     data = [row for _n, row in numbered]
     accounts = [_flat_account(row, where, parts) for row in data]
     dated = [[account, _cell(row, where["gl_date"])] for account, row in zip(accounts, data, strict=True)]
-    day_first, seen.dates = ((given, "") if given is not None
-                             else _date_order(dated, {"account": 0, "gl_date": 1}) if gl_dates is None
-                             else gl_date_order(gl_dates))  # fmt: skip
+    texts = [date for account, date in dated if SEPARATOR in account] if gl_dates is None else gl_dates
+    year_first = _year_first(texts)
+    day_first, seen.dates = (given, year_first_said(year_first)) if given is not None else gl_date_order(texts)
     marked: dict[tuple[str, str, str], str] = {}
     for row in data:
         code = _cell(row, where["reverse_void"]).upper()
@@ -634,7 +695,8 @@ def _read_flat(rows: list[list[str]], at: int, pos: dict[str, int], kinds: dict[
                    unnumbered=seen.unnumbered, unreadable=tuple(seen.unreadable),
                    reversing=tuple(sorted(seen.reversing)), reversing_rows=seen.reversing_rows,
                    ledgers=tuple(sorted(seen.ledgers.items())),
-                   titles_totals=(seen.titles, seen.total_rows), left_out=seen.left_out)  # fmt: skip
+                   titles_totals=(seen.titles, seen.total_rows), left_out=seen.left_out,
+                   year_first=year_first)  # fmt: skip
 
 
 def row_key(header: Sequence[Any]) -> Callable[[Sequence[Any]], tuple[str, ...] | None] | None:

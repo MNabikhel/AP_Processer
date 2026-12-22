@@ -1409,6 +1409,7 @@ def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[st
     said = _forget_journals(run, "journal", parts)
     unread: dict[str, list[str]] = {}  # (by file, its rows that could not be read: each file read whole)
     undated: dict[str, list[str]] = {}  # (by file, the rows of its vouchers kept with no G/L date: B-3501)
+    year_first: dict[str, None] = {}  # (its G/L dates that may be written year first: B-3797)
     for part in parts:
         loaded: dict[str, Any] = {}
         outcome, lines = journal_cmd.load(
@@ -1421,6 +1422,7 @@ def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[st
             unread[part.name] = rows
         if rows := [str(n) for n in loaded.get("undated", ())]:
             undated[part.name] = rows
+        year_first |= dict.fromkeys(loaded.get("year_first", ()))
     if unread:
         count = sum(map(len, unread.values()))
         if run.mode == "replace" and not run.yes:  # (undone in its one transaction: B-3495)
@@ -1431,6 +1433,7 @@ def _load_printed(run: Run, table: str, parts: list[Part]) -> tuple[int, list[st
     if undated:
         run.notes.append(journal.undated_said(sum(map(len, undated.values())), "; ".join(
             f"in {name}, row {_first(rows)}" for name, rows in undated.items())))  # fmt: skip
+    run.notes += [journal.year_first_said(tuple(year_first))] if year_first else []
     return run.done, said
 
 
@@ -1442,6 +1445,7 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
     _check_order(run, table, "gl_lines", text)
     said = _forget_journals(run, "gl_lines", text)
     first, already, unread, undated, kept, refusal = 1, 0, 0, 0, False, ""
+    year_first: dict[str, None] = {}  # (the pull's G/L dates that may be written year first: B-3797)
     # (what the reader left out besides, put together over the chunks and said once: B-3486)
     left: dict[str, Any] = {"voided": set(), "reversing": set(), "reversing_rows": 0, "ledgers": Counter(),
                             "titles_totals": [0, 0]}  # fmt: skip
@@ -1472,6 +1476,7 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         first += len(chunk)
         unread += len(loaded.get("unreadable", ()))  # (numbered by the chunk: the files named instead, B-3485)
         undated += len(loaded.get("undated", ()))  # (B-3501)
+        year_first |= dict.fromkeys(loaded.get("year_first", ()))  # (the whole pull's, each chunk read by it)
         run.done += len(chunk) - loaded.get("left_out", 0)
         left["voided"] |= set(loaded.get("voided", ()))
         left["reversing"] |= set(loaded.get("reversing", ()))
@@ -1488,6 +1493,7 @@ def _load_gl_lines(run: Run, table: str, parts: list[Part]) -> tuple[int, list[s
         said.append(f"{plural(already, 'row')} loaded before, by an earlier load of the same pull: nothing added.")
     run.notes += [journal.unreadable_said(unread, f"in {_label(text)}")] if unread else []
     run.notes += [journal.undated_said(undated, f"in {_label(text)}")] if undated else []
+    run.notes += [journal.year_first_said(tuple(year_first))] if year_first else []  # (its chunks' notes unread)
     said += _documents_said(run, documents)
     if run.automatic.get("gl_lines"):  # (left out before the rows were chunked: J-90)
         said.append(journal.automatic_said(run.automatic["gl_lines"]))

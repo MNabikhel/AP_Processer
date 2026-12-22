@@ -56,9 +56,10 @@ from .rules import RULES_SCHEMA, rule_rows
 
 # What the summary works out, by version: a change to it (a new column, a report's facts read differently, the
 # vendor-matching or invoice-number rules) changes this, and every database builds its summary again once.
-SUMMARY_RULES = "8"  # 2: the review queue's facts (D-155); 3: the tax claimed as posted (D-238); 4: q_others (D-241);
+SUMMARY_RULES = "9"  # 2: the review queue's facts (D-155); 3: the tax claimed as posted (D-238); 4: q_others (D-241);
 # 5: demo read as JSON (B-2556); 6: a US company's invoices on no Canadian tax report (B-2872); 7: the queue's Pay from
-# by the vendor an invoice is filed under (B-2970); 8: a tip that bears no tax out of the self-assessed base (B-3246)
+# by the vendor an invoice is filed under (B-2970); 8: a tip that bears no tax out of the self-assessed base (B-3246);
+# 9: that tip judged where the invoice is supplied as stored with it (B-3805)
 
 # The columns of ``invoices`` the summary keeps as they are, with their declared types (so they compare and sort as
 # the columns of ``invoices`` do).
@@ -390,7 +391,7 @@ _TOPIC_COLUMNS = tuple(dict.fromkeys(("id", "status", "vendor_key", "vendor_name
                                       "currency", "export_batch", "w_key", "w_name", "w_codes", "w_corrected",
                                       *QUEUE_READ, *LISTED_COLUMNS)))  # fmt: skip
 # ``summary_memo``: (database, name) -> (stamp, value, when it began: ``monotonic``, how long), within its bytes (D-195)
-_MEMO = Bounded("summary_memo", 86 * MB, size=lambda kept: size_of(kept[1]))
+_MEMO = Bounded("summary_memo", 83 * MB, size=lambda kept: size_of(kept[1]))
 _MEMO_LOCK = threading.Lock()
 # One ``summary_memo`` worked out at a time, by name and what is asked (its ``repr``'s hash: two asks hashed alike only
 # wait for each other); past COMPUTING_KEPT, the locks no page holds are let go.
@@ -690,7 +691,8 @@ class SummaryMixin:
         return out
 
     def summary_memo(self, name: str, compute: Callable[[], Any], topic: str = "all", events: str = "",
-                     changes: str = "", asked: Any = None, settle: float = 0.0) -> Any:  # fmt: skip
+                     changes: str = "", asked: Any = None, settle: float = 0.0, snapshot: bool = False
+                     ) -> Any:  # fmt: skip
         """``compute()``, kept in this process and worked out again only once what it depends on changed (D-159),
         whoever changed it (another process, plain SQL), as a stamp read from the database before the work says: the
         database's ``summary_id`` (new after a restore, or a summary built again); with ``topic``, the generation of
@@ -705,7 +707,7 @@ class SummaryMixin:
         Inside a write under way (or a read transaction: ``conn.in_transaction``) it is worked out afresh, neither
         kept nor taken from what is kept, nor waiting for another page working it out: that write may yet be undone,
         and another page's work may need its lock. So is one that brought the summary up to date (the next keeps it).
-        The value is shared: read it, don't change it."""
+        ``snapshot``: it only reads (``one_snapshot``): what is kept of its stamp is taken. Shared: don't change it."""
         reads, args = ["(SELECT value FROM settings WHERE key = 'summary_id')"], []
         if topic:
             reads.append("(SELECT value FROM settings WHERE key = ?)")
@@ -721,8 +723,6 @@ class SummaryMixin:
                 self._summary_fresh(conn)
             stamp = (*conn.execute(f"SELECT {', '.join(reads)}", args).fetchone(), asked)
             writing = conn.in_transaction
-        if writing:
-            return compute()
         key = (str(self.path), name)
         working = (*key, hash(repr(asked)))
         with _MEMO_LOCK:
@@ -731,6 +731,8 @@ class SummaryMixin:
             if len(_COMPUTING) > COMPUTING_KEPT:
                 for idle in [k for k, lock in _COMPUTING.items() if k != working and not lock.locked()]:
                     del _COMPUTING[idle]
+        if writing and not (snapshot and hit is not None and hit[0] == stamp):
+            return compute()
         if hit is not None and _holds(hit, stamp, settle):
             return hit[1]
         # One page works it out; the others asking the same meanwhile wait for it (not all at once, after each change:

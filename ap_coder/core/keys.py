@@ -18,6 +18,10 @@ IN_ERP, ADDED_HERE = 1, 2
 LINE_GL = "line_gl"  # the field of a line-coding lesson (its GL account; the lessons: ``ai/lessons.py``)
 LINE_CC = "line_cc"  # the field of a line's cost center lesson
 LINE_FIELDS = (LINE_GL, LINE_CC)
+# A part of a split line (``review.split_line``): its reason names the line it was split from and its share, the mark
+# its description ends with ("Diesel - card 30419 (40%)").
+SPLIT_PART = re.compile(r"^Split from line (\d+) \((.+?)\)\.")
+SPLIT_UNITS = re.compile(r" Its (\S+) units are for (\S+)\.")  # the units it was given, and the amount they are for
 
 
 def po_key(value: Any) -> str:

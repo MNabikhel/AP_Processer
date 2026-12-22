@@ -388,8 +388,12 @@ advice: a company's tax team has the last word.
     QST's base and is said as not charged (`IMPOSED_TIPS_TAXED`, B-3252); in BC and Manitoba a gratuity the bill taxes
     with the GST owes no PST either when it says tip or gratuity and is a whole 10 to 25% of the rest of its bill
     (`imposed_gratuities`: a taxed line that only says thank you stays in the base, B-3336), on the checks, the
-    report and a code B voucher (`untaxed_tips`, `erp/jde_voucher.py` `pst_owed`, B-3334). Not yet: Saskatchewan's
-    tips are still counted, as before; an imposed gratuity in Quebec whose words don't say so is taken as a tip.
+    report and a code B voucher (`untaxed_tips`, `erp/jde_voucher.py` `pst_owed`, B-3334). The report, the voucher and
+    the keying sheet judge a tip where it is supplied as the Tax check did when the invoice was coded: its ship-to,
+    else the place of supply stored with the invoice (D-61), else the vendor's province (B-3805, D-438). Not yet:
+    Saskatchewan's tips are still counted, as before; an imposed gratuity in Quebec whose words don't say so is taken
+    as a tip; with a ship-to outside Canada printed, the Tax check and the report name our province, but the report
+    still judges the tip in the vendor's, the voucher's province.
 - **T-34** · confirmed · A supply bears no GST/HST when it is exempt (GST/HST does not apply: e.g. most services of
   financial institutions, music lessons, legal aid), zero-rated (taxable at 0%: e.g. basic groceries, prescription
   drugs), or made by a small supplier, one whose taxable supplies stay within $30,000 over four consecutive calendar
@@ -404,7 +408,11 @@ advice: a company's tax team has the last word.
     beginning with E and where no PST or QST is due, it is information, and its lines are marked Exempt as it is read
     (`ai/pipeline.py` `_exempt_by_supplier`, D-410); in BC, Saskatchewan, Manitoba and Quebec nothing changes, and
     a line marked so as it was read goes back to "No tax charged" at the next check once the invoice is supplied
-    there (`_exempt_marks_that_stand`, B-3670).
+    there (`_exempt_marks_that_stand`, B-3670). A tax legend or cell that marks a line exempt from one tax only
+    ("E = PST exempt") makes it exempt from that tax alone, the others it carries worked out from its amounts
+    (`coding/line_tax.py` `_exempt_from`, B-3838); the PST of a vendor that does not collect it is still due on it
+    (B-715), a person looks, and one that carries no tax is Exempt (B-3852), to check where the invoice adds up only
+    by this closer reading (B-3890).
 
 ## Place of supply
 
@@ -438,6 +446,18 @@ advice: a company's tax team has the last word.
     province's HST on one invoice it is two pay items, held to key by hand, said as one province's HST with and
     without the rebate, the 5% pay item on the GST-only tax area (`_two_tax_areas`, B-3218). Not yet: the tax
     check does not tell which goods qualify, so it is said the same for a wrong tax charged.
+- **T-38** · confirmed · A taxable supply bears one federal rate, by its place of supply (T-14): the GST at 5% where
+  it is made in a non-participating province (Alberta, BC, Saskatchewan, Manitoba, Quebec, the territories), the HST
+  at the province's rate (its federal part included) where it is made in a participating one (Ontario 13%, Nova
+  Scotia 14%, New Brunswick, Newfoundland and Labrador and Prince Edward Island 15%); never both on one supply. The
+  CRA's own rate table has one "GST/HST" rate per province: "GST/HST" (in French "TPS/TVH") names that one tax,
+  whichever applies where the supply is made.
+  - Sources: <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-place-supply.html>;
+    <https://www.canada.ca/en/revenue-agency/services/tax/businesses/topics/gst-hst-businesses/charge-collect-which-rate/calculator.html>
+  - AP Coder: a tax legend or a line's tax cell that says "GST/HST" or "TPS/TVH" codes the line with the one of the
+    two the invoice charges; an invoice that charges both (lines for two provinces) leaves the line to its amounts,
+    and one that charges neither marks it with an HST not charged, which the checks say (`coding/line_tax.py`
+    `_federal`, B-3877).
 
 ## Between companies, holdbacks and construction
 

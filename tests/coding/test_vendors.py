@@ -65,6 +65,36 @@ def test_first_invoice_from_a_vendor_is_noted_without_penalty(tmp_path, ground_t
     assert report.adjusted_confidence == report.model_confidence  # info costs nothing
 
 
+def test_a_vendor_is_new_until_an_invoice_of_it_is_approved_or_jd_edwards_supplier_list_has_it(
+    tmp_path, ground_truth, reference
+):
+    """VENDOR_NEW keeps a vendor's invoices from going through with no person until someone has vouched for the
+    vendor: an invoice of it waiting in review, or one rejected, does not; nor does a vendor AP saved by hand on the
+    Vendors page, which is not in JD Edwards' supplier list. An approved invoice does, and so does that list."""
+    store = Store(tmp_path / "ap.db")
+    store.add_invoice(tmp_path / "o.pdf", {**ground_truth, "vendor_name": "Some Other Vendor Ltd.",
+                                           "invoice_number": "OTHER-1"}, {})  # fmt: skip
+    store.save_vendor("northwind it solutions", "Northwind IT Solutions Inc.",
+                      expected_gst=ground_truth["gst_hst_registration_number"])  # fmt: skip
+    codes, _ = _codes(store, _variant(ground_truth, "N-1"), reference)
+    assert codes.get("VENDOR_NEW") == "info"  # saved by hand: no supplier JD Edwards knows
+    waiting = store.add_invoice(tmp_path / "w.pdf", _variant(ground_truth, "N-2"), {})
+    rejected = store.add_invoice(tmp_path / "r.pdf", _variant(ground_truth, "N-3"), {})
+    store.reject_invoice(rejected, "jane", "not ours")
+    codes, report = _codes(store, _variant(ground_truth, "N-4"), reference)
+    assert codes.get("VENDOR_NEW") == "info"
+    assert "approved yet" in next(i.message for i in report.issues if i.code == "VENDOR_NEW")
+    store.approve_invoice(waiting, _variant(ground_truth, "N-2"), "jane")
+    assert "VENDOR_NEW" not in _codes(store, _variant(ground_truth, "N-5"), reference)[0]
+    listed = Store(tmp_path / "listed.db")
+    listed.add_invoice(tmp_path / "o.pdf", {**ground_truth, "vendor_name": "Some Other Vendor Ltd.",
+                                            "invoice_number": "OTHER-1"}, {})  # fmt: skip
+    listed.import_vendor_master([{"vendor_name": ground_truth["vendor_name"], "status": "active", "erp_id": "10001",
+                                  "gst": ground_truth["gst_hst_registration_number"], "status_given": False,
+                                  "terms": None, "default_gl": None}])  # fmt: skip
+    assert "VENDOR_NEW" not in _codes(listed, _variant(ground_truth, "N-1"), reference)[0]
+
+
 def test_same_bill_under_another_vendor_name(tmp_path, ground_truth, reference):
     store = Store(tmp_path / "ap.db")
     first = store.add_invoice(tmp_path / "o.pdf", {**ground_truth, "vendor_name": "Northwind IT Solns"}, {})
@@ -85,6 +115,18 @@ def test_changed_gst_number_is_flagged(tmp_path, ground_truth, reference):
     assert "VENDOR_TAX_NUMBER_CHANGED" not in same  # spacing differences don't count
 
 
+def test_a_changed_gst_number_on_an_invoice_still_waiting_vouches_for_nothing(tmp_path, ground_truth, reference):
+    """The vendor's usual GST/HST number is the one on its approved invoices: a second bill with the same changed
+    number is flagged too, though the first one with it is still waiting in review."""
+    store = Store(tmp_path / "ap.db")
+    _approved(store, _variant(ground_truth, "A-1", date="2026-06-01"), tmp_path, "a.pdf")
+    store.add_invoice(tmp_path / "b.pdf", _variant(ground_truth, "A-2", gst="987654321 RT0001"), {})  # in review
+    codes, report = _codes(store, _variant(ground_truth, "A-3", gst="987654321 RT0001"), reference)
+    assert codes.get("VENDOR_TAX_NUMBER_CHANGED") == "error"
+    said = next(i.message for i in report.issues if i.code == "VENDOR_TAX_NUMBER_CHANGED")
+    assert "987654321 RT0001" in said and "123456782" in said
+
+
 def test_unusual_amount_and_same_amount_different_number(tmp_path, ground_truth, reference):
     store = Store(tmp_path / "ap.db")
     for i, date in enumerate(["2026-05-01", "2026-06-01", "2026-07-01"]):
@@ -95,6 +137,15 @@ def test_unusual_amount_and_same_amount_different_number(tmp_path, ground_truth,
     assert codes.get("POSSIBLE_DUPLICATE_AMOUNT") == "warning"
     far, _ = _codes(store, _variant(ground_truth, "NEW-10", total=1000.0, date="2026-12-15"), reference)
     assert "POSSIBLE_DUPLICATE_AMOUNT" not in far  # monthly fees months apart are normal
+
+
+def test_the_same_total_under_a_new_number_a_month_and_a_half_later_is_still_flagged(tmp_path, ground_truth, reference):
+    """A bill sent again under a new number often comes a month or more after the first: within 45 days of an
+    approved one of the same total it is flagged (months apart, a monthly fee, it is not: the test above)."""
+    store = Store(tmp_path / "ap.db")
+    _approved(store, _variant(ground_truth, "R-1", total=1000.0, date="2026-07-01"), tmp_path, "r1.pdf")
+    codes, report = _codes(store, _variant(ground_truth, "R-2", total=1000.0, date="2026-08-15"), reference)
+    assert codes.get("POSSIBLE_DUPLICATE_AMOUNT") == "warning" and report.requires_review
 
 
 def test_vendor_on_hold_blocks(tmp_path, ground_truth, reference):
@@ -226,6 +277,24 @@ def test_a_vendor_master_with_only_the_business_number(tmp_path, ground_truth, r
     assert "VENDOR_MATCHED_BY_TAX_NUMBER" in codes and "VENDOR_NOT_IN_MASTER" not in codes
 
 
+def test_a_name_not_in_the_vendor_master_is_matched_only_by_a_suppliers_own_gst_hst_number(
+    tmp_path, ground_truth, reference
+):
+    """An invoice under a name the vendor master does not have is taken for a supplier of it by that supplier's own
+    GST/HST number; another GST/HST account of the same business is not the supplier's, so a person picks the vendor
+    (VENDOR_NOT_IN_MASTER)."""
+    store = Store(tmp_path / "ap.db")
+    row = {"vendor_name": ground_truth["vendor_name"], "gst": "123456782RT0001", "status": "active",
+           "status_given": False, "erp_id": "10001", "terms": None, "default_gl": None}  # fmt: skip
+    store.import_vendor_master([row])
+    renamed = {**_variant(ground_truth, "A-1"), "vendor_name": "NW IT Sol."}
+    codes, _ = _codes(store, renamed, reference)
+    assert "VENDOR_MATCHED_BY_TAX_NUMBER" in codes and "VENDOR_NOT_IN_MASTER" not in codes
+    codes, _ = _codes(store, {**renamed, "invoice_number": "A-2", "gst_hst_registration_number": "123456782 RT0002"},
+                      reference)  # fmt: skip
+    assert codes.get("VENDOR_NOT_IN_MASTER") == "error" and "VENDOR_MATCHED_BY_TAX_NUMBER" not in codes
+
+
 def test_a_vendor_not_in_the_master_offers_the_suppliers_whose_name_starts_with_its_first_word(
     tmp_path, ground_truth, reference
 ):
@@ -323,6 +392,27 @@ def test_a_held_vendors_gst_number_or_bank_account_on_an_invoice_coded_to_anothe
     elsewhere = {"gst_hst_registration_number": "", "remit_bank_account": ""}  # nothing of the held vendor's
     other = InvoiceCoding.model_validate({**moved.model_dump(), **elsewhere})
     assert moved_off_hold(store, {**read, **elsewhere}, other) == []
+
+
+def test_a_held_vendors_bank_account_typed_on_the_review_screen_of_another_vendors_invoice_is_said(
+    tmp_path, ground_truth
+):
+    """D-142: nothing of the held vendor read off the page, but the bank account on the review screen is the one its
+    approved invoices were paid to: the invoice is still the held vendor's, and only someone who may lift holds
+    approves it."""
+    from ap_coder.coding.vendors import moved_off_hold
+
+    store = Store(tmp_path / "ap.db")
+    held = {**ground_truth, "remit_bank_account": "004-12345-1234567"}
+    first = store.add_invoice(tmp_path / "a.pdf", held, {})
+    store.approve_invoice(first, held, "jane")
+    store.save_vendor(store.vendor_key_for(held["vendor_name"]), held["vendor_name"], "on_hold")
+    read = {**ground_truth, "vendor_name": "Harbour Point Supply Ltd", "invoice_number": "H-1",
+            "gst_hst_registration_number": "", "remit_bank_account": ""}  # fmt: skip
+    typed = InvoiceCoding.model_validate({**read, "remit_bank_account": "Transit 12345 Inst 004 Account 1234567"})
+    [(severity, code, message)] = moved_off_hold(store, read, typed)
+    assert (severity, code) == ("error", "VENDOR_CHANGED_FROM_HELD") and "bank account" in message
+    assert moved_off_hold(store, read, InvoiceCoding.model_validate(read)) == []
 
 
 def test_with_thousands_of_vendors_on_hold_only_the_ones_an_invoice_could_be_are_compared(tmp_path, monkeypatch):

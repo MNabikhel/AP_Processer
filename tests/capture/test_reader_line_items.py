@@ -56,6 +56,27 @@ def test_page_subtotals_and_balances_carried_between_pages_are_no_lines():
         assert _read(words) == [("Bearing 6205-2RS", 4.0, 10.31, 41.24), ("Copy paper", 10.0, 38.65, 386.5)], label
 
 
+def test_a_row_starting_as_a_carried_sum_does_is_read_as_a_line_only_for_a_caller_that_proves_it():
+    """ "Suite 210 base rent | 1 | 4,250.00 | 4,250.00" starts as French "Suite" (continued) does: no line, unless the
+    caller asks (``maybe``), which gathers it. Never a row without its own quantity and price, one worded as nothing
+    but a carried sum is, or a subtotal (B-3802)."""
+    for desc, cells, a_line in (("Suite 210 base rent", ("1", "4,250.00", "4,250.00"), True),
+                                ("Report preparation", ("34", "125.00", "4,250.00"), True),
+                                ("Report preparation", ("30", "125.00", "4,250.00"), False),
+                                ("Balance brought forward", ("1", "4,250.00", "4,250.00"), False),
+                                ("Montant reporté", ("1", "4,250.00", "4,250.00"), False)):  # fmt: skip
+        doc = _layout(_words(*HEADINGS, *_row(0.24, "Site visit", "1", "640.00", "640.00"), *_row(0.26, desc, *cells)))
+        maybe: list = []
+        assert [li.amount for li in read_line_items(doc)] == [640.0], desc
+        read = [li.amount for li in read_line_items(doc, maybe=maybe)]
+        assert (read, [li.description for li in maybe]) == (([640.0, 4250.0], [desc]) if a_line else ([640.0], [])), (
+            desc
+        )
+    alone = _words(*HEADINGS, *_row(0.24, "Site visit", "1", "640.00", "640.00"), ("Report", 0.10, 0.15, 0.26),
+                   ("640.00", 0.852, 0.90, 0.26))  # fmt: skip
+    assert [li.amount for li in read_line_items(_layout(alone), maybe=[])] == [640.0]
+
+
 # A table whose column headings the reader doesn't know (German: "Bezeichnung", "Menge", "Einzelpreis", "Betrag"),
 # found by the table finder, with the invoice's totals inside the box found: rows read by their amount column.
 FOREIGN = [("Bezeichnung", 0.10, 0.20, 0.30), ("Menge", 0.50, 0.55, 0.30), ("Einzelpreis", 0.62, 0.72, 0.30),

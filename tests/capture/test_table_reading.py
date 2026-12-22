@@ -26,9 +26,11 @@ from ap_coder.capture.reader import inside_tables, read_line_items, straightened
 from ap_coder.capture.supplier import AUTONOMOUS, HEADER_PROVEN_SOFT, should_auto_approve
 from ap_coder.capture.tables import text_table_items, vertical_rules
 from ap_coder.capture.types import VERIFIED, Box, CaptureResult, DocLayout, FieldResult, LineReading, PageLayout, Word
+from ap_coder.coding.bulk import AFTER_PROCESSING
 from ap_coder.ops import offline
-from ap_coder.ops.help import help_for
+from ap_coder.ops.help import CHECKS, help_for
 from tests.conftest import SAMPLES
+from tests.pdfs import text_pdf
 
 STEM = "harbourview_NS_HST_HPS-2026-0347"
 PDF = SAMPLES / f"{STEM}.pdf"
@@ -288,6 +290,134 @@ def test_the_pdfs_own_table_reads_columns_and_wrapped_descriptions(tmp_path, rul
     ]
     assert {li.source for li in items} == {"text table"}
     assert text_table_items(pdf, DocLayout(doc.pages, "ocr")) == []  # a scan has no text layer to read
+
+
+# --- a row starting as a sum carried over does ("Suite", "Report", "Continued") --------------------------------------
+
+
+def _pages(where: Path, *pages: list[tuple], subtotal: float, unread: int = 0) -> Path:
+    """An Ontario invoice with Description / Qty / Rate / Amount columns on each page, each page's rows (description,
+    quantity, rate, amount; None: not printed), then the subtotal, HST 13% and the total. ``unread``: a page whose
+    headings are not printed, so its rows are not read as lines."""
+    cells = [(50, 40, "Harbourfront Property Services Inc."), (400, 40, "INVOICE"), (400, 54, "Invoice No: HP-2210"),
+             (400, 68, "Invoice Date: 2026-05-04"), (50, 82, "HST Reg: 123456782 RT0001")]  # fmt: skip
+    for n, rows in enumerate(pages, 1):
+        y = 120
+        heads = ((50, "Description"), (330, "Qty"), (400, "Rate"), (500, "Amount")) if n != unread else ()
+        cells += [(x, y, text, 10, n) for x, text in heads]
+        for desc, qty, rate, amount in rows:
+            y += 16
+            cells.append((50, y, desc, 10, n))
+            cells += [(x, y, f"{v:,.2f}" if x > 330 else f"{v:g}", 10, n)
+                      for x, v in ((330, qty), (400, rate), (500, amount)) if v is not None]  # fmt: skip
+    tax = round(subtotal * 0.13, 2)
+    for i, (label, v) in enumerate((("Subtotal", subtotal), ("HST 13%", tax), ("Total", subtotal + tax))):
+        cells += [(380, y + 30 + 16 * i, label, 10, n), (500, y + 30 + 16 * i, f"{v:,.2f}", 10, n)]
+    return text_pdf(where / "inv.pdf", cells, pages=len(pages))
+
+
+def _lines_said(pdf: Path, **more) -> tuple[list[tuple], list[str]]:
+    """The lines read (description, amount), and the findings' words of a line that starts as a carried sum does."""
+    r = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), **{"tables": False, **more})
+    said = [(severity, words) for severity, code, words in review_issues(r, "CAD") if code == "CARRIED_WORD_LINE"]
+    assert all(severity == "warning" for severity, _ in said)
+    return [(li.description, li.amount) for li in r.line_items], [words for _, words in said]
+
+
+VISIT, LAB = ("Site visit", 1, 640.0, 640.0), ("Lab analysis", 2, 155.0, 310.0)
+
+
+@pytest.mark.parametrize("desc", ["Suite 210 base rent - May", "Report preparation", "Continued groundwater monitoring",
+                                  "Suite 210 loyer de base - mai", "Report de rendez-vous"])  # fmt: skip
+def test_a_line_starting_with_a_carried_word_is_read_when_the_subtotal_proves_it_and_a_person_is_told(tmp_path, desc):
+    """B-3802: "Suite 210 base rent | 1 | 4,250.00 | 4,250.00" was dropped as a sum carried from page to page. The
+    lines add up to the subtotal only with it: it is a line, and a warning names it for a person."""
+    lines, said = _lines_said(_pages(tmp_path, [VISIT, (desc, 1, 4250.0, 4250.0), LAB], subtotal=5200.0))
+    assert lines == [("Site visit", 640.0), (desc, 4250.0), ("Lab analysis", 310.0)]
+    assert len(said) == 1 and desc in said[0] and "4,250.00" in said[0] and "5,200.00" in said[0]
+    assert "CARRIED_WORD_LINE" in CHECKS and "CARRIED_WORD_LINE" in AFTER_PROCESSING  # kept when checked again
+    # Every row starting so: every line read, where none was and the invoice was one line for its subtotal.
+    every = [(f"{desc} {n}", 1, amount, amount) for n, amount in ((1, 4250.0), (2, 640.0), (3, 310.0))]
+    lines, said = _lines_said(_pages(tmp_path, every, subtotal=5200.0))
+    assert [amount for _, amount in lines] == [4250.0, 640.0, 310.0] and len(said) == 1
+
+
+@pytest.mark.parametrize("label", ["Report", "Report antérieur", "Report du mois précédent", "Suite 2/3",
+                                   "Suite T.S.V.P.", "Continued from Page1", "Continued - running amount",
+                                   "Reporté"])  # fmt: skip
+def test_a_carried_sum_is_no_line_whatever_its_words_and_whatever_it_prints(tmp_path, label):
+    """The subtotal settles it, not the words: a carried row printing 1 and its sum as the rate too, of one line or
+    more, at a page's foot, at the top of the next or both, is no line, and nothing is said (B-3876)."""
+    for first in ([VISIT], [VISIT, LAB]):
+        carried = sum(row[3] for row in first)
+        row = (label, 1, carried, carried)
+        want = [(d, amount) for d, _, _, amount in first] + [("Drafting", 1000.0)]
+        for pages in (([*first, row], [("Drafting", 8, 125.0, 1000.0)]),
+                      (first, [row, ("Drafting", 8, 125.0, 1000.0)]),
+                      ([*first, row], [row, ("Drafting", 8, 125.0, 1000.0)])):  # fmt: skip
+            assert _lines_said(_pages(tmp_path, *pages, subtotal=carried + 1000.0)) == (want, []), pages
+
+
+def test_a_row_starting_with_a_carried_word_the_figures_do_not_prove_stays_out(tmp_path):
+    """As before, the lines left short of the subtotal for a person: the lines do not add up with the row either; it is
+    the first line read, so it may carry the lines of a page not read, or missing from the file; or it is the sum of
+    the lines just above it, so it may carry them, and as much again was not read."""
+    report = ("Report", 1, 640.0, 640.0)
+    for pages, subtotal, unread, want in (
+        (([VISIT, ("Suite 210 base rent", 1, 4250.0, 4250.0), LAB],), 5300.0, 0, [640.0, 310.0]),
+        (([VISIT], [report, LAB]), 950.0, 1, [310.0]),
+        (([report, LAB],), 950.0, 0, [310.0]),
+        (([VISIT, report], [VISIT]), 1280.0, 2, [640.0]),
+        (([LAB, VISIT, report], [VISIT]), 1590.0, 2, [310.0, 640.0]),
+    ):
+        lines, said = _lines_said(_pages(tmp_path, *pages, subtotal=subtotal, unread=unread))
+        assert ([amount for _, amount in lines], said) == (want, []), pages
+
+
+@pytest.mark.parametrize("label", ["Report du solde précédent", "Report de solde", "Report antérieur",
+                                   "Report du mois précédent", "Report solde impayé", "Report facture HP-2104",
+                                   "Continued arrears"])  # fmt: skip
+def test_an_earlier_balance_carried_into_the_invoice_is_never_a_line_the_subtotal_proves(tmp_path, label):
+    """B-3889: "Report du solde précédent | 1 | 200.00 | 200.00" is what an earlier invoice still owes. The subtotal
+    holds it, so the lines add up only with it: it was read as a line of this invoice, to be paid twice, where the lines
+    left short kept the invoice from being approved."""
+    lines, said = _lines_said(_pages(tmp_path, [VISIT, LAB, (label, 1, 200.0, 200.0)], subtotal=1150.0))
+    assert (lines, said) == ([("Site visit", 640.0), ("Lab analysis", 310.0)], [])
+
+
+@pytest.mark.parametrize("label", ["Report du solde précédent", "Report on water balance", "Report facture HP-2104"])
+def test_an_earlier_balance_is_named_when_every_row_starts_as_a_carried_sum_does(tmp_path, label):
+    """B-3895: B-3889 left the balance's row out here too: no row was read, and the invoice was one line for its whole
+    subtotal, the 200.00 in it, and nothing said so. Each row is a line, and the warning names them."""
+    rent, balance = ("Suite 210 base rent", 1, 4250.0, 4250.0), (label, 1, 200.0, 200.0)
+    for rows in ([rent, balance], [balance, rent], [balance]):
+        lines, said = _lines_said(_pages(tmp_path, rows, subtotal=sum(row[3] for row in rows)))
+        assert lines == [(d, amount) for d, _, _, amount in rows], rows
+        assert len(said) == 1 and all(row[0] in said[0] for row in rows) and "earlier invoice's balance" in said[0]
+    # The subtotal without it: no line, as beside other lines.
+    lines, said = _lines_said(_pages(tmp_path, [rent, balance], subtotal=4250.0))
+    assert lines == [("Suite 210 base rent", 4250.0)] and len(said) == 1 and label not in said[0]
+
+
+def test_a_line_starting_with_a_carried_word_is_compared_with_the_page_readers_reading_of_it(tmp_path):
+    """OvisOCR2 leaves the row out as the page's reading does: both are read again with it, and compared again."""
+    pdf = _pages(tmp_path, [VISIT, ("Report preparation", 34, 125.0, 4250.0), LAB], subtotal=5200.0)
+    table = ("| Description | Qty | Rate | Amount |\n|---|---|---|---|\n| Site visit | 1 | 640.00 | 640.00 |\n"
+             "| Report preparation | 34 | 125.00 | {} |\n| Lab analysis | 2 | 155.00 | 310.00 |\n\n"
+             "Subtotal 5,200.00\n\nHST 13% 676.00\n\nTotal 5,876.00\n")  # fmt: skip
+    for amount, same in (("4,250.00", True), ("4,350.00", False)):
+        r = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=False, page_text=[table.format(amount)])
+        assert [li.amount for li in r.line_items] == [640.0, 4250.0, 310.0]
+        assert [c["ok"] for c in r.checks if c["code"] == "LINE_ITEMS_AGREE"] == [same]
+        assert all(("vlm" in li.agreed) == same for li in r.line_items)
+    # On a scan the page reader's words are taken: the row is named in them, whatever OCR read.
+    scan = build_layout(pdf)
+    scan.source = "ocr"
+    for word in scan.pages[0].words:
+        word.text = "preparat1on" if word.text == "preparation" else word.text
+    scan.pages[0].lines = layout.group_lines(scan.pages[0].words, 1)
+    lines, said = _lines_said(pdf, layout=scan, page_text=[table.format("4,250.00")])
+    assert lines[1] == ("Report preparation", 4250.0) and len(said) == 1 and "“Report preparation” 4,250.00" in said[0]
 
 
 # --- two readers compared row by row --------------------------------------------------------------------------------

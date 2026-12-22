@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 import threading
 import weakref
 import zlib
@@ -52,11 +53,14 @@ from ..chart import (
 )
 from ..keys import company_code
 from . import dialect
-from ._base import _held_connections, _in_list
+from ._base import _held_connections, _in_list, fold_text
 
 HASH_KEY = "chart_hash"  # the chart's mark of its latest change (``chart.HASH_KEY``, which imports this module)
 OFFERED = "chart offered"  # what ``IndexedPairs._offered_once`` keeps in ``learned_whole`` (``Store.keep_learned``)
 ACCOUNTS_KEPT = 20_000  # the accounts asked lately, each kept with its description and posting edit code
+# The business units of the GL codes asked lately (``bus_of``), of all of them together: 8 bytes each, their texts
+# shared (160 codes offered on 1,200 business units: 1.6 MB)
+UNITS_KEPT = 200_000
 SEARCH_MOST = 50  # an Account box's search: the accounts it draws at most (more are found by typing more)
 
 
@@ -111,9 +115,11 @@ class IndexedPairs:
         # Every thread's own connection open now, for ``close`` (one of a thread that has ended is closed with it).
         self._own: weakref.WeakSet[_Own] = weakref.WeakSet()
         self._kept: OrderedDict[tuple[str, str], tuple[str, str, str] | None] = OrderedDict()
+        self._on: OrderedDict[str, tuple[str, ...]] = OrderedDict()  # (the business units of a GL code: ``bus_of``)
         self._units: tuple[dict[str, str], set[str], dict[str, str], dict[str, str], set[str]] | None = None
         self._offered: tuple[frozenset[str], tuple[str, ...]] | None = None
         self._of_company: dict[str, frozenset[str]] | None = None
+        self._folded: dict[str, str] | None = None  # (each business unit's name folded: ``_folded_names``)
         self._searched: tuple[frozenset[str], frozenset[str]] | None = None
         self._tally: Counter[str] | None = None
         self._held: frozenset[str] = frozenset()  # (the reasons that hold an account back: ``held_for``)
@@ -194,6 +200,13 @@ class IndexedPairs:
             skipped = {bu: word for bu, name in names.items() if (word := skip_word(name, self.settings.skip_words))}
             self._units = (names, closed, companies, skipped, listed)
         return self._units
+
+    def _folded_names(self) -> dict[str, str]:
+        """{business unit: its name folded by ``fold_text``}, the Account box's search compares the words typed with:
+        folded once, not again for each word of each keystroke (a name with an accent takes 20 times ``upper``)."""
+        if self._folded is None:
+            self._folded = {bu: fold_text(name) for bu, name in self._unit_facts()[0].items()}
+        return self._folded
 
     def _unit_held(self, bu: str, company: str) -> bool:
         """Whether nothing on business unit ``bu`` is offered, whatever the account (its own ``company`` given): it is
@@ -320,8 +333,25 @@ class IndexedPairs:
 
     def bus_of(self, code: Any) -> tuple[str, ...]:
         """The business units a GL code is offered on, in order (``chart_accounts_code``; what may be posted to and is
-        not closed told by SQLite, the units held back for their name and the accounts never offered here)."""
+        not closed told by SQLite, the units held back for their name and the accounts never offered here). The codes
+        asked lately are kept, as the accounts are (``_found``; B-4254); inside a write under way they are read afresh
+        and not kept: it may yet be undone (B-4257)."""
         code = _gl(code)
+        held = _held_connections().get(str(self._store.path))
+        if held is not None and held.conn.in_transaction:
+            return self._bus_of(code)
+        with self._lock:
+            if code in self._on:
+                self._on.move_to_end(code)
+                return self._on[code]
+        on = self._bus_of(code)
+        with self._lock:
+            self._on[code] = on
+            while len(self._on) > 1 and sum(len(units) + 1 for units in self._on.values()) > UNITS_KEPT:
+                self._on.popitem(last=False)
+        return on
+
+    def _bus_of(self, code: str) -> tuple[str, ...]:
         obj, sub = split_code(code)
         if not obj:
             return ()
@@ -333,7 +363,7 @@ class IndexedPairs:
         with self._reader() as conn:
             rows = conn.execute(sql, (obj, sub, postable, *ACTIVE)).fetchall()
         return tuple(
-            bu
+            sys.intern(bu)
             for bu, company in rows
             if not self._unit_held(bu, company) and not (patterns and _never_offered(patterns, bu, code))
         )
@@ -491,8 +521,16 @@ class IndexedPairs:
         """The offered accounts whose account string, description or business unit's name has every word ``typed``
         ([[account string, description, business unit's name], ...], at most ``most``): a word of digits is found at
         the start of the business unit, the object or the subsidiary (or the string with its dots); another, in the
-        description or the business unit's name. ``units``: one company's business units alone (D-267)."""
-        words = [w for w in typed.replace(".", " ").upper().split() if w][:6]
+        description or the business unit's name, accents and the case of any letter aside (B-3812). ``units``: one
+        company's business units alone (D-267)."""
+        # (each word, and whether it has a digit: told as typed, "\u00bd" folding to "1\u20442", B-3821)
+        words: list[tuple[str, bool]] = []
+        for word in typed.replace(".", " ").split():
+            if any(c.isdigit() for c in word):
+                words.append((word.upper(), True))
+            elif folded := fold_text(word).strip():  # (a lone accent mark folds to "": left out, as a space is)
+                words.append((folded, False))
+        words = words[:6]
         if not words:
             return []
         names = self._unit_facts()[0]
@@ -523,16 +561,16 @@ class IndexedPairs:
             if company is not None:
                 clauses.append(company[0])
                 params += company[1]
-        for word in words:
-            if any(c.isdigit() for c in word):
+        for word, digits in words:
+            if digits:
                 # (the last two: typed without its dots, "14509309")
                 starts = ("bu", "object", "subsidiary", "object || subsidiary", "bu || object || subsidiary")
                 clauses.append(f"({' OR '.join(dialect.like(s) for s in starts)})")
                 params += [f"{word}%"] * len(starts)
             else:  # (of the business units searched alone, every one so named: B-2742)
-                named = sorted(bu for bu, name in names.items() if word in name.upper()
+                named = sorted(bu for bu, name in self._folded_names().items() if word in name
                                and (searched is None or bu in searched))  # fmt: skip
-                clauses.append(f"({dialect.like('description')} OR {_in_list('bu')})")
+                clauses.append(f"({dialect.like_folded('description')} OR {_in_list('bu')})")
                 params += [f"%{word}%", json.dumps(named)]
         clauses.append(_in_list("posting_edit"))
         params.append(json.dumps(list(self.settings.postable_codes)))

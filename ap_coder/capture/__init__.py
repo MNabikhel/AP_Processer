@@ -16,6 +16,7 @@ reader, the vendor master as a check), ``types``. Touchless: ``supplier`` (each 
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
 import logging
 import math
@@ -27,7 +28,16 @@ from .confidence import LABELS, TAKEN_OFF_REASON, TAX_FIELDS, fuse
 from .instructions import addressed_to_software
 from .layout import IMAGE_EXTENSIONS, CannotRead, build_layout, ocr_available, read_pages
 from .locate import OTHER_LABEL, OWN_LABEL, labels_beside, locate, ocr_copy
-from .normalize import find_amounts
+from .normalize import (
+    _EXCHANGE,
+    _FOR_REFERENCE,
+    _PAYMENT_NOTE,
+    _TOTAL_LABEL,
+    _codes_in_order,
+    currency_statements,
+    find_amounts,
+    looks_like_money,
+)
 from .not_invoice import not_an_invoice, several_invoices
 from .reader import (
     STRAIGHTEN_FROM,
@@ -39,6 +49,7 @@ from .reader import (
     read_line_items,
     sign_to_confirm,
     without_account_rows,
+    without_balances,
 )
 from .reader.progress import layout_rows, read_progress
 from .types import (
@@ -442,7 +453,7 @@ def _choose_lines(layout: DocLayout, fields: dict[str, FieldResult], own: list[L
     if not vlm or not targets or not _adds_up(vlm, targets):
         return own
     if not _adds_up(own, targets):
-        return _boxed_rows(layout, vlm)
+        return _boxed_rows(layout, _taxes_that_add_up(vlm, fields))
     same = len(own) == len(vlm) and all(
         a.amount is not None and b.amount is not None and abs(a.amount - b.amount) <= 0.005
         for a, b in zip(own, vlm, strict=True)
@@ -453,6 +464,28 @@ def _choose_lines(layout: DocLayout, fields: dict[str, FieldResult], own: list[L
                             taxes_read=a.taxes_read)
                 for a, b in zip(own, vlm, strict=True)]  # fmt: skip
     return own
+
+
+def _taxes_that_add_up(items: list[LineReading], fields: dict[str, FieldResult]) -> list[LineReading]:
+    """``items`` with only the tax columns (``LineReading.taxes_read``) whose amounts read add up to the invoice's
+    own amount of a tax the column can name: a column that doesn't was misread somewhere, and an amount read sets a
+    line's tax code (``bridge.printed_taxes``)."""
+    from .bridge import TAX_FIELD
+
+    charged = {}
+    for tax, name in TAX_FIELD.items():
+        fr = fields.get(name)
+        if fr is not None and fr.status != MISSING and isinstance(fr.value, (int, float)):
+            charged[tax] = abs(float(fr.value))
+    kept = set()
+    for column in {name for li in items for name in li.taxes_read or {}}:
+        read = abs(round(sum(li.taxes_read[column] for li in items
+                             if li.taxes_read and li.taxes_read.get(column) is not None), 2))  # fmt: skip
+        names = {"GST": ("GST", "HST"), "HST": ("HST", "GST"), "TAX": tuple(charged)}.get(column, (column,))
+        if any(abs(read - charged[tax]) <= 0.011 for tax in names if tax in charged):
+            kept.add(column)
+    return [dataclasses.replace(li, taxes_read={k: v for k, v in li.taxes_read.items() if k in kept} or None)
+            if li.taxes_read else li for li in items]  # fmt: skip
 
 
 def _to_subtotal(items: list[LineReading], targets: list[float]) -> list[LineReading]:
@@ -517,7 +550,6 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
     account in it (a statement's or a bill's summary: "Previous balance 215.00 | New charges 882.00 | Total amount
     due 1,097.00"): this invoice's total leaves that balance out, which a person confirms (a warning,
     ``bridge.review_issues``). None when the page prints no such amount."""
-    from .normalize import looks_like_money
     from .reader import _LABELS, _distracted, plain
 
     fr = fields.get("grand_total")
@@ -548,6 +580,171 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
             "detail": f"the page also prints an amount due of {max(due):,.2f}, more than this invoice's total of "
                       f"{total:,.2f}: it takes in the supplier's account ({named}), left out. That earlier balance is "
                       "no charge of this invoice; check that the total is this invoice's alone"}  # fmt: skip
+
+
+CURRENCY_CHECK = "CURRENCY_OF_TOTAL"  # the page's amounts say another currency than the one read (``currency_check``)
+
+
+# An amount given in the currency read, over the total, when it may be that total converted: more for a Canadian amount
+# of a US-dollar or euro total; for an amount in one of those, less of a Canadian total, more of a euro's or a pound's.
+# Clear of a total less its holdback and of a half paid as a deposit.
+CONVERTED_TO_CAD, CONVERTED_FROM_CAD = ((1.17, 1.92),), ((0.52, 0.86), (1.04, 1.45))
+
+_CODE_ALONE = re.compile(r"\W*[A-Za-z]{3}\W*")
+_WORDS = re.compile(r"[^\W\d_]")
+# Words of a total's label the reader's own do not know, beside an amount alone ("Net à payer (CAD)").
+_TO_PAY = re.compile(r"\bPAY(?:ABLE|ER)?\b|\bOW(?:ING|ED)\b|\bD[UÛ]E?\b|\bNET\b|AMOUNT|MONTANT|BALANCE|SOLDE")
+_SENTENCE_END = re.compile(r"[.;!?]\s+(?=[^\W\d_])")
+_SAID_OF_ALL = re.compile(r"\b(?:ALL|TOUS|TOUTES)\b|(?:CURRENCY|DEVISE|MONNAIE)\W*[A-Z]{3}$")
+_CONVERTED_NOTE = re.compile(r"CONVERT|APPROX|INDICATI")
+
+
+def _amounts(text: str) -> list[float]:
+    return [abs(v) for v, a, b in find_amounts(text) if looks_like_money(text[a:b])]
+
+
+def _of_the_total(label: str, own: str) -> bool:
+    """Whether ``label``, the nearest words at the left of the total's own run of text (``own``), are its label: a
+    code alone, a total's label, or words to pay by beside an amount alone; never a note ("Wire USD: 004-10202")."""
+    from .reader import _LABELS, _distracted, plain
+
+    text, p = label.upper(), plain(label).strip()
+    if _CODE_ALONE.fullmatch(label):
+        return True
+    if _amounts(label):
+        return False
+    known = any(rx.match(p) for rx, _s in _LABELS["grand_total"]) and not _distracted("grand_total", p)
+    return bool(known or _TOTAL_LABEL.search(text)) or (
+        not _WORDS.search(own) and bool(_TO_PAY.search(text)) and not _PAYMENT_NOTE.search(text))  # fmt: skip
+
+
+def _states_currency(before: str, after: str) -> bool:
+    """Whether the statement of a currency between ``before`` (its own words last) and ``after``, the rest of its
+    sentence, says it of the invoice: of all its amounts ("All prices in USD, freight extra", "Currency: USD"), or
+    with nothing more ("Prices in USD"). Not of an amount for reference ("The amount in USD is for information")."""
+    sentence = before + after
+    if _FOR_REFERENCE.search(sentence) or _CONVERTED_NOTE.search(sentence):
+        return False
+    return bool(_SAID_OF_ALL.search(before)) or not (_WORDS.search(after) or _EXCHANGE.search(sentence))
+
+
+def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[str, Any] | None:
+    """The check that a person confirms the currency read, when the page's own amounts contradict it: the total read is
+    printed with another currency's code ("Total CAD 1,130.00"), or all that says the currency read is an amount the
+    total may convert to ("Amount in USD (for reference only): 824.82", its total 1,130.00; ``CONVERTED_FROM_CAD``).
+    Where the page says that currency of the invoice too ("All amounts in USD", ``_states_currency``; "Total USD"), an
+    amount in it is one more amount: a balance after a deposit, a contract's price. The currency stays as read: no
+    words tell which is right (a warning, ``bridge.review_issues``). None when nothing contradicts it."""
+    read, total = fields.get("currency"), fields.get("grand_total")
+    if read is None or total is None or not read.value or not isinstance(total.value, (int, float)) or not total.value:
+        return None
+    said, due = str(read.value).upper(), abs(total.value)
+    own = [abs(fr.value) for f in AMOUNT_FIELDS if (fr := fields.get(f)) and isinstance(fr.value, (int, float))]
+    check = {"code": CURRENCY_CHECK, "ok": True, "fields": [], "severity": "warning", "currency": said}
+    rates = CONVERTED_TO_CAD if said == "CAD" else CONVERTED_FROM_CAD
+    converted: list[float] = []  # the amounts given in the currency read that the total may convert to
+    confirmed = False  # the currency read is said of the invoice, not only of such an amount
+
+    def beside(page: Any, line: Any) -> tuple[list[Any], list[Any]]:
+        """The other lines on its row: at its left and at its right, the nearest first."""
+        row = [o for o in page.lines if o is not line and abs(o.box.cy - line.box.cy) <= line.box.height / 2]
+        return (sorted((o for o in row if o.box.x1 <= line.box.x0), key=lambda o: -o.box.x1),
+                sorted((o for o in row if o.box.x0 >= line.box.x1), key=lambda o: o.box.x0))  # fmt: skip
+
+    for page, line in [(p, ln) for p in layout.pages for ln in p.lines]:
+        text, box = line.text.upper(), line.box
+        of_total = any(b.page == page.number and box.y0 <= b.cy <= box.y1 and box.x0 <= b.cx <= box.x1
+                       for b in total.boxes)  # fmt: skip
+        if of_total and len(_amounts(text)) == 1:  # a total's label at its left ("Wire USD" is none), a code after it
+            left, right = beside(page, line)
+            label = next((o.text for o in left if _WORDS.search(o.text)), "")
+            after = [o.text for o in right if _CODE_ALONE.fullmatch(o.text)]
+            codes = _codes_in_order(" ".join([label if _of_the_total(label, text) else "", text, *after]).upper())
+            if len(codes) == 1 and codes[0] != said:
+                return {**check, "detail": f"the currency read is {said}, but the total of {due:,.2f} is marked "
+                                           f"{codes[0]}: check which currency the invoice is billed in"}  # fmt: skip
+            confirmed = confirmed or codes == [said]
+        for code, end in currency_statements(text):
+            if code != said:
+                continue
+            before, after = _SENTENCE_END.split(text[:end])[-1], _SENTENCE_END.split(text[end:])[0]
+            given = _amounts(after)  # its own sentence's
+            if not given:  # its amount in the next column, with its code or none
+                given = [v for o in beside(page, line)[1][:1]
+                         if not _WORDS.search(re.sub(rf"{said}|US(?=\s*\$)", "", o.text.upper()))
+                         for v in _amounts(o.text)]  # fmt: skip
+            if not given and _states_currency(before, after):
+                confirmed = True
+                continue
+            given = given or _amounts(text[end:])  # past an abbreviation's full stop ("approx. equivalent: 824.82")
+            other = [v for v in given if all(abs(v - o) >= 0.005 for o in own)]
+            confirmed = confirmed or (bool(given) and not other)
+            if len(given) == 1 and other and any(least <= other[0] / due <= most for least, most in rates):
+                converted.append(other[0])
+    if converted and not confirmed:
+        return {**check, "detail": f"the page gives {converted[0]:,.2f} as its amount in {said}, but the total "
+                                   f"read is {due:,.2f}: check which currency that total is in"}  # fmt: skip
+    return None
+
+
+CARRIED_LINE_CHECK = "CARRIED_WORD_LINE"
+
+
+def _may_carry(lines: list[LineReading], at: int) -> bool:
+    """The row at ``at`` may carry the sum of the lines before it: it is the sum of the lines just above it, however
+    many (its page's, or every page's), or no line was read above it, and it may carry lines that were not read."""
+    above = 0.0
+    for li in reversed(lines[:at]):
+        above = round(above + (li.amount or 0.0), 2)
+        if abs(above - (lines[at].amount or 0.0)) <= 0.011:
+            return True
+    return abs(above) < 0.005
+
+
+def _carried_lines(layout: DocLayout, page_text: list[str], fields: dict[str, FieldResult], read: list[LineReading],
+                   ) -> tuple[list[LineReading], list[dict[str, Any]], dict[str, Any] | None]:  # fmt: skip
+    """The lines with the rows no reading keeps because they start as a sum carried from page to page does ("Suite 210
+    base rent", "Report preparation"), when the invoice's own figures prove they are lines; else none: the lines stay
+    as they were (``read``). Never when those add up to the subtotal (or the total less the taxes). The proof:
+    each row's own quantity and price make its amount, with them the lines add up, and none can be a sum of the lines
+    above it (``_may_carry``: 1 x any sum makes that sum, and a sum carried from lines not read adds up too).
+    A row naming an earlier balance is left out first (``without_balances``). With no line read at all, the lines
+    adding up is enough, such a row with them: the invoice would be one line for its whole subtotal, and nothing would
+    say so. With them a warning that names the rows, always, and how the page reader's reading compares
+    (``agreement_check``)."""
+    from .line_items import agree, agreement_check, mark_agreed
+    from .transcript import layout_from_transcript
+
+    targets = _line_targets(fields)
+    if _adds_up(read, targets):
+        return [], [], None
+    on_page: list[LineReading] = []
+    lines = _labelled(read_line_items(layout, maybe=on_page), "words")
+    seen: list[LineReading] = []
+    vlm = _labelled(read_line_items(layout_from_transcript(page_text), maybe=seen), "vlm") if page_text else []
+    rows = {(li.description, li.amount) for li in [*on_page, *seen]}  # (a scan's lines in the page reader's words)
+    chosen = _choose_lines(layout, fields, without_balances(lines, rows), without_balances(vlm, rows))
+    if read or _adds_up(chosen, targets):
+        lines, vlm = without_balances(lines, rows), without_balances(vlm, rows)
+    else:
+        chosen = _choose_lines(layout, fields, lines, vlm)
+    at = [k for k, li in enumerate(chosen) if (li.description, li.amount) in rows]
+    if not at or not _adds_up(chosen, targets) or (read and any(_may_carry(chosen, k) for k in at)):
+        return [], [], None
+    named = [chosen[k] for k in at]
+    total = sum(li.amount or 0.0 for li in chosen)
+    words = ", ".join(f"“{li.description[:60]}” {li.amount:,.2f}" for li in named[:6])
+    more = f" and {len(named) - 6} more" if len(named) > 6 else ""
+    a_line, them = ("a line", "it") if len(named) == 1 else ("lines", "them")
+    warning = {"code": CARRIED_LINE_CHECK, "ok": True, "fields": [], "severity": "warning",
+               "detail": f"read as {a_line}, though a sum carried from another page starts with the same word: "
+                         f"{words}{more}. The lines add up to the invoice ({total:,.2f}) only with {them}; check that "
+                         f"the page bills {them}, that no page is missing and that no earlier invoice's balance is "
+                         "among the lines"}  # fmt: skip
+    same = agree(lines, vlm)
+    if same:
+        mark_agreed(chosen, "words" if chosen[0].source == "vlm" else "vlm")
+    return chosen, [warning], agreement_check([lines], vlm, "words" if same else None)
 
 
 def _labelled(items: list[LineReading], source: str) -> list[LineReading]:
@@ -616,7 +813,8 @@ def _boxed_rows(layout: DocLayout, items: list[LineReading]) -> list[LineReading
             boxes = [union_all([ln.box for ln in page.lines if _same_row(ln.box, spot)] if page else []) or spot]
             after = (spot.page, max(first.cy, spot.cy) + 0.006)
         out.append(LineReading(li.description, li.quantity, li.unit_price, li.amount, boxes, li.score, "vlm",
-                               list(li.agreed), li.tax_flags))  # fmt: skip
+                               list(li.agreed), li.tax_flags, taxes_read=li.taxes_read,
+                               quantity_from=li.quantity_from))  # fmt: skip
     return out
 
 
@@ -777,6 +975,17 @@ def _held_back_total(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
         fr.reasons.append(TAKEN_OFF_REASON)
 
 
+def _coarse_scan(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
+    """Every field of a scan coarser than ``COARSE_DPI`` marked for a person to check."""
+    coarse = min((page.dpi for page in layout.pages if page.dpi), default=0.0)
+    if layout.source != "text" and 0 < coarse < COARSE_DPI:
+        for fr in fields.values():
+            if fr.status not in (CHECK, MISSING):
+                fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
+                fr.reasons.append(f"scanned at about {coarse:.0f} dpi, coarser than the scans its reading was measured "
+                                  "on (150 dpi and up): a person checks it")  # fmt: skip
+
+
 def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values: dict[str, Any] | None = None,
             template: Any = None, vendor: dict[str, Any] | None = None, ocr: str | bool = "auto",
             cross_read: bool = False, layout: DocLayout | None = None, second_read: bool = True,
@@ -854,22 +1063,20 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
         agreement = agreement_check(readings, vlm_items, agreeing[0].source if agreeing else None)
     if di_items:
         items = _with_di_lines(items, di_items)
+    proven, carried, compared = _carried_lines(layout, page_text if "vlm" in sources else [], fields, items)
+    if proven:
+        items, agreement = _with_di_lines(proven, di_items), compared or agreement
     if items is not words:
         fields, checks = fused(items)  # the lines-add-up check on the lines kept
     if agreement is not None:
         checks.append(agreement)
+    checks += carried
     if account:
         checks.append(account_rows_check(account))
     if "vlm" in sources and layout.source == "text":
         checks.append(text_layer_check(layout, page_text or [], fields, sources["rules"]))
     _mark_doubtful_vendor(layout, fields, checks, template)
-    coarse = min((page.dpi for page in layout.pages if page.dpi), default=0.0)
-    if layout.source != "text" and 0 < coarse < COARSE_DPI:
-        for fr in fields.values():
-            if fr.status not in (CHECK, MISSING):
-                fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
-                fr.reasons.append(f"scanned at about {coarse:.0f} dpi, coarser than the scans its reading was measured "
-                                  "on (150 dpi and up): a person checks it")  # fmt: skip
+    _coarse_scan(layout, fields)
     credit = credit_titled(layout)
     if credit:
         # A credit's amounts are negative: one read positive agrees with the other readings in size, not in sign (a
@@ -887,6 +1094,9 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
     balance = account_balance_check(layout, fields)
     if balance:
         checks.append(balance)
+    currency = currency_check(layout, fields)
+    if currency:
+        checks.append(currency)
     not_invoice = "" if credit else not_an_invoice(layout, fields, items)
     return CaptureResult(fields=fields, line_items=items, checks=checks, layout_source=layout.source,
                          page_count=len(layout.pages) + layout.pages_left_out,

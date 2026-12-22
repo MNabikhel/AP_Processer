@@ -296,19 +296,19 @@ def test_run_queue_finishes_the_page_under_way(store, monkeypatch, tmp_path):
     its place in line, so the next run reads page 2 only."""
     settings = _settings()
     first = _process(store, settings, TWO_PAGES)
-    pages = []
+    pages, now = [], [0.0]  # a clock of the test's own: a slow computer can't use up the time before page 1 (B-3901)
+    monkeypatch.setattr(page_worker, "time", SimpleNamespace(**{**vars(time), "monotonic": lambda: now[0]}))
 
     def slow(settings, png, model=None, should_stop=None):
-        for _ in range(15):  # 1.5 s, past the deadline below, asking to stop all the while
-            if should_stop and should_stop():
-                raise page_reader.Stopped("stopped before the page was read")
-            time.sleep(0.1)
+        now[0] += 60  # past the deadline below
+        if should_stop and should_stop():
+            raise page_reader.Stopped("stopped before the page was read")
         pages.append(png)
         return f"Page {len(pages)}\nWidget 1,234.00"
 
     _two_page_reader(monkeypatch, tmp_path, slow)
     seen = []
-    done = page_worker.run_queue(settings, store, minutes=0.6 / 60, on_result=seen.append)
+    done = page_worker.run_queue(settings, store, minutes=0.5, on_result=seen.append)
 
     assert done == [] and len(seen) == 1 and seen[0].status == "postponed", seen
     assert len(pages) == 1 and seen[0].pages == 1  # page 1 finished, page 2 not started
@@ -996,6 +996,74 @@ def test_blank_pages_come_from_ocr(tmp_path, monkeypatch):
     assert page_worker.blank_pages(_settings(), path) == ({1}, 2)
     monkeypatch.setattr(layout, "ocr_available", lambda: False)  # a scan can't be told from a blank page then
     assert page_worker.blank_pages(_settings(), path) == (set(), 0)
+
+
+def _scanned_northwind(tmp_path, monkeypatch, fail_on):
+    """The two-page sample as a scan (pictures, no text): OCR reads its words off the page, except on the pages
+    ``fail_on``, where it raises (as when it runs out of memory)."""
+    import pymupdf
+
+    from ap_coder.capture import layout
+
+    original = pymupdf.open(SAMPLES / "northwind_ON_HST_NW-2026-0912.pdf")
+    words = {i + 1: layout._text_layer_page(page, i + 1) for i, page in enumerate(original)}
+    scan = pymupdf.open()
+    for page in original:
+        scan.new_page(width=page.rect.width, height=page.rect.height).insert_image(
+            page.rect, pixmap=page.get_pixmap(dpi=72))  # fmt: skip
+    path = tmp_path / "scan.pdf"
+    scan.save(path)
+
+    def ocr_image(png, number, engine=None):
+        if number in fail_on:
+            raise RuntimeError("OCR ran out of memory on this page")
+        return words[number]
+
+    monkeypatch.setattr(layout, "ocr_available", lambda: True)
+    monkeypatch.setattr(layout, "ocr_image", ocr_image)
+    return path
+
+
+def test_a_page_ocr_failed_on_is_not_a_blank_page(tmp_path, monkeypatch):
+    """OCR raised on page 2 of a scan: the page is kept empty and named unread, not found blank, so the page reader,
+    the one reader left that can read it, is shown it. A page OCR read and found no words on is still blank (B-3820)."""
+    from ap_coder.capture import layout
+
+    path = _scanned_northwind(tmp_path, monkeypatch, fail_on={2})
+    assert page_worker.blank_pages(_settings(), path) == (set(), 2)
+    found_nothing = layout.ocr_image
+    monkeypatch.setattr(layout, "ocr_image", lambda png, number, engine=None: (
+        layout.PageLayout(number, 1, 1, [], []) if number == 1 else found_nothing(png, number)))  # fmt: skip
+    assert page_worker.blank_pages(_settings(), path) == ({1}, 2)  # (and page 2 OCR failed on, unread: not blank)
+
+
+def test_a_made_up_reading_of_a_page_ocr_failed_on_is_not_read(store, fake_reader, tmp_path, monkeypatch):
+    """The page reader is shown a page OCR failed on; when it writes only its pangram for it, the page is read by no
+    one, and counted so: one of the two pages read (B-3820)."""
+    from ap_coder.ai.figures import PAGE_BREAK
+    from ap_coder.ai.pipeline import autonomy_decision
+
+    path = _scanned_northwind(tmp_path, monkeypatch, fail_on={2})
+    first = _process(store, _settings(), path)
+    assert first.capture.page_count == 2
+    seen, decided = {}, []
+    first_page = (SAMPLES / "northwind_ON_HST_NW-2026-0912.md").read_text(encoding="utf-8").split(PAGE_BREAK)[0]
+
+    def read(settings, path, model=None, on_page=None, should_stop=None, blank_pages=()):
+        seen["blank"] = set(blank_pages)
+        return page_reader.PageReading(model=MODEL, pages=[first_page, "The quick brown fox jumps over the lazy dog."],
+                                       seconds=[90.0, 80.0], page_count=2)  # fmt: skip
+
+    def spy(*args, **kwargs):
+        decided.append(kwargs.get("pages_read"))
+        return autonomy_decision(*args, **kwargs)
+
+    monkeypatch.setattr(page_reader, "read_document", read)
+    monkeypatch.setattr("ap_coder.ai.pipeline.autonomy_decision", spy)
+    outcome = page_worker.read_one(_settings(), store)
+    assert outcome.invoice_id == first.invoice_id and outcome.status == "done", outcome
+    assert seen["blank"] == set()  # page 2 was shown to the page reader
+    assert decided[-1] == 1  # what it made up for page 2 isn't a reading of it
 
 
 def test_the_page_reader_is_tested_in_the_background_one_test_at_a_time(store, monkeypatch):

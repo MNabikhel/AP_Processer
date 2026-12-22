@@ -332,7 +332,7 @@ _KEPT_CODE = (
     intake._stored_pixels, intake._shown_size, intake._too_large, table_finder.page_pictures, table_finder._find,
     table_finder._iou, table_finder._find_tables, table_finder._kept_tables, table_finder.find_tables,
 )  # fmt: skip
-KEPT_CODE = (1, "b8223bdf2c2dc4dd2742279308fb256a3d147146088d014bdb8d147f676b82fb")
+KEPT_CODE = (1, "80dc3b3f5f36a6aca9ef6fc10447d348243c7d214cb932dd3c0f9e01656fe770")
 
 
 def test_how_a_page_is_drawn_and_read_is_in_what_its_reading_is_kept_under():

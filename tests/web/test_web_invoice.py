@@ -464,7 +464,10 @@ def test_park_needs_a_reason_and_comes_back(client, store):
 def test_reject_and_reopen(client, store):
     inv_id = store.list_invoices(REVIEW)[0]["id"]
     answer = client.post(f"/review/{inv_id}/reject", data={"reason": "not our invoice"}, headers=PAGE).json()
-    assert store.get_invoice(inv_id)["status"] == REJECTED and "rejected" in flash_text(client, answer)
+    said, inv = flash_text(client, answer), store.get_invoice(inv_id)
+    assert inv["status"] == REJECTED and "rejected" in said
+    # which one, as its paper says it, and the way back: "Invoice #16 rejected." named no invoice a person has (B-4208)
+    assert f"{inv['vendor_name']}, invoice {inv['invoice_number']}, rejected" in said and "Reopen" in said
     assert "/restore" in client.get(f"/review/{inv_id}").text
     client.post(f"/review/{inv_id}/restore", headers=PAGE)
     assert store.get_invoice(inv_id)["status"] == REVIEW
@@ -864,14 +867,14 @@ def test_dragged_words_fill_a_line_or_make_a_new_one(client, store):
 
 def test_a_new_line_from_a_long_run_of_words_is_read_quickly(client, store):
     """Stripping the numbers before a new line's amount took time growing with the square of the words picked
-    (8,000 numbers: over 3 seconds of the server's time)."""
+    (8,000 numbers: over 3 seconds of the server's time). The time worked, not the clock's (B-3892)."""
     import time
 
     inv = store.list_invoices(REVIEW)[0]
     text = "Item" + " 1" * 8000 + " x 12.50"
-    started = time.perf_counter()
+    started = time.process_time()
     answer = client.post(f"/review/{inv['id']}/teach", data={"field": "line_new", "text": text}, headers=PAGE).json()
-    assert time.perf_counter() - started < 1.5
+    assert time.process_time() - started < 1.5
     assert answer["value"]["amount"] == 12.5 and answer["value"]["description"].endswith("1 1 x")
     assert invoice_form.line_value("line_new", "Item" + " 1" * 8000 + " 12.50") == {"description": "Item",
                                                                                    "amount": 12.5}  # fmt: skip

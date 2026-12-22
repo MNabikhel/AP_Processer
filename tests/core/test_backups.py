@@ -6,12 +6,12 @@ import re
 import shutil
 import sqlite3
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 import pytest
 
 from ap_coder.core.audit import describe
-from ap_coder.core.store import Store
+from ap_coder.core.store import Store, backup_files, backups, peek
 from ap_coder.core.store.backup_files import Retention
 from ap_coder.core.store.backups import DAILY
 
@@ -517,6 +517,44 @@ def test_an_invoice_file_kept_outside_the_data_folder_is_in_the_backup(tmp_path,
     assert (data / "invoices" / "restored" / "z.pdf").read_bytes() == b"%PDF-1.4 z"
     found = [store.invoice_file(store.get_invoice(inv["id"])) for inv in store.list_invoices()]
     assert (data / "invoices" / "restored" / "z.pdf").resolve() in found
+
+
+class _OnAShare:
+    """A database whose ``resolve`` gives a Windows network path, as Windows resolves one on a mapped drive."""
+
+    def resolve(self) -> PureWindowsPath:
+        return PureWindowsPath(r"\\fileserver\home$\pat\APCoder\backups\ap_coder-20261219-020000.db")
+
+
+class _Opened(Exception):
+    pass
+
+
+@pytest.mark.parametrize("read", [
+    lambda dest: backup_files._from_database(_OnAShare()),  # every backup's invoices and their files elsewhere
+    lambda dest: backups.copy_database(_OnAShare(), dest),  # the server update's copies
+    lambda dest: backups.accounts_in(_OnAShare()),
+    lambda dest: backups.setting_in(_OnAShare(), "backup_copy_dir"),  # share's and the server update's second copy
+], ids=["from_database", "copy_database", "accounts_in", "setting_in"])  # fmt: skip
+def test_a_database_on_a_network_path_is_read_by_an_address_sqlite_takes(read, tmp_path, monkeypatch):
+    """A data folder on a Windows network path or a mapped drive: a backup's database was opened as
+    ``file://fileserver/...``, which SQLite refuses ("invalid uri authority"), so every backup left out the invoice
+    files kept outside the data folder and recorded no invoice count, and the second backup folder read as unset. It is
+    named as ``peek.read_only_uri`` names it (B-2569, B-3808), the path in the address's path, its authority empty."""
+    real, opened = sqlite3.connect, []
+
+    def connect(target, *args, **kwargs):
+        opened.append(str(target))
+        raise _Opened
+
+    monkeypatch.setattr(sqlite3, "connect", connect)
+    with pytest.raises(_Opened):
+        read(tmp_path / "copy.db")
+    monkeypatch.undo()
+    assert opened == [peek.read_only_uri(_OnAShare().resolve(), "mode=ro")]
+    with pytest.raises(sqlite3.OperationalError) as refused:  # the share is not there: the file, not the address
+        real(opened[0], uri=True).close()
+    assert "authority" not in str(refused.value)
 
 
 def test_a_backup_whose_files_cannot_be_saved_says_so(tmp_path, ground_truth, monkeypatch):

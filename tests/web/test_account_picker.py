@@ -169,6 +169,130 @@ def test_in_a_browser_the_screen_opens_on_the_first_thing_to_fix_else_on_approve
     assert not errors and not more
 
 
+def test_in_a_browser_down_in_an_empty_account_box_reaches_the_first_offer_and_enter_takes_it(browser, chart_company):
+    """B-4203: the first arrow down only opened the list, and Enter then closed it with nothing picked."""
+    page, errors = _review(browser, chart_company, "credit_note")
+    offered = chart_company.store.get_invoice(chart_company.invoices["credit_note"][1])["ai_output"]
+    assert _focused(page) == "account 1"
+    page.keyboard.press("ArrowDown")
+    page.wait_for_selector(f"{LIST} .pk-option[aria-selected=true]")
+    assert page.input_value(FIRST) == ""  # only highlighted: nothing is picked by opening the list
+    page.keyboard.press("Enter")
+    assert page.input_value(FIRST) == offered["line_items"][0]["candidates"][0]["account"]
+    assert chart_company.store.get_invoice(chart_company.invoices["credit_note"][1])["status"] == REVIEW
+    filled, more = _review(browser, chart_company, "one_line")  # a box that holds an account: Enter keeps it
+    before = filled.input_value(FIRST)
+    filled.focus(FIRST)
+    filled.keyboard.press("ArrowDown")
+    filled.wait_for_selector(LIST)
+    filled.keyboard.press("Enter")
+    assert filled.input_value(FIRST) == before
+    assert not errors and not more
+
+
+def test_in_a_browser_only_enter_takes_the_first_offer_and_only_one_suggested_for_the_line(browser, chart_company):
+    """B-4210: ↓ to look, then Tab stored the first offer though only Enter was meant to; and with none suggested (a
+    new supplier) ↓ and Enter took the first account of the home business unit, which nobody offered for the line."""
+    page, errors = _review(browser, chart_company, "credit_note")
+    page.focus(FIRST)
+    page.keyboard.press("ArrowDown")
+    page.wait_for_selector(f"{LIST} .pk-option[aria-selected=true]")
+    page.keyboard.press("Tab")
+    assert page.input_value(FIRST) == "" and not page.query_selector(LIST)
+    page.focus(FIRST)
+    page.keyboard.press("ArrowDown")
+    page.click("#vendor-name")  # the focus leaves by the mouse
+    assert page.input_value(FIRST) == ""
+    new, more = _review(browser, chart_company, "usd_new_supplier")
+    new.focus(FIRST)
+    new.keyboard.press("ArrowDown")
+    new.wait_for_selector(f"{LIST} .pk-option")
+    assert "Suggested for this line" not in _groups(new)
+    assert not new.query_selector(f"{LIST} .pk-option[aria-selected=true]")
+    new.keyboard.press("Enter")
+    assert new.input_value(FIRST) == "" and not new.query_selector(LIST)
+    assert not errors and not more
+
+
+def _taxed_as_ontario(page) -> None:
+    """13% on an Alberta invoice: the place of supply, or the tax, is wrong."""
+    subtotal = float(page.input_value('[name="subtotal"][form="inv"]').replace(",", ""))
+    page.fill('[name="tax_total"][form="inv"]', f"{subtotal * 0.13:.2f}")
+    page.fill('[name="grand_total"][form="inv"]', f"{subtotal * 1.13:.2f}")
+    page.keyboard.press("Tab")
+    page.wait_for_selector('[data-live=checks] li.err[data-field-of="ship_to_province"]')
+    settle(page)
+
+
+def test_in_a_browser_f8_goes_past_the_place_of_supply_in_error_and_no_key_on_the_way_changes_it(
+    browser, chart_company
+):
+    """B-4211: F8 had the place of supply twice in its round and stayed on it, never reaching the lines; and it put
+    the focus in the list of provinces, where an account typed without looking, or ↓ Enter, changed the province."""
+    page, errors = _review(browser, chart_company, "four_lines")
+    province = '[name="ship_to_province"]'
+    before = page.input_value(province)
+    _taxed_as_ontario(page)
+    on_finding = "document.activeElement.dataset.gotoField === 'ship_to_province'"
+    page.focus("#vendor-name")
+    page.keyboard.press("F8")
+    assert page.evaluate(on_finding)
+    page.keyboard.press("s")  # Saskatchewan, in the list
+    page.keyboard.press("ArrowDown")
+    assert page.input_value(province) == before and page.evaluate(on_finding)
+    page.keyboard.press("F8")
+    assert _focused(page) == "account 1"
+    page.keyboard.press("Shift+F8")
+    assert page.evaluate(on_finding)
+    page.keyboard.press("Enter")  # to its list, on purpose
+    assert _focused(page) == "ship_to_province" and page.input_value(province) == before
+    page.keyboard.press("F8")  # and on from there
+    assert _focused(page) == "account 1"
+    assert not errors
+
+
+def test_in_a_browser_a_finding_goes_to_its_box_and_f8_to_the_place_of_supply_in_error(browser, chart_company):
+    """B-4201: the tax of another province was said at the top, and its box had to be found by eye."""
+    page, errors = _review(browser, chart_company, "one_line")
+    named = "document.activeElement.name"
+    _taxed_as_ontario(page)
+    page.focus("#vendor-name")
+    page.keyboard.press("F8")
+    assert page.evaluate("document.activeElement.dataset.gotoField") == "ship_to_province"  # its finding (B-4211)
+    page.focus("#vendor-name")
+    page.click('[data-goto-field="ship_to_province"]')
+    assert page.evaluate(named) == "ship_to_province"
+    assert not errors
+
+
+def test_in_a_browser_an_approved_invoice_shows_each_jde_account_whole(browser, chart_company):
+    """B-4207: beside the document on a 1366 laptop the JDE account of an approved invoice was cut with nothing to say
+    so: 0021061010.7420.4213 read "0021061010.742", another account to whoever copied it."""
+    page, _ = _review(browser, chart_company, "one_line")
+    store, invoice_id = chart_company.store, chart_company.invoices["one_line"][1]
+    account = page.input_value(FIRST)
+    with page.expect_navigation():
+        page.keyboard.press("Control+Enter")
+    wait_until(page, lambda: store.get_invoice(invoice_id)["status"] == APPROVED, 10)
+    for width in (1920, 1366, 911, 683):
+        page.set_viewport_size({"width": width, "height": 768})
+        page.goto(f"{browser[1]}/review/{invoice_id}")
+        cell = page.locator(".inv-posting td.c-jde").first
+        assert cell.inner_text().replace("\n", "") == account
+        assert cell.evaluate("e => e.scrollWidth <= e.clientWidth + 1"), width
+
+
+def test_in_a_browser_the_approve_bars_reason_never_runs_under_its_buttons(browser, chart_company):
+    """B-4209: a long reason (two provinces' taxes on one voucher) ran on under Park and Reject."""
+    page, errors = _review(browser, chart_company, "four_lines")
+    page.evaluate("""() => { const bar = document.querySelector('[data-live=bar] .acct-bar');
+        bar.innerHTML = '<span class="apc-pill err inv-hard"><span class="t">' + 'To fix: a long reason '.repeat(20)
+          + '</span><span class="more">+1</span></span><span class="acct-bar-say">Approving posts.</span>'; }""")
+    reason, buttons = (page.locator(s).bounding_box() for s in (".inv-hard", ".inv-actionbar-right"))
+    assert reason["x"] + reason["width"] <= buttons["x"], (reason, buttons)
+    assert not errors
+
+
 def test_in_a_browser_with_something_to_check_the_first_ctrl_enter_says_what_and_the_second_approves(
     browser, chart_company
 ):

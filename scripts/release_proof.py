@@ -457,8 +457,25 @@ ERROR_LIKE = re.compile(
 )
 
 
+# The launcher's "What's new" before "Update now?": its offer line, then a change a line, indented two spaces (launch.py
+# ``offer_update``), in the window's log after its time (``Window._say``) and in launch.log as they are. A change's
+# title can hold "failed" and is no error (B-3795); a line of the launcher's own marks (✗, !) after the list is not
+# a change.
+WINDOW_TIME = re.compile(r"^\d\d:\d\d:\d\d \+ *\d+\.\ds ")
+OFFER = re.compile(r"A newer AP Coder is available: .+ What's new:")
+CHANGE = re.compile(r"  (?![✓!·✗] |\[(?:OK|!!|--|FAIL)\] )\S")
+
+
 def error_lines(text: str) -> list[str]:
-    return [line for line in text.splitlines() if ERROR_LIKE.search(line)]
+    found, listing = [], False
+    for line in text.splitlines():
+        said = WINDOW_TIME.sub("", line, count=1)
+        if listing and CHANGE.match(said):
+            continue
+        listing = bool(OFFER.fullmatch(said))
+        if ERROR_LIKE.search(line):
+            found.append(line)
+    return found
 
 
 # --- The data, table by table -----------------------------------------------------------------------------------------

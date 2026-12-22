@@ -124,7 +124,8 @@ def _check(request: Request, invoice_id: int, form: Any) -> JSONResponse:
     return JSONResponse({"ok": True, "valid": analysis.coding is not None, "allow": analysis.allow, "draft": kept,
                          **({"lines": rows, "lines_note": grid["lines_note"],  # said once above them (D6)
                              "supplier_accounts": account_lines.supplier_accounts(
-                             store, reference, draft.header.get("vendor_name") or "")} if rows is not None else {}),
+                             store, reference, draft.header.get("vendor_name") or "",
+                             draft.header.get("gst_hst_registration_number"))} if rows is not None else {}),
                          "problems": analysis.problems, "vendor_accounts": used, "header": header,
                          "tax_codes": codes["options"], "tax_code_labels": codes["labels"],
                          # a line whose Exempt mark of the reading the checks took back (B-3670): its code and

@@ -544,9 +544,22 @@ def test_the_bar_says_in_one_sentence_what_approving_does_and_what_is_to_fix(cha
     closed = four.check()["sections"]["bar"]
     assert "To fix: an account for 4 lines</button>" in closed and "data-goto-pick" in closed
     assert "Approving posts 1,393.61 CAD on 4 lines and teaches AP Coder this coding once that is fixed." in closed
-    assert four.not_ready.startswith("Pick a GL account for 4 lines")  # what the approval's refusal says, as before
+    # what Ctrl+Enter says while Approve is closed: the screen's own words, it has no cost center box (B-4206)
+    assert four.not_ready == "Pick an account for 4 lines"
     credit = _page(chart_company, chart_company_client, "credit_note").check()["sections"]["bar"]
     assert "Approving credits -606.90 CAD on 1 line" in credit
+
+
+def test_a_finding_about_an_invoice_detail_is_a_button_to_its_box(chart_company, chart_company_client):
+    """B-4201: of the findings listed at the top only a line's was a link; "Subtotal + tax = ... but the total is ..."
+    had to be found on the form by eye (its right-click menu apart)."""
+    page = _page(chart_company, chart_company_client, "usd_new_supplier")
+    checks = page.check()["sections"]["checks"]
+    item = checks.split('data-code="VENDOR_NOT_IN_MASTER"', 1)[1].split("</li>", 1)[0]
+    assert 'class="rvw-goto" data-goto-field="vendor_name"' in item and "not in the" in item
+    line = checks.split('data-code="GL_UNASSIGNED"', 1)[1].split("</li>", 1)[0]
+    assert "data-goto-line" in line and "data-goto-field" not in line  # a line's, as before
+    assert "Press F8 to go to the next one." in checks and "Press G" not in checks  # G typed in a box is a letter
 
 
 def test_what_approval_still_needs_in_the_words_of_one_account_box():
@@ -875,3 +888,24 @@ def test_the_right_panel_names_its_invoice_and_lines_sections(
     store = copy_database(demo_template, tmp_path / "plain" / "ap_coder.db")
     plain = client_for(store).get(f"/review/{store.list_invoices()[0]['id']}").text
     assert "inv-card-head" not in plain and "Invoice details" in plain and "Line items" in plain
+
+
+def test_units_are_shown_and_approved_as_they_are_whole_or_split(chart_company, chart_company_client):
+    """B-3857: the Units box showed a line's units to 6 significant figures, and the page posts what it shows: a fuel
+    meter's 1,234.567 litres typed on an account taking units (posting edit code U) were approved as 1,234.57, and
+    split half and half (B-3851) as 617.285 twice, not 617.2835: JD Edwards (VNU) got 1,234.57."""
+    store = chart_company.store
+    page = _page(chart_company, chart_company_client, "one_line")
+    account = page.lines[0].account
+    _posting_edit(store, account, "U")
+    page.check()
+    answer = chart_company_client.post(f"/review/{page.id}/check", data={**page.form, "line_units": ["1234.567"]},
+                                       headers=PAGE)  # fmt: skip
+    assert answer.status_code == 200 and answer.json()["lines"][0]["ledger"]["units"] == "1234.567"
+    page.open()
+    assert page.form["line_units"] == ["1234.567"]
+    page.split(1, {account: 50.0, f"{account} ": 50.0})  # (the same account twice: the box ignores the space)
+    assert page.form["line_units"] == ["617.2835", "617.2835"]
+    assert page.approve()["ok"]
+    stored = store.get_invoice(page.id)["final_output"]["line_items"]
+    assert [li["units"] for li in stored] == [617.2835, 617.2835]

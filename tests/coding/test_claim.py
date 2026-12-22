@@ -170,6 +170,67 @@ def test_a_receipt_left_out_is_no_longer_named_once_its_amount_is_typed_and_the_
     assert found.issues == []
 
 
+def test_the_claims_totals_take_each_receipt_left_out_as_its_amount_is_typed_never_a_persons_totals(reference):
+    """B-3840: with two receipts left out, the totals took the first one's amount typed and never the second's, so the
+    claim was held by SUBTOTAL_MISMATCH. The totals filled are remembered (``kept``) so a person's own are not."""
+    from ap_coder.coding.claim import totals_follow
+
+    receipts = [Receipt("parking.pdf", None, "its total could not be read"),
+                Receipt("taxi.pdf", None, "its total could not be read"), Receipt("fuel.pdf", FUEL)]  # fmt: skip
+    claim, notes = claim_coding(receipts, reference.tax)
+    files = [{"kind": "claim", "name": r.name, "first_page": n, "pages": 1, "note": note}
+             for n, (r, note) in enumerate(zip(receipts, notes, strict=True), start=1)]  # fmt: skip
+    header = {"subtotal": "60.00", "tax_total": "3.00", "grand_total": "63.00"}
+    lines = [{"description": li.description, "amount": f"{li.amount:.2f}"} for li in claim.line_items]
+    kept: dict[str, str] = {}
+    lines[0]["amount"] = "12.00"  # the parking receipt's amount typed: the totals take it
+    assert totals_follow(header, lines, files, float, kept) == {"subtotal": "72.00", "grand_total": "75.00"}
+    assert totals_follow(header, lines, files, float, kept) == {}  # once
+    lines[1]["amount"] = "25.00"  # then the taxi receipt's: the totals are still the ones filled
+    assert totals_follow(header, lines, files, float, kept) == {"subtotal": "97.00", "grand_total": "100.00"}
+    assert header == {"subtotal": "97.00", "tax_total": "3.00", "grand_total": "100.00"}
+    lines[1]["amount"] = "20.00"  # the taxi receipt's amount typed again
+    assert totals_follow(header, lines, files, float, kept) == {"subtotal": "92.00", "grand_total": "95.00"}
+    # A total a person typed after the fill is theirs, whatever it adds up to.
+    mine = dict(header, subtotal="80.00", grand_total="83.00")
+    lines[1]["amount"] = "25.00"
+    assert totals_follow(mine, lines, files, float, dict(kept)) == {} and mine["subtotal"] == "80.00"
+    # Totals a person typed before any fill, equal to the parking receipt's taken in, are theirs too.
+    theirs = {"subtotal": "72.00", "tax_total": "3.00", "grand_total": "75.00"}
+    lines[1]["amount"] = "25.00"
+    assert totals_follow(theirs, lines, files, float, {}) == {} and theirs["subtotal"] == "72.00"
+    # A receipt that was in the total changed after the fill: not a left-out receipt typed, the totals stay.
+    lines[0]["amount"], lines[1]["amount"] = "12.00", "0.00"
+    header, kept = {"subtotal": "60.00", "tax_total": "3.00", "grand_total": "63.00"}, {}
+    assert totals_follow(header, lines, files, float, kept) == {"subtotal": "72.00", "grand_total": "75.00"}
+    lines[2]["amount"] = "65.00"
+    assert totals_follow(header, lines, files, float, kept) == {} and header["subtotal"] == "72.00"
+
+
+def test_totals_a_person_typed_after_a_fill_stay_theirs_when_typed_back_to_the_filled_ones(reference):
+    """B-3847: once a person typed their own totals over the ones filled, typing the filled ones back (their own now)
+    made the totals follow the next receipt left out typed: what the person typed was overwritten."""
+    from ap_coder.coding.claim import totals_follow
+
+    receipts = [Receipt("parking.pdf", None, "its total could not be read"),
+                Receipt("taxi.pdf", None, "its total could not be read"), Receipt("fuel.pdf", FUEL)]  # fmt: skip
+    claim, notes = claim_coding(receipts, reference.tax)
+    files = [{"kind": "claim", "name": r.name, "first_page": n, "pages": 1, "note": note}
+             for n, (r, note) in enumerate(zip(receipts, notes, strict=True), start=1)]  # fmt: skip
+    header = {"subtotal": "60.00", "tax_total": "3.00", "grand_total": "63.00"}
+    lines = [{"description": li.description, "amount": f"{li.amount:.2f}"} for li in claim.line_items]
+    kept: dict[str, str] = {}
+    lines[0]["amount"] = "12.00"
+    assert totals_follow(header, lines, files, float, kept) == {"subtotal": "72.00", "grand_total": "75.00"}
+    header.update(subtotal="80.00", grand_total="83.00")  # the person's own, checked
+    assert totals_follow(header, lines, files, float, kept) == {}
+    header.update(subtotal="72.00", grand_total="75.00")  # their own again, the same as the ones filled
+    assert totals_follow(header, lines, files, float, kept) == {}
+    lines[1]["amount"] = "25.00"
+    assert totals_follow(header, lines, files, float, kept) == {}
+    assert (header["subtotal"], header["grand_total"]) == ("72.00", "75.00")
+
+
 def test_receipts_of_two_tax_areas_are_told_to_be_one_voucher_a_tax_area_with_which_files_are_of_which(reference):
     """B-2288: JD Edwards' finding spelled out two pay items to key by hand, and nothing said what to do with a
     claim."""

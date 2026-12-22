@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import ast
 import importlib.util
+import itertools
 import re
 import subprocess
 import sys
@@ -190,6 +191,57 @@ q = ",".join("?" * len(chunk))  # at most 500 ids
 """
     assert _placeholders_for_a_list_of_any_length(bad) == [2, 3, 4]
     assert _placeholders_for_a_list_of_any_length(safe) == []
+
+
+def _as_uri_calls(node: ast.AST) -> bool:
+    return any(isinstance(n, ast.Call) and _named(n, "as_uri") for n in ast.walk(node))
+
+
+def _addresses_built_by_hand(source: str) -> list[int]:
+    """Lines naming a database by its path's ``as_uri()`` by hand: in the address given to ``connect``, or followed by
+    a query (``f"{db.as_uri()}?mode=ro"``)."""
+    if "as_uri" not in source:
+        return []
+    lines = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and _named(node, "connect") and node.args and _as_uri_calls(node.args[0]):
+            lines.add(node.lineno)
+        elif isinstance(node, ast.JoinedStr):
+            parts = node.values
+            for part, after in itertools.pairwise(parts):
+                if (isinstance(part, ast.FormattedValue) and _as_uri_calls(part.value)
+                        and isinstance(after, ast.Constant) and str(after.value).startswith("?")):  # fmt: skip
+                    lines.add(node.lineno)
+    return sorted(lines)
+
+
+def test_no_database_is_named_by_an_address_built_by_hand():
+    """B-2569, B-3808: ``as_uri()`` names a Windows network path's server as the address's authority
+    (``file://server/share/...``, a mapped drive's too), which SQLite refuses, so a database there read as missing.
+    A read-only address is made by ``peek.read_only_uri``; the launcher has its own copy (it runs before the packages
+    are there), which this rule does not see."""
+    found = []
+    for folder in ("ap_coder", "scripts"):
+        for path in sorted((ROOT / folder).rglob("*.py")):
+            source = path.read_text(encoding="utf-8-sig")
+            found += [f"{path.relative_to(ROOT)}:{line}" for line in _addresses_built_by_hand(source)]
+    assert not found, 'name the database with peek.read_only_uri(path.resolve(), "mode=ro"): ' + ", ".join(found)
+
+
+def test_the_address_rule_finds_what_it_should():
+    bad = """
+conn = sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)
+uri = f"{path.as_uri()}?{how}"
+sqlite3.connect(db.as_uri(), uri=True)
+"""
+    safe = """
+conn = sqlite3.connect(read_only_uri(db.resolve(), "mode=ro"), uri=True)
+uri = db.as_uri()
+run(["pip", "install", code.as_uri()])
+said = f"see {path.as_uri()} for it"
+"""
+    assert _addresses_built_by_hand(bad) == [2, 3, 4]
+    assert _addresses_built_by_hand(safe) == []
 
 
 # A web worker runs every ``async def`` on its one event loop: while one waits on the database or a file, every other

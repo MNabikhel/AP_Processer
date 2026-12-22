@@ -1131,6 +1131,22 @@ def test_blank_pages_are_not_shown_to_the_model(pages_read):
     assert again.pages[0].startswith("The quick") and cached.pages[0] == "" and cached.cached
 
 
+def test_a_page_that_cannot_be_drawn_is_not_shown_to_the_model(pages_read, monkeypatch):
+    """A page whose picture can't be drawn (OCR failed on it for that, so it isn't blank) never reaches the model:
+    the reading stops there, named, and isn't complete, so the page reader's reading isn't used (B-3820)."""
+    drawn = page_reader._render
+
+    def render(data, pdf, reader, numbers):
+        if 2 in numbers:
+            raise RuntimeError("the picture is damaged")
+        return drawn(data, pdf, reader, numbers)
+
+    monkeypatch.setattr(page_reader, "_render", render)
+    reading = page_reader.read_document(Settings(), SAMPLE_PDF, model=OVIS_KEY)
+    assert len(pages_read.calls) == 1 and reading.pages == ["text of page 1"]  # page 2 was never shown to it
+    assert "page 2: couldn't draw it" in reading.error and not reading.complete
+
+
 def test_the_test_notes_its_page_times(faked_test_invoice, pages_read):
     """Before any page was read here, the wait is a laptop's; the test's own pages then teach the estimate."""
     assert page_reader.page_seconds_estimate(Settings(), model=OVIS_KEY) is None

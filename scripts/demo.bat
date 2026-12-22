@@ -5,8 +5,9 @@ rem  of its own (APCoder-demo in your user folder), so a demo never mixes with y
 rem  approvals and settings, and the sample invoices can be imported again however often.
 rem
 rem  Double-click it here, in the scripts folder. Close the usual AP Coder window first (one AP Coder
-rem  runs at a time). To start the demo afresh, close this window and delete the APCoder-demo folder;
-rem  your own data folder is never touched. The run sheet: docs\DEMO_RUN_SHEET.md.
+rem  runs at a time). A new folder opens ready to give: sample GL accounts, no sign-in, no LM Studio.
+rem  "Start the demo again", at the foot of the menu, puts it back to its beginning; your own data
+rem  folder is never touched. On a Mac or Linux: scripts/demo.command. Run sheet: docs\DEMO_RUN_SHEET.md.
 rem ===========================================================================================
 setlocal
 set "AP_PRIVATE_DIR=%USERPROFILE%\APCoder-demo"
@@ -16,5 +17,7 @@ rem  The per-user settings (the reviewer name, the installs) as a copy for the d
 rem  file: a name saved in Settings during the demo never renames your own AP Coder (B-1505).
 if not exist "%USERPROFILE%\.ap_coder\demo_settings.json" if exist "%USERPROFILE%\.ap_coder\settings.json" copy /y "%USERPROFILE%\.ap_coder\settings.json" "%USERPROFILE%\.ap_coder\demo_settings.json" >nul
 set "AP_USER_SETTINGS=%USERPROFILE%\.ap_coder\demo_settings.json"
+rem  Whose name the approvals carry, when none was ever saved in Settings on this computer.
+if not defined AP_REVIEWER set "AP_REVIEWER=Demo reviewer"
 call "%~dp0..\APProcessor.bat" %*
 exit /b %errorlevel%

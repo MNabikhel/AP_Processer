@@ -285,7 +285,8 @@ def approved_pdf_download(store: Store, inv: dict[str, Any]) -> Response:
     names = {row[reference.chart_of_accounts.key_column]: row.get("description", "")
              for row in reference.chart_of_accounts.rows} if reference is not None else {}  # fmt: skip
     # (files.download: a vendor named "Bœuf" is not Latin-1, the only characters a plain filename= header takes)
-    return download(stamp.stamped_pdf(inv, names, store.tax_treatments()), stamp.file_name(inv), "application/pdf")
+    return download(stamp.stamped_pdf(inv, names, store.tax_treatments(), store.due_from_supplier()),
+                    stamp.file_name(inv), "application/pdf")  # fmt: skip
 
 
 # --- Teaching a field on the page ---------------------------------------------------------------------------------

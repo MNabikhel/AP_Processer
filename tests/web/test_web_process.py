@@ -4,7 +4,9 @@ the run's card, View uploads and the demo invoices."""
 from __future__ import annotations
 
 import hashlib
+import multiprocessing
 import os
+import pathlib
 import re
 import shutil
 import threading
@@ -19,6 +21,7 @@ from ap_coder.core.config import Settings
 from ap_coder.core.store import REVIEW, Store, load_sample_setup
 from ap_coder.web.app import create_app
 from ap_coder.web.core import invoice_dir
+from ap_coder.web.pages import process
 from ap_coder.web.pages.process import safe_file_name, save_upload
 from tests.conftest import SAMPLES
 from tests.stores import sample_setup_store  # noqa: F401  (the tests' store)
@@ -538,6 +541,119 @@ def test_safe_upload_names(tmp_path):
     a = save_upload(tmp_path, "a.pdf", b"one")
     b = save_upload(tmp_path, "a.pdf", b"two")
     assert a.name == "a.pdf" and b.name == "a_1.pdf" and save_upload(tmp_path, "a.pdf", b"one") == a
+
+
+def _save_rounds(folders, content, ready, when, first):
+    """One web worker of the server: an upload of Invoice.pdf saved into each folder at the same moment as the other
+    worker's (both ``ready``, the ``first`` sets ``when``, a moment just ahead, both wait for it without sleeping)."""
+    for folder in folders:
+        ready.wait(60)
+        if first:
+            when.value = time.time() + 0.01
+        ready.wait(60)
+        while time.time() < when.value:
+            pass
+        save_upload(pathlib.Path(folder), "Invoice.pdf", content)
+
+
+def test_two_workers_saving_uploads_of_one_name_at_the_same_moment_keep_both_files(tmp_path):
+    """Two colleagues on the server upload different invoices named Invoice.pdf at the same moment, in two web
+    workers (two processes): both are kept, one as Invoice_1.pdf, never one written over the other (B-3804)."""
+    northwind = b"%PDF-1.4 invoice INV-1001 from Northwind Supplies, total 1,130.00\n" * 4000 + b"%%EOF"
+    laurentian = b"%PDF-1.4 invoice A-77 from Laurentian Paper, total 2,299.50\n" * 4000 + b"%%EOF"
+    folders = [str(tmp_path / f"round{n}" / "invoices") for n in range(200)]
+    context = multiprocessing.get_context("spawn")
+    ready, when = context.Barrier(2), context.Value("d", 0.0)
+    workers = [context.Process(target=_save_rounds, args=(folders, content, ready, when, content is northwind))
+               for content in (northwind, laurentian)]  # fmt: skip
+    try:
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(240)
+    finally:
+        for worker in workers:
+            if worker.is_alive():
+                worker.kill()
+    assert [worker.exitcode for worker in workers] == [0, 0]
+    lost = [
+        folder
+        for folder in folders
+        if sorted(p.read_bytes() for p in pathlib.Path(folder).iterdir()) != sorted([northwind, laurentian])
+    ]
+    assert not lost, f"{len(lost)} of {len(folders)} rounds kept one file"
+    names = {p.name for p in pathlib.Path(folders[0]).iterdir()}
+    assert names == {"Invoice.pdf", "Invoice_1.pdf"}, names
+
+
+def test_two_uploads_of_one_name_at_once_keep_both_files(tmp_path, monkeypatch):
+    """Two uploads of Invoice.pdf in one web worker (two requests on its threads), each choosing its name before
+    either writes: each keeps its own file (B-3804)."""
+    folder = tmp_path / "invoices"
+    first = b"%PDF-1.4 invoice INV-1001 from Northwind Supplies, total 1,130.00\n%%EOF"
+    second = b"%PDF-1.4 invoice A-77 from Laurentian Paper, total 2,299.50\n%%EOF"
+    both_checked = threading.Barrier(2, timeout=2)
+    written, opened = pathlib.Path.write_bytes, open
+
+    waited = set()
+
+    def at_once(write):  # each upload has looked at the name before either writes it (two requests at once)
+        def wait_then(*args, **kwargs):
+            if threading.get_ident() not in waited:  # (its first write only: a name stepped on to is written at once)
+                waited.add(threading.get_ident())
+                try:
+                    both_checked.wait()
+                except threading.BrokenBarrierError:
+                    pass
+            return write(*args, **kwargs)
+
+        return wait_then
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", at_once(written))
+    monkeypatch.setattr(process, "open", at_once(opened), raising=False)
+    saved = {}
+    threads = [threading.Thread(target=lambda c=c: saved.__setitem__(c, save_upload(folder, "Invoice.pdf", c)))
+               for c in (first, second)]  # fmt: skip
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    kept = sorted(p.read_bytes() for p in folder.iterdir())
+    assert kept == sorted([first, second]), [p.name for p in folder.iterdir()]
+    assert saved[first] != saved[second]
+
+
+def test_an_upload_that_fails_part_way_leaves_no_part_of_it_in_the_invoices_folder(tmp_path, monkeypatch):
+    """A disk full part way through an upload: it is said as an OSError (the upload says it could not be saved) and
+    no half-written file is left for the folder's pick-up to read; the next upload of the name takes it (B-3804)."""
+    real_open = open
+
+    class Full:
+        def __init__(self, file):
+            self.file = file
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            self.file.close()
+
+        def write(self, data):
+            self.file.write(data[:10])
+            self.file.flush()
+            raise OSError(28, "No space left on device")
+
+    def full_disk(path, mode="r", *args, **kwargs):
+        file = real_open(path, mode, *args, **kwargs)
+        return Full(file) if "w" in mode or "x" in mode else file
+
+    monkeypatch.setattr(pathlib.Path, "write_bytes", lambda self, data: Full(real_open(self, "wb")).write(data))
+    monkeypatch.setattr(process, "open", full_disk, raising=False)
+    with pytest.raises(OSError, match="No space left"):
+        save_upload(tmp_path, "Invoice.pdf", b"%PDF-1.4 invoice INV-1001\n%%EOF")
+    assert list(tmp_path.iterdir()) == []
+    monkeypatch.undo()
+    assert save_upload(tmp_path, "Invoice.pdf", b"%PDF-1.4 two").name == "Invoice.pdf"
 
 
 def _demo_section(client) -> str:

@@ -259,8 +259,11 @@ def split_line(
     add up to 100; ``by="amount"``: they are dollar amounts that add up to the line's amount, each of its sign (D-126).
 
     Quantities are split in proportion at the same unit price (so PO matching still adds up), the last
-    part takes the rounding, and each part keeps the line's description and taxes. The first part keeps
-    the line number and its place; the others go right under it, numbered after the last line (B-1188).
+    part takes the rounding, and each part keeps the line's description and taxes. A line's units (a U account's,
+    D-268) are shared the same way, to the 4 places JD Edwards is sent (VNU), the last part taking what is left: the
+    parts add up to the line's units, never the line's units once a part (B-3851); a line with none keeps none. The
+    first part keeps the line number and its place; the others go right under it, numbered after the last line
+    (B-1188).
     """
     import pandas as pd
 
@@ -283,8 +286,12 @@ def split_line(
     row = lines.loc[matches[0]].to_dict()
     amount = to_number(row.get("amount"))
     quantity = to_number(row.get("quantity"), 1.0)
+    try:
+        units = None if is_blank(row.get("units")) else to_number(row.get("units"))
+    except ValueError:  # (words in the Units box: each part keeps them, for the check to name)
+        units = None
     next_no = int(numbers.max()) + 1
-    new_rows, allocated = [], 0.0
+    new_rows, allocated, units_given = [], 0.0, 0.0
     for i, (gl, cc, pct, typed, label) in enumerate(shares):
         last = i == len(shares) - 1
         if last:
@@ -304,6 +311,11 @@ def split_line(
         )
         if quantity and new["quantity"]:
             new["unit_price"] = round(part_amount / new["quantity"], 6)
+        if units is not None:
+            new["units"] = half_up(units - units_given, 4) if last else times(units, pct / 100, 4)
+            units_given += new["units"]
+            if new["units"]:  # (said, for the check to name when the parts are put back together by hand: B-3893)
+                new["reasoning_justification"] += f" Its {new['units']:.15g} units are for {part_amount:.2f}."
         new_rows.append(new)
     # The parts replace the line where it is, the first with its number; every other line keeps its number
     # (renumbering would pair lines wrongly with the AI's when learning from the approval).

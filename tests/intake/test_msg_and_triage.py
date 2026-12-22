@@ -9,13 +9,27 @@ from __future__ import annotations
 import json
 import time
 from email.message import EmailMessage
+from email.mime.application import MIMEApplication
+from email.mime.multipart import MIMEMultipart
+from email.mime.text import MIMEText
 
 import pytest
 
 from ap_coder.bench.msgwriter import Attachment, Message, build_msg
 from ap_coder.core.store import Store, load_sample_setup
 from ap_coder.intake import inbox, triage
-from ap_coder.intake.mailbox import PERSON_FOLDER, STATEMENTS_FOLDER, read_msg_mail, triage_log, unpack, unpack_folder
+from ap_coder.intake.mailbox import (
+    ATTACHED_CUT_OFF,
+    PERSON_FOLDER,
+    SIGNED_NOTHING,
+    SMIME,
+    STATEMENTS_FOLDER,
+    read_eml,
+    read_msg_mail,
+    triage_log,
+    unpack,
+    unpack_folder,
+)
 from ap_coder.intake.msgfile import MsgError, read_msg
 from tests.conftest import fill_from
 from tests.pdfs import pdf_bytes as _pdf
@@ -61,6 +75,150 @@ def test_a_msg_email_is_read_like_an_eml(tmp_path):
     # terms.docx is not read: the email waits for a person, in case it is an invoice (B-140)
     assert (tmp_path / "emails" / PERSON_FOLDER / "Invoice from Northwind.msg").exists()
     assert result.triage.kind == triage.INVOICE and any("terms.docx" in r for r in result.triage.reasons)
+
+
+def _signed_invoice_email() -> bytes:
+    """The multipart/signed MIME entity of a signed email: its words and invoice, then the signature (made up)."""
+    content = EmailMessage()
+    content.set_content("Please find invoice INV-4471 attached.")
+    content.add_attachment(INVOICE, maintype="application", subtype="pdf", filename="INV-4471.pdf")
+    signed = MIMEMultipart("signed", protocol="application/pkcs7-signature", micalg="sha-256")
+    signed.attach(content)
+    sig = MIMEApplication(b"0\x82\x01\x00 made-up signature", "pkcs7-signature", name="smime.p7s")
+    sig.add_header("Content-Disposition", "attachment", filename="smime.p7s")
+    signed.attach(sig)
+    return signed.as_bytes()
+
+
+@pytest.mark.parametrize("name", ["SMIME.p7m", "SMIME.txt", ""])
+def test_a_signed_msg_gives_its_invoice_as_the_same_eml_does(tmp_path, name):
+    # Classic Outlook keeps a signed email (S/MIME, clear-signed) as one attachment of MIME type multipart/signed
+    # holding the whole signed email, named SMIME.p7m, SMIME.txt or nothing ([MS-OXOSMIME] 2.1.3.1; B-3823).
+    entity = _signed_invoice_email()
+    eml = b"Subject: Invoice INV-4471\r\nFrom: ar@northwind.example\r\nMIME-Version: 1.0\r\n" + entity
+    assert [n for n, _ in read_eml(eml).found] == ["INV-4471.pdf"]
+    signed = Attachment(name, entity, "multipart/signed")
+    msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example",
+                            body="Please find invoice INV-4471 attached.", attachments=[signed]))  # fmt: skip
+    mail = read_msg_mail(msg)
+    assert [n for n, _ in mail.found] == ["INV-4471.pdf"] and dict(mail.found)["INV-4471.pdf"] == INVOICE
+    assert mail.left_out == []  # the signature is skipped, as in the .eml
+    (tmp_path / "Invoice INV-4471.msg").write_bytes(msg)
+    result = unpack(tmp_path / "Invoice INV-4471.msg")
+    assert [p.name for p in result.saved] == ["Invoice INV-4471 - INV-4471.pdf"]
+    assert result.triage.kind == triage.INVOICE and not result.triage.left_out
+
+
+@pytest.mark.parametrize("mime", ["application/pkcs7-mime", "application/x-pkcs7-mime", "application/octet-stream"])
+def test_a_signed_or_encrypted_msg_that_cannot_be_opened_waits_for_a_person_saying_why(tmp_path, mime):
+    # Signed in one piece (opaque) or encrypted: the email is inside a CMS file, smime.p7m, which is not MIME. An
+    # attachment merely named smime.p7m is not opened as an email either, even when its bytes look like one.
+    data = _signed_invoice_email() if mime == "application/octet-stream" else b"0\x82\x05\x00 made-up CMS data"
+    msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="Encrypted.",
+                            attachments=[Attachment("smime.p7m", data, mime)]))  # fmt: skip
+    mail = read_msg_mail(msg)
+    assert mail.found == [] and mail.left_out == [f"smime.p7m {SMIME}"]
+    (tmp_path / "Invoice INV-4471.msg").write_bytes(msg)
+    result = unpack(tmp_path / "Invoice INV-4471.msg")
+    assert result.saved == [] and (tmp_path / "emails" / PERSON_FOLDER / "Invoice INV-4471.msg").exists()
+    assert any("signed or encrypted" in r and "added by hand" in r for r in result.triage.reasons)
+
+
+def test_an_attachment_typed_multipart_signed_that_is_not_a_signed_email_is_kept_as_a_file_is(tmp_path):
+    # Only bytes that are a signed email themselves (their own Content-Type multipart/signed, with a boundary) are
+    # opened as one: a PDF so typed is still the invoice, and anything else so typed still waits for a person, never
+    # read as an email with nothing attached (B-3831).
+    def msg(*attachments):
+        return build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example",
+                                 body="See attached.", attachments=list(attachments)))  # fmt: skip
+
+    pdf = read_msg_mail(msg(Attachment("INV-4471.pdf", INVOICE, "multipart/signed")))
+    assert [n for n, _ in pdf.found] == ["INV-4471.pdf"] and pdf.left_out == []
+    headerless = _signed_invoice_email().split(b"\n\n", 1)[1]  # the signed email without its own headers
+    for name, data in [("SMIME.p7m", headerless), ("SMIME.txt", b"\x00\x01 not an email"), ("", b"")]:
+        mail = read_msg_mail(msg(Attachment(name, data, "multipart/signed")))
+        assert mail.found == [] and mail.left_out == [f"{name or 'an unnamed attachment'} {SMIME}"], name
+    (tmp_path / "Invoice INV-4471.msg").write_bytes(msg(Attachment("SMIME.p7m", headerless, "multipart/signed")))
+    result = unpack(tmp_path / "Invoice INV-4471.msg")
+    assert (tmp_path / "emails" / PERSON_FOLDER / "Invoice INV-4471.msg").exists()
+    assert not any("has none attached" in r for r in result.triage.reasons), result.triage.reasons
+    assert any("signed or encrypted" in r and "added by hand" in r for r in result.triage.reasons)
+
+
+def test_a_signed_attachment_whose_header_cannot_be_read_does_not_make_the_msg_unreadable(tmp_path):
+    # Its own Content-Type names a boundary in a character set Python cannot decode it from ("idna", "undefined"):
+    # the attachment waits for a person, and the invoice beside it is still read, as before B-3823 (B-3846).
+    for charset in ("idna", "undefined"):
+        odd = f"Content-Type: multipart/signed; boundary*={charset}''abc\r\n\r\nmade up".encode()
+        signed = Attachment("SMIME.p7m", odd, "multipart/signed")
+        msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                                attachments=[Attachment("INV-4471.pdf", INVOICE), signed]))  # fmt: skip
+        mail = read_msg_mail(msg)
+        assert [n for n, _ in mail.found] == ["INV-4471.pdf"] and mail.left_out == [f"SMIME.p7m {SMIME}"], charset
+        (tmp_path / f"{charset}.msg").write_bytes(msg)
+        result = unpack(tmp_path / f"{charset}.msg")
+        assert not result.error and [p.name for p in result.saved] == [f"{charset} - INV-4471.pdf"], result.error
+
+
+def test_a_signed_msg_whose_signed_email_is_cut_off_waits_for_a_person_as_the_same_eml_does(tmp_path):
+    # The attachment is the whole signed email: its end missing is the email's own, so the part of the invoice it holds
+    # is not queued as if whole (B-2976), as the same email saved as .eml is not (B-3846).
+    entity = _signed_invoice_email()
+    entity = entity[: entity.index(b"smime.p7s")]  # cut before the signature, after the invoice
+    eml = b"Subject: Invoice INV-4471\r\nFrom: ar@northwind.example\r\nMIME-Version: 1.0\r\n" + entity
+    msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                            attachments=[Attachment("SMIME.p7m", entity, "multipart/signed")]))  # fmt: skip
+    assert read_eml(eml).cut_off and read_msg_mail(msg).cut_off
+    (tmp_path / "a.eml").write_bytes(eml)
+    (tmp_path / "a.msg").write_bytes(msg)
+    as_eml, as_msg = unpack(tmp_path / "a.eml"), unpack(tmp_path / "a.msg")
+    assert as_msg.triage.left_out == as_eml.triage.left_out != []
+    assert as_msg.triage.kind == as_eml.triage.kind
+    person = tmp_path / "emails" / PERSON_FOLDER
+    assert (person / "a.msg").exists() and (person / "a.eml").exists()
+
+
+@pytest.mark.parametrize("outer", ["msg", "eml"])
+def test_a_forwarded_msg_whose_signed_email_is_cut_off_waits_for_a_person(tmp_path, outer):
+    # The signed .msg attached to another email: its signed email's end is missing and with it a second invoice, so a
+    # person is told, never the first invoice queued and the email filed as done (B-3884).
+    entity = _signed_invoice_email()
+    entity = entity[: entity.rindex(b"\n--", 0, entity.index(b"smime.p7s"))]  # cut where a next part would start
+    inner = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                              attachments=[Attachment("SMIME.p7m", entity, "multipart/signed")]))  # fmt: skip
+    if outer == "msg":
+        raw = build_msg(Message(subject="Fwd: Invoice INV-4471", sender_email="pm@acme.example", body="For AP.",
+                                attachments=[Attachment("Invoice.msg", inner)]))  # fmt: skip
+    else:
+        email = EmailMessage()
+        email["Subject"], email["From"] = "Fwd: Invoice INV-4471", "pm@acme.example"
+        email.set_content("For AP.")
+        email.add_attachment(inner, maintype="application", subtype="vnd.ms-outlook", filename="Invoice.msg")
+        raw = email.as_bytes()
+    (tmp_path / f"fwd.{outer}").write_bytes(raw)
+    result = unpack(tmp_path / f"fwd.{outer}")
+    assert [p.name for p in result.saved] == ["fwd - INV-4471.pdf"]
+    assert result.triage.needs_person and (tmp_path / "emails" / PERSON_FOLDER / f"fwd.{outer}").exists()
+    assert result.triage.left_out == [f"Invoice.msg {ATTACHED_CUT_OFF}"]
+
+
+def test_a_signed_email_that_gives_no_invoice_still_waits_for_a_person_beside_another_attachment(tmp_path):
+    # Read, but nothing came out of it (its parts can't be told apart, cut before its first part, words only): with an
+    # invoice beside it the email was filed as done and nobody told, where before B-3823 a person was (B-3878).
+    entity = _signed_invoice_email()
+    head, rest = entity.split(b"\n\n", 1)
+    no_parts = head + b"\n\n" + rest.replace(b"--=", b"--x")  # (its boundary line never comes)
+    words = MIMEMultipart("signed", protocol="application/pkcs7-signature")
+    words.attach(MIMEText("Invoice INV-4472: total 99.00, due in 30 days."))
+    for i, data in enumerate([no_parts, head + b"\n\n", words.as_bytes()]):
+        msg = build_msg(Message(subject="Invoice INV-4471", sender_email="ar@northwind.example", body="See attached.",
+                                attachments=[Attachment("INV-4471.pdf", INVOICE),
+                                             Attachment("smime.p7m", data, "multipart/signed")]))  # fmt: skip
+        assert read_msg_mail(msg).left_out == [f"smime.p7m {SIGNED_NOTHING}"], i
+        (tmp_path / f"{i}.msg").write_bytes(msg)
+        result = unpack(tmp_path / f"{i}.msg")
+        assert [p.name for p in result.saved] == [f"{i} - INV-4471.pdf"] and result.triage.needs_person
+        assert (tmp_path / "emails" / PERSON_FOLDER / f"{i}.msg").exists()
 
 
 def test_a_large_attachment_outside_the_mini_stream(tmp_path):
@@ -323,6 +481,34 @@ def test_every_bank_detail_change_is_flagged(subject, body, docs):
             assert dec.kind == triage.INVOICE
 
 
+# A vendor's letter that asks, only after a long first part, to pay into a new account.
+LETTER = _pdf("Northwind Supplies", "Dear accounts payable team,",
+              *["Thank you for the years of working together on your projects in the region and the"] * 10,
+              "From the first of next month please note our new bank details:",
+              "Transit 12345 Institution 004 Account 7654321")  # fmt: skip
+VOID_CHEQUE = _pdf("Northwind Supplies", "VOID CHEQUE", "Transit 12345 Institution 004 Account 7654321")
+
+
+@pytest.mark.parametrize(
+    "subject, body, docs",
+    [
+        ("Invoice 4471 and our new bank details", "Invoice attached.", (("i.pdf", INVOICE),)),  # the subject only
+        ("For your records", "Please see attached.", (("new_bank_details.pdf",
+                                                        _pdf("Northwind Supplies", "Transit 12345 Account 7654321")),)),
+        ("A letter from Northwind Supplies", "Please read the letter attached.", (("letter.pdf", LETTER),)),
+        ("For your records", "Please see attached.", (("scan0001.pdf", VOID_CHEQUE),)),
+    ],
+    ids=["in the subject", "in the file name", "far down a letter", "a void cheque"],
+)  # fmt: skip
+def test_a_bank_detail_change_is_flagged_wherever_it_is_said(subject, body, docs):
+    """Said only in the subject, the file name, past a letter's first lines, or shown by a void cheque: still possible
+    fraud, and the attachment that asks it is held for a person, never read as an invoice."""
+    t = _kind(subject, body, *docs)
+    assert t.possible_fraud and t.needs_person and "bank details" in " ".join(t.reasons)
+    for doc, dec in t.documents:
+        assert dec.kind == (triage.INVOICE if doc.name == "i.pdf" else triage.BANK_CHANGE)  # an invoice is still read
+
+
 def test_a_reminder_with_the_invoice_attached_sends_the_invoice_to_the_queue():
     t = _kind("PAST DUE: invoice 4471", "Copy attached.", ("inv.pdf", INVOICE))
     assert t.kind == triage.INVOICE and t.documents[0][1].kind == triage.INVOICE
@@ -334,6 +520,32 @@ def test_a_spreadsheet_is_a_statement_only_when_it_says_so():
     assert _kind("Statement of account", "", ("soa.csv", sheet)).kind == triage.STATEMENT
     other = _kind("Price list", "", ("prices.csv", b"Item,Price\nRebar,10\n"))
     assert other.kind == triage.NOT_FOR_AP and other.needs_person
+
+
+def test_a_french_statement_csv_saved_by_excel_on_windows_is_a_statement():
+    """Excel's "CSV (séparateur : point-virgule)" on Windows is Windows-1252: read as an imported CSV is (B-3824)."""
+    rows = "Relevé de compte;;\nFacture;Date;Solde\nF-1001;2026-01-05;114,98\nF-1010;2026-01-19;57,49\n"
+    for encoding in ("utf-8", "cp1252"):
+        t = _kind("Northgate inc. - janvier", "Voir la pièce jointe.", ("Northgate_2026-01.csv", rows.encode(encoding)))
+        assert (encoding, t.kind) == (encoding, triage.STATEMENT)
+    # A UTF-8 file cut in the middle of a character at the 8,000 bytes read is still read as UTF-8.
+    cut = ("x" * 7999 + "é;Solde\n").encode()
+    assert triage.sheet_text("soa.csv", cut).endswith("x") and "\u00c3" not in triage.sheet_text("soa.csv", cut)
+    assert triage.sheet_text("soa.csv", "Relevé de compte\n".encode()) == "Relevé de compte\n"
+
+
+def test_a_utf8_csv_with_one_windows_1252_byte_keeps_its_utf8_words():
+    """A UTF-8 export with one Windows-1252 name pasted in is not read all as Windows-1252: its UTF-8 words still say
+    it is a statement, or asks to change bank details, as before B-3824 (B-3837)."""
+    pasted = "Montréal\n".encode("cp1252")
+    statement = "Relevé de compte;;\nFacture;Date;Solde\nF-1001;2026-01-05;114,98\n".encode() + pasted
+    t = _kind("Northgate inc. - janvier", "Voir la pièce jointe.", ("Northgate_2026-01.csv", statement))
+    assert t.kind == triage.STATEMENT
+    bank = "Fournisseur;Note\nNorthgate;Nouvelles coordonnées bancaires ci-jointes\n".encode() + pasted
+    t = _kind("Northgate inc.", "Voir la pièce jointe.", ("Northgate.csv", bank))
+    assert t.possible_fraud and t.kind == triage.BANK_CHANGE
+    # each byte UTF-8 can't read is read as Windows-1252; one Windows-1252 leaves undefined is left unread, as before
+    assert triage.sheet_text("n.csv", "é;".encode() + "è\n".encode("cp1252") + b"\x81") == "é;è\n\ufffd"
 
 
 def test_a_spreadsheet_that_unzips_to_far_more_is_not_opened(monkeypatch):
@@ -400,6 +612,16 @@ def test_unpack_sorts_attachments_and_logs_each_email(tmp_path):
     )
     (tmp_path / "emails" / "triage.jsonl").open("a", encoding="utf-8").write("not json\n")  # a damaged line is skipped
     assert len(triage_log(tmp_path)) == 3
+
+
+def test_a_bank_detail_letter_is_held_for_a_person_and_never_sent_to_the_review_queue(tmp_path):
+    _eml(tmp_path / "v.eml", "For your records", "Please see attached.", ("scan0001.pdf", VOID_CHEQUE),
+         ("letter.pdf", LETTER))  # fmt: skip
+    (v,) = unpack_folder(tmp_path, now=time.time() + 60)
+    assert v.triage.kind == triage.BANK_CHANGE and v.triage.possible_fraud
+    assert v.saved == [] and [p.name for p in v.held] == ["v - scan0001.pdf", "v - letter.pdf"]
+    assert {p.parent.name for p in v.held} == {PERSON_FOLDER}
+    assert (tmp_path / "emails" / PERSON_FOLDER / "v.eml").exists()
 
 
 def test_what_a_person_does_with_an_email_set_aside(tmp_path):

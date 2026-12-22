@@ -55,11 +55,21 @@ from ap_coder.core.config import Settings
 from ap_coder.core.reference_data import UNASSIGNED, ReferenceData
 from ap_coder.core.store import REVIEW, Store, reports
 from ap_coder.core.tax_setup import TAX_SETUP_CHOSEN
-from ap_coder.ops import offline
+from ap_coder.ops import live_demo, offline, safety
 from ap_coder.web import identity
 from ap_coder.web.access import is_admin
 from ap_coder.web.jobs import Jobs
-from ap_coder.web.pages import BANNER_PAGES, BY_KEY, JDE_TITLES, PAGES, PINNED, SIMPLE_KEYS, SIMPLE_MAIN, SIMPLE_SETUP
+from ap_coder.web.pages import (
+    BANNER_PAGES,
+    BY_KEY,
+    DEMO_MAIN,
+    JDE_TITLES,
+    PAGES,
+    PINNED,
+    SIMPLE_KEYS,
+    SIMPLE_MAIN,
+    SIMPLE_SETUP,
+)
 
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES_DIR = WEB_DIR / "templates"
@@ -705,6 +715,12 @@ def simple_screens(store: Store) -> bool:
         return False
 
 
+def in_live_demo(store: Store) -> bool:
+    """Whether this data folder is the live demo's (``ops/live_demo.py``): the Simple screens with a menu of its one
+    path (``pages.DEMO_MAIN``), and none of JD Edwards' words."""
+    return _switch(store, live_demo.SETTING)
+
+
 def hidden_in_simple(store: Store, page: str, tab: Any = None) -> bool:
     """Whether ``page`` (or Settings' ``tab``) is one the Simple screens leave out: opened by its address, it says
     so in one line."""
@@ -717,10 +733,15 @@ def first_run(db: Path, *, server: bool) -> Store:
     """The database the dashboard starts on. A laptop's new data folder (no database file there before this start)
     begins the department's way: the Simple screens, and its JD Edwards settings (``erp.jde_prototype.use_prototype``:
     the settings saved, JD Edwards shown, the QST added to the expense line). A database that exists already, and the
-    company server's, are opened as they are."""
+    company server's, are opened as they are. A new demo folder (scripts/demo.bat) begins as the live demo, with Excel
+    the export and no JD Edwards (``ops/live_demo.py``)."""
     new = not db.exists()
     store = Store(db)
-    if new and not server:
+    if new and not server and safety.demo_folder(db.parent):
+        store.set_setting(SCREENS, SIMPLE)
+        store.set_setting(SHOW_JDE, "0")
+        live_demo.begin(store)
+    elif new and not server:
         from ap_coder.erp import jde_prototype
 
         store.set_setting(SCREENS, SIMPLE)
@@ -844,7 +865,7 @@ def jde_words(store: Store) -> bool:
     """Whether the pages speak JD Edwards' words (D-252): with JD Edwards shown, and in Simple screens, the menu of
     coding invoices to JD Edwards. A page's name is then its JD Edwards one (``page_meta``) and a vendor is a
     supplier (``our_words``)."""
-    return jde_shown(store) or simple_screens(store)
+    return jde_shown(store) or (simple_screens(store) and not in_live_demo(store))
 
 
 _VENDOR = re.compile(r"\b([Vv])endor(s?)\b")
@@ -983,13 +1004,15 @@ def menu_group(store: Store, key: str) -> str:
 def rail(store: Store) -> dict[str, list[dict[str, Any]]]:
     """The rail's groups, each page with its count: the everyday pages (``main``), the pages folded under More
     (``more``) and Settings and Help, pinned at its foot (``pinned``). In Simple screens (``simple_screens``): the
-    everyday pages, the pages under "Setup" (``setup``) and Help, with no More. Each page under its name in the menu
-    (``page_meta``)."""
+    everyday pages, the pages under "Setup" (``setup``) and Help, with no More; in the live demo, only its path.
+    Each page under its name in the menu (``page_meta``)."""
     counts = nav_counts(store)
 
     def items(keys: Any) -> list[dict[str, Any]]:
         return [{"page": page_meta(store, key), "count": counts.get(key, 0)} for key in keys]
 
+    if in_live_demo(store):
+        return {"main": items(DEMO_MAIN), "more": [], "setup": [], "pinned": []}
     if simple_screens(store):
         return {"main": items(SIMPLE_MAIN), "more": [], "setup": items(SIMPLE_SETUP), "pinned": items(["help"])}
     return {
@@ -1113,7 +1136,7 @@ def render(request: Request, template: str, page: str, status_code: int = 200, *
     store, settings = get_store(request), get_settings(request)
     meta = page_meta(store, page)
     banner, banner_tone = "", "warn"
-    if page in BANNER_PAGES:
+    if page in BANNER_PAGES and not live_demo.models_off(store):
         status = reading_status_or_none(settings, store) if reading_status is _UNASKED else reading_status
         banner = str(getattr(status, "banner", "") or "").strip()
         if getattr(status, "self_test", "") in ("pending", "running"):  # the first start's self-test: nothing wrong
@@ -1128,6 +1151,7 @@ def render(request: Request, template: str, page: str, status_code: int = 200, *
         "page": page,
         "meta": meta,
         "simple_screens": simple,
+        "live_demo": in_live_demo(store),
         "hidden_in_simple": simple and hidden_in_simple(store, page, context.get("tab")),  # opened by its address
         "title": meta.title if meta else context.get("title", "AP Coder"),
         "section": menu_group(store, page),  # the header's breadcrumb

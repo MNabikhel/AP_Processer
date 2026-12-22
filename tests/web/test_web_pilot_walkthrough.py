@@ -311,6 +311,18 @@ def test_in_a_browser_approve_stays_at_the_right_while_a_line_needs_an_account(b
     assert errors == []
 
 
+def test_in_a_browser_a_finding_about_the_place_of_supply_opens_its_folded_list(browser, store):
+    """B-4212: without a chart of accounts the list of provinces is folded under Change: a finding's button to it did
+    nothing (the button is the one ``_invoice_live.html`` draws for a tax that is not the province's)."""
+    page, errors = _review(browser, store)
+    page.evaluate("""() => { document.querySelector('.inv-supply-pick').open = false;
+        document.querySelector('[data-live=checks]').insertAdjacentHTML('beforeend',
+          '<button type="button" class="rvw-goto" data-goto-field="ship_to_province">A finding</button>'); }""")
+    page.click('[data-goto-field="ship_to_province"]:text-is("A finding")')
+    assert page.evaluate("document.activeElement.name") == "ship_to_province"
+    assert errors == []
+
+
 def test_in_a_browser_the_keyboard_focus_is_easy_to_see(browser, store):
     """A focused button or link had only a faint 18% blue glow (about 1.3:1 against the page): with the keyboard the
     tester couldn't tell where they were."""
@@ -329,6 +341,20 @@ def test_in_a_browser_the_queue_gives_the_reason_room_on_a_wide_screen(browser, 
     page, errors = _open(browser, "/review", {"width": 1920, "height": 1080})
     status = page.locator(".rq-row:not(.rq-cols) .c-status").first.bounding_box()
     assert status["width"] >= 220, status
+    assert errors == []
+
+
+def test_in_a_browser_the_queue_says_why_on_a_laptop_and_on_a_phone(browser, store):
+    """B-4204: on a 1366 px laptop the reason was cut after two short lines ("Invoice 4651464 from this supplier is
+    already in the..."), and on a phone neither it nor "Needs attention" was shown."""
+    page, errors = _open(browser, "/review", {"width": 1366, "height": 768})
+    assert page.locator(".rq-row .c-status .why").first.evaluate("e => getComputedStyle(e).webkitLineClamp") == "3"
+    page.set_viewport_size({"width": 390, "height": 844})
+    row = page.locator(".rq-row.attn").first
+    assert row.locator(".c-status .why").is_visible()
+    name, status = row.locator(".c-vendor").bounding_box(), row.locator(".c-status").bounding_box()
+    assert status["y"] >= name["y"] + name["height"] - 1, (name, status)  # under the supplier
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
     assert errors == []
 
 

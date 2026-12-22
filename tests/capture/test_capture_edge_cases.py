@@ -280,6 +280,65 @@ def test_a_title_ending_credit_note_or_memo_is_a_credit(title, tmp_path):
     assert not _sign(capture)
 
 
+@pytest.mark.parametrize("title", [
+    "C R E D I T  N O T E", "C R E D I T   M E M O", "N O T E  D E  C R E D I T", "A V O I R",
+])  # fmt: skip
+def test_a_credit_title_set_with_its_letters_apart_is_a_credit(title, tmp_path):
+    """B-3900: a title whose letters are set wide apart, as a designed template sets it, comes out of the PDF as single
+    letters: the credit was read as an invoice to pay, with nothing said."""
+    capture = analyze(_pdf(tmp_path, _titled(title)), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+    first, *rest = title.split("  ")  # its words further apart: cells of their own on the row
+    apart = [(400, 60, first), *((500 + 60 * i, 60, w.strip()) for i, w in enumerate(rest))]
+    capture = analyze(_pdf(tmp_path, [*_titled(""), *apart], "apart.pdf"), ocr=False, today=TODAY)
+    assert _totals(capture) == (-310.0, -15.5, -325.5) and capture.credit_note
+
+
+@pytest.mark.parametrize("title", [
+    "VENDOR CREDIT", "Supplier Credit", "CREDIT STATEMENT", "CREDIT-NOTE", "INVOICE - CREDIT", "FACTURE CREDIT",
+    "BON DE CREDIT", "NOTE CREDIT", "REFUND", "REFUND NOTE", "REMBOURSEMENT", "D'AVOIR",
+])  # fmt: skip
+def test_more_titles_that_may_say_credit_are_for_a_person(title, tmp_path):
+    """B-3900: a credit under one of these titles was read as an invoice to pay, with nothing said of its sign."""
+    capture = analyze(_pdf(tmp_path, _titled(title)), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and not capture.credit_note
+    (said,) = _sign(capture)
+    assert title in said
+
+
+@pytest.mark.parametrize("title", [
+    "Kestrel Industrial Ltd. CREDIT NOTE", "ORIGINAL CREDIT NOTE", "*** CREDIT MEMO ***",
+])  # fmt: skip
+def test_a_large_line_ending_in_a_credits_title_is_for_a_person(title, tmp_path):
+    """B-3900: a supplier's name and the title beside it in one large type are read as one line, which no title
+    matched: a credit read as an invoice to pay. The same words in small print ("Refer to credit memo") say nothing."""
+    cells = [c for c in _titled("") if c[2]]
+    capture = analyze(_pdf(tmp_path, [*cells, (60, 40, title, 18)]), ocr=False, today=TODAY)
+    assert _totals(capture) == (310.0, 15.5, 325.5) and _sign(capture)
+    small = analyze(_pdf(tmp_path, [*cells, (60, 40, "Refer to credit memo")], "small.pdf"), ocr=False, today=TODAY)
+    assert _totals(small) == (310.0, 15.5, 325.5) and not _sign(small)
+
+
+@pytest.mark.parametrize("line", ["Refund", "Supplier credit", "Remboursement", "Invoice credit"])
+def test_an_invoices_own_refund_line_says_nothing_of_its_sign(line, tmp_path):
+    """B-3900: a line of an ordinary invoice near the top of its page ("Refund" at -50.00) is no title."""
+    cells = [c for c in _ACME if c[1] not in (250, 265)] + [
+        (60, 180, "Description"), (300, 180, "Qty"), (500, 180, "Amount"), (60, 195, "Toner cartridges"),
+        (300, 195, "2"), (500, 195, "1,050.00"), (60, 210, line), (300, 210, "1"), (500, 210, "-50.00"),
+    ]  # fmt: skip
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
+@pytest.mark.parametrize("words", [
+    "Supplier credit terms: net 30", "Refund policy: 30 days", "No refund", "Refund:", "Credit application",
+])  # fmt: skip
+def test_words_of_credit_and_refund_on_an_invoice_are_no_title(words, tmp_path):
+    """B-3900's titles are whole lines: a policy, a condition or a field's label near the top raises nothing."""
+    capture = analyze(_pdf(tmp_path, [*_ACME, (400, 60, "INVOICE"), (60, 150, words)]), ocr=False, today=TODAY)
+    assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
+
+
 def test_credit_words_on_an_invoice_say_nothing_of_its_sign(tmp_path):
     """ "Credit card payments accepted", "Net 30 on approved credit" and a "Less credit memo" line keep an invoice an
     invoice, and say nothing."""
@@ -870,6 +929,154 @@ def test_a_total_in_another_currency_for_reference_never_makes_it_that_currency(
         found = currency_evidence(f"Northwind Supply Ltd.\nSubtotal 125.00\nGST 6.25\nTotal 131.25\n{note}")
         assert found is None or found[0] == "CAD" or found[1] < 0.8, (note, found)
     assert currency_evidence("Total 131.25 CAD\nTotal in USD: 98.21 (for reference only)") == ("CAD", 0.8)
+
+
+def _currency_to_confirm(tmp_path, total: str, *notes, coded: str = "USD", tax: bool = True) -> tuple:
+    """(currency read, total read, what CURRENCY_TO_CONFIRM says of an invoice coded in ``coded``)."""
+    from ap_coder.capture.bridge import review_issues
+
+    amount = "1,130.00" if tax else "1,000.00"
+    pdf = _pdf(tmp_path, [
+        (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"),
+        (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"), (400, 92, "Date: 2026-04-15"),
+        (50, 160, "Description"), (330, 160, "Qty"), (400, 160, "Unit Price"), (500, 160, "Amount"),
+        (50, 178, "Business cards"), (330, 178, "2"), (400, 178, "500.00"), (500, 178, "1,000.00"),
+        (380, 260, "Subtotal"), (500, 260, "1,000.00"),
+        *([(380, 276, "HST 13%"), (500, 276, "130.00")] if tax else []),
+        (380, 292, total), (500, 292, amount), *notes,
+    ])  # fmt: skip
+    capture = analyze(pdf, ocr=False, today=dt.date(2026, 10, 20), tables=False)
+    said = [(level, words) for level, code, words in review_issues(capture, coded) if code == "CURRENCY_TO_CONFIRM"]
+    return capture.fields["currency"].value, capture.fields["grand_total"].value, said
+
+
+@pytest.mark.parametrize("total", ["Total CAD", "Total"])
+@pytest.mark.parametrize("notes", [[(150, 320, "Amount in USD (for reference only): 824.82")],
+                                   [(150, 320, "Amounts in USD for information only: 824.82")],
+                                   [(150, 320, "Montant en USD à titre indicatif : 824,82")],
+                                   [(150, 320, "Amount in US dollars, approx., at today's rate 824.82")],
+                                   [(150, 320, "Amount in USD (for reference only)"), (500, 320, "824.82")],
+                                   ])  # fmt: skip
+def test_a_currency_the_invoices_own_amounts_contradict_goes_to_a_person(tmp_path, total, notes):
+    """B-3875: a Canadian invoice of 1,130.00 giving its amount in US dollars too was read as 1,130.00 US dollars, sure,
+    and nobody was told. The page's own amounts contradict it (the total's code, or the US amount that is not the
+    total), so a person confirms the currency: a warning, till the coding's currency is another."""
+    currency, amount, said = _currency_to_confirm(tmp_path, total, *notes)
+    assert (currency, amount) == ("USD", 1130.0) and [severity for severity, _ in said] == ["warning"], said
+    assert ("marked CAD" if total == "Total CAD" else "824.82") in said[0][1], said
+    assert _currency_to_confirm(tmp_path, total, *notes, coded="CAD")[2] == []
+
+
+def test_a_total_marked_with_another_currency_than_the_page_states_goes_to_a_person(tmp_path):
+    _, _, said = _currency_to_confirm(tmp_path, "Total CAD", (50, 128, "All amounts in USD"))
+    assert said and "the total of 1,130.00 is marked CAD" in said[0][1], said
+
+
+@pytest.mark.parametrize("notes", [
+    [(50, 128, "All amounts in USD")],
+    [(50, 128, "Amount in USD: 1,000.00")],
+    [(50, 128, "All amounts in USD (1 USD = 1.37 CAD)")],
+    [(50, 128, "All amounts in USD | For reference: PO 4471")],
+    [(50, 128, "Currency: USD"), (380, 320, "Total CAD"), (500, 320, "1,370.00")],
+    [(50, 128, "All amounts in USD"), (150, 320, "Amount in CAD (for reference only): 1,370.00")],
+])  # fmt: skip
+def test_a_us_dollar_invoice_its_amounts_agree_with_is_not_questioned(tmp_path, notes):
+    currency, amount, said = _currency_to_confirm(tmp_path, "Total", *notes, tax=False)
+    assert (currency, amount, said) == ("USD", 1000.0, [])
+
+
+@pytest.mark.parametrize("notes", [
+    [(50, 128, "All amounts in CAD"), (380, 308, "Deposit received"), (500, 308, "-500.00"),
+     (330, 324, "Balance due in Canadian dollars"), (500, 324, "630.00")],
+    [(50, 128, "All amounts in CAD"), (50, 330, "Contract price in CAD: 1,695.00")],
+    [(50, 128, "All prices in Canadian dollars. Minimum order $1,400.00")],
+    [(50, 128, "Tous les prix sont en dollars canadiens."),
+     (50, 330, "Prix du contrat en dollars canadiens : 1 695,00")],
+    [(330, 308, "Balance due in Canadian dollars"), (500, 308, "1,017.00")],  # less a 10% holdback
+])  # fmt: skip
+def test_another_amount_in_the_invoices_own_currency_is_not_questioned(tmp_path, notes):
+    """B-3885: a balance after a deposit or a holdback, a contract's price or a minimum order in the invoice's own
+    currency is no sign of another: a warning on each would teach a person to pass over it."""
+    currency, amount, said = _currency_to_confirm(tmp_path, "Total", *notes, coded="CAD")
+    assert (currency, amount, said) == ("CAD", 1130.0, [])
+
+
+@pytest.mark.parametrize("total, notes, words", [
+    *[("Total", [(150, 320, note)], "824.82") for note in (
+        "Amount in USD, approx. equivalent: 824.82", "AMOUNT IN USD, APPROX. EQUIVALENT: 824.82",
+        "Amount in US dollars incl. tax: 824.82", "Montant en USD (taxes incl. et frais) : 824,82")],
+    *[("Total", [(150, 320, "Amount in USD: 824.82"), (150, 336, note)], "824.82") for note in (
+        "Amounts in USD are for reference only.", "The amount in USD is given for information",
+        "All amounts in USD are for reference only", "Amounts in USD converted at 1.3700")],
+    ("Total", [(150, 320, "Amount in USD (for reference only)"), (500, 320, "US$824.82")], "824.82"),
+    ("Total", [(150, 320, "Amount in USD (for reference only): 1,316.45")], "1,316.45"),  # a euro invoice's
+    ("Please pay CAD", [(50, 128, "All amounts in USD")], "marked CAD"),
+    ("Net à payer (CAD)", [(150, 320, "Montant en USD à titre indicatif : 824,82")], "marked CAD"),
+    ("Net payable CAD", [(50, 128, "Currency: USD")], "marked CAD"),
+])  # fmt: skip
+def test_a_contradiction_said_in_other_words_still_goes_to_a_person(tmp_path, total, notes, words):
+    """B-3897: the amount after an abbreviation's full stop ("approx. equivalent: 824.82") was not found, a second
+    sentence on that same US amount counted as the invoice's own currency, and a total's label the check did not know
+    ("Please pay CAD") was no label: 1,130.00 Canadian dollars were read as US dollars and nobody was told."""
+    currency, amount, said = _currency_to_confirm(tmp_path, total, *notes)
+    assert (currency, amount) == ("USD", 1130.0) and [severity for severity, _ in said] == ["warning"], said
+    assert words in said[0][1], said
+
+
+@pytest.mark.parametrize("stated", ["Currency: USD   Terms: Net 30", "All prices in US dollars, freight extra",
+                                    "Prices in USD"])  # fmt: skip
+def test_a_currency_the_page_states_is_not_questioned_for_another_amount_in_it(tmp_path, stated):
+    notes = [(50, 128, stated), (50, 330, "Contract price in US dollars: 1,300.00"),
+             (50, 346, "Deposit in US dollars: 700.00")]  # fmt: skip
+    assert _currency_to_confirm(tmp_path, "Total", *notes, tax=False) == ("USD", 1000.0, [])
+
+
+@pytest.mark.parametrize("note", ["USD cheques: PO Box 14", "Wire USD: 004-10202"])
+def test_a_note_beside_the_total_is_not_its_currency(tmp_path, note):
+    """B-3885: the total's label and amount in one run of text, and a note on its row in the left column naming the
+    currency the supplier also takes: the note is not the total's label."""
+    items = [
+        (50, 60, "Lakeshore Print Shop Inc."), (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"),
+        (400, 92, "Date: 2026-04-15"), (50, 128, "All amounts in CAD"), (50, 160, "Description"), (500, 160, "Amount"),
+        (50, 178, "Business cards"), (500, 178, "1,000.00"), (380, 260, "Subtotal"), (500, 260, "1,000.00"),
+        (380, 276, "HST 13%"), (500, 276, "130.00"), (440, 292, "Total $1,130.00"),
+    ]  # fmt: skip
+    for left, warned in (([(50, 292, note)], False), ([], False), ([(400, 292, "USD")], True)):
+        r = analyze(_pdf(tmp_path, [*items, *left]), ocr=False, today=dt.date(2026, 10, 20), tables=False)
+        assert (r.fields["currency"].value, r.fields["grand_total"].value) == ("CAD", 1130.0)
+        assert any(c["code"] == "CURRENCY_OF_TOTAL" for c in r.checks) == warned, left
+
+
+@pytest.mark.parametrize("note", ["Thank you for your business", "Amount in USD (for reference only): 82.48"])
+def test_an_invoice_whose_currency_is_to_confirm_is_not_bulk_approved(tmp_path, store, note):
+    from ap_coder.ai.pipeline import InvoicePipeline
+    from ap_coder.coding.bulk import bulk_approve
+    from ap_coder.core.store import load_sample_setup
+    from tests.webclient import web_settings
+
+    def page(number: str, date: str, amounts: tuple[str, str, str], note: str):
+        return _pdf(tmp_path, [
+            (50, 60, "Lakeshore Print Shop Inc."), (50, 76, "14 King St W, Hamilton, ON L8P 1A1"), (400, 60, "INVOICE"),
+            (400, 76, f"Invoice #: {number}"), (400, 92, f"Date: {date}"), (50, 110, "GST/HST No. 123456782 RT0001"),
+            (50, 160, "Description"), (500, 160, "Amount"), (50, 178, "Business cards"), (500, 178, amounts[0]),
+            (380, 260, "Subtotal"), (500, 260, amounts[0]), (380, 276, "HST 13%"), (500, 276, amounts[1]),
+            (380, 292, "Total"), (500, 292, amounts[2]), (150, 330, note),
+        ], f"{number}.pdf")  # fmt: skip
+
+    load_sample_setup(store, cost_centers=False)
+    pipe = InvoicePipeline(web_settings(), store.reference_data(), store=store)
+    first = pipe.process(page("LP-3300", "2026-09-04", ("90.00", "11.70", "101.70"), "Thank you"))
+    coding = store.get_invoice(first.invoice_id)["ai_output"]
+    for line in coding["line_items"]:
+        line["predicted_gl_code"] = "6000"
+    store.approve_invoice(first.invoice_id, coding, "Ann")
+    later = pipe.process(page("LP-3301", "2026-10-05", ("100.00", "13.00", "113.00"), note)).invoice_id
+    found = {i["code"]: i["severity"] for i in store.get_invoice(later)["validation"]["issues"]}
+    done = bulk_approve(store, store.reference_data(), web_settings(), [later], "Bob")
+    if note.startswith("Thank"):
+        assert "CURRENCY_TO_CONFIRM" not in found and done["approved"] == [later], (found, done)
+    else:
+        assert found["CURRENCY_TO_CONFIRM"] == "warning" and done["approved"] == [], (found, done)
 
 
 _CEDAR = [(50, 60, "Cedar Ridge Aggregates Ltd."), (50, 75, "41 Quarry Rd, Kamloops, BC V2C 1A4"),

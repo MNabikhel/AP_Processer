@@ -8,7 +8,8 @@ Edwards files page and Exports call (``jde_loads``), and a pull of its tables in
 goes through its ``discover`` and ``run`` too); how their dates that read two ways are read, the same in both
 (``jde_dates``). What the commands say on the console, a reader gone never stopping their work (``console``).
 Checks: ``doctor``, ``offline`` (the offline guard), ``help`` (what each check code means), ``share_report``. The
-pilot: ``demo`` (the sample invoices and the made-up company), ``pilot_score``, ``journal_score`` and
+pilot: ``demo`` (the sample invoices and the made-up company), ``live_demo`` (what
+scripts/demo.bat opens), ``pilot_score``, ``journal_score`` and
 ``proposed_score`` (against what AP posted). The company server: ``service`` (``service_windows``,
 ``service_macos``, ``service_linux``), ``server_update`` and ``update_recovery``, ``safety`` (its data folder),
 ``health``, ``system_log``. A laptop serving a few colleagues: ``share`` (run end to end by Windows CI only:

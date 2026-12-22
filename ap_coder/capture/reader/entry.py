@@ -41,6 +41,7 @@ from ._common import (
 )
 from .labels import (
     _DISTRACT,
+    _PROVINCE_TAX_NAMED,
     _PST_OR_QST,
     _PST_REG,
     _QST_OR_PST,
@@ -77,6 +78,7 @@ from .spatial import (
 from .totals import (
     _RATES,
     _solve_totals,
+    _taxes_proven,
 )
 from .values import (
     _DAY_FIRST,
@@ -572,6 +574,51 @@ def _tax_named_by_page(cands: dict[str, list[Reading]], text: str) -> None:
                             tax.method.split("+")[0] + "+named-by-page" + UNMEASURED)]  # fmt: skip
 
 
+# The GST and a province's tax together on a sale taxed by both: 5% and Saskatchewan's 6%, British Columbia's or
+# Manitoba's 7%, Quebec's 9.975% (T-02). Not 13% (Manitoba's 8% until 2019): that is Ontario's HST too.
+_TWO_TAX_RATES = (0.11, 0.12, 0.14975)
+
+
+def _two_taxes_named(hit: _LabelHit, got: list[Reading], shared: list[Reading]) -> None:
+    """The readings ``got`` of a tax's label that names two: "PST/QST" (or "TVP/TVQ") is whichever of the two the
+    province charges (``EITHER_TAX``); a GST's on a line naming a province's tax too is added to ``shared``."""
+    if hit.field in ("pst_amount", "qst_amount") and (
+        _PST_OR_QST.search(hit.label_text) or _QST_OR_PST.match(plain(hit.line.text)[hit.start :])
+    ):
+        for r in got:
+            r.method += EITHER_TAX
+    if hit.field == "gst_amount" and _PROVINCE_TAX_NAMED.search(plain(hit.line.text)):
+        shared += got
+
+
+def _two_taxes_together(cands: dict[str, list[Reading]], shared: list[Reading]) -> None:
+    """One amount printed for the GST and the province's tax together ("GST/PST 22.00" on 200.00 in Saskatchewan) is
+    the total tax, for a person to split, not the GST its label starts with (D-437, B-3799). ``shared``: the GST's
+    readings whose line names a province's tax too. The words prove nothing ("GST 5% / PST exempt 10.00" is the GST);
+    the amounts do: it is the only tax read, the subtotal and the total add up with it, and to the cent it is the two
+    taxes' rates together on all that is charged before it, which is what the tax check holds it to
+    (``coding.tax._taxes_together``; else it would say a foreign tax, B-3886), and not the GST's or the HST's (15% of
+    a small amount is within a cent of Quebec's 14.975%). Otherwise it stays as read."""
+    if [f for f in _TAX_FIELDS if cands.get(f)] != ["gst_amount"]:
+        return
+    tax = cands["gst_amount"][0]
+    if "+adds-up" not in tax.method or not any(tax is r for r in shared):
+        return
+    printed = cands.get("tax_total")
+    if printed and abs(printed[0].value - tax.value) > 0.011:
+        return  # another total tax is printed
+    charged = cands["grand_total"][0].value - tax.value  # the subtotal, with any charge beside it
+
+    def off(rates: tuple[float, ...], *bases: float) -> float:
+        return min(abs(tax.value - rate * base) for rate in rates for base in (charged, *bases))
+
+    one_tax = off((*_RATES["gst_amount"], *_RATES["hst_amount"]), cands["subtotal"][0].value)
+    if off(_TWO_TAX_RATES) <= 0.011 < one_tax:
+        cands["gst_amount"] = []
+        if not printed:
+            cands["tax_total"] = [Reading("tax_total", tax.value, tax.raw, list(tax.boxes), tax.score, tax.method)]
+
+
 def _row_tables(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]) -> dict[int, Reading | None]:
     """Totals as a table of one row (B-2639): each label of the row in ``hits`` (in place of the row's labels found
     before), with the amount in its column or None, by the label's ``id``."""
@@ -624,6 +671,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         if any(n >= 3 for n in rows.values()):
             hits[field] = [h for h in hits[field] if rows[(h.line.box.page, plain(h.line.text).strip())] < 3]
     cands: dict[str, list[Reading]] = {}
+    shared: list[Reading] = []  # the GST's, on a line naming a province's tax too
     number_dates: list[Reading] = []
     for field, fhits in hits.items():
         page_lines = by_page
@@ -652,11 +700,8 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
                     discounts.append(r)
                     if _PREPAYMENT.match(plain(hit.label_text)):
                         r.method += PREPAID
-            if field in ("pst_amount", "qst_amount") and (
-                _PST_OR_QST.search(hit.label_text) or _QST_OR_PST.match(plain(hit.line.text)[hit.start :])
-            ):
-                for r in got:
-                    r.method += EITHER_TAX
+            if field in _TAX_FIELDS:
+                _two_taxes_named(hit, got, shared)
             if field == "invoice_number" and any(r.method.endswith("label-inline") for r in got):
                 dated = _dated_number(hit, page_lines.get(hit.line.box.page, []))
                 if dated:
@@ -733,8 +778,10 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     items = read_line_items(layout)
     cands.setdefault("tax_total", []).extend(_us_tax_rows(cands, by_page, items, under))
     line_sum = round(sum(i.amount for i in items if i.amount is not None), 2) if items else None
-    cands = _solved_totals(cands, line_sum, items)
+    cands = _solved_totals(cands, line_sum, items, hits, layout)
     _tax_named_by_page(cands, plain(layout.text()))
+    if not _us_vendor(layout):  # (a US supplier's is said to be a foreign tax: read as it was)
+        _two_taxes_together(cands, shared)
     for field, readings in cands.items():
         readings.sort(key=lambda r: -r.score) if field not in AMOUNT_FIELDS else None
         cands[field] = _dedupe(readings)
@@ -785,12 +832,17 @@ def _us_tax_rows(cands: dict[str, list[Reading]], by_page: dict[int, list[Line]]
 
 
 def _solved_totals(
-    cands: dict[str, list[Reading]], line_sum: float | None, items: list[LineReading]
+    cands: dict[str, list[Reading]],
+    line_sum: float | None,
+    items: list[LineReading],
+    hits: dict[str, list[_LabelHit]],
+    layout: DocLayout,
 ) -> dict[str, list[Reading]]:
     """``_solve_totals``, then every total held to check (``TAKEN_OFF``) when a deposit, a prepayment or a holdback is
     printed, before or after a printed total: the totals may add up without it, and it is dropped, but whether the
     total before or after it is posted is still AP's call (D-47). Not a line item's own words ("Holdback release -
-    Phase 1"), nor a row of nothing taken off ("Holdback 0.00")."""
+    Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). Last, the taxes beside the supplier's number that these
+    totals prove (``_taxes_proven``)."""
     rows = [b for item in items for b in item.boxes]
     taken_off = any(
         TAKEN_OFF in r.method
@@ -803,6 +855,7 @@ def _solved_totals(
         for r in cands.get("grand_total", []):
             if TAKEN_OFF not in r.method:
                 r.method += TAKEN_OFF
+    _taxes_proven(cands, hits, list(layout.lines()), -1 if credit_printed_positive(layout) else 1)
     return cands
 
 

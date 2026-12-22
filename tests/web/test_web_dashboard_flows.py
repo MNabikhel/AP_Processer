@@ -13,6 +13,8 @@ import zipfile
 from email.message import EmailMessage
 from types import SimpleNamespace
 
+import pytest
+
 from ap_coder.coding.rules import Rule
 from ap_coder.core.store import APPROVED, PENDING, REJECTED, load_sample_purchase_orders
 from ap_coder.web.core import invoice_dir
@@ -85,6 +87,25 @@ def test_the_pos_coding_goes_on_its_own_line_when_lines_number_again_from_1(clie
 
     answer = post(client, f"/review/{invoice_id}/po-coding", form_of(store, invoice_id, page_2_again)).json()
     assert answer["ok"] and _selected(answer["lines"]) == ["1510", "1510", "6110", "6800"]
+
+
+def test_the_pos_coding_goes_on_its_own_line_past_a_cleared_line_of_the_same_number(client, store, setup_demo_template):
+    """B-3826: a line whose description and amount the reviewer cleared is no line of the coding, yet "Use the PO's
+    coding" counted it among the rows with its number: on an invoice numbering its lines again from 1, the PO's 6800
+    for the delivery (line 2 of page 2) went on the cleared chair (line 2 of page 1) and the delivery kept 6900."""
+    fill_from(store, setup_demo_template)
+    invoice_id = next(i for i in store.list_invoices() if i["vendor_name"].startswith("Red River"))["id"]
+
+    def chair_cleared(rows):  # numbered 1, 2, 1, 2; the chair cleared, the delivery coded away from its PO line
+        for row, n in zip(rows, (1, 2, 1, 2), strict=True):
+            row["line_number"] = n
+        rows[1] = {**rows[1], "description": "", "amount": ""}
+        rows[3]["predicted_gl_code"] = "6900"
+        return rows
+
+    answer = post(client, f"/review/{invoice_id}/po-coding", form_of(store, invoice_id, chair_cleared)).json()
+    assert answer["ok"] and answer["toast"]["text"] == "Applied the PO's coding to 2 lines."
+    assert _selected(answer["lines"]) == ["1510", "1510", "6110", "6800"]  # the cleared chair's row as it was
 
 
 def test_the_po_match_shows_what_is_left_to_expense_and_over_it_still_approves(client, store, tmp_path):
@@ -179,6 +200,47 @@ def test_a_rule_added_after_processing_is_applied_and_taught_as_the_reviewers_ch
     assert (line5["suggested_gl"], line5["outcome"]) == ("6800", "corrected")  # the AI's own answer was 6800
 
 
+@pytest.mark.parametrize(
+    ("words", "gl", "coded", "ai_answer"),
+    [
+        ("delivery", "6900", ["6010", "1500", "6020", "6110", "6900"], "6800"),  # line 2 of page 2
+        ("rack server", "1600", ["6010", "1600", "6020", "6110", "6800"], "1500"),  # line 2 of page 1
+    ],
+)
+def test_a_rule_codes_only_its_own_line_when_lines_number_again_from_1(client, store, words, gl, coded, ai_answer):
+    """B-3796: Apply the coding rules put a rule's GL account on every grid row with its line's number, so on an invoice
+    numbering its lines again from 1 (page 2) the rack server (line 2 of page 1) was recoded with the delivery (line 2
+    of page 2), and the AI's answer recorded for the rule's line could be the other line's. Each change is now on its
+    own row, with its own line's AI answer."""
+    page_2_again = [{**li, "line_number": n} for li, n in zip(gt()["line_items"], (1, 2, 3, 1, 2), strict=True)]
+    invoice_id = add_clean(store, line_items=page_2_again)
+    store.save_coding_rules([Rule("", words, gl)])
+    answer = post(client, f"/review/{invoice_id}/apply-rules", form_of(store, invoice_id)).json()
+    assert (
+        answer["ok"] and _selected(answer["lines"]) == coded and answer["toast"]["text"] == "Rules applied to 1 line."
+    )
+    recorded = store.get_invoice(invoice_id)["meta"]["rules_applied"]
+    assert [(c["gl_from"], c["gl_to"]) for c in recorded] == [(ai_answer, gl)]
+
+
+def test_a_rule_codes_its_own_line_past_a_cleared_line_of_the_same_number(client, store):
+    """B-3803: a line whose description and amount the reviewer cleared is no line of the coding, yet Apply the coding
+    rules counted it among the rows with its number: on an invoice numbering its lines again from 1, a rule for the
+    delivery (line 2 of page 2) went on the cleared line 2 of page 1 and the delivery kept 6800, though the screen
+    said "Rules applied to 1 line"."""
+    page_2_again = [{**li, "line_number": n} for li, n in zip(gt()["line_items"], (1, 2, 3, 1, 2), strict=True)]
+    invoice_id = add_clean(store, line_items=page_2_again)
+    store.save_coding_rules([Rule("", "delivery", "6900")])
+
+    def clear_rack_server(rows):
+        rows[1] = {**rows[1], "description": "", "amount": ""}
+        return rows
+
+    answer = post(client, f"/review/{invoice_id}/apply-rules", form_of(store, invoice_id, clear_rack_server)).json()
+    assert answer["ok"] and answer["toast"]["text"] == "Rules applied to 1 line."
+    assert _selected(answer["lines"])[4] == "6900"
+
+
 def test_a_credit_note_is_not_shown_as_due(client, store, setup_demo_template):
     fill_from(store, setup_demo_template)
     credit = next(i for i in store.list_invoices() if (i["grand_total"] or 0) < 0)
@@ -255,6 +317,53 @@ def test_a_suggested_gl_codes_a_line_just_added(client, store):
     assert answer["ok"] and _selected(answer["lines"])[-1] == gl
     coded = {**data, "line_gl": [*data["line_gl"][:-1], gl]}
     assert f'data-position="{position}"' not in check(client, invoice_id, coded)["sections"]["suggest"]
+
+
+def test_a_suggested_gl_codes_its_own_line_past_a_cleared_line_of_the_same_number(client, store):
+    """B-3826: a suggestion for the delivery (line 2 of page 2, the coding's fourth line once line 2 of page 1 is
+    cleared) went on the cleared row, which was counted among the rows with its number, and the delivery kept 6800."""
+    page_2_again = [{**li, "line_number": n} for li, n in zip(gt()["line_items"], (1, 2, 3, 1, 2), strict=True)]
+    invoice_id = add_clean(store, line_items=page_2_again)
+
+    def clear_rack_server(rows):
+        rows[1] = {**rows[1], "description": "", "amount": ""}
+        return rows
+
+    data = form_of(store, invoice_id, clear_rack_server)
+    answer = post(client, f"/review/{invoice_id}/suggestion", {**data, "position": "3", "gl": "6900"}).json()
+    assert answer["ok"] and answer["toast"]["text"] == "Line 2 coded to GL 6900."
+    assert _selected(answer["lines"])[1] != "6900" and _selected(answer["lines"])[4] == "6900"
+
+
+def test_a_line_actions_rows_are_found_reading_each_row_once_however_many_lines_it_codes(monkeypatch):
+    """B-3839: B-3826 had each line an action codes look at every row of the grid again to leave out the cleared ones,
+    so Apply the coding rules and "Use the PO's coding" grew with the square of the lines: a 1,000-line invoice whose
+    every line a rule or its PO codes took 8 s on a busy machine where it took 0.14 s. Each row is read once now."""
+    from ap_coder.coding import review
+    from ap_coder.core.schema import InvoiceCoding
+    from ap_coder.web import invoice_grid
+    from ap_coder.web.invoice_form import Draft
+
+    rows = [{"line_number": n % 50 + 1, "description": f"Part {n}", "quantity": 1, "unit_price": 10.0, "amount": 10.0,
+             "predicted_gl_code": "6010", "predicted_cost_center": ""} for n in range(600)]  # fmt: skip
+    rows[7] = {**rows[7], "description": "", "amount": None}  # a line cleared on the screen: no line of the coding
+    coding = InvoiceCoding.model_validate({
+        "vendor_name": "Vendor", "invoice_number": "1", "invoice_date": "2026-10-05", "currency": "CAD",
+        "subtotal": 5990.0, "tax_total": 0.0, "grand_total": 5990.0, "confidence_score": 1.0,
+        "line_items": [r for r in rows if r["description"]]})  # fmt: skip
+    read = []
+    monkeypatch.setattr(invoice_grid, "is_blank", lambda value: read.append(value) or review.is_blank(value))
+    store = SimpleNamespace(coding_rules=lambda: [Rule("", "part", "6900")], add_rules_applied=lambda *_: None)
+    lines, n = invoice_grid.apply_rules(store, coding, Draft({}, rows, []), 1, {})
+    assert n == 599 and [r["predicted_gl_code"] for r in lines] == ["6010" if i == 7 else "6900" for i in range(600)]
+    assert len(read) <= 2 * len(rows), len(read)
+
+    differs = SimpleNamespace(lines=[SimpleNamespace(problems=["coding"], po_gl="6900", po_cc="") for _ in range(599)])
+    monkeypatch.setattr(invoice_grid, "match_invoice", lambda *_: differs)
+    read.clear()
+    lines, n = invoice_grid.po_coding(store, coding, Draft({}, rows, []), 1)
+    assert n == 599 and [r["predicted_gl_code"] for r in lines] == ["6010" if i == 7 else "6900" for i in range(600)]
+    assert len(read) <= 2 * len(rows), len(read)
 
 
 # --- Edits that must not outlive their invoice ----------------------------------------------------------------------

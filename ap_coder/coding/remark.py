@@ -28,8 +28,9 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
-from ..ai.supplier_prior import SURE_LINES, AccountUse, Prior, Remark, account_name, prior_for
+from ..ai.supplier_prior import SURE_LINES, AccountUse, Prior, Remark, account_name, is_part, prior_for
 from ..core.chart import join_account, split_account
+from ..core.keys import SPLIT_PART
 from ..core.memory import _fold
 from ..core.reference_data import UNASSIGNED, ReferenceData
 
@@ -42,13 +43,26 @@ _EN = ("January", "February", "March", "April", "May", "June", "July", "August",
        "November", "December")  # fmt: skip
 _FR = ("janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre", "novembre",
        "décembre")  # fmt: skip
-# A month as written (no case, no accents) -> (its number, how it is written: "long", "short" or "fr"). The same
+# The French months written short, as the Office québécois de la langue française shortens them (its "Abréviation
+# des noms de mois": mars, mai, juin and août are too short to be), with the full stop after them left as written. One
+# with neither its full stop nor a year after it is no month, but "déc" ("Gen AVR replacement", "FEV1": a part's name).
+# "avr" and "fev" need the full stop: the number after a part's name can read as a year ("AVR 25 kVA", B-3872).
+_PARTS = frozenset({"avr", "fev"})
+_FR_SHORT = ("janv", "févr", "mars", "avr", "mai", "juin", "juill", "août", "sept", "oct", "nov", "déc")
+# A month as written (no case, no accents) -> (its number, how it is written: "long", "short", "fr" or "fr-short"),
+# and the French short forms with an accent as they are written ("déc": "dec" is December in English). The same
 # words ``supplier_prior.remark_shape`` takes out of a remark.
 _MONTH_OF: dict[str, tuple[int, str]] = {
     word: (n, how)
     for n, (en, fr) in enumerate(zip(_EN, _FR, strict=True), 1)
     for word, how in ((_fold(fr), "fr"), (en.lower(), "long"), (en[:3].lower(), "short"))  # ("may": short)
 } | {"sept": (9, "short")}
+_MONTH_OF |= {
+    word: (n, "fr-short")
+    for n, short in [*enumerate(_FR_SHORT, 1), (2, "fév"), (7, "juil")]  # (two more often written: OQLF's "FÉV")
+    for word in {short, _fold(short)}
+    if word not in _MONTH_OF and _fold(word) not in {_fold(fr) for fr in _FR}  # (mars, mai, juin, août: "fr")
+}
 _MONTH = "|".join(sorted({*_MONTH_OF, *_FR}, key=len, reverse=True))
 _NOT_AFTER, _NOT_LETTER = r"(?<![^\W_])", r"(?![^\W\d_])"  # not right after a letter or digit; no letter next
 _JOINS = "_/\\-\u2010\u2011\u2013\u2014"  # what joins a label to its number besides ":.#": "INV-54001", "INV_54001"
@@ -60,7 +74,7 @@ _LABEL_END = rf"\s*(?:[:.#{_JOINS}]\s*)*(?:no\.?|n°|#)?\s*(?:[:.#{_JOINS}]\s*)*
 # ("job 2025-07A", "A-11/2025") is none of them.
 _VARYING = re.compile(
     rf"{_NOT_AFTER}(?:(?P<label>(?:invoice|inv|facture|fact|fac){_LABEL_END})(?P<labelled>\d{{5,}}[\w-]*)"
-    rf"|(?P<month>{_MONTH}){_NOT_LETTER}(?:(?P<gap>\.?\s*[/'-]?\s*)(?P<month_year>(?:20)?\d\d)(?!\d))?"
+    rf"|(?P<month>{_MONTH}){_NOT_LETTER}(?P<dot>\.)?(?:(?P<gap>\s*[/'-]?\s*)(?P<month_year>(?:20)?\d\d)(?!\d))?"
     r"|(?P<q>q)(?P<quarter>[1-4])(?![^\W_])"
     r"|(?P<date>(?:19|20)\d\d[/-]\d\d?[/-]\d\d?|\d\d?[/-]\d\d?[/-](?:19|20)\d\d)(?!\w)"
     r"|(?P<ym_year>(?:19|20)\d\d)(?P<ym_sep>[/-])(?P<ym_month>\d\d?)(?![\w/-])"
@@ -73,8 +87,8 @@ _OWN_LABEL = re.compile(rf"^(?:invoice|inv|facture|fact|fac){_LABEL_END}-?\s*(?=
 _ACCOUNT_LABEL = re.compile(rf"(?:acct|account|a/c|compte|cust|customer|client|contract|contrat){_LABEL_END}$", re.I)
 # A month an invoice line names: any month with a year after it ("Apr 30, 2026", "mai 2026", "Mar/26"), or a month
 # written in full that is no other word ("may" and "mai" are).
-_ALONE = "|".join(sorted({w for w in (*_MONTH_OF, *_FR) if _MONTH_OF[_fold(w)][1] != "short" and w != "mai"},
-                         key=len, reverse=True))  # fmt: skip
+_ALONE = "|".join(sorted({w for w in (*_MONTH_OF, *_FR) if _MONTH_OF[_fold(w)][1] not in ("short", "fr-short")
+                          and w != "mai"}, key=len, reverse=True))  # fmt: skip
 _LINE_MONTH = re.compile(
     rf"{_NOT_AFTER}(?:(?P<dated>{_MONTH}){_NOT_LETTER}\.?(?:[\s\d,./–-]{{0,12}}?(?<!\d)(?P<y4>20\d\d)|\s*[/'-]\s*"
     rf"(?P<y2>\d\d))(?!\d)|(?P<alone>{_ALONE}){_NOT_LETTER})",
@@ -86,11 +100,6 @@ _FILLER = frozenset(
     "a an and as at by for from in of on or our per the this to with your "
     "au aux avec dans de des du en et la le les par pour sur un une votre".split()
 )
-
-
-# A part of a split line (``review.split_line``): its reason names the line it was split from and its share, the mark
-# its description ends with ("Diesel - card 30419 (40%)").
-_SPLIT = re.compile(r"^Split from line (\d+) \((.+?)\)\.")
 
 
 class Period(NamedTuple):
@@ -140,14 +149,14 @@ def unsplit(line: Any) -> str:
     """A line's description as it is, a part of a split line's without the split's mark (``review.split_line``'s
     "Diesel - card 30419 (40%)" is "Diesel - card 30419"): what the line memory learns of it (B-2519)."""
     text = str(_get(line, "description") or "")
-    part = _SPLIT.match(str(_get(line, "reasoning_justification") or ""))
+    part = SPLIT_PART.match(str(_get(line, "reasoning_justification") or ""))
     return text.rstrip().removesuffix(f"({part[2]})").rstrip() if part else text
 
 
 def _first_part(line: Any, coding: Any) -> Any:
     """The first part of the split line ``line`` is another part of (it keeps the line's number, and comes before
     it); None for a first part and for a line that is no part."""
-    part = _SPLIT.match(str(line.reasoning_justification or ""))
+    part = SPLIT_PART.match(str(line.reasoning_justification or ""))
     if not part or int(part[1]) == line.line_number:
         return None
     return next((li for li in coding.line_items if li.line_number == int(part[1])), None)
@@ -168,6 +177,8 @@ def _named(text: str, on: dt.date | None) -> tuple[int | None, int | None, int |
     "Q4" on a January invoice is last year's, B-2373)."""
     year = month = quarter = None
     for found in _LINE_MONTH.finditer(text):  # (of "January to March 2026", the last one)
+        if found["dated"] and _part_name(found, on):
+            continue
         month = _MONTH_OF[_fold(found["dated"] or found["alone"])][0]
         year = int(found["y4"]) if found["y4"] else 2000 + int(found["y2"]) if found["y2"] else None
     if month and year is None and on is not None:
@@ -178,6 +189,23 @@ def _named(text: str, on: dt.date | None) -> tuple[int | None, int | None, int |
         if year is None and on is not None:
             year = _nearest(3 * quarter - 1, on)
     return year, month, quarter
+
+
+def _part_name(found: re.Match[str], on: dt.date | None) -> bool:
+    """Whether a French month written short that a line names with a year is none: its year is not within a year of the
+    invoice date ``on`` (a day, an amount or a number: "déc-30", "janv. 2050.00", "AVR 2000 regulator"), or, with no
+    full stop, it is a part's name: "avr" and "fev" always are (``_PARTS``: "AVR-26 relay"), another but "déc" is when
+    more than a space or / ' - comes before its year ("Location janv 2026" is a month)."""
+    word = found["dated"]
+    if _how(word)[1] != "fr-short":
+        return False
+    year = int(found["y4"]) if found["y4"] else 2000 + int(found["y2"])
+    if (on is not None and abs(year - on.year) > 1) or is_part(found.string, found.start("dated")):
+        return True
+    if _fold(word) == "dec" or found.string[found.end("dated") :].startswith("."):
+        return False
+    between = found.string[found.end("dated") : found.start("y4" if found["y4"] else "y2")]
+    return word.lower() in _PARTS or not (between and re.fullmatch(r"\s*[/'-]?\s*", between))
 
 
 def _nearest(month: int, on: dt.date) -> int:
@@ -210,9 +238,20 @@ def _cased(word: str, like: str) -> str:
     )
 
 
+def _how(written: str) -> tuple[int, str]:
+    """(the month's number, how it is written) of a month as written: ``_MONTH_OF``'s, "déc" with its accent French."""
+    return _MONTH_OF.get(written.lower()) or _MONTH_OF[_fold(written)]
+
+
 def _month_like(written: str, month: int, plain: bool) -> str:
-    """Month ``month`` as ``written`` writes its own: in full, in three letters or in French, in its case."""
-    how = _MONTH_OF[_fold(written)][1]
+    """Month ``month`` as ``written`` writes its own: in full, in three letters, in French, or in French written short
+    (its own month as written: "juil." stays), in its case."""
+    number, how = _how(written)
+    if how == "fr-short":
+        if number == month:
+            return written
+        name = _FR_SHORT[month - 1]
+        return _cased(_fold(name) if plain and name != "déc" else name, written)
     name = _EN[month - 1] if how == "long" else _EN[month - 1][:3] if how == "short" else _FR[month - 1]
     return _cased(_fold(name) if plain else name, written)
 
@@ -245,22 +284,34 @@ def with_period(remark: str, period: Period | None, invoice_number: Any = "", wr
     def a_year(digits: str) -> bool:
         return written is None or abs(int(digits) - written) <= 1
 
-    def put(found: re.Match[str]) -> str:
+    def put(found: re.Match[str]) -> str | None:
         if found["labelled"]:
             return f"{found['label']}{number}" if number else re.sub(rf"[{_JOINS}][\s{_JOINS}]*$", " ", found["label"])
         if found["month"]:
-            if period is None:
-                return ""
-            out = _month_like(found["month"], period.month, plain)
-            digits = found["month_year"]
-            if not digits:
-                return out
-            year = (
+            dot, fr_short, digits = found["dot"] or "", _how(found["month"])[1] == "fr-short", found["month_year"]
+            year = bool(digits) and (
                 a_year(digits)
                 if len(digits) == 4
                 else bool(found["gap"].strip(" .")) or (written is not None and a_year(f"20{digits}"))
             )
-            return out + found["gap"] + (str(period.year)[-len(digits) :] if year else digits)
+            near = bool(digits and found["gap"]) and found["month"].lower() not in _PARTS and a_year(
+                digits if len(digits) == 4 else f"20{digits}")  # fmt: skip
+            if fr_short and _fold(found["month"]) != "dec" and (not (dot or near) or is_part(remark, found.start())):
+                return None  # (no full stop, no year of the remark's after a gap: "AVR", "FEV1", "janv 30")
+            if period is None:
+                return "" if digits or fr_short else dot
+            out = _month_like(found["month"], period.month, plain)
+            if out == "AVR" and not (year and remark.isupper()):
+                out = "AVRIL"  # ("LOYER JANV." in April: "AVR." would be a part's name the next time)
+            # (mars, mai, juin, août: no short form, no full stop)
+            if fr_short and (out == "AVRIL" or _FR_SHORT[period.month - 1] in _FR):
+                glued = dot and found.string[found.end("dot") : found.end("dot") + 1].isalnum()  # ("janv.2026")
+                dot = " " if glued else ""
+            elif fr_short and not (dot or (near and out.lower() not in _PARTS)) and _fold(out) != "dec":
+                dot = "."  # ("déc", "déc2025", "déc 30": "janv" without its stop or a year after a gap is no month)
+            if not digits:
+                return out + dot
+            return out + dot + found["gap"] + (str(period.year)[-len(digits) :] if year else digits)
         if found["quarter"]:
             return f"{found['q']}{period.quarter}" if period else ""
         if found["date"]:
@@ -273,7 +324,16 @@ def with_period(remark: str, period: Period | None, invoice_number: Any = "", wr
             return str(period.year) if period else ""
         return found["number"] if _ACCOUNT_LABEL.search(remark[: found.start()]) else ""
 
-    return one_line(_VARYING.sub(put, remark)).strip(" -/,;:")
+    parts, at = [], 0
+    while (found := _VARYING.search(remark, at)) is not None:
+        put_back = put(found)
+        if put_back is None:  # (a French short month that is none: its word as written, what follows it read again)
+            parts.append(remark[at : found.end("month")])
+            at = found.end("month")
+            continue
+        parts += [remark[at : found.start()], put_back]
+        at = found.end()
+    return one_line("".join([*parts, remark[at:]])).strip(" -/,;:")
 
 
 def shortened(description: Any) -> str:
@@ -288,15 +348,23 @@ def shortened(description: Any) -> str:
             words = [w for w in words if not re.search(r"\d{5,}", w)]
         if len(" ".join(words)) <= REMARK_MOST:
             return " ".join(words).strip(" ,;:-–")
-    named = _LINE_MONTH.search(" ".join(words))
+    named = next((found for found in _LINE_MONTH.finditer(" ".join(words))
+                  if not (found["dated"] and _part_name(found, None))), None)  # fmt: skip
     month = (named["dated"] or named["alone"]) if named else ""
+    fr_short = bool(month) and _how(month)[1] == "fr-short"
+    if fr_short and _fold(month) != "dec":
+        month += "."  # ("janv" alone is no month: "Location janv." stays one the next time)
     room = REMARK_MOST - (len(month) + 1 if month else 0)
     kept: list[str] = []
     for word in words:
         if len(" ".join([*kept, word])) > room:
             break
         kept.append(word)
-    if month and not any(_fold(w).strip(".,;:()") == _fold(month) for w in kept):
+    bare = _fold(month).rstrip(".")
+    there = any(_fold(w).strip(".,;:()") == bare for w in kept) or (
+        fr_short and any(re.match(rf"\W*{bare}\W*\d", _fold(w)) for w in kept)  # ("janv-26")
+    )
+    if month and not there:
         kept.append(month)
     return fit(" ".join(kept) if kept else " ".join(words))[0].rstrip(" ,;:-–")
 
@@ -406,7 +474,8 @@ def fill_remarks(coding: Any, store: Any, reference: ReferenceData, wanted: bool
         return
     prior = None
     if store is not None and hasattr(store, "prior_stamp"):
-        prior = prior_for(store, coding.vendor_name, always=reference.pairs is not None)
+        prior = prior_for(store, coding.vendor_name, always=reference.pairs is not None,
+                          gst_number=coding.gst_hst_registration_number)  # fmt: skip
     for line in coding.line_items:
         found = suggested(line, coding, prior, account_of(line), reference)
         first = _first_part(line, coding)

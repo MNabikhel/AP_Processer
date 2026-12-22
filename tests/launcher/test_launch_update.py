@@ -9,7 +9,7 @@ import json
 import os
 import shutil
 import sys
-from pathlib import Path, PureWindowsPath
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -495,6 +495,75 @@ def test_a_database_a_newer_ap_coder_made_stops_before_anything_is_set_up(launch
     out = capsys.readouterr().out
     assert f"was made by a newer AP Coder (database version {SCHEMA_VERSION + 1}; AP Coder 0.2.0 knows" in out
     assert "nothing was changed" in out and not (data / "ap_coder.db-wal").exists()
+
+
+def test_a_database_on_a_network_path_has_its_version_read(launch, monkeypatch, tmp_path):
+    """B-2377's early read of the database's version, on a data folder on a Windows network path or a mapped drive
+    (``resolve`` makes it ``\\\\server\\share``): ``file://fileserver/...`` is refused by SQLite ("invalid uri
+    authority"), so a newer AP Coder's database read as no version and was not stopped early. It is named as
+    ``peek.read_only_uri`` names it (B-2569, B-3808): the launcher's own words, no package needed."""
+    import sqlite3
+
+    from ap_coder.core.store import peek
+
+    unc = PureWindowsPath(r"\\fileserver\home$\pat\APCoder\ap_coder.db")
+    database = SimpleNamespace(is_file=lambda: True, name="ap_coder.db", resolve=lambda: unc,
+                               with_name=lambda name: tmp_path / name)  # fmt: skip
+    opened = []
+
+    def connect(target, *args, **kwargs):
+        opened.append(str(target))
+        raise sqlite3.OperationalError("not there")
+
+    monkeypatch.setattr(launch.sqlite3, "connect", connect)
+    assert launch.recorded_schema(database) is None
+    assert opened == [peek.read_only_uri(unc, "mode=ro&immutable=1")]
+
+
+def test_a_database_whose_path_cannot_be_resolved_reads_as_no_version(launch, tmp_path):
+    """A network path that goes away while the launcher looks (``resolve`` raises): the early version read answers no
+    version, as it did before its address was made for a network path (B-3808, B-3811), rather than stopping the
+    launcher."""
+
+    def gone():
+        raise OSError(64, "The specified network name is no longer available")
+
+    database = SimpleNamespace(is_file=lambda: True, name="ap_coder.db", resolve=gone,
+                               with_name=lambda name: tmp_path / name)  # fmt: skip
+    assert launch.recorded_schema(database) is None
+
+
+@pytest.mark.parametrize("path", [
+    PurePosixPath("/srv/AP Coder/a#b ?c %20 100% Montréal/ap_coder.db"),  # as before (B-3808), on Windows too (B-3883)
+    PureWindowsPath(r"C:\Users\pat\AP Coder\Québec #2\ap_coder.db"),
+    PureWindowsPath(r"\\fileserver\home$\pat\APCoder\ap_coder.db"),  # a mapped drive resolves to one
+    PureWindowsPath(r"\\10.0.0.5\partagé\Fournisseurs (2026)\ap_coder.db"),
+    PureWindowsPath(r"\\localhost\c$\APCoder\ap_coder.db"),
+    PureWindowsPath(r"\\?\UNC\fileserver\share\ap_coder.db"),
+    PureWindowsPath(r"\\?\C:\APCoder\ap_coder.db"),
+])  # fmt: skip
+@pytest.mark.parametrize("wal", [False, True])
+def test_the_launchers_address_is_the_one_peek_makes(launch, monkeypatch, tmp_path, path, wal):
+    """The launcher's own copy of ``peek.read_only_uri`` (it runs before the packages are there, B-3808) names every
+    database as that function does, local or on a network path, with or without a ``-wal`` file beside it: a change to
+    one is made to the other."""
+    import sqlite3
+
+    from ap_coder.core.store import peek
+
+    if wal:
+        (tmp_path / "ap_coder.db-wal").write_bytes(b"")
+    database = SimpleNamespace(is_file=lambda: True, name="ap_coder.db", resolve=lambda: path,
+                               with_name=lambda name: tmp_path / name)  # fmt: skip
+    opened = []
+
+    def connect(target, *args, **kwargs):
+        opened.append(str(target))
+        raise sqlite3.OperationalError("not there")
+
+    monkeypatch.setattr(launch.sqlite3, "connect", connect)
+    assert launch.recorded_schema(database) is None
+    assert opened == [peek.read_only_uri(path, "mode=ro" if wal else "mode=ro&immutable=1")]
 
 
 # --- A newer AP Coder than the one installed: asked first (D-231) ---------------------------------------------------

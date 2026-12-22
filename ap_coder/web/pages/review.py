@@ -61,6 +61,7 @@ from ap_coder.web.core import (
     flash_message,
     get_settings,
     get_store,
+    in_live_demo,
     invoice_dir,
     keying_to_set_up,
     local_url,
@@ -78,7 +79,7 @@ from ap_coder.web.core import (
     server_mode,
 )
 from ap_coder.web.identity import shown_path
-from ap_coder.web.invoice_findings import confidence_pct, hard_reasons, is_hard
+from ap_coder.web.invoice_findings import SAID_FIRST, confidence_pct, hard_reasons, is_hard
 from ap_coder.web.invoice_reading import document_kind
 
 router = page_router()  # each plain handler: one connection a request
@@ -203,12 +204,6 @@ def attention(store: Store, reference: ReferenceData | None, pending: list[dict[
             # flagged when its review screen last checked it, nothing standing today: opening it checks it again
             out[inv["id"]] = (why[0][0].upper() + "; ".join(why)[1:]) if why else FLAGGED_BEFORE
     return out
-
-
-# Said before anything else there is to fix: nothing else matters for a document that is not an invoice, or a file to
-# split into its invoices (D-261), and nothing on one with text addressed to software is to be trusted unchecked
-# (D-259).
-SAID_FIRST = frozenset({"NOT_AN_INVOICE", "TEXT_ADDRESSED_TO_SOFTWARE", "SEVERAL_INVOICES"})
 
 
 def _said(issue: dict[str, Any], say: Callable[[str, str], str] | None = None) -> str:
@@ -458,6 +453,8 @@ def review_page(request: Request, tab: str = "review", show: str = "all", q: str
     # The queue's invoices only (in review, parked, waiting for a second approval), and the others counted: a year of
     # approved invoices is not read on every visit (D-110). The tabs only show their counts: a few seconds behind
     # (B-1738); the first start's page counts its steps by them: exact.
+    if in_live_demo(store) and not store.has_invoices():  # the demo begins by adding its invoices
+        return RedirectResponse("/process", status_code=303)
     if reference is None or not store.has_invoices():
         return _getting_started(request, store, store.status_counts())
     counts = store.status_counts(settled=True)
@@ -488,6 +485,10 @@ def review_page(request: Request, tab: str = "review", show: str = "all", q: str
     hello = f"{ui.greeting()}, {first_name()}"
     waiting = f"{ui.plural(len(pending), 'invoice')} waiting, about {ui.plural(minutes, 'minute')} of review"
     lead = f"{hello} · {waiting}" if pending else f"{hello} · your queue is clear."
+    figures = kpis(store, pending, flagged, awaiting, settings)
+    if in_live_demo(store):  # no rule of thumb beside its measured times, no accuracy from a handful of lines (D-441)
+        lead = f"{ui.plural(len(pending), 'invoice')} waiting" if pending else "Nothing is waiting."
+        figures = figures[:2]
 
     tabs = [("review", f"To review · {len(pending)}")]
     if awaiting or store.approval_limit():
@@ -503,7 +504,7 @@ def review_page(request: Request, tab: str = "review", show: str = "all", q: str
     unnamed = reviewer() if name_step()[0] != "ok" else ""  # approvals carry the computer login until a name is given
     context: dict[str, Any] = {"tab": tab, "tabs": tabs, "lead": lead, "show": show, "q": q, "sort": sort,
                                "unnamed": unnamed,
-                               "kpis": kpis(store, pending, flagged, awaiting, settings),
+                               "kpis": figures,
                                "today": today_pills(store, invoices, can(request, "/review/1/final-approve")),
                                "shows": SHOWS, "sorts": SORTS, "view_url": view_url}  # fmt: skip
     context["bulk_job"] = bulk_notice(store)  # the person's bulk approval under way, or ended since (D-185)

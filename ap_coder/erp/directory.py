@@ -37,6 +37,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import parse_qsl, urlencode
 
+from ..core.reference_data import UNASSIGNED
 from ..core.safe import parse_amount
 from ..core.store import APPROVED, FAILED, PARKED, PENDING, REJECTED, REVIEW, fold_text
 from ..core.store.rules import rule_filter
@@ -288,7 +289,10 @@ def condition(key: str, typed: str) -> tuple[str, list[Any]]:
             raise FilterError(f"“{(unknown or [typed])[0]}” is not a status: pick one from the list.")
         return f"status IN ({', '.join('?' * len(statuses))})", statuses  # at most len(STATUSES)
     if key == "gl":  # any one line's account ("6*": a line coded to a 6000 account)
-        sql, params = _text(_LINE_GL, typed.lstrip("!"))
+        bare = typed.lstrip("!")
+        # "*" (has one) and "!*" (has none): a line with no GL account yet has none, as the GL accounts column shows
+        blank = _OP.match(bare).group(2).strip() in ("", "*")  # type: ignore[union-attr]
+        sql, params = _text(f"NULLIF({_LINE_GL}, '{UNASSIGNED}')" if blank else _LINE_GL, bare)
         each = f"EXISTS (SELECT 1 FROM json_each(line_gls) AS l WHERE {sql})"
         return (f"NOT {each}", params) if typed.startswith("!") else (each, params)
     if col.kind == TEXT:

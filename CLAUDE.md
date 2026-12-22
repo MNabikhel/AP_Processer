@@ -126,7 +126,7 @@ Every step re-reads the whole conversation, so fewer, fuller steps cost less:
 - Check a change: `python scripts/check.py`: ruff, the tests of the changed files and functions (on 4 cores) and the
   whole tree's rules (D-329); a module no test is picked for fails it. A page, its words, `docs/PROTOTYPE.md` or the
   launcher changed: it walks the first day too; `--fast`, `--serial`, `--no-walk`.
-- Test: `python -m pytest -q`: all but slow tests, about 9,000 in 15 min serially; `-m ""`: all 10,000 in 37 min on 4
+- Test: `python -m pytest -q`: all but slow tests, about 10,000 in 15 min serially; `-m ""`: all 11,000 in 37 min on 4
   quiet cores, the browser tests skipping (with Chromium, 13 min more), 1.5 times that beside other runs
   (docs/REFERENCE.md; in the background: timeout 7,200,000 ms). CI (Ubuntu 3.11 and 3.12, Windows 3.12 and 3.14; every
   Python and the Mac jobs on main after a merge and nightly, D-334): a pull request about 23 min, main 35. Leave it to

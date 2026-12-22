@@ -1513,6 +1513,7 @@ ALWAYS_A_PERSON: dict[str, str] = {
     # No sales tax charged, a warning, or said as information of a supplier on an exempt code in JD Edwards (D-410)
     "NO_TAX_CHARGED": "no sales tax is charged",
     "PROVINCIAL_TAX_NOT_CHARGED": "a provincial tax is due but not charged",
+    "TAXES_TOGETHER": "the GST and the province's tax are one amount, for a person to split",  # (D-437)
     "TAX_CALC_MISMATCH": "a tax does not work out from its base and rate",
     "GST_HST_NUMBER_MISSING": "the GST/HST number is missing or not valid",
     "GST_HST_NUMBER_FORMAT": "the GST/HST number is missing or not valid",

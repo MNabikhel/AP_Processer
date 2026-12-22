@@ -138,6 +138,7 @@ CODE_FIELDS = {
     "INVOICE_DATE_NOT_FOUND": "invoice_date", "OLD_INVOICE_DATE": "invoice_date", "FUTURE_INVOICE_DATE": "invoice_date",
     "DUE_BEFORE_INVOICE": "due_date", "JDE_DATE_RANGE": "invoice_date",
     "CURRENCY_UNKNOWN": "currency", "CURRENCY_FORMAT": "currency", "JDE_CURRENCY": "currency",
+    "CURRENCY_TO_CONFIRM": "currency",
     "PO_UNKNOWN": "po_number", "PO_CLOSED": "po_number", "PO_VENDOR_MISMATCH": "po_number", "JDE_PO_LONG": "po_number",
     "PO_COMPANY_DIFFERS": "po_number", "PO_ON_HOLD": "po_number",
     "PO_RETAINAGE_UNKNOWN": "po_number", "PO_CURRENCY_DIFFERS": "po_number", "PO_AMBIGUOUS": "po_number",
@@ -161,26 +162,38 @@ GOTO_BOX = {
 }
 
 
+# Said before anything else there is to fix, in the queue and on the review screen (B-4200): nothing else matters for a
+# document that is not an invoice, or a file to split into its invoices (D-261), and nothing on one with text addressed
+# to software is to be trusted unchecked (D-259).
+SAID_FIRST = frozenset({"NOT_AN_INVOICE", "TEXT_ADDRESSED_TO_SOFTWARE", "SEVERAL_INVOICES"})
+
+
 # The groups of the checks, in order: what to fix before approving (a GL account or cost center to pick first, G goes
 # to the first; then the errors), and the warnings to check (B-465). Each item to fix says whether "Approve anyway"
 # covers it (D4): a pick, and what makes the voucher invalid (``HARD_CODES``), must be fixed; any other error may be
 # approved anyway with a reason.
 BLOCK, FIX, LOOK = "block", "err", "warn"
+FIRST = "Before anything else"
 GROUP_TITLES = {FIX: "To fix before approving", LOOK: "Check before approving"}
 MUST, ANYWAY = "must be fixed", "or approve anyway with a reason"
 
 
 def _grouped(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """``items`` under their headings (``GROUP_TITLES``), the picks first among those to fix; a heading with no item
-    shown is left out."""
+    """``items`` under their headings: a warning of ``SAID_FIRST``, then ``GROUP_TITLES``', the picks first among those
+    to fix; a heading with no item shown is left out."""
+
+    def heading(i: dict[str, Any]) -> str:
+        if i["kind"] != LOOK:
+            return FIX
+        return FIRST if i.get("code") in SAID_FIRST else LOOK
+
     groups = []
-    for kind, title in GROUP_TITLES.items():
-        mine = sorted(
-            (i for i in items if (LOOK if i["kind"] == LOOK else FIX) == kind), key=lambda i: i["kind"] != BLOCK
-        )
+    for key, title in ((FIRST, FIRST), *GROUP_TITLES.items()):
+        kind = LOOK if key == FIRST else key
+        mine = sorted((i for i in items if heading(i) == key), key=lambda i: i["kind"] != BLOCK)
         shown = sum(1 for i in mine if not i.get("folded"))
         if shown:
-            groups.append({"kind": kind, "title": f"{title} ({shown})", "items": mine})
+            groups.append({"kind": kind, "first": key == FIRST, "title": f"{title} ({shown})", "items": mine})
     return groups
 
 
@@ -212,12 +225,14 @@ def checks_summary(report: Any, errors: list[Any], warnings: list[Any], account:
         return {"tone": "ok", "icon": "check_circle", "title": "All checks passed", "items": [], "groups": [],
                 "read_groups": [], "sub": "Totals reconcile, taxes verified, all codes valid."}  # fmt: skip
     groups = _grouped(items)
+    # one Account box a line: the screen opens in the first box to fix, where G is a letter typed (B-4202)
+    key = "Press F8 to go to the next one." if account else "Press G to go to the first one."
     picks = any(i["kind"] == BLOCK and not i.get("folded") for i in items)
     title = " · ".join(g["title"] for g in groups)
-    tone, icon = ("err", "error") if groups and groups[0]["kind"] == FIX else ("warn", "visibility")
+    tone, icon = ("err", "error") if any(g["kind"] == FIX for g in groups) else ("warn", "visibility")
     return {"tone": tone, "icon": icon, "title": title, "items": [i for g in groups for i in g["items"]],
             "groups": groups, "read_groups": _grouped([i for i in items if i["kind"] != BLOCK]),
-            "sub": "Press G to go to the first one." if picks else ""}  # fmt: skip
+            "sub": key if picks else ""}  # fmt: skip
 
 
 def checks_details(report: Any, named: Any = str) -> list[dict[str, str]]:

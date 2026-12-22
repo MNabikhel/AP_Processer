@@ -525,13 +525,19 @@ same), and the 9.2 table layouts on erpref.com (a third party: column names and 
   user's profile (User Profile Revisions, P0092): Date Format DME, DMY, EMD, MDE, MDY or YMD, blank for the
   workstation's own, and its own Date Separator Character. So a report's or a grid's dates are written day first or
   month first as the person who ran it is set up, and a file whose every date falls on days 1 to 12 (03/04/2026)
-  does not say which.
+  does not say which. Three of the formats write a two-digit year, DMY (DDMMYY), MDY (MMDDYY) and YMD (YYMMDD); DME,
+  MDE and EMD a four-digit one. So a date with a two-digit year may be written year first: YMD's 26/03/05 is 5 March
+  2026, which reads day first too, as 26 March 2005.
   - Source: <https://docs.oracle.com/en/applications/jd-edwards/localizations/9.2/eoaat/setting-up-user-display-preferences.html>
   - AP Coder: each table's date columns keep the order their loads showed, and a later pull that cannot tell reads
     them so; one that shows the other order is refused, said; with nothing kept, the person's choice (the JD Edwards
     files page's Dates, `jde import --dates`), else as before (`ops/jde_dates.py`, B-3273); the Exports page's voucher
     list and the Learning page's past coding follow it too, and a load says where the order came from: a pull that
-    showed it, or a person's choice and where it was made.
+    showed it, or a person's choice and where it was made. G/L dates with a two-digit year that read year first and
+    would be further apart read with the year last, one of them in a year after next, are read with the year last and
+    said, with how to export four-digit years (`erp/journal.py` `_year_first`, B-3797, B-3882). Not yet: a file whose
+    dates are as far apart either way (one day's pull), or none of them in a year after next read with the year last
+    (a month of days 1 to 27; from 2030, any), is read so with nothing said.
 
 ## The G/L (F0911): voids, reversals and ledgers
 

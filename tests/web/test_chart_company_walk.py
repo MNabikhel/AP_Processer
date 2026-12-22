@@ -31,7 +31,8 @@ TAX_WORDS = {"quebec": "GST + QST", "usd_new_supplier": "No tax charged"}  # eac
 SEVERAL = "This supplier's {lines} lines posted in JD Edwards went to {accounts} accounts: {shares}: pick the account."
 TOO_FEW = "Only {counted} posted in JD Edwards went to {account}: too few to code it alone: pick the account."
 NEW_SUPPLIER = "A new supplier: not in the past invoice coding: pick the account."
-PICK = "Pick a GL account for {lines} and a cost center for {lines} to approve"  # why Approve is closed
+PICK = "Pick an account for {lines}"  # why Approve is closed, as the screen says it (B-4206)
+REFUSED = "Pick a GL account for {lines} and a cost center for {lines} to approve."  # the approval's own refusal
 
 
 def _coded(client, chart_company, name: str) -> ReviewPage:
@@ -192,7 +193,7 @@ def test_the_four_line_invoice_is_left_with_the_account_of_each_line_offered_fir
     assert all(c["source"] == "supplier" and (c["lines"], c["of"]) == (1, 3)
                for line in stored for c in line["candidates"][:3])  # fmt: skip
     assert list(page.findings) == ["GL_UNASSIGNED", "CC_UNASSIGNED"]
-    assert page.not_ready == PICK.format(lines="4 lines") + " (or use Apply to all lines…)"
+    assert page.not_ready == PICK.format(lines="4 lines")
 
 
 def test_the_fifteen_line_invoice_is_left_with_the_account_on_the_business_unit_each_line_names_offered_first(
@@ -217,7 +218,7 @@ def test_the_fifteen_line_invoice_is_left_with_the_account_on_the_business_unit_
     assert all(len(found) == 13 and set(found) == set(invoice.supplier.accounts) for found in offered)
     assert all(history[0] in found[:2] for found in offered)  # (the most used: first, or next after the unit named)
     assert list(page.findings) == ["GL_UNASSIGNED", "CC_UNASSIGNED"]
-    assert page.not_ready == PICK.format(lines="15 lines") + " (or use Apply to all lines…)"
+    assert page.not_ready == PICK.format(lines="15 lines")
 
 
 @pytest.mark.parametrize(
@@ -241,7 +242,7 @@ def test_an_invoice_of_a_supplier_with_under_three_lines_last_year_is_left_with_
     assert [line.parts[0].account for line in invoice.lines] == [account] * len(invoice.lines)
     assert list(page.findings) == ["GL_UNASSIGNED", "CC_UNASSIGNED"]
     assert page.not_ready == PICK.format(lines=to_pick)
-    assert page.approve() == {"ok": False, "error": page.not_ready + "."}
+    assert page.approve() == {"ok": False, "error": REFUSED.format(lines=to_pick)}
 
 
 def test_the_new_suppliers_line_is_left_with_no_account_offered(chart_company, chart_company_client):

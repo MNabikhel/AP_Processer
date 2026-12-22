@@ -3,8 +3,10 @@
 The journals are written here, in the report's own layout, with invented values: a made-up company, accounts,
 suppliers and amounts."""
 
+import calendar
 import csv
 import dataclasses
+import datetime as dt
 import io
 import json
 from decimal import Decimal
@@ -586,6 +588,75 @@ def test_a_journal_printed_with_two_digit_years_reads_its_dates(dates, read_as):
     assert [v.gl_date for v in found.vouchers] == read_as
     assert not any("no G/L date" in note for note in found.notes)
     assert any("two ways" in note for note in found.notes) is ("03/04/26" in dates)
+
+
+def test_g_l_dates_that_may_be_written_year_first_with_two_digit_years_are_said(monkeypatch):
+    """A user profile's Date Format YMD writes 5 March 2026 as 26/03/05 (J-73). Read day first (26 is after the 12th)
+    it is 26 March 2005, 26/03/20 26 March 2020 and 26/04/30 26 April 2030: G/L dates 25 years apart, with nothing
+    said. Nothing in such a file tells the year first from the day first, so its dates are read as ever and that is
+    said, in the printed journal, the table and a chunk of a pull (B-3797), when read with the year last one is in a
+    year after next (2030, read in 2026: B-3806)."""
+    monkeypatch.setattr(jr, "_today", lambda: dt.date(2026, 12, 19))
+    dates = ("26/03/05", "26/03/20", "26/04/30")
+    read_as = ["2005-03-26", "2020-03-26", "2030-04-26"]
+    table = flat(*(gl(5001 + n, f"{MAIN}.7410", 100.0, date=date) for n, date in enumerate(dates)))
+    for found in (
+        _dated(*dates),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=()),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=(), gl_dates=dates, day_first=True),
+    ):
+        assert [v.gl_date for v in found.vouchers] == read_as
+        (note,) = [note for note in found.notes if "may be written year first" in note]
+        assert "26/03/05: 5 March 2026 or 26 March 2005" in note and "counted twice" in note
+    assert jr.read_gl_dates(dates) == {date: (iso, "") for date, iso in zip(dates, read_as, strict=True)}
+
+
+@pytest.mark.parametrize(
+    ("dates", "read_as"),
+    [  # one date typed years ahead, the others within a few days of each other
+        (("12/05/25", "12/06/25", "12/05/31"), ["2025-12-05", "2025-12-06", "2031-12-05"]),  # month first
+        (("20/07/26", "21/07/26", "20/07/30"), ["2026-07-20", "2026-07-21", "2030-07-20"]),  # day first
+    ],
+)
+def test_one_g_l_date_typed_years_ahead_leaves_the_others_read_as_before(monkeypatch, dates, read_as):
+    """B-3882: a journal printed month or day first with one G/L date typed years ahead looks like one written year
+    first, and lost every G/L date it had. They are read as ever, and the date years ahead is said."""
+    monkeypatch.setattr(jr, "_today", lambda: dt.date(2026, 12, 19))
+    table = flat(*(gl(5001 + n, f"{MAIN}.7410", 100.0, date=date) for n, date in enumerate(dates)))
+    for found in (_dated(*dates), jr.read_journal(table, payable_objects=OBJECTS, tax_objects=())):
+        assert [v.gl_date for v in found.vouchers] == read_as
+        assert any("check the date years ahead" in note for note in found.notes)
+    assert [jr.read_gl_dates(dates)[date][0] for date in dates] == read_as
+
+
+MONTH_ENDS = tuple(
+    f"{calendar.monthrange(y, m)[1]:02}/{m:02}/{y % 100:02}" for y in range(2021, 2026) for m in range(1, 13)
+)
+
+
+@pytest.mark.parametrize(
+    "dates",
+    [
+        MONTH_ENDS,  # every voucher on its month's last day, five years: read year first 2028 to 2031
+        tuple(f"15/{m:02}/{y % 100:02}" for y in (2025, 2026) for m in range(1, 13)),  # every voucher on the 15th
+        ("20/12/25", "20/01/26"),  # a pull of the rows changed since, over the new year
+    ],
+)
+def test_g_l_dates_printed_day_first_with_two_digit_years_that_could_be_year_first_read_as_before(monkeypatch, dates):
+    """B-3806: G/L dates printed day first with two-digit years whose days vary less than their years (every voucher
+    on the month's last day, or on the 15th) read year first too. Nothing is said of it: none of them, read with the
+    year last, is in a year after next."""
+    monkeypatch.setattr(jr, "_today", lambda: dt.date(2026, 12, 19))
+    right = [dt.datetime.strptime(date, "%d/%m/%y").date().isoformat() for date in dates]
+    table = flat(*(gl(5001 + n, f"{MAIN}.7410", 100.0, date=date) for n, date in enumerate(dates)))
+    for found in (
+        _dated(*dates),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=()),
+        jr.read_journal(table, payable_objects=OBJECTS, tax_objects=(), gl_dates=dates, day_first=True),
+    ):
+        assert [v.gl_date for v in found.vouchers] == right
+        assert not any("year first" in note for note in found.notes)
+    assert [jr.read_gl_dates(dates)[date][0] for date in dates] == right
 
 
 def test_no_note_on_the_order_when_no_date_reads_two_ways(journal):

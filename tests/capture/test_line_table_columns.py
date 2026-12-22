@@ -667,3 +667,15 @@ def test_a_description_wrapped_above_or_around_its_amount_stays_with_its_row(whe
 def test_a_description_wrapped_above_its_amount_stays_with_its_row_on_a_scan(where, pipe, tmp_path):
     result = pipe.process(_scan(_wrapped_invoice(tmp_path, where)), save=False)
     assert [(li["description"], li["amount"]) for li in result.output["line_items"]] == WHOLE
+
+
+def test_a_line_starting_with_a_carried_word_is_coded_and_a_person_is_told(pipe, tmp_path):
+    """B-3802: "Report preparation" was dropped as a sum carried from another page ("Report") and the lines fell short
+    of the invoice. The subtotal proves it a line: coded, the lines adding up, and a warning names it."""
+    heads = [("Description", 50), ("Qty", 330, "r"), ("Rate", 430, "r"), ("Amount", 550, "r")]
+    rows = [["Site visit", "1", "640.00", "640.00"], ["Report preparation", "8", "125.00", "1,000.00"]]
+    totals = [("Subtotal", "$1,640.00"), ("HST 13%", "$213.20"), ("Total", "$1,853.20")]
+    result = pipe.process(_invoice(tmp_path, "HP-9", ON, heads, rows, totals), save=False)
+    assert _amounts(result) == [640.0, 1000.0] and FOUND not in _codes(result)
+    (said,) = [i for i in result.report.issues if i.code == "CARRIED_WORD_LINE"]
+    assert said.severity == "warning" and "“Report preparation” 1,000.00" in said.message

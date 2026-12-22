@@ -33,6 +33,7 @@ import logging
 import os
 import re
 import struct
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,7 @@ ORIGINALS_FOLDER = "originals"
 CREATOR = "AP Coder image to PDF"  # in the PDF's metadata: a page that is a picture AP Coder put there
 TURNED = "AP Coder turned upright"  # a scanned PDF from elsewhere that AP Coder showed upright (its pages as they were)
 MAX_FRAMES = 200  # pages taken from one multi-page TIFF
+STILL_SAVING_SECONDS = 60  # a file changed this recently whose end is missing is still being written
 PAGE_LONG_SIDE = 11 * 72  # a picture without a believable resolution becomes a letter-sized page (points)
 MIN_DPI, MAX_DPI = 50, 1200  # a resolution outside these is not believed
 MAX_PAGE_INCHES = 17  # nor one that makes a page longer than this (a phone's "72 dpi")
@@ -98,7 +100,11 @@ def content_kind(path: str | Path) -> str:
     """What a file is by its first bytes, whatever its name says: ".pdf", a picture's extension (".png", ".jpg",
     ".tif", ".bmp", ".gif", ".webp", ".heic"), ".html" for a web page, "" when none of these."""
     with open(path, "rb") as fh:
-        head = fh.read(1024)
+        return kind_of_head(fh.read(1024))
+
+
+def kind_of_head(head: bytes) -> str:
+    """What a file is by its first 1,024 bytes, as ``content_kind`` says (an email's attachment, B-3848)."""
     if b"%PDF-" in head:  # a few stray bytes may come before it (readers accept that)
         return ".pdf"
     for magic, kind in _PICTURE_MAGIC:
@@ -133,6 +139,15 @@ def looks_incomplete(path: str | Path) -> bool:
     if end is None and kind in _DECODED_TO_TELL:  # no end marker to look for: decoded whole, every page (B-1528)
         return not _decodes(path)
     return end is not None and end not in tail
+
+
+def still_being_written(path: Path, now: float | None = None) -> bool:
+    """Changed in the last ``STILL_SAVING_SECONDS`` and its end missing (``looks_incomplete``): a scanner or a download
+    is still writing it, so every pick-up of the invoices folder leaves it for next time (B-265); one unchanged longer
+    is cut off for good and read as it is (B-266). A complete file is never held, however new. Raises OSError (gone
+    or locked)."""
+    recent = abs((time.time() if now is None else now) - path.stat().st_mtime) < STILL_SAVING_SECONDS
+    return recent and looks_incomplete(path)
 
 
 # Pictures with no end marker: whether one is whole is told by decoding it (a scanner's multi-page TIFF written page by
@@ -465,6 +480,11 @@ def made_from_picture(doc: Any) -> bool:
         return False
 
 
+# The ways PyMuPDF stores a picture without loss: compressed, or one of only black and white as a fax is (PyMuPDF
+# 2.3 on, B-3794). Its pixels decode to the very image ``extract_image`` gives, its Decode array and BlackIs1 applied.
+_LOSSLESS = {("name", "/FlateDecode"), ("name", "/CCITTFaxDecode")}
+
+
 def _stored_pixels(doc: Any, xref: int) -> Any | None:
     """A picture stored losslessly (as ``image_to_pdf`` stores a PNG: grey or colour, no transparency), straight from
     its pixels: the same image ``extract_image`` gives, without making a PNG of it and reading that back (about a
@@ -472,7 +492,7 @@ def _stored_pixels(doc: Any, xref: int) -> Any | None:
     import pymupdf
     from PIL import Image
 
-    if doc.xref_get_key(xref, "Filter") != ("name", "/FlateDecode") or doc.xref_get_key(xref, "SMask")[0] != "null":
+    if doc.xref_get_key(xref, "Filter") not in _LOSSLESS or doc.xref_get_key(xref, "SMask")[0] != "null":
         return None
     pix = pymupdf.Pixmap(doc, xref)
     if pix.alpha or pix.n not in (1, 3) or pix.colorspace is None or pix.colorspace.n != pix.n:

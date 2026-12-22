@@ -356,7 +356,7 @@ def laptop_sign_in(store: Any, data: Path) -> bool:
     if not said and not team:
         # scripts/demo.bat's folder (AP_DEMO=1, a folder of its own): a presenter's demo, opened without signing in, as
         # the made-up company is; never the laptop's own folder, should AP_DEMO be left set
-        said = OFF if _demo_folder(data) else LAPTOP
+        said = OFF if demo_folder(data) else LAPTOP
         store.set_setting(SIGN_IN, said)
         if said == OFF:
             print(f"This demo's data folder ({data}) opens without signing in (scripts/demo.bat, AP_DEMO=1).",
@@ -364,7 +364,7 @@ def laptop_sign_in(store: Any, data: Path) -> bool:
     return said == LAPTOP
 
 
-def _demo_folder(data: Path) -> bool:
+def demo_folder(data: Path) -> bool:
     """Whether ``data`` is a demo's own data folder: AP_DEMO=1 and AP_PRIVATE_DIR naming a folder other than the
     laptop's own (the default one, or the one the installer recorded), as scripts/demo.bat sets them."""
     from ..core import paths

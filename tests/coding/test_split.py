@@ -1,14 +1,20 @@
 """Splitting a line across GL accounts / cost centers."""
 
+import math
 import re
 
 import pandas as pd
 import pytest
 
 from ap_coder.ai.pipeline import finalise_coding
-from ap_coder.coding.review import coding_from_inputs, split_line
+from ap_coder.coding import posting_edits
+from ap_coder.coding.review import coding_from_inputs, is_blank, split_line
+from ap_coder.core.chart import BuRow, ChartRow
 from ap_coder.core.config import Settings
 from ap_coder.core.store import Store, load_sample_setup
+from ap_coder.web import invoice_grid
+from ap_coder.web.invoice_form import Draft, lines_frame, tax_frame
+from tests.coding.test_posting_edits import MAIN, _chart, _coding, _found, _journal
 from tests.conftest import SAMPLE_STEM, SAMPLES
 from tests.webclient import client_for, draft_form, follow, post
 from tests.webclient import gt as _gt
@@ -128,3 +134,118 @@ def test_split_by_amount_from_the_review_screen(tmp_path):
                                                                           (3900.0, "6010")]  # fmt: skip
     wrong = post(client, f"/review/{invoice_id}/split", {**data, "part_amount": ["5000", "3000"]})
     assert wrong.status_code >= 400 or not wrong.json().get("ok")
+
+
+# --- Units (an account whose posting edit code is U, D-268) ---------------------------------------------------------
+
+
+def test_a_split_line_shares_its_units_as_it_shares_its_quantity():
+    """Each part of a line with units gets its share of them, to the 4 places JD Edwards is sent (VNU), the last part
+    what is left: the parts add up to the line's units, never the line's units once a part. Units a person typed
+    (37.5 hours on one call-out) are shared alike; a line with none keeps none (B-3851)."""
+
+    def line(amount, quantity, units):
+        frame = _one_line(amount, quantity)
+        frame["units"] = [units]
+        return frame
+
+    thirds = [("6000", "", 33.33), ("6010", "", 33.33), ("6020", "", 33.34)]
+    assert split_line(line(1500.0, 1000.0, 1000.0), 1, [("6000", "", 50), ("6010", "", 50)])["units"].tolist() == [
+        500.0, 500.0]  # fmt: skip
+    out = split_line(line(900.0, 1.0, "37.5"), 1, thirds)
+    assert out["units"].tolist() == [12.4988, 12.4988, 12.5024] and round(out["units"].sum(), 4) == 37.5
+    out = split_line(line(-890.0, -10.0, -10.0), 1, [("6000", "", -500.0), ("6010", "", -390.0)], by="amount")
+    assert out["units"].tolist() == [-5.618, -4.382] and out["amount"].tolist() == [-500.0, -390.0]
+    for blank in (None, "", math.nan):
+        assert all(is_blank(u) for u in split_line(line(900.0, 1.0, blank), 1, thirds)["units"])
+
+
+def test_a_fuel_line_split_over_two_yards_sends_its_litres_once(store):
+    """1,000 litres of diesel on a units account, its units filled from the quantity, split half and half between
+    two business units: JD Edwards gets 500 litres on each (F0911Z1 VNU), not 1,000 twice (B-3851)."""
+    yard2 = "0042061020"
+    _chart(store)
+    store.import_business_units([BuRow(MAIN, "Yard Operations", "00420", "AD", "ACT"),
+                                 BuRow(yard2, "North Yard", "00420", "AD", "ACT")])  # fmt: skip
+    store.import_chart([ChartRow(MAIN, "", "", "Yard Operations", 3, "N"),
+                        ChartRow(MAIN, "5410", "", "Stationery", 6, ""),
+                        ChartRow(MAIN, "5490", "", "Fuel by the Litre", 6, "U"),
+                        ChartRow(MAIN, "2310", "", "GST Paid", 6, ""),
+                        ChartRow(yard2, "", "", "North Yard", 3, "N"),
+                        ChartRow(yard2, "5490", "", "Fuel by the Litre", 6, "U")])  # fmt: skip
+    reference = store.reference_data()
+    output, _ = finalise_coding(_coding(("5490", 1500.0, 1000)), reference, Settings(), store=store)
+    assert output["line_items"][0]["units"] == 1000
+    draft = Draft.stored(output)
+    lines = invoice_grid.split(draft, 1, [("5490", MAIN, 50.0), ("5490", yard2, 50.0)], has_cc=True)
+    assert [li["quantity"] for li in lines] == [500.0, 500.0]
+    header = {k: output[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency", "subtotal",
+                                     "tax_total", "grand_total", "ship_to_province")}  # fmt: skip
+    coding, problems = coding_from_inputs(header, lines_frame(lines), tax_frame(draft.taxes), output, "")
+    assert problems == []
+    final, _ = finalise_coding(coding, reference, Settings(), store=store)
+    assert [li.get("units") for li in final["line_items"]] == [500.0, 500.0]
+
+
+def _split_and_approved(store, tmp_path, coding, parts, **typed):
+    """``coding``'s line 1 with ``typed`` in its boxes, split into ``parts`` and approved: the lines approved."""
+    reference = store.reference_data()
+    read, _ = finalise_coding(coding, reference, Settings(), store=store)
+    draft = Draft.stored({**read, "line_items": [{**read["line_items"][0], **typed}]})
+    header = {k: read[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency", "subtotal",
+                                   "tax_total", "grand_total", "ship_to_province")}  # fmt: skip
+    lines = invoice_grid.split(draft, 1, parts, has_cc=True)
+    split, problems = coding_from_inputs(header, lines_frame(lines), tax_frame(draft.taxes), read, "")
+    assert problems == []
+    final, _ = finalise_coding(split, reference, Settings(), store=store)
+    filled = posting_edits.filled_in(split, store, reference, None, read["line_items"])
+    invoice_id = store.add_invoice(tmp_path / "split.pdf", read, {"requires_review": True})
+    store.approve_invoice(invoice_id, final, "pat", filled=filled)
+    return final["line_items"]
+
+
+@pytest.mark.parametrize(("quantity", "typed", "shared"), [(0, {}, 20.0), (0, {"units": 95.0}, 47.5), (120, {}, 60.0)])
+def test_a_split_lines_share_of_the_units_is_never_offered_for_the_suppliers_next_line(
+    store, tmp_path, quantity, typed, shared
+):
+    """A line on a units account split half and half, its units shared (B-3851), taught the half as the supplier's
+    usual units: its next whole line with no quantity got 20 units, not 40, with nothing said. What was shared is not
+    what a line takes: a person is asked for that line's units (B-3881)."""
+    reference = _chart(store)
+    if not quantity:
+        _journal(store, *[("5490", 50.0, "", "", 40.0)] * 2)
+    parts = _split_and_approved(store, tmp_path, _coding(("5490", 180.0, quantity)),
+                                [("5490", MAIN, 50.0), ("5410", MAIN, 50.0)], **typed)  # fmt: skip
+    assert [li.get("units") for li in parts] == [shared, None]
+    output, report = finalise_coding(_coding(("5490", 200.0, 0)), reference, Settings(), store=store)
+    assert output["line_items"][0].get("units") is None and _found(report) == [(1, "JDE_UNITS_NEEDED")]
+    output, report = finalise_coding(_coding(("5490", 200.0, 130)), reference, Settings(), store=store)
+    assert output["line_items"][0]["units"] == 130 and _found(report) == []
+
+
+@pytest.mark.parametrize(("quantity", "units"), [(1000, None), (1, 40.0), (0, 40.0)])
+def test_the_units_of_a_split_put_back_together_by_hand_are_asked_for(store, quantity, units):
+    """B-3893: a line on a units account split, then one part deleted and the whole amount and quantity typed back on
+    the other (not Undo): it kept its share of the units, 500 of 1,000 litres, with nothing said (all of them before
+    B-3851). It is said until the units are typed; a part left as it was split has nothing to say."""
+    reference = _chart(store)
+    coding = _coding(("5490", 1500.0, quantity))
+    coding.line_items[0].units = units
+    read, _ = finalise_coding(coding, reference, Settings(), store=store)
+    whole = read["line_items"][0]["units"]
+    draft = Draft.stored(read)
+    parts = invoice_grid.split(draft, 1, [("5490", MAIN, 60.0), ("5490", MAIN, 40.0)], has_cc=True)
+    header = {k: read[k] for k in ("vendor_name", "invoice_number", "invoice_date", "currency", "subtotal",
+                                   "tax_total", "grand_total", "ship_to_province")}  # fmt: skip
+
+    def said(lines):
+        coding, problems = coding_from_inputs(header, lines_frame(lines), tax_frame(draft.taxes), read, "")
+        assert problems == []
+        output, report = finalise_coding(coding, reference, Settings(), store=store)
+        found = [(i.line_number, i.severity) for i in report.issues if i.code == "JDE_UNITS_NEEDED"]
+        return [li["units"] for li in output["line_items"]], found
+
+    assert said(parts) == ([whole * 0.6, whole * 0.4], [])
+    back = {**parts[0], "amount": 1500.0, "quantity": quantity}
+    assert said([back]) == ([whole * 0.6], [(1, "warning")])
+    assert said([{**back, "units": whole}]) == ([whole], [])

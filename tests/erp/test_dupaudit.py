@@ -100,6 +100,32 @@ def test_an_unexported_invoice_already_in_the_erp_is_a_duplicate(tmp_path):
     assert dupaudit.find(store) == []  # exported: that ERP row is this invoice
 
 
+def test_an_erp_bill_one_keystroke_from_an_exported_invoice_is_still_a_duplicate(tmp_path):
+    """An exported invoice's own entry in the ERP carries its number: an ERP bill of the same vendor and amount under
+    a number one keystroke apart was keyed again by hand, a second payment of the bill, not that entry."""
+    store = Store(tmp_path / "d.db")
+    a, doc = _approve(store, tmp_path)  # CCO-26-10418
+    store.create_export_batch([a], "csv")
+    keyed_again = {"vendor_name": doc["vendor_name"], "invoice_number": "CCO-26-10481",
+                   "invoice_date": doc["invoice_date"], "total": doc["grand_total"]}  # fmt: skip
+    store.import_erp_register([keyed_again])
+    (pair,) = dupaudit.find(store)
+    assert pair.reason == dupaudit.NUMBER_TYPO and {pair.first.invoice_id, pair.second.invoice_id} == {a, None}
+
+
+def test_an_invoice_waiting_for_its_second_approver_is_in_the_audit(tmp_path):
+    """One waiting for a second approval is paid once approved: the same bill approved already is a duplicate."""
+    from ap_coder.core.store import PENDING
+
+    store = Store(tmp_path / "d.db")
+    a, _doc = _approve(store, tmp_path)
+    store.set_setting("approval_limit", "1000")  # the next one waits for a second approver
+    b, _ = _approve(store, tmp_path)
+    assert store.get_invoice(b)["status"] == PENDING
+    (pair,) = dupaudit.find(store)
+    assert pair.reason == dupaudit.EXACT and {pair.first.invoice_id, pair.second.invoice_id} == {a, b}
+
+
 def test_erp_dates_in_other_formats(tmp_path):
     from ap_coder.erp import registers
 

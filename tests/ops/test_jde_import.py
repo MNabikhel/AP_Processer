@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import csv
 import dataclasses
+import datetime as dt
 import hashlib
 import io
 import itertools
@@ -4938,6 +4939,56 @@ def test_vouchers_with_no_g_l_date_that_could_be_read_are_said_once_for_the_tabl
     assert code == 0 and said["warnings"] == [
         "1 voucher with no G/L date that could be read: in R09321_00001.csv, row 5."
     ], said
+
+
+def test_g_l_dates_that_may_be_written_year_first_are_said_by_jde_import(tmp_path, monkeypatch):
+    """G/L lines exported with a Date Format of YMD (26/03/05: 5 March 2026, J-73) read with the year last, and the
+    reader says so and how to export four-digit years (B-3797). `jde import`, the pull's way in, says it once for the
+    table, of a pull in parts and chunks and of a printed journal; a pull printed day first says nothing of it
+    (B-3844). A later pull of some of the same rows, whose own dates do not look written year first, keeps no
+    document twice (B-3882)."""
+    from ap_coder.erp import journal
+
+    monkeypatch.setattr(journal, "_today", lambda: dt.date(2026, 12, 19))
+    days = ("26/03/05", "26/03/20", "26/04/30")
+    rows = _gl_rows(8901, 3)
+    for n, row in enumerate(rows):
+        row[3] = days[n // 2]
+    code, out = _cli(str(_gl_parts(tmp_path / "ymd", [rows[:4], rows[4:]])), "--only", "journal", "--chunk-rows",
+                     "2", "--json", db=tmp_path / "ymd.db")  # fmt: skip
+    warnings = json.loads(out)["tables"]["journal"]["warnings"]
+    year_first = [w for w in warnings if "may be written year first" in w]
+    assert code == 0 and len(year_first) == 1, warnings
+    assert "26/03/05: 5 March 2026 or 26 March 2005" in year_first[0] and "four-digit years" in year_first[0]
+    assert "counted twice" in year_first[0]
+    since = _gl_rows(8904, 1)
+    for row in since:
+        row[3] = "26/12/18"
+    code, out = _cli(str(_gl_parts(tmp_path / "since", [rows[:2] + since])), "--only", "journal", "--json",
+                     db=tmp_path / "ymd.db")  # fmt: skip
+    with contextlib.closing(sqlite3.connect(tmp_path / "ymd.db")) as conn:
+        kept = conn.execute("SELECT gl_date FROM journal_vouchers WHERE counted = 1 ORDER BY gl_date").fetchall()
+    assert code == 0 and kept == [("2005-03-26",), ("2018-12-26",), ("2020-03-26",), ("2030-04-26",)]
+    (tmp_path / "printed").mkdir()
+    (tmp_path / "printed" / "R09321_00001.csv").write_text(
+        "R09321,,,,,,,,MADE-UP CO.,,,,,,,,,,10/02/2026,08:15:00\r\n"
+        "Number,  Co, G/L Date,                       Account Number,,,,               Description,,      Debit "
+        "Amount,,     Credit Amount,,             Remark,, Number,                   Name\r\n"
+        "ZP,00001,26/03/05,  1110.6300,,,,Supplies,,18.90,,,,Mar pens,,20001,SOUTHWIND\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,18.90,,Mar pens,,20001,SOUTHWIND\r\n"
+        "ZP,00001,26/04/30,  1110.6300,,,,Supplies,,52.70,,,,Apr paper,,20001,SOUTHWIND\r\n"
+        ",,,  1000.4110,,,,Trade Payables,,,,52.70,,Apr paper,,20001,SOUTHWIND\r\n",
+        encoding="utf-8",
+        newline="",  # (the same bytes on every system: B-3506)
+    )
+    code, out = _cli(str(tmp_path / "printed"), "--json", db=tmp_path / "printed.db")
+    warnings = json.loads(out)["tables"]["journal"]["warnings"]
+    year_first = [w for w in warnings if "may be written year first" in w]
+    assert code == 0 and len(year_first) == 1 and "26/03/05: 5 March 2026 or 26 March 2005" in year_first[0], warnings
+    for n, row in enumerate(rows):
+        row[3] = ("05/03/26", "20/03/26", "30/04/26")[n // 2]
+    code, out = _cli(str(_gl_parts(tmp_path / "dmy", [rows])), "--only", "journal", "--json", db=tmp_path / "dmy.db")
+    assert code == 0 and "year first" not in out, out
 
 
 def test_open_po_lines_whose_line_number_is_not_a_number_are_not_taken_for_repeats_of_each_other(tmp_path):

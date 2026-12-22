@@ -97,7 +97,7 @@ from ap_coder.web.files import (
     receive_sheet,
     spec_sheet,
 )
-from ap_coder.web.pages import downloads
+from ap_coder.web.pages import downloads, time_saved
 
 router = page_router()  # each plain handler: one connection a request
 
@@ -493,6 +493,7 @@ def exports_page(
         ready=rows,
         ready_total=by_currency(ready),
         live=live,
+        time_saved=time_saved.shown(request),
         batches=[
             {
                 **b,
@@ -679,7 +680,7 @@ def approved_pdfs(request: Request, batch: int) -> Response:
     store = get_store(request)
     live_batch(store, batch)
     invoices = store.get_invoices(store.batch_invoice_ids(batch))
-    data = stamp.batch_zip(invoices, gl_names(store), store.tax_treatments())
+    data = stamp.batch_zip(invoices, gl_names(store), store.tax_treatments(), store.due_from_supplier())
     return download(data, f"ap_coder_batch_{batch}_approved_pdfs.zip", "application/zip")
 
 

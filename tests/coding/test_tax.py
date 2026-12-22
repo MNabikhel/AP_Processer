@@ -267,10 +267,31 @@ def test_a_receipt_under_the_documentary_threshold_needs_no_registration_number(
     assert {"GST_HST_NUMBER_FORMAT", "QST_NUMBER_FORMAT"} <= {c for c, _ in _findings(wrong, reference)}
 
 
+def test_a_gst_hst_number_is_needed_from_a_total_of_the_documentary_threshold_itself(reference):
+    """From $100 (Input Tax Credit Information Regulations s.3, T-35), not only over it: an Alberta bill of 95.24 +
+    GST 4.76 = 100.00 with no GST/HST number is said; one of 95.23 + 4.76 = 99.99 is not."""
+    for amount, said in ((95.24, True), (95.23, False)):
+        d = doc([line(1, amount, "5100", ["GST"])], [tl("GST", "", 0.05, amount, 4.76)], prov="AB",
+                gst_hst_registration_number="")  # fmt: skip
+        assert d["grand_total"] == round(amount + 4.76, 2)
+        assert ("GST_HST_NUMBER_MISSING" in {c for c, _ in _findings(d, reference)}) is said, amount
+
+
 def test_tax_lines_must_add_to_tax_total(reference):
     gt = _gt(QC)
     gt["tax_total"] = 300.00
     assert "TAX_LINES_TOTAL_MISMATCH" in _codes(gt, reference)
+
+
+def test_tax_lines_off_the_tax_total_keep_the_invoice_for_a_person_when_all_else_adds_up(reference):
+    """The lines are within a cent each of the subtotal, the subtotal and the tax total printed make the total and the
+    GL posting balances, but the HST line (3.90) is three cents from the tax total printed (3.87): an error, never an
+    invoice approved untouched."""
+    d = doc([line(n, 10.0, taxes=["HST"], cc="CC400") for n in (1, 2, 3)], [tl("HST", "ON", 0.13, 30.0, 3.90)],
+            subtotal=30.03, tax_total=3.87, grand_total=33.90)  # fmt: skip
+    report = validate_coding(InvoiceCoding.model_validate(d), reference)
+    assert [(i.severity, i.code) for i in report.issues] == [("error", "TAX_LINES_TOTAL_MISMATCH")]
+    assert report.requires_review is True
 
 
 def test_taxable_base_must_match_flagged_lines(reference):
@@ -1257,3 +1278,49 @@ def test_the_review_screens_tax_check_shows_a_premium_tax_to_confirm_as_the_chec
     assert (said["rate_ok"], said["official"]) == (True, "8.000%")
     beside = row("Tamarack Supply", "Shelving", ["HST", "PST"], [tl("HST", "ON", 0.13, 2950.0, 383.5)])
     assert (beside["rate_ok"], beside["official"]) == (False, "not levied")
+
+
+@pytest.mark.parametrize(("amount", "ship_to", "supplier", "code"), [
+    (12000.0, "BC", "BC", "TAXES_TOGETHER"), (11000.0, "SK", "SK", "TAXES_TOGETHER"),
+    (14975.0, "QC", "QC", "TAXES_TOGETHER"), (12000.0, "", "", "TAXES_TOGETHER"),  # no province read
+    (11000.0, "AB", "SK", "TAXES_TOGETHER"),  # the taxes of another province than the place of supply's
+    (12000.0, "BC", "OUTSIDE_CANADA", "TAX_NON_CANADIAN"),  # a US supplier's own sales tax, at the same rate
+    (8250.0, "BC", "BC", "TAX_NON_CANADIAN"), (11999.0, "BC", "BC", "TAX_NON_CANADIAN"),
+])  # fmt: skip
+def test_the_gst_and_the_provinces_tax_in_one_amount_are_said_as_that_not_as_a_foreign_tax(
+    amount, ship_to, supplier, code, reference
+):
+    """One tax line of no type for "GST/PST 12,000.00" on 100,000.00 in BC was said as "non-Canadian tax (e.g. US sales
+    tax) ... not recoverable": a person told so gave up the GST in it. When it is to the cent the two taxes together,
+    the finding says so, with what each comes to, and always takes a person (B-3870)."""
+    from ap_coder.capture.supplier import touchless_gates
+
+    invoice = doc([line(1, 100000.0)], [tl("OTHER", "", amount / 100000, 100000.0, amount)])
+    invoice.update(ship_to_province=ship_to, supplier_province=supplier)
+    findings = check_taxes(InvoiceCoding.model_validate(invoice), reference.tax, None)
+    found = [f for f in findings if f.code in ("TAXES_TOGETHER", "TAX_NON_CANADIAN", "NO_TAX_CHARGED")]
+    assert [(f.code, f.severity) for f in found] == [(code, "warning")]
+    if code == "TAXES_TOGETHER":
+        assert "GST 5,000.00" in found[0].message and f"{amount - 5000:,.2f}" in found[0].message
+        assert touchless_gates([{"code": code, "severity": "warning"}])
+
+
+@pytest.mark.parametrize(("base", "amount", "ship_to", "supplier", "named"), [
+    (40.0, 6.0, "NB", "NB", ""), (-40.0, -6.0, "NL", "NL", ""), (56.95, 8.54, "PE", "PE", ""),
+    (20.0, 3.0, "NB", "NB", ""),  # both come to 3.00: the place of supply's
+    (40.0, 6.0, "", "", ""), (40.0, 6.0, "BC", "", ""),
+    (40.0, 5.99, "QC", "QC", "Quebec's GST and QST"), (20.0, 3.0, "QC", "QC", "Quebec's GST and QST"),
+    (200.0, 24.0, "AB", "MB", "Manitoba's GST and RST"), (200.0, 24.0, "BC", "MB", "British Columbia's GST and PST"),
+    # half a cent, rounded up (B-3898): 15% of 3.10 is 0.465, the 0.47 charged; 5% of 42.30 is 2.115
+    (3.1, 0.47, "NB", "NB", ""), (-4.1, -0.62, "NL", "NL", ""), (42.3, 6.34, "QC", "QC", "GST 2.12 and QST 4.22"),
+])  # fmt: skip
+def test_an_hst_in_one_amount_is_not_said_to_be_the_gst_and_the_qst(base, amount, ship_to, supplier, named, reference):
+    """B-3886: "Tax 6.00" on 40.00 in New Brunswick is the HST at 15%, but within a cent of Quebec's 14.975%: a person
+    was told to enter a GST of 2.00 and a QST of 4.00. The HST that fits as well or better is not said to be the two;
+    and the two are named as the supplier's province has them when they are not the place of supply's."""
+    invoice = doc([line(1, base)], [tl("OTHER", "", round(amount / base, 5), base, amount)])
+    invoice.update(ship_to_province=ship_to, supplier_province=supplier)
+    findings = check_taxes(InvoiceCoding.model_validate(invoice), reference.tax, None)
+    said = [f.message for f in findings if f.code == "TAXES_TOGETHER"]
+    assert [named in m for m in said] == ([True] if named else [])
+    assert ("TAX_NON_CANADIAN" in {f.code for f in findings}) == (not named)

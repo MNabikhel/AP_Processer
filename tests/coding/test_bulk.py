@@ -280,3 +280,23 @@ def test_lines_filled_on_a_guessed_business_unit_are_never_ready_nor_touchless(s
     plain = bulk.queue_facts({"status": REVIEW, "validation": {"issues": []}, "meta": None, "final_output": None,
                               "ai_output": {"line_items": [lines[0]]}, "vendor_name": ""})  # fmt: skip
     assert plain["q_others"] is None
+
+
+def test_an_invoice_under_the_review_threshold_today_is_left_for_a_person_by_bulk_approval(tmp_path):
+    """The review threshold raised in Settings after the invoices were queued: one read 90% sure, clean when it was
+    processed, is under today's 95% and left for a person, with why; the one read fully sure is approved."""
+    from dataclasses import replace
+
+    from ap_coder.core.store import Store, load_sample_setup
+    from tests.webclient import add_clean, known_vendors, web_settings
+
+    store = Store(tmp_path / "private" / "ap_coder.db")
+    load_sample_setup(store)
+    stems = ("northwind_ON_HST_NW-2026-0912", "chinook_AB_GST_CCO-26-10418")
+    known_vendors(store, *stems)
+    sure, unsure = add_clean(store, stems[0]), add_clean(store, stems[1], confidence_score=0.9)
+    settings = web_settings()
+    settings = replace(settings, engine=replace(settings.engine, review_threshold=0.95))
+    out = bulk.bulk_approve(store, store.reference_data(), settings, [sure, unsure], "Pat")
+    assert out["approved"] == [sure] and out["skipped"] == [(unsure, "confidence 90% is below the threshold")]
+    assert store.get_invoice(unsure)["status"] == REVIEW

@@ -250,9 +250,42 @@ def _page_outline(small: Any) -> Any | None:
 # ---------------------------------------------------------------- lines
 
 
+TYPE_SIZE = 1.5  # a word this many times as tall as another is set in a larger type (a heading beside small text)
+# Two words of one heading stand at most this many of their own letters' widths apart: a typewriter's space, or OCR's
+# share of its line, is one letter wide. A supplier's name and a title in one large type stand further apart (B-3899).
+HEADING_SPACE = 1.3
+# What an amount carries after it or before it, in whatever size: a credit's "CR", its currency.
+_AMOUNTS_OWN = re.compile(r"\W*(?:[cd]r|cad|usd|eur|gbp)\W*", re.I)
+
+
+def _smaller(a: Word, b: Word) -> bool:
+    """``a`` is set in a smaller type than ``b``: ``a`` holds a letter or a digit (a dash's own box may be a hair
+    high), and is no part of the amount beside it ("1,995.00 CR", the "CR" set small)."""
+    return (b.box.height > TYPE_SIZE * a.box.height and any(c.isalnum() for c in a.text)
+            and not _AMOUNTS_OWN.fullmatch(a.text))  # fmt: skip
+
+
+def _level(a: Word, b: Word) -> bool:
+    overlap = min(a.box.y1, b.box.y1) - max(a.box.y0, b.box.y0)
+    return overlap > 0.5 * min(a.box.height, b.box.height)
+
+
+def _on_row(w: Word, row: list[Word]) -> bool:
+    """``w`` is level with the row's first word that is not set larger than it. With none (the address under the
+    supplier's name, both beside a tall heading), it is level with the row's first word and with its smallest."""
+    own = next((r for r in row if not _smaller(w, r)), None)
+    if own:
+        return _level(w, own)
+    small = min((r for r in row if _smaller(r, row[0])), key=lambda r: r.box.height, default=row[0])
+    return _level(w, row[0]) and _level(w, small)
+
+
 def group_lines(words: list[Word], page: int) -> list[Line]:
     """Words -> line segments: same baseline band, split at gaps over ~1.6 x the text height, or over
-    0.9 x when that is at least twice the row's ordinary word space."""
+    0.9 x when that is at least twice the row's ordinary word space. Where a row mixes sizes of type (a large heading
+    beside the supplier's name, B-3891), a small word's gap to a large one counts at the small one's size, two large
+    words a letter apart stay together (``HEADING_SPACE``), and a small word is on the row of the small words it is
+    level with, not of the two rows a heading is as tall as."""
     if not words:
         return []
     ws = sorted(words, key=lambda w: (w.box.cy, w.box.x0))
@@ -260,9 +293,7 @@ def group_lines(words: list[Word], page: int) -> list[Line]:
     for w in ws:
         placed = False
         for row in reversed(rows[-6:]):  # rows are sorted by height; only nearby rows can match
-            ref = row[0].box
-            overlap = min(ref.y1, w.box.y1) - max(ref.y0, w.box.y0)
-            if overlap > 0.5 * min(ref.height, w.box.height):
+            if _on_row(w, row):
                 row.append(w)
                 placed = True
                 break
@@ -277,9 +308,16 @@ def group_lines(words: list[Word], page: int) -> list[Line]:
         seg = [row[0]]
         for w in row[1:]:
             gap = w.box.x0 - seg[-1].box.x1
+            size, together = h, 0.0
+            low, high = sorted((seg[-1], w), key=lambda x: x.box.height)
+            if _smaller(low, high):
+                size = low.box.height
+            elif low.box.height > TYPE_SIZE * h:
+                letters = max(len(low.text) + len(high.text), 1)
+                together = HEADING_SPACE * (low.box.width + high.box.width) / letters
             # A wide gap ends a segment; so does a gap well over the row's ordinary word space
             # (two column labels of a header grid set close together).
-            if gap > 1.6 * h or (gap > 0.9 * h and gap > 2.0 * space):
+            if gap > together and (gap > 1.6 * size or (gap > 0.9 * size and gap > 2.0 * space * size / h)):
                 lines.append(_line(seg, page))
                 seg = [w]
             else:
@@ -303,12 +341,16 @@ def _text_turn(page: Any) -> int:
     """The clockwise quarter turn that shows a page's text upright, when the PDF draws most of it sideways or upside
     down on a page that is not turned itself (a landscape invoice set on a portrait page, its text running up the
     page): 90, 180 or 270; 0 for text that runs across the page."""
+    import pymupdf
+
     if page.rotation:
         return 0
     chars: dict[tuple[int, int], int] = {}
     spread: dict[tuple[int, int], list[float]] = {}
     try:
-        blocks = page.get_text("dict").get("blocks", [])
+        # Its text alone: with its pictures, a scan's whole picture is made a file again for nothing (B-4252).
+        flags = pymupdf.TEXTFLAGS_DICT & ~pymupdf.TEXT_PRESERVE_IMAGES
+        blocks = page.get_text("dict", flags=flags).get("blocks", [])
     except Exception:  # an odd page: read as it is
         return 0
     for block in blocks:

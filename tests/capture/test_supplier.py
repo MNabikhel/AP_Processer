@@ -483,6 +483,15 @@ def test_should_auto_approve_only_when_everything_is_verified():
     assert not should_auto_approve(AUTONOMOUS, None, True)[0]
 
 
+def test_a_required_field_no_reader_returned_is_never_approved_without_a_person():
+    """The vendor, the invoice number, its date and its total must be read to approve without a person: one no reader
+    returned at all (not even marked missing) is not found either."""
+    for name in ("vendor_name", "invoice_number", "invoice_date", "grand_total"):
+        capture = _capture()
+        del capture.fields[name]
+        assert should_auto_approve(AUTONOMOUS, capture, True) == (False, f"{name.replace('_', ' ')} not found")
+
+
 def test_lines_not_adding_up_do_not_block_once_the_totals_add_up():
     lines = _capture()  # its totals add up
     lines.checks.append({"code": "LINES_ADD_UP", "ok": False, "detail": "lines 90.00 ≠ subtotal 100.00"})

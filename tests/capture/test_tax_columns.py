@@ -187,3 +187,48 @@ def test_lines_printed_with_their_tax_in_them_are_said_not_balanced_by_a_made_up
     assert [(d, a) for d, a, *_ in _lines(result)] == [("Network cabling", 226.0), ("Patch panel", 113.0)]
     said = [i.message for i in result.report.issues if i.code == "SUBTOTAL_MISMATCH"]
     assert said and "the prices seem to include the tax" in said[0]
+
+
+def _choose(page_reader: list, ocr_amounts: tuple[float, float] = (100.0, 180.0)) -> list:
+    """The lines kept of a made-up BC invoice (200.00 before tax, GST 10.00, PST 7.00): OCR's rows read with
+    ``ocr_amounts``, the page reader's ``page_reader`` (``capture._choose_lines``)."""
+    from ap_coder import capture
+    from ap_coder.capture.types import LIKELY, FieldResult, LineReading
+
+    page = DocLayout([PageLayout(1, 612.0, 792.0, [], [])], "ocr")
+    fields = {name: FieldResult(name, value, 0.99, LIKELY)
+              for name, value in (("subtotal", 200.0), ("gst_amount", 10.0), ("pst_amount", 7.0))}  # fmt: skip
+    own = [LineReading("Copper fittings", 1.0, ocr_amounts[0], ocr_amounts[0], source="words"),
+           LineReading("Labour", 1.0, ocr_amounts[1], ocr_amounts[1], source="words")]  # fmt: skip
+    vlm = [LineReading(d, None, None, 100.0, source="vlm", taxes_read=t, quantity_from=q) for d, t, q in page_reader]
+    return capture._choose_lines(page, fields, own, vlm)
+
+
+def test_the_page_readers_lines_keep_the_taxes_each_row_prints():
+    """OCR misread a line (180.00 for 100.00) and the page reader's lines add up: they are kept, with the tax each
+    row prints under the GST and PST columns. Two lines of the same amount, one charged no PST: only the rows' own
+    cells tell which (B-2203), and they were dropped on the way (B-3818)."""
+    from ap_coder.capture.bridge import printed_taxes
+
+    read = [("Copper fittings", {"GST": 5.0, "PST": 7.0}, ""), ("Labour", {"GST": 5.0, "PST": 0.0}, "100.00 ÷ 50.00")]
+    chosen = _choose(read)
+    assert [(li.amount, li.source) for li in chosen] == [(100.0, "vlm"), (100.0, "vlm")]
+    assert [li.taxes_read for li in chosen] == [{"GST": 5.0, "PST": 7.0}, {"GST": 5.0, "PST": 0.0}]
+    assert [li.quantity_from for li in chosen] == ["", "100.00 ÷ 50.00"]
+    assert [code for code, _ in printed_taxes(chosen, {"GST": 10.0, "PST": 7.0})] == ["GST/PST", "GST"]
+
+
+def test_a_tax_column_the_page_reader_misread_sets_no_lines_tax_code():
+    """A column whose amounts don't add up to the invoice's own amount of its tax was misread somewhere (here the
+    labour's PST, 7.00 for 0.00): it is left off the page reader's lines, so no line's tax code comes from it; the
+    column that adds up is kept (B-3818). Where OCR's lines are kept, so are their own tax cells."""
+    from ap_coder.capture.bridge import printed_taxes
+
+    read = [("Copper fittings", {"GST": 5.0, "PST": 7.0}, ""), ("Labour", {"GST": 5.0, "PST": 7.0}, "")]
+    chosen = _choose(read)
+    assert [li.taxes_read for li in chosen] == [{"GST": 5.0}, {"GST": 5.0}]
+    assert [code for code, _ in printed_taxes(chosen, {"GST": 10.0, "PST": 7.0})] == ["", ""]
+    nothing = _choose([(d, {"PST": 7.0}, "") for d in ("Copper fittings", "Labour")])
+    assert [li.taxes_read for li in nothing] == [None, None]
+    same = _choose(read, ocr_amounts=(100.0, 100.0))  # both add up, row by row: OCR's own tax cells (none) stay
+    assert [li.taxes_read for li in same] == [None, None]

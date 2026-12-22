@@ -226,7 +226,8 @@ No page sets these and a pilot needs none of them; each is read from the environ
 | `AP_PAGE_READER_MODEL` | developers | names the model that reads pages instead of finding OvisOCR2 by itself (one that can see pictures; a general model reads pages only when named here). Remove the line to go back to the automatic choice |
 | `AP_DEVELOPER_TOOLS` | developers | `1` shows the developers' pages on this computer (Learning → Readers, the training data, What's new for developers), as the switch on Settings → About does; shown as on there, never saved |
 | `AP_ENV_FILE` | the dashboard, set by `--env-file` | the .env the dashboard reads again for every page; else the data folder's, then the current folder's, then the project's |
-| `AP_DEMO` | `scripts/demo.bat` | `1` with `AP_PRIVATE_DIR` naming a folder of its own: a presenter's demo folder opens without signing in (never the laptop's own folder) |
+| `AP_DEMO` | `scripts/demo.bat`, `scripts/demo.command` | `1` with `AP_PRIVATE_DIR` naming a folder of its own: the live demo (`docs/DEMO_RUN_SHEET.md`). A new folder opens ready to give, without signing in (never the laptop's own folder), and has the Time saved page (/time-saved, with the time each invoice was open on the review screen: recorded in a demo only) |
+| `AP_DEMO_MODELS` | the release check | `1`: the live demo asks LM Studio's models too; it asks none by default, so it goes the same on every laptop |
 | `AP_READ_PAGES` | the benchmark, developers | how many pages of a file are read on this computer (default 60: the first ones and the last five) |
 | `AP_OCR_ENGINE` | the benchmark | forces the OCR engine (`ppocrv4` or `ppocrv5`); default: PP-OCRv4 when its models are there |
 | `AP_OCR_CACHE` | the benchmark | a folder where each scan's OCR reading is kept between runs (never pruned) |
@@ -520,8 +521,8 @@ tests/               offline test suite (Azure clients and LM Studio mocked)
 ```
 
 Check a change with `python scripts/check.py` (ruff on the changed files, then their tests: a minute or two).
-`pytest` runs all but the slow tests: about 9,000 tests in about 15 minutes. `pytest -m ""` runs everything, as CI does:
-about 10,000 tests in about 37 minutes, the browser tests skipping as they do without Playwright and Chromium; with them
+`pytest` runs all but the slow tests: about 10,000 tests in about 15 minutes. `pytest -m ""` runs everything, as CI does:
+about 11,000 tests in about 37 minutes, the browser tests skipping as they do without Playwright and Chromium; with them
 they run too, about 13 minutes more (CI runs them in a job of their own). Both serially on a quiet 4-core machine
 (November 2026: the sums of tests/test_times.json, which CI measures every night: `python -m tests.times pull`, D-339,
 brings them in); beside other runs on the same cores, about one and a half times that. CI splits the whole suite

@@ -53,6 +53,7 @@ from ap_coder.core.store import APPROVED, FAILED, PARKED, PENDING, REJECTED, REV
 from ap_coder.core.store.users import same_approver
 from ap_coder.erp import stamp
 from ap_coder.erp.jde_keying import keying_batches
+from ap_coder.erp.time_saved import IDLE_SECONDS
 from ap_coder.web import invoice_coding, invoice_fields, invoice_form, invoice_grid, invoice_reading, invoice_totals
 from ap_coder.web import invoice_view as view
 from ap_coder.web.core import (
@@ -68,7 +69,10 @@ from ap_coder.web.core import (
     reviewer,
     server_mode,
 )
-from ap_coder.web.pages import invoice_lines  # noqa: F401 (the actions on the lines: its routes)
+from ap_coder.web.pages import (
+    invoice_lines,  # noqa: F401 (the actions on the lines: its routes)
+    time_saved,
+)
 from ap_coder.web.pages.invoice_approve import NOTE_ACTIONS, UNDONE, history
 from ap_coder.web.pages.invoice_check import _keep_checked, _shown_live
 from ap_coder.web.pages.invoice_document import (
@@ -200,10 +204,12 @@ def invoice_page(request: Request, invoice_id: int) -> Any:
         unread_numbers=sorted(invoice_form.unread_numbers(inv.get("ai_output") or {}) or []),
         bank_shown=mask_account(bank) if (bank := draft.header.get("remit_bank_account")) else "",
         supply=invoice_grid.supply_line(draft.header, draft.lines, reference.tax),
-        usual_cc=invoice_grid.usual_cost_center(store, reference, draft.header.get("vendor_name") or ""),
+        usual_cc=invoice_grid.usual_cost_center(store, reference, draft.header.get("vendor_name") or "",
+                                                draft.header.get("gst_hst_registration_number")),
         account_seed=account_seed(store, reference, draft.header.get("vendor_name") or "",
-                                  header.get("company") or analysis.output.get("company") or ""),
-        draft_from=_when(saved_at),
+                                  header.get("company") or analysis.output.get("company") or "",
+                                  draft.header.get("gst_hst_registration_number")),
+        draft_from=_when(saved_at), time_open=IDLE_SECONDS if time_saved.shown(request) else 0,
     )  # fmt: skip
     # What the screen's check did once it opened, a second request (the screen's own checks again, whose answer the
     # page drew already): written once the page is drawn, so nothing it reads comes after. Behind another writer it

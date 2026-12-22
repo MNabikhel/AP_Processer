@@ -17,8 +17,9 @@ How a running AP Coder is found:
   through its process, found as the owner of its port whose command line runs ``streamlit run`` on AP Coder's
   dashboard.
 * ``python -m ap_coder watch`` and ``read-pages`` leave ``<data folder>/.ap_coder_worker-<pid>.json`` (pid, command,
-  folder, version, started) while they run: an older one is stopped through its process (as Ctrl+C, then ended),
-  before the update deletes the .venv it runs from.
+  folder, version, build, started) while they run: an older one (or this folder's of another build, or of no build
+  said: from before B-3825) is stopped through its process (as Ctrl+C, then ended), before the update deletes the
+  .venv it runs from.
 
 A server-mode AP Coder (HTTPS, sign-in: the team's) is none of these: it is never stopped nor joined from here. The
 launcher asks for it first (``launch.team_server_instead``, ``ap_coder/ops/safety.py:team_server``, D-211).
@@ -47,6 +48,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
+from ap_coder.core import paths  # noqa: E402
 from ap_coder.core.paths import read_user_settings, same_folder, version_key, write_user_settings  # noqa: E402
 from ap_coder.ops.offline import listening as offline_listening  # noqa: E402  (standard library only)
 
@@ -211,10 +213,13 @@ class Worker:
     folder: str = ""
     note: Path | None = None
     legacy: bool = False  # (judged like a server)
+    build: str = ""  # the commit of the code it runs, as a dashboard's ("": not said)
+    unsaid: bool = False  # its note has no build at all: written by an AP Coder from before B-3825
 
     def name(self) -> str:
+        build = f" (build {self.build})" if self.build else ""
         where = f" from {self.folder}" if self.folder else ""
-        return (f"AP Coder {self.version or 'of an unknown version'}{where} (python -m ap_coder {self.command}, "
+        return (f"AP Coder {self.version or 'of an unknown version'}{build}{where} (python -m ap_coder {self.command}, "
                 f"process {self.pid})")  # fmt: skip
 
 
@@ -230,8 +235,9 @@ def worker_running(pid: int) -> bool:
 
 def workers(data: Path | None) -> list[Worker]:
     """The ``watch`` and ``read-pages`` commands running on the data folder ``data``, from the notes they leave there
-    (``<data>/.ap_coder_worker-<pid>.json``: pid, command, folder, version; ``ap_coder/ops/cli.py:running_note``).
-    A note whose process is gone (ended by force, or the computer restarted) is removed."""
+    (``<data>/.ap_coder_worker-<pid>.json``: pid, command, folder, version, build;
+    ``ap_coder/ops/cli.py:running_note``). A note whose process is gone (ended by force, or the computer restarted)
+    is removed."""
     if data is None:
         return []
     found = []
@@ -248,8 +254,18 @@ def workers(data: Path | None) -> list[Worker]:
                 pass
             continue
         found.append(Worker(pid, str(record.get("command") or ""), str(record.get("version") or ""),
-                            str(record.get("folder") or ""), note))  # fmt: skip
+                            str(record.get("folder") or ""), note, build=str(record.get("build") or ""),
+                            unsaid="build" not in record))  # fmt: skip
     return found
+
+
+def may_be_same_build(worker: Worker, root: Path, build: str) -> bool:
+    """``worker``'s build and ``build`` (``root``'s, as this start tells it) may be one build told two ways, though the
+    words differ. In a git checkout: git's short commit, longer as the repository grows; or the hash of the code,
+    where git did not answer the watch (its scheduled task's account) or this start, which then can't tell."""
+    if worker.build.startswith(build) or build.startswith(worker.build):
+        return True
+    return (root / ".git").exists() and paths._code_hash(root) in (worker.build, build)
 
 
 def ended(pid: int, timeout: float, every: float = 0.2) -> bool:
@@ -492,7 +508,17 @@ def take_over(root: Path, version: str, ports: list[int], data: Path | None,
     for worker in workers(data):  # an older watch / read-pages on the same data: stopped too (a newer one is left)
         if here_only and not same_folder(worker.folder, root):
             continue
-        if judge(worker, root, version) != "older":
+        verdict = judge(worker, root, version, build)  # (this folder's of another build too, as a server's)
+        if (
+            verdict == "older"
+            and worker.build
+            and judge(worker, root, version) == "same"
+            and may_be_same_build(worker, root, build)
+        ):
+            verdict = "same"  # (by its version and folder: a watch of the code there now is never stopped)
+        if verdict == "same" and build and worker.unsaid:  # code from before B-3825: this folder's has changed since
+            verdict = "older"
+        if verdict != "older":
             continue
         say(f"{worker.name()} is still running: stopping it, so this version takes over.")
         if stop_worker(worker):

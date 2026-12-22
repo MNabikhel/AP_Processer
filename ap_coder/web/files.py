@@ -365,6 +365,7 @@ def _encodings(content: bytes) -> tuple[str, ...]:
 _SEPARATORS = (",", ";", "\t", "|")
 _NUMBER_LIKE = re.compile(r"[-+(]?[\d.,\s$€£%)]+")
 _TITLE_LINES = 10  # a report's title and blank lines above its column names: never more than this
+_DATE_LIKE = re.compile(r"\d{1,4}[/.-]\d{1,2}[/.-]\d{1,4}")  # a print date beside a report's title
 
 
 def _after_title(text: str) -> str:
@@ -377,18 +378,38 @@ def _after_title(text: str) -> str:
     return text
 
 
-def _header_below_title(df: pd.DataFrame) -> pd.DataFrame:
+def _import_names(cells: Sequence[str]) -> int:
+    """The most columns of any one import (``import_specs.SPECS``) these cells name by a name it reads, not by a word
+    in them (``HeaderCheck.guessed``: "Accounts receivable" is no column's name)."""
+    checks = [import_specs.check(report, cells) for report in import_specs.SPECS.values()]
+    return max(len(found.found) - len(found.guessed) for found in checks)
+
+
+def _header_below_title(df: pd.DataFrame, dates: bool = False) -> pd.DataFrame:
     """The sheet with its column names where they are (B-1513): when the first row is a report's title (one cell,
-    the others blank: "Unnamed: 1"...), the first row below it that names more columns, none of them a number."""
+    the others blank: "Unnamed: 1"...), the first row below it that names more columns, none of them a number. With
+    ``dates`` (a page that has no columns of its own to look for, B-3879), a title with its print date beside it (two
+    cells, the second with a date: "Printed 2026-12-01", B-3854) is one too, the first row filled under it the names
+    or none (on a list of two columns: naming both, no digit in either), and only when it names two or more of an
+    import's columns, and more than the title row does: column names "Vendor Name | Reviewed 2026-01-01" keep their
+    first line of words ("Acme Ltd | Yes")."""
     columns = [str(c) for c in df.columns]
-    blank = sum(1 for c in columns if c.startswith("Unnamed:") or not c.strip())
-    if len(columns) < 2 or blank * 2 < len(columns):
+    heads = [c for c in columns if c.strip() and not c.startswith("Unnamed:")]
+    named = len(heads)
+    alone = (len(columns) - named) * 2 >= len(columns)
+    dated = dates and not alone and named == 2 and _DATE_LIKE.search(heads[1]) is not None
+    if len(columns) < 2 or not (alone or dated):
         return df
-    named = len(columns) - blank
     for i in range(min(_TITLE_LINES, len(df))):
         cells = ["" if pd.isna(v) else str(v).strip() for v in df.iloc[i].tolist()]
         filled = [c for c in cells if c]
-        if len(filled) >= 2 and len(filled) > named and not any(_NUMBER_LIKE.fullmatch(c) for c in filled):
+        more = len(filled) > named or (len(filled) == len(columns) and not any(ch.isdigit() for ch in "".join(filled)))
+        if (
+            len(filled) >= 2
+            and more
+            and not any(_NUMBER_LIKE.fullmatch(c) for c in filled)
+            and (not dated or _import_names(filled) > max(1, _import_names(heads)))
+        ):
             names: list[str] = []
             for j, cell in enumerate(cells):
                 name = cell or f"Unnamed: {j}"
@@ -398,6 +419,8 @@ def _header_below_title(df: pd.DataFrame) -> pd.DataFrame:
             out = df.iloc[i + 1 :].reset_index(drop=True)
             out.columns = names
             return out
+        if filled and dated:  # (never a line of data further down)
+            return df
     return df
 
 
@@ -452,7 +475,7 @@ def read_sheet(name: str, content: bytes, sheet: str | None = None,
             names = [str(n) for n in sheets]
             if not names:
                 raise SheetError(CANNOT_READ)
-            frames = {k: _named_row(_frame(df), specs) for k, df in sheets.items()}
+            frames = {k: _named_row(_frame(df, not specs), specs) for k, df in sheets.items()}
             key = next((k for k in frames if str(k) == sheet), None)
             if key is None:  # (the first sheet that is the report, else the first with anything on it)
                 key = next((k for k in frames if specs and _whole(frames[k], specs)), None)
@@ -462,7 +485,7 @@ def read_sheet(name: str, content: bytes, sheet: str | None = None,
             # (every sheet that is one of the reports whole: a card that reads one of several says so)
             df.attrs["report_sheets"] = [str(k) for k in frames if specs and _whole(frames[k], specs)]
         else:
-            df = _named_row(_frame(read_csv(content)), specs)
+            df = _named_row(_frame(read_csv(content), not specs), specs)
     except SheetError:
         raise
     except Exception as exc:  # noqa: BLE001 - empty file, not really a spreadsheet, damaged workbook...
@@ -532,9 +555,9 @@ def _filled(df: pd.DataFrame) -> bool:
     return not df.empty or any(str(c).strip() and not str(c).startswith("Unnamed:") for c in df.columns)
 
 
-def _frame(df: pd.DataFrame) -> pd.DataFrame:
+def _frame(df: pd.DataFrame, dates: bool = False) -> pd.DataFrame:
     df.columns = [str(c) for c in df.columns]  # a header like 2024 arrives as a number
-    return _header_below_title(df).fillna("")
+    return _header_below_title(df, dates).fillna("")
 
 
 def _named_row(df: pd.DataFrame, specs: Sequence[ImportSpec]) -> pd.DataFrame:

@@ -507,6 +507,20 @@ def test_a_subledger_too_long_for_jd_edwards_holds_the_voucher_back_before_the_b
         assert "JDE_NO_ACCOUNT" in codes
 
 
+def test_a_business_unit_longer_than_jd_edwards_holds_keeps_the_voucher_out_of_the_batch():
+    """A mapping whose business unit is longer than the 12 characters VLMCU and VNMCU are taken to hold (J-22) holds
+    the voucher back before the batch, as a subledger too long does; one of 12 goes."""
+
+    def settings(bu: str) -> jde_settings.JdeSettings:
+        return jde_settings.JdeSettings(
+            amount_mode=jde_settings.AMOUNT_GROSS, account_mode=jde_settings.ACCOUNT_COLUMNS,
+            gl_map=[jde_settings.GlMap("6010", "", bu, "6010")])  # fmt: skip
+
+    assert jde.validate([_invoice(ON)], settings("B" * 12), AN8) == {}
+    (reasons,) = jde.validate([_invoice(ON)], settings("B" * 13), AN8).values()
+    assert any("GL 6010" in r and "too long" in r for r in reasons), reasons
+
+
 def test_csv_columns_in_order_and_text_as_it_is():
     inv = _invoice(ON)
     inv["final_output"]["gl_distribution"][0]["description"] = "=HYPERLINK(evil)"
@@ -609,6 +623,48 @@ def test_validation_failures():
     ) and not (jde_settings.settings_problems(jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)))
 
 
+def test_a_voucher_a_cent_out_of_balance_is_held_back_from_the_batch():
+    """JD Edwards does not process a voucher out of balance: a G/L distribution a cent off the invoice total, or a
+    cent off the gross less the tax JD Edwards recovers itself, holds the voucher back before the batch."""
+    settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)
+    assert jde.validate([_invoice(ON)], settings, AN8) == {}
+    over = _invoice(ON)
+    first = over["final_output"]["gl_distribution"][0]
+    first["amount"] = round(first["amount"] + 0.01, 2)
+    assert jde.validate([over], settings, AN8) == {
+        1: ["the GL distribution adds up to 18,017.86, not the invoice total 18,017.85"]
+    }
+    moved = _invoice(ON)  # the total still right, a cent of the recoverable HST moved onto an expense line
+    lines = moved["final_output"]["gl_distribution"]
+    tax = next(e for e in lines if e.get("kind") == "tax")
+    tax["amount"], lines[0]["amount"] = round(tax["amount"] - 0.01, 2), round(lines[0]["amount"] + 0.01, 2)
+    (msg,) = jde.validate([moved], settings, AN8)[1]
+    assert msg.startswith("unbalanced: the distribution is 15,945.01 but gross 18,017.85 minus recoverable tax")
+
+
+def test_a_supplier_number_longer_than_eight_digits_is_held():
+    """An address number (AN8) holds 8 digits: a longer one is held, not sent for JD Edwards to refuse or misread."""
+    settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)
+    assert jde.validate([_invoice(ON)], settings, lambda f: "12345678") == {}
+    (msg,) = jde.validate([_invoice(ON)], settings, lambda f: "123456789")[1]
+    assert "not a JDE address number" in msg
+
+
+def test_a_supplier_on_hold_in_jd_edwards_by_its_number_holds_an_invoice_filed_under_another_name():
+    """The supplier list's hold is found by the supplier number a voucher is sent under as well as by the vendor the
+    invoice is filed under: an invoice filed under another spelling of the name, sent to the held supplier number, is
+    held all the same."""
+    settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)
+    held = [{"vendor_key": vendor_key("Northwind IT Solutions"), "display_name": "NORTHWIND IT SOLUTIONS",
+             "erp_id": "10023", "erp_hold": "Y", "status": "active"}]  # fmt: skip
+    invoice = {**_invoice(ON), "vendor_key": vendor_key("Northwind I.T. Solns")}
+    assert jde.validate([invoice], settings, lambda f: "20023", {"held": held}) == {}  # another supplier number
+    assert jde.validate([invoice], settings, AN8, {"held": held}) == {
+        1: ["NORTHWIND IT SOLUTIONS is on hold in JD Edwards (hold code Y, as the supplier list was last synced or "
+            "imported)"]
+    }  # fmt: skip
+
+
 def test_duplicates_in_the_batch_and_against_earlier_exports():
     settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)
     a, b = _invoice(ON, 1), _invoice(ON, 2, invoice_number="#NW-2026-0912")  # the same number, written differently
@@ -626,6 +682,24 @@ def test_duplicates_in_the_batch_and_against_earlier_exports():
         "no JDE supplier number (AN8): pick the vendor from the vendor list, or add its number in Settings → JD "
         "Edwards E1 → Supplier address numbers"
     ]  # without an AN8 the register row (another vendor name) is not the same supplier
+
+
+def test_an_earlier_export_for_another_company_holds_an_invoice_until_one_of_the_two_was_approved_over_it():
+    """D-287: the same supplier and invoice number already exported for another company may be another company's
+    bill: it goes once a person approved one of the two over the warning that said so, and is held until then. For
+    its own company it is a duplicate, whatever was approved over."""
+    settings = jde_settings.JdeSettings(amount_mode=jde_settings.AMOUNT_GROSS)
+    invoice = _invoice(ON, 1, company="00210")
+    out = {"id": 9, "export_batch": 3, "vendor_name": "Northwind IT Solutions Inc.", "invoice_number": "NW-2026-0912",
+           "grand_total": 18017.85, "company": "00310"}  # fmt: skip
+    assert jde.validate([invoice], settings, AN8, {"exported": [out]}) == {1: [
+        "already exported: AP Coder #9 in batch 3, for company 00310, not 00210, and neither was approved over that: "
+        "reopen it to check its company"]}  # fmt: skip
+    for approved in (1, 9):  # this one or the one exported, approved over the warning
+        over = [{"id": approved, "codes": [jde.OTHER_INVOICE]}]
+        assert jde.validate([invoice], settings, AN8, {"exported": [out], "approved_over": over}) == {}
+        own = {"exported": [{**out, "company": "00210"}], "approved_over": over}
+        assert jde.validate([invoice], settings, AN8, own) == {1: ["already exported: AP Coder #9 in batch 3"]}
 
 
 def test_an_earlier_export_known_only_by_its_gst_number_is_a_duplicate(tmp_path):

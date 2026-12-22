@@ -110,12 +110,16 @@ def review_issues(capture: CaptureResult, assumed_currency: str | None = None, *
             out.append((INFO, "ACCOUNT_ROWS_LEFT_OUT", str(c["detail"])))
         if c.get("code") == "ACCOUNT_BALANCE" and c.get("detail"):  # an amount due with an earlier balance in it
             out.append((WARNING, "ACCOUNT_ROWS_LEFT_OUT", str(c["detail"])))
+        if c.get("code") == "CARRIED_WORD_LINE" and c.get("detail"):  # a line that starts as a carried sum does
+            out.append((WARNING, "CARRIED_WORD_LINE", str(c["detail"])))
         if c.get("code") == "CREDIT_SIGN" and c.get("detail"):  # it may be a credit: read as printed (reader)
             out.append((WARNING, "SIGN_TO_CONFIRM", str(c["detail"])))
         if c.get("code") == "VENDOR_PICKED_BY_ADDRESS" and c.get("detail"):  # one of several, by its address
             out.append((WARNING, "VENDOR_PICKED_BY_ADDRESS", str(c["detail"])))  # (every build holds it, B-3698)
         if c.get("code") == "VENDOR_BY_TRADE_NAME" and c.get("detail"):  # by a trade name, no number to confirm it
             out.append((WARNING, "VENDOR_BY_TRADE_NAME", str(c["detail"])))
+        if c.get("code") == "CURRENCY_OF_TOTAL" and (assumed_currency or c.get("currency")) == c.get("currency"):
+            out.append((WARNING, "CURRENCY_TO_CONFIRM", str(c.get("detail") or "")))  # till a person changes it
     if unsure:
         names = ", ".join(LABELS.get(f.field, f.field) for f in unsure)
         out.append((INFO, "CAPTURE_CHECK_FIELDS", f"check on the page: {names} (highlighted in amber)"))

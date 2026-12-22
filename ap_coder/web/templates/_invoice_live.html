@@ -45,6 +45,7 @@
 {% macro check_item(i) -%}
 <li class="{{ i.kind or ('err' if i.bad else 'warn') }}" title="{{ i.text }}"{% if i.code %} data-code="{{ i.code }}"{% endif %}{% if i.field %} data-field-of="{{ i.field }}"{% endif %}{% if i.folded %} hidden{% endif %}><span class="m" aria-hidden="true">{{ '!' if i.kind == 'warn' or not i.bad else '✕' }}</span>
     {%- if i.goto %}<button type="button" class="rvw-goto" data-goto-line="{{ i.goto.box }}" data-line="{{ i.goto.line }}" title="Go to line {{ i.goto.line }} (G)"><span class="t">{{ i.text }}{{ mark(i) }}</span></button>
+    {%- elif i.field and i.field != "remit_bank_account" %}<button type="button" class="rvw-goto" data-goto-field="{{ i.field }}" title="Go to its box"><span class="t">{{ i.text }}{{ mark(i) }}</span></button>
     {%- else %}<span class="t">{{ i.text }}{{ mark(i) }}</span>{% endif %}
     {%- for l in i.links or [] %} <a class="rvw-dup-link" href="{{ l.href }}" target="_blank" rel="noopener" title="Opens in a new tab: this one stays as it is">{{ l.text }}<span class="ms" aria-hidden="true">open_in_new</span></a>{% endfor %}</li>
 {%- endmacro %}
@@ -52,7 +53,7 @@
 {% macro status_block(tone, icon, title, items, sub="", groups=none) -%}
 <div class="rvw-status {{ tone }}" role="status">
   {% if groups %}{# B-465, D4: what to fix before approving, what to check: each under its own heading #}
-  {% for g in groups %}<div class="rvw-status-group {{ g.kind }}">
+  {% for g in groups %}<div class="rvw-status-group {{ g.kind }}"{% if g.first %} data-said-first{% endif %}>
     <div class="rvw-status-title"><span class="ms" aria-hidden="true">{{ {'err': 'error', 'warn': 'visibility'}[g.kind] }}</span><span>{{ g.title }}</span>
       {%- if g.kind == 'err' and sub %}<span class="rvw-status-key">{{ sub }}</span>{% endif %}</div>
     {% if g.kind == 'warn' and g["items"] | length > 3 %}{# many to check: the first three, the rest folded (#14's five PO warnings) #}
@@ -232,7 +233,7 @@
     <tr data-post-line="{{ r.line }}" data-gl="{{ r.gl_code }}" data-amount="{{ r.amount }}"{% if r.account and '.' in r.account %} data-ani="{{ r.account }}"{% endif %}><td class="c-kind"><span class="rvw-kind">{{ r.kind }}</span></td>
       <td class="c-gl"><div class="gl{{ ' todo' if r.todo else '' }}" title="{{ r.gl }} {{ r.gl_name }}">{{ r.gl }}<small>{{ r.gl_name }}</small></div></td>
       {% if show_cc %}<td class="c-cc">{{ r.cc }}</td>{% endif %}
-      {% if p.jde %}<td class="c-jde rvw-ani{{ ' bad' if r.account == 'not mapped' else ' muted' if r.account == 'posted by JD Edwards' else '' }}" data-ani>{{ r.account }}</td>{% endif %}
+      {% if p.jde %}<td class="c-jde rvw-ani{{ ' bad' if r.account == 'not mapped' else ' muted' if r.account == 'posted by JD Edwards' else '' }}" data-ani>{% for part in r.account.split(".") %}{% if not loop.first %}.<wbr>{% endif %}{{ part }}{% endfor %}</td>{% endif %}
       <td class="w c-desc">{{ r.description }}</td>
       <td class="r c-net">{{ r.net }}</td><td class="r c-net">{{ r.nonrec }}</td><td class="r c-amt"><b>{{ r.amount }}</b></td></tr>
   {% endfor %}</tbody>
@@ -266,7 +267,7 @@
    with something to check says so here (invoice.js fills data-bar-check); the second approves. #}
 {% set b = live.bar %}
 {% set does = ("Approving credits " if b.credit else "Approving posts ") ~ b.amount ~ " " ~ b.currency ~ " on " ~ (b.lines | plural("line")) ~ " and teaches AP Coder this coding" %}
-<div class="rvw-post acct-bar" data-not-ready="{{ b.first.text if b.first else '' }}" data-credit="{{ '1' if b.credit else '' }}" title="What approving teaches AP Coder: {{ b.learn }}.">
+<div class="rvw-post acct-bar" data-not-ready="{{ ('Pick ' ~ b.first.said if b.first.said and b.first.text.startswith('Pick ') else b.first.text) if b.first else '' }}" data-credit="{{ '1' if b.credit else '' }}" title="What approving teaches AP Coder: {{ b.learn }}.">
   {% if live.read_only %}<span class="acct-bar-say">{{ b.amount }} {{ b.currency }} on {{ b.lines | plural("line") }}.</span>
   {% elif b.first and b.first.kind == "pick" %}
   <button type="button" class="apc-pill err inv-pick" data-goto-pick aria-keyshortcuts="F8" title="Go to it (F8)"><span class="ms" aria-hidden="true">arrow_downward</span>To fix: {{ live.bar_fix or b.first.text }}</button>
