@@ -353,6 +353,7 @@
       {% else %}
       <div class="inv-lines-head">{{ live_ui.head("Line items", "Change a GL account or cost center in its cell; add or delete lines below the grid. Right-click a line for more.") }}
         <label class="check small inv-qty-toggle" title="Show each line's quantity and unit price"><input type="checkbox" data-show-qty{% if grid.show_qty %} checked{% endif %}> Qty and price</label></div>
+      {% if live_demo and doc.kind and doc.kind.key != "text" %}<p class="small muted inv-pay-note"><span class="ms" aria-hidden="true">photo_camera</span><span>Read from a picture: check each line's words and figures against the page.</span></p>{% endif %}
       <div class="table-wrap">
         <table class="apc-table inv-grid-table inv-lines-grid{% if grid.lines | length > 3 %} compact{% endif %}{% if grid.has_cc %} has-cc{% endif %}{% if grid.show_qty %} show-qty{% endif %}" id="lines"{% if live.jde %} data-remark-limit="30"{% endif %}>
           <thead><tr><th class="c-no">#</th><th class="c-desc">Description</th><th class="c-del"><span class="rvw-sr">Split or delete</span></th><th class="c-gl">GL account</th>{% if grid.has_cc %}<th class="c-cc">Cost center</th>{% endif %}

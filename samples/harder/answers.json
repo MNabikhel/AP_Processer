@@ -1,0 +1,181 @@
+{
+ "good_scan_JLJ-20418.pdf": {
+  "vendor_name": "Juniper Lane Janitorial Supply Ltd.",
+  "invoice_number": "JLJ-20418",
+  "invoice_date": "2026-12-14",
+  "payment_terms": "Net 30",
+  "subtotal": 600.4,
+  "taxes": {
+   "HST": 78.05
+  },
+  "grand_total": 678.45,
+  "line_items": [
+   {
+    "description": "Floor cleaner, neutral, 4 L",
+    "quantity": 4,
+    "unit_price": 38.5,
+    "amount": 154.0
+   },
+   {
+    "description": "Paper towels, roll, case of 12",
+    "quantity": 12,
+    "unit_price": 27.25,
+    "amount": 327.0
+   },
+   {
+    "description": "Bin liners, large, box of 200",
+    "quantity": 6,
+    "unit_price": 19.9,
+    "amount": 119.4
+   }
+  ]
+ },
+ "poor_scan_TW-6093.pdf": {
+  "vendor_name": "Tidewrack Electrical Services Inc.",
+  "invoice_number": "TW-6093",
+  "invoice_date": "2026-12-11",
+  "payment_terms": "Net 30",
+  "subtotal": 943.5,
+  "taxes": {
+   "HST": 141.53
+  },
+  "grand_total": 1085.03,
+  "line_items": [
+   {
+    "description": "Replace lighting ballast, second floor",
+    "quantity": 3,
+    "unit_price": 118.0,
+    "amount": 354.0
+   },
+   {
+    "description": "Exit sign, LED, battery backup",
+    "quantity": 2,
+    "unit_price": 64.75,
+    "amount": 129.5
+   },
+   {
+    "description": "Electrician, service call (hours)",
+    "quantity": 5,
+    "unit_price": 92.0,
+    "amount": 460.0
+   }
+  ]
+ },
+ "phone_photo_LV-3387.jpg": {
+  "vendor_name": "Larkspur & Vane Sign Works Ltd.",
+  "invoice_number": "LV-3387",
+  "invoice_date": "2026-12-16",
+  "payment_terms": "Net 30",
+  "subtotal": 645.0,
+  "taxes": {
+   "GST": 32.25
+  },
+  "grand_total": 677.25,
+  "line_items": [
+   {
+    "description": "Window decals, 60 x 40 cm",
+    "quantity": 8,
+    "unit_price": 22.5,
+    "amount": 180.0
+   },
+   {
+    "description": "Aluminium door sign, engraved",
+    "quantity": 2,
+    "unit_price": 145.0,
+    "amount": 290.0
+   },
+   {
+    "description": "Installation on site",
+    "quantity": 1,
+    "unit_price": 175.0,
+    "amount": 175.0
+   }
+  ]
+ },
+ "two_page_scan_BH-71526.pdf": {
+  "vendor_name": "Bramblewick Hardware Ltd.",
+  "invoice_number": "BH-71526",
+  "invoice_date": "2026-12-15",
+  "payment_terms": "Net 30",
+  "subtotal": 2291.4,
+  "taxes": {
+   "GST": 114.57,
+   "PST": 160.4
+  },
+  "grand_total": 2566.37,
+  "line_items": [
+   {
+    "description": "Cordless drill, 18 V",
+    "quantity": 2,
+    "unit_price": 169.0,
+    "amount": 338.0
+   },
+   {
+    "description": "Drill bit set, 29 pieces",
+    "quantity": 2,
+    "unit_price": 54.5,
+    "amount": 109.0
+   },
+   {
+    "description": "Work gloves, pair",
+    "quantity": 24,
+    "unit_price": 11.75,
+    "amount": 282.0
+   },
+   {
+    "description": "Safety glasses, clear",
+    "quantity": 20,
+    "unit_price": 8.9,
+    "amount": 178.0
+   },
+   {
+    "description": "Extension cord, 15 m",
+    "quantity": 6,
+    "unit_price": 34.25,
+    "amount": 205.5
+   },
+   {
+    "description": "Step ladder, 6 ft",
+    "quantity": 2,
+    "unit_price": 119.0,
+    "amount": 238.0
+   },
+   {
+    "description": "Duct tape, 48 mm",
+    "quantity": 18,
+    "unit_price": 7.6,
+    "amount": 136.8
+   },
+   {
+    "description": "Tool box, steel",
+    "quantity": 3,
+    "unit_price": 64.8,
+    "amount": 194.4
+   },
+   {
+    "description": "LED work light",
+    "quantity": 4,
+    "unit_price": 59.25,
+    "amount": 237.0
+   },
+   {
+    "description": "Cable ties, bag of 100",
+    "quantity": 10,
+    "unit_price": 6.4,
+    "amount": 64.0
+   },
+   {
+    "description": "Padlock, keyed alike",
+    "quantity": 12,
+    "unit_price": 13.85,
+    "amount": 166.2
+   },
+   {
+    "description": "Shop broom, 24 in",
+    "quantity": 5,
+    "unit_price": 28.5,
+    "amount": 142.5
+   }
+  ]
+ }
+}

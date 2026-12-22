@@ -36,6 +36,11 @@ samples/ground_truth/northwind_ON_HST_NW-2026-0912.json
 samples/ground_truth/pacific_BC_GST_PST_PO-77120.json
 samples/ground_truth/prairie_SK_GST_PST_PNS-104882.json
 samples/ground_truth/redriver_MB_GST_RST_RRO-55821.json
+samples/harder/answers.json
+samples/harder/good_scan_JLJ-20418.pdf
+samples/harder/phone_photo_LV-3387.jpg
+samples/harder/poor_scan_TW-6093.pdf
+samples/harder/two_page_scan_BH-71526.pdf
 samples/harbourview_NS_HST_HPS-2026-0347.pdf
 samples/laurentides_QC_TPS_TVQ_SIL-4471.pdf
 samples/live_demo_history.csv

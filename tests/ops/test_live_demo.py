@@ -7,6 +7,7 @@ from __future__ import annotations
 import csv
 import datetime as dt
 import io
+import json
 import os
 import re
 import shutil
@@ -195,7 +196,7 @@ def _upload(app, client, *files: tuple[str, bytes]) -> dict:
     """A viewer's own files put in on Add invoices, read: what the card says once done."""
     answer = client.post("/process/upload", files=[("files", f) for f in files], headers=PAGE).json()
     assert answer["ok"], answer
-    assert app.state.jobs.get("process").wait(120)
+    assert app.state.jobs.get("process").wait(300)  # (scans on a busy machine)
     return client.get("/process/status").json()
 
 
@@ -376,6 +377,121 @@ def test_the_sample_dates_move_to_this_week_and_nothing_else_changes():
                        for line in new), (stem, new)  # fmt: skip
 
 
+HARDER = "Add two harder ones: a scan and a photo"
+
+
+def _path_done(app, client, store):
+    """The demo's path walked to its end: the two invoices of Pacific Office Supply in, the first one approved."""
+    _add(app, client)
+    pacific, _ = _codes(store, "PO-77120")
+
+    def coded(rows):
+        rows[1]["predicted_gl_code"] = "6010"
+        return rows
+
+    assert client.post(f"/review/{pacific}/approve", data=form_of(store, pacific, coded), headers=PAGE).json()["ok"]
+    assert HARDER not in client.get("/process").text  # its next invoice first
+    _add(app, client)
+
+
+def test_the_scan_and_the_photo_are_offered_only_once_the_path_is_done(demo, monkeypatch):
+    """D-450: optional, never in the way of the path, and not offered where no picture can be read."""
+    from ap_coder.capture import layout
+
+    monkeypatch.setattr(layout, "ocr_available", lambda: True)
+    app, client, store = demo
+    for _ in range(2):  # (an empty demo, then one begun)
+        assert HARDER not in client.get("/process").text
+        assert client.post("/demo/harder", headers=PAGE).json().get("ok") is not True
+        if not store.has_invoices():
+            _add(app, client)
+    assert client.post("/demo/restart", headers=PAGE).json()["ok"]
+    _path_done(app, client, store)
+    page = client.get("/process").text
+    assert HARDER in page and page.index("Every sample invoice is added") < page.index(HARDER)
+    monkeypatch.setattr(layout, "ocr_available", lambda: False)
+    assert HARDER not in client.get("/process").text
+    assert client.post("/demo/harder", headers=PAGE).json().get("ok") is not True
+
+
+def test_the_harder_card_says_only_its_marks_and_fits_one_picture_alone(demo, monkeypatch):
+    """B-4400: one picture in (added with Choose files, or the other not read) was told "On both", and a value AP Coder
+    only marks sure was said to be "read well": the card knows its marks, not whether a value is right."""
+    app, client, store = demo
+    _add(app, client)
+    pacific, _ = _codes(store, "PO-77120")
+    only = {"id": pacific, "vendor_name": "Pacific Office Supply", "file_name": "x.pdf", "paper": "a poor scan"}
+    monkeypatch.setattr(live_demo, "harder_in", lambda s: [only])
+    page = client.get("/process").text
+    card = page[page.index('id="live-demo-harder"') :]
+    card = card[: card.index("</section>")]
+    assert "On both" not in card and "read well" not in card
+    assert "marked Verified or Likely" in card or "To check:" in card
+
+
+def test_the_harder_samples_are_small_go_into_the_bundle_and_add_up():
+    from scripts.build_offline_bundle import excluded
+
+    folder = live_demo.SAMPLES / "harder"
+    answers = json.loads((folder / "answers.json").read_text(encoding="utf-8"))
+    pictures = {p.name for p in folder.iterdir()} - {"answers.json"}
+    assert pictures == set(answers) >= set(live_demo.HARDER) and len(pictures) == 4
+    for name, right in answers.items():
+        assert (folder / name).stat().st_size < 300_000, name
+        assert not excluded((folder / name).relative_to(ROOT)), name
+        assert all(round(li["quantity"] * li["unit_price"], 2) == li["amount"] for li in right["line_items"]), name
+        assert round(sum(li["amount"] for li in right["line_items"]), 2) == right["subtotal"], name
+        assert round(right["subtotal"] + sum(right["taxes"].values()), 2) == right["grand_total"], name
+
+
+@pytest.mark.slow
+def test_every_value_misread_on_the_harder_samples_is_marked_to_check(demo):
+    """D-450, all four pictures read with OCR: a value that is not the one printed is never shown as sure,
+    and the lines, whose words OCR does misread, are said to need a look. The demo adds two of them by its button, says
+    of each how much was read well, and starts again without them."""
+    pytest.importorskip("rapidocr")
+    from scripts.make_sample_pdf import HARDER as HARDER_MADE
+
+    app, client, store = demo
+    folder = live_demo.SAMPLES / "harder"
+    answers = json.loads((folder / "answers.json").read_text(encoding="utf-8"))
+    _path_done(app, client, store)
+    before = client.get(f"/review/{_codes(store, 'PO-77311')[0]}").text
+    assert "Read from a picture" not in before
+    assert client.post("/demo/harder", headers=PAGE).json()["ok"]
+    assert app.state.jobs.get("process").wait(300)
+    page = client.get("/process").text
+    assert HARDER not in page and client.post("/demo/harder", headers=PAGE).json().get("ok") is not True
+    _upload(app, client, *((n, (folder / n).read_bytes()) for n in answers if n not in live_demo.HARDER))
+    found = {Path(i["file_name"]).stem: i["id"] for i in store.list_invoices()}
+    for name, right in answers.items():
+        invoice = found[Path(name).stem]
+        fields = store.get_capture(invoice)["fields"]
+        wanted = {k: v for k, v in right.items() if k not in ("taxes", "line_items")}
+        wanted |= {f"{tax.lower()}_amount": amount for tax, amount in right["taxes"].items()}
+        wanted["tax_total"] = round(sum(right["taxes"].values()), 2)  # (the card counts these two as well)
+        made = next(m for m in HARDER_MADE.values() if m["number"] == right["invoice_number"])
+        wanted["gst_hst_registration_number"] = "".join(re.search(r"(\d{9}) (RT\d{4})", made["supplier"][2]).groups())
+        for field, value in wanted.items():
+            read = fields.get(field) or {"value": None, "status": "missing"}
+            same = read["value"] == value or str(read["value"]) == str(value)
+            assert same or read["status"] in ("check", "missing"), (name, field, read, value)
+        rows = store.get_invoice(invoice)["ai_output"]["line_items"]
+        figures = ("quantity", "unit_price", "amount")
+        assert [[r[k] for k in figures] for r in rows] == [[r[k] for k in figures] for r in right["line_items"]], name
+        shown = client.get(f"/review/{invoice}").text
+        assert "Read from a picture: check each line's words" in shown, name
+    for name, paper in live_demo.HARDER.items():
+        said = page[page.index(f'href="/review/{found[Path(name).stem]}"', page.index("harder paper")) :]
+        assert re.search(rf"{paper}:\s+(all \d|not sure of any|\d of \d)", said), said[:300]
+    assert "not sure of any of its 8 main values" in page  # the poor scan: nothing on it is vouched for
+
+    assert client.post("/demo/restart", headers=PAGE).json()["ok"]
+    invoices = store.path.parent / "invoices"
+    assert not store.has_invoices() and not [p for p in invoices.rglob("*") if p.is_file()]
+    assert "harder paper" not in client.get("/process").text
+
+
 def test_the_demo_asks_no_model_unless_told_to(demo, monkeypatch):
     app, _, store = demo
     assert app.state.settings_factory().llm.provider == "off"
@@ -394,7 +510,8 @@ def test_an_ordinary_new_folder_has_nothing_of_the_demo(folder, monkeypatch):
     assert not store.list_accounts("gl_accounts") and not store.history_count()
     exports = client.get("/exports").text
     assert "to the ERP in batches" in exports and "Past batches" in exports
-    for address in ("/demo/samples", "/demo/restart"):
+    assert "harder paper" not in page
+    for address in ("/demo/samples", "/demo/harder", "/demo/restart"):
         assert client.post(address, headers=PAGE).json().get("ok") is not True
     assert not store.list_invoices(APPROVED) and not store.has_invoices()
 
@@ -408,7 +525,7 @@ def test_both_launchers_start_the_demo_and_the_run_sheet_names_what_is_on_the_sc
     sheet = (ROOT / "docs" / "DEMO_RUN_SHEET.md").read_text(encoding="utf-8")
     pages = "".join(p.read_text(encoding="utf-8") for p in Path(ROOT / "ap_coder" / "web" / "templates").glob("*.html"))
     for label in ("Add the sample invoices", "Go to the review queue", "Approve & teach", "Add its next invoice",
-                  "See the time saved", "Start the demo again"):  # fmt: skip
+                  "See the time saved", "Start the demo again", HARDER):  # fmt: skip
         assert f"**{label}**" in sheet and label in pages.replace("&amp;", "&"), label
     assert len(sheet.splitlines()) <= 50 and "JD Edwards" not in sheet
 

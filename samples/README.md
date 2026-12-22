@@ -35,11 +35,18 @@ invoice raises a warning (`TAX_NON_CANADIAN`).
 one of `demo_day/`, with their dates moved to the last few days. `live_demo_history.csv` is the made-up past coding of
 the same suppliers it learns from (`ap_coder/ops/live_demo.py`, `docs/DEMO_RUN_SHEET.md`).
 
+## Harder paper (`harder/`)
+
+Four more made-up invoices, from four suppliers of their own, as pictures: `good_scan`, `poor_scan`, `phone_photo` (a page at
+an angle) and `two_page_scan`. `answers.json` holds what each one prints. They were made by `scripts/make_sample_pdf.py`,
+not by a scanner or a phone, before any was read (D-450). The demo's button adds the poor scan and the photo; the other
+two can be added with **Choose files**. Their dates (December 2026) are part of the picture and do not move.
+
 ## Regenerating the files
 
 ```
 python scripts/make_sample_pdf.py            # all samples
-python scripts/make_sample_pdf.py <name> ... # only these
+python scripts/make_sample_pdf.py <name> ... # only these ("harder": the four pictures)
 ```
 
 The invoice content lives in `INVOICES` in `scripts/make_sample_pdf.py`. To add a sample, add an entry

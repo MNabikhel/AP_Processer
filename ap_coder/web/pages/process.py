@@ -38,6 +38,7 @@ from ap_coder.ai.extraction import SUPPORTED_EXTENSIONS, TEXT_EXTENSIONS
 from ap_coder.ai.local_llm import provider_status
 from ap_coder.ai.pipeline import PipelineResult
 from ap_coder.capture.layout import ocr_available
+from ap_coder.capture.types import LIKELY, VERIFIED
 from ap_coder.coding.tax import PROVINCE_NAMES, TAX_TYPES
 from ap_coder.core import paths, problems, ui
 from ap_coder.core.config import Settings
@@ -84,6 +85,8 @@ from ap_coder.web.core import (
     short_path,
 )
 from ap_coder.web.identity import person
+from ap_coder.web.invoice_form import FIELD_LABELS
+from ap_coder.web.invoice_reading import capture_confidence, capture_of
 from ap_coder.web.jobs import MAX_LINES, Job
 from ap_coder.web.pages import BY_KEY
 from ap_coder.web.pages.review import attention
@@ -954,6 +957,24 @@ RECENT_COLUMNS = ("id, file_name, status, vendor_name, invoice_number, invoice_d
                   "second_reviewer")  # (as ``Store.list_invoices`` has them)  # fmt: skip
 
 
+# What both of the live demo's pictures print, in the order the page says it.
+PRINTED = ("vendor_name", "gst_hst_registration_number", "invoice_number", "invoice_date", "payment_terms", "subtotal",
+           "tax_total", "grand_total")  # fmt: skip
+
+
+def _demo_pictures(store: Store) -> list[dict[str, Any]]:
+    """The live demo's scan and photo once read: of the values they print, which AP Coder is sure of and which it asks
+    a person to check, by the badges of the review screen (a value not read at all is one to check)."""
+    out = []
+    for inv in live_demo.harder_in(store):
+        badges = capture_confidence(capture_of(store, inv["id"]))
+        sure = [name for name in PRINTED if badges.get(name, {}).get("status") in (VERIFIED, LIKELY)]
+        out.append({"id": inv["id"], "vendor": inv["vendor_name"] or inv["file_name"], "paper": inv["paper"],
+                    "printed": len(PRINTED), "sure": len(sure),
+                    "check": [FIELD_LABELS[name] for name in PRINTED if name not in sure]})  # fmt: skip
+    return out
+
+
 @router.get("/process", response_class=HTMLResponse)
 def process_page(request: Request) -> HTMLResponse:
     store, settings = get_store(request), get_settings(request)
@@ -976,6 +997,8 @@ def process_page(request: Request) -> HTMLResponse:
         # (Demo invoices loaded are said on the page from every page's ``demo_count``: a notice, never asked to be
         # removed, with your own invoices there or not; removed in Settings → Data & backups, D-221.)
         demo_step=live_demo.step(store) if in_live_demo(store) else "",  # the live demo's card (``_live_demo.html``)
+        demo_harder=in_live_demo(store) and live_demo.offers_harder(store),
+        demo_pictures=_demo_pictures(store) if in_live_demo(store) else [],
         steps_done=steps_done,  # (the checklist itself is on Settings → Getting started, D-427)
         steps_needed=steps_needed,
         next=coming if coming and coming["href"] != "/process" else None,  # (this page's own step: choose files)
@@ -1485,6 +1508,17 @@ def demo_samples(request: Request) -> JSONResponse:
     folder = invoice_dir(store)
     found = live_demo.samples(live_demo.FIRST if step == "add" else live_demo.NEXT)
     saved = [noted(save_upload(folder, name, content), content) for name, content in found]
+    return _started(queue_files(request, saved, source="upload"))
+
+
+@router.post("/demo/harder")
+def demo_harder(request: Request) -> JSONResponse:
+    """The live demo's two optional pictures, a poor scan and a phone photo (``live_demo.HARDER``), as an upload."""
+    store = get_store(request)
+    if not in_live_demo(store) or not live_demo.offers_harder(store):
+        return refuse("There is no scan or photo to add just now. Reload the page.")
+    folder = invoice_dir(store)
+    saved = [noted(save_upload(folder, name, content), content) for name, content in live_demo.harder_samples()]
     return _started(queue_files(request, saved, source="upload"))
 
 
