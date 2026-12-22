@@ -519,13 +519,7 @@ def _not_a_name(text: str) -> bool:
     p = plain(text).strip()
     if _PLACEHOLDER.match(p) or _STAFF.match(p) or _PLACE.match(p) or _LIST_ITEM.match(p) or _CURRENCY_CODE.match(p):
         return True
-    if (
-        _TRADE_WORDS_ALONE.match(p)
-        or _RECEIPT_WORDS.search(p)
-        or _ADDRESS_LINE.match(p)
-        or _TITLE_ALONE.match(p)
-        or _WHOSE_COMPANY.match(p)
-    ):
+    if _RECEIPT_WORDS.search(p) or _ADDRESS_LINE.match(p) or _TITLE_ALONE.match(p) or _WHOSE_COMPANY.match(p):
         return True
     if any(len(w) > 14 for w in p.split()) and _GLUED_TITLE_WORDS.search(p):
         return True  # OCR's words run together: "Questionsaboutyourinvoice/account", "Renseignementsgeneraux"
@@ -984,6 +978,19 @@ def _customers_below(lines: list[Line], names: list[Reading]) -> list[Reading]:
     return customers
 
 
+def _without_headings(names: list[Reading]) -> list[Reading]:
+    """``names`` less the column headings and taglines of trade words alone ("Services", B-4381). One that heads the
+    page, no name over it, stays: a supplier goes by such a name too ("General Supplies", B-4385)."""
+
+    def heading(r: Reading) -> bool:
+        if r.method != "top-of-page" or not _TRADE_WORDS_ALONE.match(plain(str(r.value)).strip()):
+            return False
+        top = r.boxes[0].y0
+        return top > 0.12 or any(o is not r and o.boxes and o.boxes[0].y0 < top for o in names)
+
+    return [r for r in names if not heading(r)]
+
+
 def _under_remit_label(page: PageLayout, label: Line) -> tuple[str, Box, float] | None:
     """The name on the first line under a remit-to label on its own ("PLEASE REMIT TO:" over "TEKSYSTEMS CANADA
     CORP"), its left edge lined up with the label's (or indented a little)."""
@@ -1136,7 +1143,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
                 if o.method == "top-of-page" and o.score >= 0.6 and plain(str(o.value)).split()[:1] == first:
                     # "Contoso Billing" under "Remit to:", "CONTOSO LTD." at the top: one company, its legal name
                     r.score = min(r.score, 0.95 * o.score)
-    out = _not_ours(out) or _not_ours(_names_at_the_foot(page))
+    out = _not_ours(_without_headings(out)) or _not_ours(_names_at_the_foot(page))
     out.sort(key=lambda r: -r.score)
     _doubt_the_name(page, out)
     if out and out[0].method == "top-of-page" and out[0].score < WEAK_NAME:

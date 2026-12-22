@@ -306,6 +306,16 @@ def test_a_heading_of_trade_words_is_never_the_supplier(tmp_path, heading):
     assert _read(_pdf(tmp_path, items))["vendor_name"].value == "Calgary Glass"
 
 
+@pytest.mark.parametrize("name", ["General Supplies", "Technical Services", "Parts Distribution"])
+def test_a_supplier_named_by_trade_words_at_the_top_is_still_read(tmp_path, name):
+    """B-4385: such a name heading the page is the supplier's: refused as a column heading, a line of the work billed
+    ("Monthly fee") was read as the supplier instead. Under another name it is that name's tagline."""
+    rest = [(40, 130, "Bill To"), (40, 144, "Westmere Builders Inc."), (40, 240, "Services")]
+    assert _read(_pdf(tmp_path, _top(name, *rest)))["vendor_name"].value == name
+    under = _read(_pdf(tmp_path, _top(name, (40, 46, "Calgary Glass"), *rest)))["vendor_name"]
+    assert under.value == "Calgary Glass"
+
+
 @pytest.mark.parametrize("name", ["Price Brothers", "Bill's Plumbing", "Date Palm Foods"])
 def test_a_tagline_under_a_name_that_was_refused_is_for_a_person_to_check(tmp_path, name):
     """B-4382: a supplier's name that starts as a label does ("Price", "Bill", "Date") is refused as a name, and the
