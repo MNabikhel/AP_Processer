@@ -52,6 +52,8 @@ from .labels import (
     _QST_OR_PST,
     _QST_REG,
     _UNMEASURED_LABEL,
+    BILLED_WORK,
+    NOT_BILLED,
     NOT_ON_A_CREDIT,
     _LabelHit,
 )
@@ -73,6 +75,7 @@ from .patterns import (
     _registration_numbers,
     _vendor_names,
 )
+from .progress import billed_totals
 from .spatial import (
     _aligned,
     _below,
@@ -478,14 +481,14 @@ def _date_fit(cands: dict[str, list[Reading]]) -> int:
 
 
 _PREPAYMENT = re.compile(
-    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|holdback|retainage|retenue|depot|acompte|"
+    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|hold\s*back|%\s*\)?\s*h\s*/?\s*b\b|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
 
 _DISCOUNT = re.compile(
     r".*(discount|escompte|rabais|remise|abschlag|rabatt|abzgl|abzuglich|nachlass|pre\s*-?\s*payment|deposit|"
-    r"payments?\s*(?:applied|received)|holdback|retainage|retenue|depot|acompte|"
+    r"payments?\s*(?:applied|received)|hold\s*back|%\s*\)?\s*h\s*/?\s*b\b|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
@@ -699,6 +702,28 @@ _GROSS = re.compile(r"^(?:total\s*)?gross(?![a-z])")
 _NET = re.compile(r"^(?:total\s*)?net(?![a-z])(?!\s*\d)")  # "Net Total", "Net Amount Due"; not "Net 30"
 
 
+def _claim_totals(hits: dict[str, list[_LabelHit]], taxes: list[Line]) -> None:
+    """The words that are a subtotal over the taxes and the total under them ("HST 71.50 | Total Sale 621.50", "GST
+    5.00 | Total this period 105.00"): a subtotal only with a tax under it, or no tax on its page. And the contract's
+    amount, or the work's to date (``NOT_BILLED``), is no total where another is printed, or no tax is over it."""
+
+    def over(hit: _LabelHit) -> bool:
+        return any(t.box.page == hit.line.box.page and t.box.y0 > hit.line.box.y1 - 0.002 for t in taxes)
+
+    def billed(hit: _LabelHit) -> bool:
+        return not NOT_BILLED.match(plain(hit.label_text + hit.line.text[hit.end :]))
+
+    pages = {t.box.page for t in taxes}
+    hits["subtotal"] = [
+        h for h in hits.get("subtotal", [])
+        if over(h) or not (_TOTAL_SALE.match(plain(h.label_text))
+                           or (h.line.box.page in pages and BILLED_WORK.match(plain(h.label_text))))
+    ]  # fmt: skip
+    totals = hits.get("grand_total", [])
+    others = any(billed(h) for h in totals)
+    hits["grand_total"] = [h for h in totals if billed(h) or not (others or over(h) or h.line.box.page not in pages)]
+
+
 def _net_of_commission(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]) -> None:
     """On a page that takes an agency's commission off the gross ("Gross Total / Commission / Net Total"), the gross
     (on that page or another: "Gross Total" at the foot of the schedule, the commission on the next page) is neither
@@ -865,12 +890,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     _of_this_kind(layout, hits)
     _net_of_commission(hits, by_page)
     taxes_at = [h.line for f in (*_TAX_FIELDS, "tax_total") for h in hits.get(f, [])]
-    hits["subtotal"] = [
-        h
-        for h in hits.get("subtotal", [])
-        if not _TOTAL_SALE.match(plain(h.label_text))
-        or any(t.box.page == h.line.box.page and t.box.y0 > h.line.box.y1 - 0.002 for t in taxes_at)
-    ]  # "Total Sale" is the subtotal only over the taxes; under them ("HST 71.50 | Total Sale 621.50") it is the total
+    _claim_totals(hits, taxes_at)
     for field in _TAX_FIELDS:
         # A tax's code in a column of the line items ("HST ON" on every row, the line's amount beside it): a tax is
         # printed once, or once a rate, not on three rows and more with the same words.
@@ -1049,8 +1069,8 @@ def _solved_totals(
     printed, before or after a printed total: the totals may add up without it, and it is dropped, but whether the
     total before or after it is posted is still AP's call (D-47). Not a line item's own words ("Holdback release -
     Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). So is a total over a smaller amount to pay, whatever
-    the words between them (``_less_to_pay``). Last, the taxes beside the supplier's number that these
-    totals prove (``_taxes_proven``)."""
+    the words between them (``_less_to_pay``). Last, the taxes beside the supplier's number that these totals prove
+    (``_taxes_proven``). A progress billing that adds up has its own totals (``_progress_totals``)."""
     rows = [b for item in items for b in item.boxes]
     taken_off = any(
         TAKEN_OFF in r.method
@@ -1066,6 +1086,7 @@ def _solved_totals(
         if UNMEASURED not in r.method or TAKEN_OFF in r.method or r.value not in known
     ]
     cands = _solve_totals(cands, line_sum)
+    taken_off = _progress_totals(cands, layout) or taken_off
     if (
         taken_off
         or _less_to_pay(cands, hits, layout)
@@ -1111,6 +1132,38 @@ def _net_of_its_row(r: Reading, total: float, layout: DocLayout) -> bool:
                   if box.y0 <= w.box.cy <= box.y1 and w.box.x0 >= box.x0 - 0.002), key=lambda w: w.box.x0)  # fmt: skip
     values = [v for v, _a, _b in find_amounts(" | ".join(w.text for w in row))]
     return len(values) > 2 and abs(values[-1] - total) < 0.005 and abs(sum(values[:-1]) - total) < 0.011
+
+
+def _progress_totals(cands: dict[str, list[Reading]], layout: DocLayout) -> bool:
+    """The totals of a progress billing that holds part of it back and adds up as printed (``progress``), first in
+    ``cands``: the work this period the subtotal, its taxes, and the total before the holdback, as the coding takes
+    them (D-274); of one worked out to date, the net it bills and its amount due. Whatever the solver chose adds up
+    another way: the net after the holdback a subtotal, the work a total. Each where it is printed; a total printed
+    nowhere has no box. Whether it is one."""
+    billing = billed_totals(layout)
+    if billing is None or credit_printed_positive(layout):
+        return False
+    said = {"subtotal": billing["subtotal"], "grand_total": billing["grand_total"],
+            **{f"{name.lower()}_amount": tax for name, tax in billing["taxes"].items()}}  # fmt: skip
+    for field in ("subtotal", *_TAX_FIELDS, "other_charges", "grand_total"):
+        if field not in said:
+            cands[field] = []  # (it adds up without: a tax it does not print, the holdback)
+            continue
+        value, read = said[field], cands.get(field, [])
+        first = next((r for r in read if abs(r.value - value) < 0.005), None) or _printed_as(field, value, layout)
+        cands[field] = [first, *[r for r in read if r is not first]]
+    return True
+
+
+def _printed_as(field: str, value: float, layout: DocLayout) -> Reading:
+    """The reading of an amount a progress billing's rows say, where the page prints it last."""
+    for line in reversed(list(layout.lines())):
+        for amount, a, b in _amounts_in(line.text):
+            if abs(abs(amount) - abs(value)) < 0.005 and looks_like_money(line.text[a:b]):
+                words = _span_words(line, a, b)
+                return Reading(field, value, line.text[a:b].strip(), _boxes(words), 0.8 * _min_conf(words),
+                               "progress" + UNMEASURED)  # fmt: skip
+    return Reading(field, value, f"{value:,.2f}", [], 0.6, "progress" + UNMEASURED)
 
 
 # Terms printed as a sentence with no label (plain text): "15 days from date of invoice.", "15 jours suivant la date de
