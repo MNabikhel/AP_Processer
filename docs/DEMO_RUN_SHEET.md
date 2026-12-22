@@ -25,14 +25,15 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 
 **If asked what is real:** the reading, the checks and the learning are the app's own, done live. The companies, the
 amounts and the 33 lines of past coding it starts from are made up, and the dates are moved to this week. The PDFs
-are clean ones, and you know them: the time measured is a demonstration, not a forecast. A poor scan takes longer and
-needs more checking.
+are clean ones, and you know them: the time measured is a demonstration, not a forecast.
 
 ## If someone says "try this one"
 
 **Add invoices** → **Choose files**: a PDF, a scan, a phone photo or a saved email. A Word file: save it as a PDF first.
 
 - **The wait:** a second or two for a PDF made by a computer, often 10 to 30 seconds a page for a scan or a photo.
+- **No paper at hand?** After step 5, **Add invoices** → **Add two harder ones: a scan and a photo**: about half a minute,
+  then the page says what was read well and what to check.
 - **It will need a person:** a new supplier has no past coding, and approving it takes **Approve anyway** with a reason.
 - **A statement, a quote, a locked or damaged file, the same invoice twice:** the page says so.
 - **Their file stays on this computer**, even after **Start the demo again**. If it is a real invoice, close AP Coder and

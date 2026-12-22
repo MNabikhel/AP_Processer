@@ -15,6 +15,7 @@ import datetime as dt
 import os
 import re
 from pathlib import Path
+from typing import Any
 
 from ..core.paths import PROJECT_DIR
 from ..core.store import APPROVED, Store, load_sample_setup, load_sample_vendor_master
@@ -40,6 +41,9 @@ FIRST = {
 }
 NEXT = {"demo_day/pacific_BC_GST_PST_PO-77311": 0}  # the same supplier's next invoice, once PO-77120 is approved
 CORRECTED, FOLLOWS = "PO-77120", "PO-77311"
+# Two of the four pictures in samples/harder (D-450), offered once the path is done: chosen before any was read, the two
+# hardest. Read as they are: the date is part of the picture.
+HARDER = {"poor_scan_TW-6093.pdf": "a poor scan", "phone_photo_LV-3387.jpg": "a phone photo taken at an angle"}
 
 _EN = ("January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November",
        "December")  # fmt: skip
@@ -120,6 +124,27 @@ def samples(which: dict[str, int], today: dt.date | None = None) -> list[tuple[s
     today = today or dt.date.today()
     return [(f"{Path(stem).name}.pdf", dated(SAMPLES / f"{stem}.pdf", today - dt.timedelta(days=ago)))
             for stem, ago in which.items()]  # fmt: skip
+
+
+def harder_samples() -> list[tuple[str, bytes]]:
+    """The pictures of ``HARDER``, each as (file name, content)."""
+    return [(name, (SAMPLES / "harder" / name).read_bytes()) for name in HARDER]
+
+
+def harder_in(store: Store) -> list[dict[str, Any]]:
+    """The invoices read from ``HARDER``, each with what its picture is (``paper``). A photo is a PDF once read."""
+    paper = {Path(name).stem: what for name, what in HARDER.items()}
+    return [{**i, "paper": paper[stem]} for i in store.list_invoices()
+            if (stem := Path(i["file_name"]).stem) in paper]  # fmt: skip
+
+
+def offers_harder(store: Store) -> bool:
+    """Whether the two pictures can be added: only once the path is done and nothing is being read, so they never hold
+    it up, once, and where a picture can be read at all."""
+    from ..capture.layout import ocr_available
+
+    return (step(store) == "done" and not harder_in(store) and not any(store.imports_open().values())
+            and ocr_available())  # fmt: skip
 
 
 def step(store: Store) -> str:
