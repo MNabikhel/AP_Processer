@@ -12,6 +12,7 @@ from ..normalize import (
     find_qst_numbers,
     looks_like_money,
     luhn_ok,
+    parse_dates,
 )
 from ..types import (
     BILL_TO_READING,
@@ -31,6 +32,7 @@ from ._common import (
     _LABEL_SHAPE,
     _table_header_line,
     plain,
+    plain_with_offsets,
     us_address,
 )
 from .spatial import (
@@ -180,11 +182,11 @@ def _bare_qst_numbers(layout: DocLayout) -> list[Reading]:
 
 
 # "Bill-To" as "Bill To", "Billing Address" (B-2784).
-_BILL_TO = re.compile(r"^(bill(?:ed)?[\s-]*to|sold[\s-]*to|ship[\s-]*to|invoice[\s-]*to|deliver[\s-]*to|for\s*:|to\s*:|"
+_BILL_TO = re.compile(r"^(bill(?:ed)?[\s-]*to|charged?[\s-]*to|sold[\s-]*to|ship[\s-]*to|invoice[\s-]*to|deliver[\s-]*to|for\s*:|to\s*:|"
                       r"(?:service|billing|shipping)\s*address|"
                       # French as "Facturé à" and as "Facturer à" (B-2783).
                       r"account\s*(?:holder|name)|customer|client|factur(?:[ée]|er)\s*a|vendu\s*a|livr(?:[ée]|er)?\s*a|"
-                      r"expedier\s*a|adresse\s*de\s*(?:livraison|facturation)|attention|attn|"
+                      r"expedier?\s*a|adresse\s*de\s*(?:livraison|facturation)|attention|attn|"
                       # The customer under another name (B-1542): "Prepared for:", "Destinataire :", "Adressé à :".
                       r"prepared\s*for|purchaser|buyer|recipient|destinataire|adresse\s*a)(?:\b|(?<=:))")  # fmt: skip
 
@@ -359,6 +361,13 @@ _TITLE_PREFIX = re.compile(
     r"^(?:sales\s*|tax\s*|commercial\s*)?(?:invoice|facture)\s*(?:#|no\.?|n°)?\s*[a-z]{0,3}[\d/-]*\d\S*\s+"
 )
 
+# The title printed on the row of the name, right after its legal form: "Polar Heating ULC CREDIT MEMO".
+_TITLE_AFTER = re.compile(
+    r"\b(?:inc|ltd|ltee|limited|limitee|corp|corporation|llp|ulc|lp|enr)\b\.?\s+((?:return|sales|tax|commercial|rental|service|"
+    r"progress)?\s*(?:invoice|facture|credit(?:\s+(?:memo|note|adjustment|invoice))?|note\s+de\s+credit|statement|quotation|quote)"
+    r"(?:\s*(?:no\b\.?|n°|#|number)?[\s:#]*[a-z]{0,4}-?\d[\w/-]*)?)$"
+)
+
 _ATTENTION = re.compile(r"^(?:attn|attention|a\s*l'?\s*attention\s*de|c\s*/\s*o)\b|^accounts\s*payable\b")
 
 
@@ -467,12 +476,27 @@ _NOT_A_PARTY = re.compile(
 )
 
 
+# A document's title or a form's box printed alone, which no word of ``_TITLE_WORDS`` tells ("CREDIT ADJUSTMENT", "Packing
+# slip", "Printed"); and a line saying whose company the supplier is, under its name ("A member of the Red Maple Group
+# of Companies", "Une division de ...").
+_TITLE_ALONE = re.compile(
+    r"^(?:(?:(?:return|sales|customer|account|vendor)\s+)?(?:credit|debit)(?:\s+(?:adjustment|memo|memorandum|note|return))?|"
+    r"credit|avis\s+de\s+(?:credit|debit)|pro\s*-?\s*forma|(?:packing|delivery|shipping|pick(?:ing)?)\s+(?:slip|list|ticket|order)|"
+    r"(?:sales|work)\s+order|bill\s+of\s+lading|connaissement|bon\s+de\s+(?:livraison|travail)|printed(?:\s+on)?|imprime(?:\s+le)?)$"
+)
+_WHOSE_COMPANY = re.compile(
+    r"^(?:(?:an?|une?|the)\s+)?(?:proud\s+)?(?:(?:member|part|division|subsidiary|affiliate)\s+of|(?:membre|filiale)\s+(?:de|du|des))(?![a-z])|"
+    r"^une\s+division\s+(?:de|du|des)(?![a-z])"
+)
+_A_COMPANY_OF = re.compile(r"^(?:an?|une?)\s+.+\s(?:company|subsidiary|affiliate|societe|compagnie)$|\sdivision$")
+
+
 def _not_a_name(text: str) -> bool:
     """``text`` is a title, heading, placeholder, staff line, field label with its value, a sentence or a place."""
     p = plain(text).strip()
     if _PLACEHOLDER.match(p) or _STAFF.match(p) or _PLACE.match(p) or _LIST_ITEM.match(p) or _CURRENCY_CODE.match(p):
         return True
-    if _RECEIPT_WORDS.search(p) or _ADDRESS_LINE.match(p):
+    if _RECEIPT_WORDS.search(p) or _ADDRESS_LINE.match(p) or _TITLE_ALONE.match(p) or _WHOSE_COMPANY.match(p):
         return True
     if any(len(w) > 14 for w in p.split()) and _GLUED_TITLE_WORDS.search(p):
         return True  # OCR's words run together: "Questionsaboutyourinvoice/account", "Renseignementsgeneraux"
@@ -517,6 +541,15 @@ _REG_NAMED_FR = re.compile(
 )
 
 
+# The same with the label first: "Tamarack Welding Ltd. GST/HST Registration No. 812345672 RT0001" (a company's name with
+# its legal form, before the label of its own number).
+_NAME_THEN_REG = re.compile(
+    r"^(?P<name>[A-ZÀ-Ý0-9][\w&'’.,\- ]{1,60}?)[\s,;:|–-]+(?:(?:n[o°]\.?\s*)?(?:gst|hst|tps|tvh)[\s/]*)+"
+    r"(?:registration|reg\.?|number|nos?\.?|n°|#)?[\s:.#]*(?:nos?\.?|number|#)?[\s:.]*\d{5}",
+    re.I,
+)
+
+
 def _seller_named(page: PageLayout) -> list[Reading]:
     """The supplier's name where the page gives it as such: after a seller's label ("From: Lions and Co.", or on
     the line under "Verkäufer"), or with its registration numbers ("Canada Post registration nos.: HST/GST ...")."""
@@ -524,15 +557,15 @@ def _seller_named(page: PageLayout) -> list[Reading]:
     for line in page.lines:
         text = line.text.strip()
         p = plain(text)
-        for rx in (_REG_NAMED_EN, _REG_NAMED_FR):
+        for rx in (_REG_NAMED_EN, _REG_NAMED_FR, _NAME_THEN_REG):
             m = rx.match(text)
-            if m:
-                name = m.group("name").strip(" .,:;")
+            if m and (rx is not _NAME_THEN_REG or _LEGAL_END.search(plain(m.group("name")).strip(" ,;:-"))):
+                name = m.group("name").strip(" ,:;" if rx is _NAME_THEN_REG else " .,:;")
                 a = line.text.find(name)
                 if _name_like(name) and a >= 0:
                     words = _span_words(line, a, a + len(name))
                     out.append(Reading("vendor_name", name, name, _boxes(words), 0.85 * _min_conf(words),
-                                       "registration-line"))  # fmt: skip
+                                       "registration-line" + (UNMEASURED if rx is _NAME_THEN_REG else "")))  # fmt: skip
                 break
         parts = _SENDER_SPLIT.split(text)
         if len(parts) >= 3 and page.number == 1 and line.box.cy < 0.4:
@@ -553,13 +586,15 @@ def _seller_named(page: PageLayout) -> list[Reading]:
         if not m or _SELLER_NOT.match(p[m.end() :]) or (m.end() < len(p) and ":" not in p[: m.end()]):
             continue  # "Vendor # 4471"; "Lieferant GmbH" (a name that starts with the word), not "Lieferant: ..."
         rest = text[m.end() :].strip(" :")
+        # In Canada "Vendeur" is the salesperson: only a company's name after it is the supplier.
+        person = p.startswith("vendeur")
         if rest:
-            if _name_like(rest):
+            if _name_like(rest) and not (person and not _COMPANY.search(plain(rest))):
                 words = _span_words(line, len(text) - len(rest), len(text))
                 out.append(Reading("vendor_name", rest, rest, _boxes(words), 0.85 * _min_conf(words), "seller-label"))
             continue
         got = _under_seller_label(page, line)
-        if got is not None:
+        if got is not None and not (person and not _COMPANY.search(plain(got[0]))):
             name, box, conf = got
             out.append(Reading("vendor_name", name, name, [box], 0.85 * conf, "seller-label"))
     return out
@@ -616,6 +651,150 @@ def _over_address(lines: list[Line], line: Line, under: bool = False) -> bool:
     )  # fmt: skip
 
 
+# The label of a form's box that holds a person's name, a place or a job, never the supplier's name.
+_FORM_BOX = re.compile(
+    r"^(?:(?:ordered|requested|prepared|approved|received|taken|entered|shipped|issued\s+to|authori[sz]ed|created|placed)"
+    r"(?:\s+by)?|(?:ship(?:ped)?|deliver(?:y|ed)?)\s*via|sales\s*(?:person|rep\.?(?:resentative)?|man)|f\.?o\.?b\.?|contact|driver|"
+    r"operator|technician|foreman|project|job|job\s*site|site|location|(?:project|job|site)\s*(?:name|location)|carrier|"
+    r"(?:no\.?\s+(?:de\s+)?)?(?:projet|chantier)|vendeur|representant|transporteur|commande\s+par|contremaitre|lieu|"
+    r"work\s+(?:completed|performed)|(?:our|your|notre|votre)\s+ref(?:erence)?\.?|rental\s+(?:start|end)|"
+    r"n[o°]\.?\s+(?:de\s+|d['’]\s*)?(?:connaissement|expedition|soumission|contrat|fournisseur|client|compte|dossier)|"
+    r"(?:(?:billing|rental|service|invoice)\s+)?period|periode(?:\s+de\s+(?:service|location|facturation))?)"
+    r"\s*(?:no\b\.?|#)?\s*:?$"
+)
+
+
+# A number alone ("611-2450", "WO-12870"), not a phone or a GST number, which a letterhead prints under its name.
+_ONE_NUMBER = re.compile(r"(?!\D{0,4}(?:1[-. ]?)?\d{3}[-. ]?\d{3}[-. ]?\d{4}$)(?!\d{9}\s?R)[A-Za-z]{0,4}-?\d[\w/-]*")
+# The supplier's own label, beside its name: "Invoice from:", "Your supplier:".
+_SELLER_WORD = re.compile(r"(?<![a-z])(?:from|vendor|supplier|seller|fournisseur|payable)(?![a-z])")
+
+
+def _whole_date(text: str) -> bool:
+    return any(a == 0 and b >= len(text) for _d, a, b, _amb in parse_dates(text))
+
+
+def _in_a_form_s_box(lines: list[Line], line: Line, p: str) -> bool:
+    """``line`` (``p``: its plain text) is the value of a form's box ("Salesperson" beside or over "Dana Whitlock"),
+    or stands beside any label ending with a colon that is not the seller's ("Site: | Hwy 7 Overpass"); never a line
+    with a company's word in it."""
+    if _COMPANY.search(p):
+        return False
+    if _FORM_BOX.match(p.strip()):
+        return True  # the label itself, printed alone
+    b, h = line.box, max(line.box.height, 0.008)
+    # (a label as large as the line: a letterhead's larger name on the row of "Invoice #:" is no box's label)
+    boxed = any(b.height <= 1.15 * o.box.height
+                and (_FORM_BOX.match(q := plain(o.text).strip()) or _LABEL_SHAPE.search(q) or _label_hits(o))
+                for o in lines if o is not line and o.box.page == b.page and abs(o.box.cy - b.cy) < 0.3 * h)  # fmt: skip
+    for o in lines:
+        if o is line or o.box.page != b.page:
+            continue
+        label = plain(o.text).strip()
+        beside = 0 <= b.x0 - o.box.x1 + 0.002 < 0.25 and abs(o.box.cy - b.cy) < 0.5 * h
+        if beside and line not in _right_of(lines, o)[:1]:
+            continue
+        over = -0.3 * h <= b.y0 - o.box.y1 <= 1.2 * h and (abs(o.box.x0 - b.x0) < 0.02 or abs(o.box.cx - b.cx) < 0.02)
+        if (beside or over) and _FORM_BOX.match(label):
+            return True
+        # A box's label over its number or date, in a row of them: "Branch | Ship Date" over their values.
+        if (
+            boxed
+            and 0 <= o.box.y0 - b.y1 + 0.3 * h <= 1.5 * h
+            and (abs(o.box.x0 - b.x0) < 0.02 or abs(o.box.cx - b.cx) < 0.02)
+            and (_ONE_NUMBER.fullmatch(o.text.strip()) or _whole_date(o.text.strip()))
+        ):
+            return True
+        if (
+            beside
+            and label.endswith(":")
+            and not any(rx.search(label) for rx in (_SELLER_LABEL, _SELLER_WORD, _NAME_LABEL, _REMIT))
+        ):
+            return True
+    return False
+
+
+def _under_its_company(lines: list[Line], line: Line, p: str) -> bool:
+    """``line`` says whose company the name printed larger just over it is, or which part of it: "A Wolverine company",
+    "Waste Services Division"; not under a title ("INVOICE" over "A & B Paving Company")."""
+    h = max(line.box.height, 0.008)
+    return bool(_A_COMPANY_OF.search(p)) and any(
+        o.box.page == line.box.page and o.box.height > 1.05 * line.box.height and 0 < line.box.cy - o.box.cy < 3 * h
+        and (abs(o.box.x0 - line.box.x0) < 0.02 or abs(o.box.cx - line.box.cx) < 0.03) and _name_like(o.text.strip())
+        for o in lines if o is not line)  # fmt: skip
+
+
+def _not_ours(names: list[Reading]) -> list[Reading]:
+    """``names`` without the company's own: the customer's, never the supplier's."""
+    ours = OUR_NAMES.get()
+    if not ours:
+        return names
+    from ...core.memory import vendor_key
+
+    return [r for r in names if vendor_key(str(r.value)) not in ours]
+
+
+def _names_at_the_foot(page: PageLayout) -> list[Reading]:
+    """The supplier's name in the page's foot, when nothing else on the page names it (a letterhead that is only a
+    picture): a company's name with its legal form that starts a line of its address ("Polar Fasteners Corp.  1420
+    Industrial Road, Calgary AB"), for a person to check."""
+    out = []
+    for line in page.lines:
+        m = _FOOT_NAME.match(line.text) if line.box.cy > 0.75 else None
+        name = m.group(1).strip(" ,") if m else ""
+        if m and _name_like(name) and _LEGAL_END.search(plain(name)) and not _REMIT.search(plain(name)):
+            words = _span_words(line, m.start(1), m.start(1) + len(name))
+            out.append(Reading("vendor_name", name, name, _boxes(words), 0.6 * _min_conf(words),
+                               "page-foot" + UNMEASURED))  # fmt: skip
+    return out if len({plain(str(r.value)) for r in out}) == 1 else []
+
+
+_FOOT_NAME = re.compile(
+    r"^\s*([A-ZÀ-Ý0-9][\w&'’.,\- ]{2,60}?)(?:\s*[,•·|–-]\s*|\s+)(?=(?:\d{1,6}[,\s-]|P\.?\s?O\.?\s*Box|C\.?P\.?\s*\d|Unit\s*\d|Suite\s*\d))"
+)
+
+
+_NOT_BILLED = re.compile(r"ship|deliver|livr|expedi|service|attn|attention")  # labels printed beside a bill-to block
+
+
+def _names_the_customer(p: str) -> bool:
+    """``p`` (a line's plain text) is a bill-to label, alone or with the name after its colon; not a field's that starts
+    with the same word ("Customer PO", "Client ID")."""
+    m = _BILL_TO.match(p)
+    return bool(m) and not _NOT_BILLED.match(p) and (m.group(0).endswith(":") or p[m.end() :].strip()[:1] in ("", ":"))
+
+
+def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
+    """The best name on a page with no bill-to label may be the customer's, over its address in an envelope's window.
+    With another name higher up, over an address of its own and printed as large, that one is the supplier; with a
+    smaller one, or none and the name well below the page's top (the letterhead a picture), it stays. A person checks it
+    either way."""
+    if not out or out[0].method != "top-of-page" or not out[0].boxes:
+        return
+    if any(_names_the_customer(plain(ln.text).strip()) for ln in page.lines):
+        return
+    best, b = out[0], out[0].boxes[0]
+    addresses = [
+        ln.box for ln in page.lines if _STREET_START.match(plain(ln.text).strip()) or _POSTAL_CODE.search(ln.text)
+    ]
+
+    def heads(name: Box, until: float) -> bool:
+        return any(name.y1 - 0.4 * name.height < a.y0 < min(until, name.y1 + 0.06)
+                   and (abs(a.x0 - name.x0) < 0.02 or abs(a.cx - name.cx) < 0.03) for a in addresses)  # fmt: skip
+
+    if not heads(b, 1.0):
+        return
+    over = [r for r in out[1:] if r.method == "top-of-page" and r.boxes and r.boxes[0].y1 < b.y0 - 0.02
+            and heads(r.boxes[0], b.y0)]  # fmt: skip
+    first = min(over, key=lambda r: r.boxes[0].y0, default=None)
+    if first and first.boxes[0].height >= 0.95 * b.height:
+        first.score = best.score + 0.001
+        first.method += UNMEASURED
+        out.sort(key=lambda r: -r.score)
+    elif first or b.y0 > 0.12:
+        best.method += UNMEASURED
+
+
 def _under_remit_label(page: PageLayout, label: Line) -> tuple[str, Box, float] | None:
     """The name on the first line under a remit-to label on its own ("PLEASE REMIT TO:" over "TEKSYSTEMS CANADA
     CORP"), its left edge lined up with the label's (or indented a little)."""
@@ -646,6 +825,14 @@ def _name_like(name: str) -> bool:
     )
 
 
+def _before_its_title(line: Line) -> Line:
+    """``line`` up to the document's title printed after the name on its row (``_TITLE_AFTER``)."""
+    text, at = plain_with_offsets(line.text.strip())
+    m = _TITLE_AFTER.search(text)
+    words = _span_words(line, 0, line.text.find(line.text.strip()) + at[m.start(1)]) if m else line.words
+    return Line(words, union_all([w.box for w in words]) or line.box, " ".join(w.text for w in words))
+
+
 def _vendor_names(layout: DocLayout) -> list[Reading]:
     if not layout.pages:
         return []
@@ -663,6 +850,9 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
         if title and title.end() < len(text):  # "SALES INVOICE #26/41538 Fraser Valley Fasteners Co."
             line = Line(_span_words(line, title.end(), len(text)), line.box, text[title.end() :].strip())
             line = Line(line.words, union_all([w.box for w in line.words]) or line.box, line.text)
+            text, p = line.text, plain(line.text)
+        if _TITLE_AFTER.search(p):
+            line = _before_its_title(line)
             text, p = line.text, plain(line.text)
         m = _REMIT.search(p)
         if m:
@@ -704,6 +894,8 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
             continue  # a label with its amount on the row ("Previous Balance   111.54"), not a name
         if not _COMPANY.search(p) and _over_address(page.lines, line, under=True):
             continue  # the town under a street address ("845 Hwy. 401" over "Port Hope"): a name is over its address
+        if _in_a_form_s_box(page.lines, line, p) or _under_its_company(page.lines, line, p):
+            continue  # "Ordered By | Dana Whitlock", "Job: | Hwy 7 Overpass"; "A Red Maple company" under the name
         score = 0.35
         if _COMPANY.search(p) or (_GLUED_FORM.search(p) and any(w.source not in _AS_PRINTED for w in line.words)):
             score += 0.35
@@ -747,11 +939,9 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
                 if o.method == "top-of-page" and o.score >= 0.6 and plain(str(o.value)).split()[:1] == first:
                     # "Contoso Billing" under "Remit to:", "CONTOSO LTD." at the top: one company, its legal name
                     r.score = min(r.score, 0.95 * o.score)
-    if ours := OUR_NAMES.get():
-        from ...core.memory import vendor_key
-
-        out = [r for r in out if vendor_key(str(r.value)) not in ours]  # the customer: the company itself
+    out = _not_ours(out) or _not_ours(_names_at_the_foot(page))
     out.sort(key=lambda r: -r.score)
+    _unlabelled_customer(page, out)
     if out and out[0].method == "top-of-page" and out[0].score < WEAK_NAME:
         # No company's form, not printed larger, low on the page ("SOMETHING JOHN" over a street address, "Previous
         # Balance" on a utility bill's summary): a guess the benchmark's names never test. A person checks it.

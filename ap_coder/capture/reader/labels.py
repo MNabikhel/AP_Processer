@@ -24,10 +24,12 @@ LABELS: dict[str, list[tuple[str, float]]] = {
     "invoice_number": [
         (rf"invoice\s*{_NO}", 1.0), (r"invoice\s*id\b", 0.95), (rf"inv\.?\s*{_NO}", 0.95),
         (rf"facture\s*{_NO}", 1.0), (r"(?:no|n\s?°|nº|numero|n)\.?\s*(?:de\s*)?(?:la\s*)?facture", 1.0),
+        # "Facture de location no 4471", "FACTURE DE SERVICE 26-5010" (before the bare "Facture").
+        (rf"facture\s*de\s*(?:location|service|transport|credit)\s*(?:{_NO}|(?=:?\s*[a-z]{{0,4}}-?\d[\w/-]{{3}}))", 0.95),
         (rf"bill\s*{_NO}", 0.9), (rf"document\s*{_NO}", 0.85), (r"invoice\s*ref(?:erence)?\b", 0.85),
 (rf"credit\s*(?:note|memo)?\s*{_NO}", 0.95), (r"(?:sales|tax|commercial)\s*invoice\b", 0.6), (r"inv(?![a-z])(?![.\s]*(?:date|total|amount))\.?(?![-\d])", 0.55), (rf"note\s*de\s*credit\s*{_NO}", 0.95),
         (rf"statement\s*{_NO}", 0.6), (r"invoice\s*:", 0.7), (r"facture\s*:", 0.7), (r"invoice\b(?!\s*(?:date|total|amount|to\b|period))", 0.45),
-        (r"facture\b(?!\s*(?:a\s*:?\s*[a-z]|date|de\s*la|totale))", 0.45),
+        (r"facture\b(?!\s*(?:a\s*:?\s*[a-z]|date|de\s*la|le\b|totale))", 0.45),
         (r"(?:no|n\s?°|nº|n|numero)\.?\s*(?:de\s*)?(?:la\s*)?note\s*de\s*credit", 1.0), (r"credit\s*(?:note|memo)\b(?!\s*(?:date|total))", 0.6), (rf"ref(?:erence)?\.?\s*{_NO}?", 0.3), (r"(?:no\b\.?|n\s?°|nº|#)(?=\s*:?\s*[a-z]{0,3}-?\d)", 0.35),
         # A credit note's title with its number: "Note de crédit 051527-CR", "Avis de crédit AC-104".
         (r"(?:note|avis)\s*de\s*credit(?=\s*[:#]?\s*[a-z]{0,4}-?\d)", 0.6),
@@ -38,18 +40,19 @@ LABELS: dict[str, list[tuple[str, float]]] = {
     "po_number": [
         (r"p(?:\.|\s?/)?\s?o\.?(?![-\d])\s*(?!box\b|b\.?\s?p)(?:no\b\.?|#|number|n\s?°)?", 0.9), (r"purchase\s*order(?:\s*" + _NO + ")?", 1.0),
         (r"(?:your|customer|cust\.?|client)\s*(?:order|p(?:\.|\s?/)?\s?o\.?)(?:\s*" + _NO + ")?", 0.95),
-        (r"(?:votre\s*)?bon\s*de\s*commande(?:\s*" + _NO + ")?", 1.0), (r"(?:no|n\s?°|nº|n)\.?\s*(?:de\s*)?(?:bon\s*de\s*)?commande", 0.95),
-        (r"commande\s*(?:client|no|n\s?°)", 0.8), (r"bill\s*to\s*p(?:\.|\s?/)?\s?o\.?\s*(?:no\b\.?|number|#)", 0.9), (r"order\s*ref(?:erence)?\b\.?", 0.7), (r"votre\s*(?:commande|bon)", 0.95), (r"b\.\s?c\.(?!\s*(?:pst|v\d))\s*(?:#|no\b\.?|n\s?°)?", 0.8),
+        (r"(?:votre\s*)?bon\s*de\s*commande(?:\s*" + _NO + ")?", 1.0), (r"buyer\s*(?:['’]?\s*s)?\s*(?:order|p(?:\.|\s?/)?\s?o\.?)(?:\s*" + _NO + ")?", 0.95), (r"(?:no|n\s?°|nº|n)\.?\s*(?:de\s*)?(?:bon\s*de\s*)?commande(?:\s*client)?", 0.95),
+        (r"commande\s*(?:client|no|n\s?°)", 0.8), (r"bill\s*to\s*p(?:\.|\s?/)?\s?o\.?\s*(?:no\b\.?|number|#)", 0.9), (r"order\s*ref(?:erence)?\b\.?", 0.7), (r"votre\s*(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?(?:commande|bon)", 0.95), (r"v\s?/\s?(?:commande|c(?:m?de)\b\.?|bon)", 0.9), (r"b\.\s?c\.(?!\s*(?:pst|v\d))\s*(?:#|no\b\.?|n\s?°)?", 0.8),
     ],
     "invoice_date": [
         (r"invoice\s*date", 1.0), (r"date\s*(?:of\s*)?(?:issue|invoice)", 1.0), (r"issue\s*date", 0.95),
         (r"billing\s*date", 0.95), (r"bill\s*date", 0.9), (r"date\s*de\s*(?:la\s*)?factur(?:e|ation)", 1.0),
         (r"date\s*d'?\s*emission", 0.95), (r"statement\s*date", 0.8), (r"date\s*de\s*la\s*note", 0.8),
         (r"inv\.?\s*date", 0.95), (r"date\s*(?:issued|of\s*issue)", 0.95), (r"issued(?:\s*on)?\b", 0.85), (r"issue\s*date", 0.95),
-        (r"credit\s*(?:note|memo)\s*date", 0.95), (r"document\s*date", 0.85), (r"credit\s*date", 0.95), (r"date\s*du\s*credit", 0.9), (r"dated?\b(?!\s*(?:due|d'?echeance|de\s*commande|d'?expedition|de\s*livraison|du\s*service))", 0.55),
+        (r"credit\s*(?:note|memo)\s*date", 0.95), (r"document\s*date", 0.85), (r"credit\s*date", 0.95), (r"date\s*du\s*credit", 0.9),
+        (r"date\s*(?:de\s*)?facture\b", 1.0), (r"dated?\b(?!\s*(?:due|d'?echeance|de\s*commande|d'?expedition|de\s*livraison|du\s*service))", 0.55),
     ],
     "due_date": [
-        (r"due\s*date", 1.0), (r"date\s*due", 0.95), (r"payment\s*due(?:\s*date)?", 0.9), (r"pay(?:able)?\s*by", 0.8),
+        (r"(?:net\s*)?due\s*date", 1.0), (r"payable\s*le\b", 0.9), (r"date\s*due", 0.95), (r"payment\s*due(?:\s*date)?", 0.9), (r"pay(?:able)?\s*by", 0.8),
         (r"(?:date\s*d'?\s*)?echeance", 1.0), (r"date\s*limite(?:\s*de\s*paiement)?", 0.9), (r"due\s*on\b(?!\s*(?:receipt|demand))", 0.8),
         (r"a\s*payer\s*avant\s*le", 0.85), (r"payer\s*avant", 0.8), (r"please\s*pay\s*by", 0.95),
         (r"payable\s*avant(?:\s*le)?", 0.9), (r"due\b(?!\s*(?:to|from|upon|on\s*receipt))", 0.7),
@@ -127,6 +130,9 @@ DISTRACTORS: dict[str, list[str]] = {
                      r"date\s*de\s*la\s*commande", r"quote\s*date", r"date\s*de\s*soumission", r"printed", r"imprime",
                      # The French "date printed / received / of service / paid", a period's start or end (B-2536).
                      r"date\s*(?:de\s*|d\s*['’]?\s*)(?:impression|reception|service|paiement|debut|fin|effet)\b",
+                     # The day of the order, the delivery, the work or the rental ("Date Out", "Date Entered", "Date du bon").
+                     r"date\s*(?:last|out|in|off|on\s*rent|entered|needed|requested|promised|wanted|booked|opened|closed|completed|started|returned|quoted|scheduled|of\s*(?:work|job|rental|return))\b",
+                     r"date\s*(?:de\s*|du\s*|des\s*|d\s*['’]?\s*)?(?:bon|commande|travaux|location|retour|livraison|expedition|entree|sortie|requise|promise|soumission|ramassage|chantier|contrat)\b",
                      r"date\s*recue?s?\b", r"date\s*(?:required|of\s*(?:last\s*payment|birth|loss))\b"],
     "invoice_number": [r"inv\s?-\s?\d",  # "INV -4471": OCR's space in the number "INV-4471", not a label
                        r"invoice\s*date", r"invoice\s*total", r"invoice\s*amount", r"customer\s*(?:no|#|number|id)",
@@ -135,6 +141,8 @@ DISTRACTORS: dict[str, list[str]] = {
                        r"date",
                        # A credit note's reference to the invoice it credits is not its own number.
                        r"facture\s*(?:originale|d'?\s*origine)", r"original\s*invoice", r"applies\s*to", r"against\s*invoice",
+                       # The customer's own reference: "Réf. client", "Ref. Customer".
+                       r"ref(?:erence)?\.?\s*(?:du\s*)?(?:client|customer)",
                        r"re(?:f\.?|:)?\s*invoice", r"ref\.?\s*(?:de\s*(?:la\s*)?)?facture"],
     "po_number": [r"po\s?-\s?\d", r"p(?:\.|\s?/)?\s?o\.?\s*box", r"p(?:\.|\s?/)?\s?o\.?\s*date", r"date\s*(?:du\s*)?(?:b\.?\s?c\.?|bon)", r"our\s*(?:order|ref)", r"notre\s*(?:commande|reference)", r"packing\s*slip", r"bon\s*de\s*livraison", r"c\.?\s?p\.?\s*\d", r"case\s*postale", r"sales\s*order", r"order\s*date",
                   r"date\s*de\s*commande"],
@@ -258,12 +266,41 @@ for _field, _weak in WEAK_LABELS.items():
 # A credit memo's number under a short label: "Memo No: CN-0913" under its "CREDIT MEMO" title. Read only on a document
 # that calls itself a credit (``credit_titled``): an invoice's "Memo" is a note, not its number. Never printed by the
 # benchmark (``UNMEASURED_LABELS``).
-CREDIT_ONLY_LABELS: dict[str, list[str]] = {"invoice_number": [rf"memo\s*{_NO}"]}
+# ("No de crédit": the same.)
+CREDIT_ONLY_LABELS: dict[str, list[str]] = {
+    "invoice_number": [rf"memo\s*{_NO}", r"(?:no|n\s?°|nº|numero)\.?\s*(?:de\s*|du\s*)?credit\b"]
+}
+
+# The supplier's words for its own invoice. On a credit note they name the invoice it credits ("Our Invoice No. 48213"
+# beside "No. 77120"), never the credit's own number: not read there.
+OWN_INVOICE_LABELS = [
+    rf"our\s*inv(?:oice|\.)?\s*(?:{_NO})?",
+    rf"notre\s*(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?facture\s*(?:{_NO})?",
+    rf"(?:rental|service|progress|freight|repair|parts|final)\s*invoice\s*{_NO}",
+]
+NOT_ON_A_CREDIT = re.compile(
+    r"(?:our\s*inv|notre\s.*facture|(?:rental|service|progress|freight|repair|parts|final)\s*invoice|"
+    r"facture\s*de\s*(?:location|service|transport))"
+)
 
 # Labels for the terms, the PO, the due date and the totals seen on real invoices that the benchmark never prints: a
 # value read by one is marked ``UNMEASURED`` (a person checks it). Tried after all the labels above.
 UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
-    "invoice_number": [(rx, 0.9) for rx in CREDIT_ONLY_LABELS["invoice_number"]],
+    # The supplier's own words for it: "Our Invoice No.", "Notre facture", "Rental Invoice # 4471", "Doc. No.",
+    # "No. document". A kind of invoice that may also be another company's, passed on ("Freight Invoice #"), gives way
+    # to "Invoice No.".
+    "invoice_number": [
+        *((rx, 0.9) for rx in CREDIT_ONLY_LABELS["invoice_number"]), (rf"c\.?\s?m\.?\s*{_NO}", 0.9),
+        *((rx, 0.9) for rx in OWN_INVOICE_LABELS[:2]), (OWN_INVOICE_LABELS[2], 0.44), (rf"credit\s*invoice\s*{_NO}", 0.95),
+        # The title with its number and no "No.": "RENTAL INVOICE 75122-04" (four characters or more, not "Progress Invoice 12").
+        (r"(?:rental|service|progress|freight|repair|parts)\s*invoice(?=\s*:?\s*[a-z]{0,4}-?\d[\w/-]{3})", 0.44),
+        (rf"doc\.?\s*{_NO}", 0.6), (r"(?:no\b\.?|n\s?°|nº|numero)\s*(?:de\s*|du\s*)?document\b", 0.6),
+    ],
+    # "Invoiced On", "Doc. Date", "Facturé le", "Émise le"; not "Invoiced Through" (the end of the period billed).
+    "invoice_date": [
+        (r"doc\.?\s*date", 0.85), (r"(?:facturee?|emise?)\s*le\b", 0.9),
+        (r"invoiced(?:\s*on)?\b(?!\s*(?:to|by|amount|total|for|through|thru|up|until|till|since|from)\b)", 0.85),
+    ],
     "payment_terms": [
         (r"condicion(?:es)?\s*de\s*pago", 0.9), (r"(?:termini|condizioni)\s*(?:di\s*)?pagamento", 0.9),
         (r"zahlungs\s*-?\s*(?:bedingungen|konditionen|ziel)", 0.85), (r"betalings\s*-?\s*(?:voorwaarden|termijn|conditie)s?", 0.85),

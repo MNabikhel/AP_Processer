@@ -50,6 +50,7 @@ from .labels import (
     _QST_OR_PST,
     _QST_REG,
     _UNMEASURED_LABEL,
+    NOT_ON_A_CREDIT,
     _LabelHit,
 )
 from .line_items import (
@@ -710,6 +711,19 @@ def _row_tables(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]
     return tabled
 
 
+def _of_this_kind(layout: DocLayout, hits: dict[str, list[_LabelHit]]) -> None:
+    """Leaves out the number labels that name something else on this kind of document: "Memo No" on an invoice, and on a
+    credit the invoice it credits ("Our Invoice No.", "Rental Invoice #")."""
+    named = hits.get("invoice_number", [])
+    credited = [h for h in named if NOT_ON_A_CREDIT.match(plain(h.label_text))]
+    if not credited and not any(h.credit_only for h in named):
+        return
+    if credit_titled(layout):
+        hits["invoice_number"] = [h for h in named if h not in credited]
+    else:
+        hits["invoice_number"] = [h for h in named if not h.credit_only]
+
+
 def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     lines = list(layout.lines())
     by_page: dict[int, list[Line]] = {}
@@ -728,8 +742,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
                     continue  # "Total" over the line-items' amount column is not the invoice total
             hits.setdefault(hit.field, []).append(hit)
     tabled = _row_tables(hits, by_page)
-    if any(h.credit_only for h in hits.get("invoice_number", [])) and not credit_titled(layout):
-        hits["invoice_number"] = [h for h in hits["invoice_number"] if not h.credit_only]  # "Memo No" on an invoice
+    _of_this_kind(layout, hits)
     _net_of_commission(hits, by_page)
     taxes_at = [h.line for f in (*_TAX_FIELDS, "tax_total") for h in hits.get(f, [])]
     hits["subtotal"] = [
@@ -1053,9 +1066,12 @@ _PO_MENTION = re.compile(
     r"|(?<![a-z])bon\s*de\s*commande\s*(?:n\s?[o°]|numero)(?![a-z])\.?\s*[:#]?"
 )
 
-# "Your reference" / "Votre référence": European invoices give the customer's order number so, but it may be another
-# reference of the customer's. Read only when no PO label gives one.
-_YOUR_REFERENCE = re.compile(r"(?:your|votre)\s*ref(?:erence)?(?![a-z])\.?")
+# "Your reference" / "Votre référence", "Customer Ref.", "Réf. client", "V/Réf.": the customer's order number is often
+# given so, but it may be another reference of the customer's. Read only when no PO label gives one.
+_YOUR_REFERENCE = re.compile(
+    r"(?:(?:your|votre|customer|cust\.?|client)\s*|v\s?/\s?)ref(?:erence)?(?![a-z])\.?(?:\s*(?:no\b\.?|#|number))?"
+    r"|ref(?:erence)?\.?\s*(?:du\s*)?(?:client|customer)(?![a-z])"
+)
 
 _ASKS_FOR_PO = re.compile(
     r"(?:quote|reference|indicate|include|mention|show|rappeler|indiquer)\s*(?:the\s*|your\s*|our\s*|this\s*|le\s*|votre\s*)?$"

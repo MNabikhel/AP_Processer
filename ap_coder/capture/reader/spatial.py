@@ -10,9 +10,11 @@ from ..normalize import (
     find_pst_numbers,
     find_qst_numbers,
     looks_like_money,
+    parse_dates,
 )
 from ..types import (
     AMOUNT_FIELDS,
+    DATE_FIELDS,
     Box,
     Line,
     Reading,
@@ -666,7 +668,7 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
                     break  # the value of the label printed under it, not this one's
                 if _beside_a_label(lines, other, shaped=True):
                     break  # "Customer No: | C-10022" under the title: that label's value, not this one's (B-2623)
-                got = _value_reading(field, other, 0, 0.85 * hit.strength, "label-below")
+                got = _value_reading(field, other, _date_under(field, other, lb), 0.85 * hit.strength, "label-below")
                 if got and _after_another_label(other, got):
                     got = None
                     break  # "Due Date: Upon Receipt" over "Delivery Date: Sep 20, 2026": not the due date
@@ -682,6 +684,16 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if got is not None:
             out.append(got)
     return out
+
+
+def _date_under(field: str, values: Line, label_box: Box) -> int:
+    """Where in ``values`` the date under the label starts: a tight grid's row of dates may be read as one line ("Sun
+    September 20, 2026 Fri August 21, 2026" under "Due Date | Invoiced On"). 0 for any other field or a single date."""
+    dates = parse_dates(values.text) if field in DATE_FIELDS else []
+    if len(dates) < 2:
+        return 0
+    boxes = [(union_all([w.box for w in _span_words(values, a, b)]), a) for _d, a, b, _amb in dates]
+    return min(((abs(box.cx - label_box.cx), a) for box, a in boxes if box), default=(0.0, 0))[1]
 
 
 _HEADER_IDS_AND_DATES = ("invoice_number",)  # a date or PO alone across the page may be the due date, an account
