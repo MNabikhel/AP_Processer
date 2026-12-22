@@ -75,7 +75,7 @@ LINE_COLUMNS = [
 ]  # fmt: skip
 GL_COLUMNS = [("gl_code", "GL account"), ("gl_name", "GL name"), ("currency", "Currency"), ("amount", "Amount")]
 # The live demo's workbook (``to_read``, D-448): what a person looks for first, in this order, a column with nothing in
-# it left out; each sheet's totals, a row per currency, say "Total" in its ``TOTAL_IN`` column.
+# it left out; each sheet's totals, a row per currency, say "Total" in its ``TOTAL_IN`` column, which is always there.
 READ_COLUMNS = {
     "Invoices": ("vendor_name", "invoice_number", "invoice_date", "due_date", "po_number", "currency", "subtotal",
                  "tax_total", "grand_total", "reviewer", "second_reviewer", "reviewed_at",
@@ -278,7 +278,11 @@ def build_xlsx(
         ws, totals = wb.create_sheet(), []
         if to_read:
             labels = dict(columns)
-            columns = [(k, labels[k]) for k in READ_COLUMNS[title] if any(r.get(k) not in (None, "") for r in rows)]
+            columns = [
+                (k, labels[k])
+                for k in READ_COLUMNS[title]
+                if not rows or k == TOTAL_IN[title] or any(r.get(k) not in (None, "") for r in rows)
+            ]
             totals = _totals(columns, rows, TOTAL_IN[title])
         _sheet(ws, title, columns, [*rows, *totals])
         _for_people(ws, columns, len(totals))
@@ -300,8 +304,9 @@ def _totals(columns: list[tuple[str, str]], rows: list[dict[str, Any]], said_in:
 
 def _for_people(ws: Any, columns: list[tuple[str, str]], totals: int) -> None:
     """The export's sheet as a person reads and prints it: one page wide with the headings on each page; an amount's
-    heading over its figures, everything else to the left, clear of the amount before it; the last ``totals`` rows (the
-    live demo's) bold under a line and out of the filter, a long description there on two lines, not cut off."""
+    heading over its figures and clear of the filter's button, its column as wide as its widest figure (else Excel shows
+    ####); everything else to the left, clear of the amount before it; the last ``totals`` rows (the live demo's) bold
+    under a line and out of the filter, a long description there on two lines, not cut off."""
     ws.page_setup.orientation, ws.page_setup.paperSize = "landscape", ws.PAPERSIZE_LETTER
     ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
     ws.sheet_properties.pageSetUpPr.fitToPage = True
@@ -312,7 +317,13 @@ def _for_people(ws: Any, columns: list[tuple[str, str]], totals: int) -> None:
     for n, (key, label) in enumerate(columns, start=1):
         money, head = label in MONEY_HEADERS, ws.cell(1, n)
         head.font = _BOLD
-        head.alignment = Alignment(horizontal="right" if money else "left", vertical="center", indent=int(after_money))
+        head.alignment = Alignment(horizontal="right" if money else "left", vertical="center",
+                                   indent=2 if money else int(after_money))  # fmt: skip
+        if money:
+            values = (v for (v,) in ws.iter_rows(min_row=2, min_col=n, max_col=n, values_only=True))
+            widest = max((len(f"{v:,.2f}") for v in values if isinstance(v, (int, float))), default=0)
+            column = ws.column_dimensions[get_column_letter(n)]
+            column.width = max(column.width, len(label) + 5, widest + 2)
         wrapped = bool(totals) and key == "description"
         if not money and (after_money or wrapped or key in ("batch", "invoice_id", "line") or label in DATE_HEADERS):
             aligned = Alignment(horizontal="left", indent=int(after_money), wrap_text=wrapped)

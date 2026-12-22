@@ -105,6 +105,46 @@ def test_the_workbook_prints_one_page_wide_with_its_headings_over_their_figures(
         assert {c.alignment.horizontal for c in ws[1] if c.value in exports.MONEY_HEADERS} == {"right"}
 
 
+def _typed(n, amount, **final):
+    """An approved invoice of one line, for the workbook's own shape."""
+    line = {"kind": "expense", "line_number": 1, "gl_code": "6100", "net_amount": amount, "amount": amount}
+    given = {"vendor_name": "Maple Test Traders", "invoice_number": f"MT-{n}", "invoice_date": "2026-12-18",
+             "currency": "CAD", "subtotal": amount, "tax_total": 0.0, "grand_total": amount,
+             "gl_distribution": [line]}  # fmt: skip
+    return {"id": n, "final_output": {**given, **final}}
+
+
+@pytest.mark.parametrize("to_read", [False, True])
+def test_a_large_amount_fits_its_column_and_the_filters_button_leaves_the_heading_clear(to_read):
+    """B-4361: 1,000,000.00 is wider than the 1000000 its column was measured by, an amount after the first 500 rows
+    and the live demo's total were not measured at all: Excel shows ####. The filter's button is drawn at the right of
+    a heading, over one that is to the right."""
+    invoices = [_typed(n, 10.0) for n in range(1, 502)] + [_typed(502, 98_000_000)]
+    book = load_workbook(io.BytesIO(exports.build("xlsx", invoices, {"6100": "Fees"}, batch=1, to_read=to_read)[0]))
+    for ws in book.worksheets:
+        for head in (c for c in ws[1] if c.value in exports.MONEY_HEADERS):
+            cells = [c for (c,) in ws.iter_rows(min_row=2, min_col=head.column, max_col=head.column)]
+            width = ws.column_dimensions[head.column_letter].width
+            assert width > max(len(f"{c.value or 0:,.2f}") for c in cells) + 1, (ws.title, head.value)
+            assert head.alignment.indent == 2 and width >= len(head.value) + 5, (ws.title, head.value)
+
+
+@pytest.mark.parametrize(
+    ("invoices", "names"),
+    [([_typed(1, 10.0)], {}), ([_typed(1, 10.0, vendor_name=None)], {"6100": "Fees"}),
+     ([_typed(1, 10.0, gl_distribution=None, line_items=[])], {})],
+    ids=["account with no name", "no vendor", "no posting lines"],
+)  # fmt: skip
+def test_the_demos_sheets_keep_their_headings_and_the_word_total_when_a_column_is_empty(invoices, names):
+    """B-4361: the column the word Total stands in was left out with the empty ones, so the last row was an amount with
+    nothing beside it; a sheet with no rows had no headings either."""
+    book = load_workbook(io.BytesIO(exports.build("xlsx", invoices, names, batch=1, to_read=True)[0]))
+    for ws in book.worksheets:
+        heads, *rows = list(ws.iter_rows(values_only=True))
+        assert "Currency" in heads and {"Total", "Amount"} & set(heads), ws.title
+        assert not rows or "Total" in rows[-1], ws.title
+
+
 def test_bulk_approve_only_takes_invoices_that_are_still_clean(demo_store):
     store = demo_store
     candidates = clean_candidates(store)
