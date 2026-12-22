@@ -871,10 +871,20 @@ def jde_words(store: Store) -> bool:
 _VENDOR = re.compile(r"\b([Vv])endor(s?)\b")
 
 
+_ERP = re.compile(r"\b(?:JD Edwards|the ERP)('?)(?!\w)")
+
+
+def _demo_words(text: str) -> str:
+    """``text`` as the live demo says it: "your accounting system" for JD Edwards and the ERP (B-3953)."""
+    return _ERP.sub(lambda m: "your accounting system" + ("'s" if m[1] else ""), text)
+
+
 def our_words(store: Store) -> Callable[[str], str]:
     """What puts a text in the pages' words: "vendor" said "supplier" (and "Vendors" "Suppliers") with JD Edwards'
-    words (``jde_words``), the text as it is otherwise. For words a person reads, never an address or a name in the
-    code; templates have it as the ``words`` filter."""
+    words (``jde_words``), the live demo's (``_demo_words``) in it, the text as it is otherwise. For words a person
+    reads, never an address or a name in the code; templates have it as the ``words`` filter."""
+    if in_live_demo(store):
+        return _demo_words
     if not jde_words(store):
         return lambda text: text
     return lambda text: _VENDOR.sub(lambda m: ("S" if m.group(1) == "V" else "s") + "upplier" + m.group(2), text)
@@ -956,7 +966,9 @@ def finding_words(store: Store) -> Callable[[str, str], str]:
     pages' words (``fixed_words``: "supplier") with JD Edwards' words when its code is one of ``OUR_WORDS_CODES``, else
     exactly as the check wrote it, whole: a finding that quotes a note, a name, a description or a model's words never
     has a word changed inside them, nor one of these an invoice or a tax number it quotes (``_OWN_PARTS``). What is
-    written to a file keeps the check's own words."""
+    written to a file keeps the check's own words. In the live demo, ``_demo_words``."""
+    if in_live_demo(store):
+        return lambda code, text: _demo_words(text)
     if not jde_words(store):
         return lambda code, text: text
 

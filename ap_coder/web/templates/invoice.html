@@ -473,7 +473,7 @@
 {% else %}
 <details class="card inv-fold" data-fold="posting"><summary><span class="ms" aria-hidden="true">chevron_right</span><b>What {{ "JD Edwards" if live.jde else "the ERP" }} gets</b> <span class="muted">the journal lines of this voucher</span></summary>{% endif %}
 <section class="card inv-posting">
-  {{ live_ui.head("GL posting preview", "The journal lines approval sends to the ERP" ~ (", with each line's JD Edwards account (BU.Object.Subsidiary)." if live.jde else ".")) }}
+  {{ live_ui.head("GL posting preview", ("The journal lines approval sends to the ERP" ~ (", with each line's JD Edwards account (BU.Object.Subsidiary)." if live.jde else ".")) | words) }}
   <div data-live="posting">{{ live_ui.posting(live, inv.id) }}</div>
 </section>
 {% if grid.account %}</details>{% endif %}
@@ -619,7 +619,7 @@
     <h4><span class="ms" aria-hidden="true">task_alt</span>Approved</h4>
     <p class="muted">Approved by {{ inv.reviewer }}{% if inv.second_reviewer %} → {{ inv.second_reviewer }}{% endif %} {{ inv.reviewed_at | time_ago }} · {{ edits }}</p></div>
     <div class="row end">
-      {% if can_stamp %}<a class="btn" href="/review/{{ inv.id }}/approved.pdf" title="The invoice with an APPROVED stamp and its coding page, to attach in the ERP or to file."><span class="ms" aria-hidden="true">approval</span>Approved PDF</a>{% endif %}
+      {% if can_stamp %}<a class="btn" href="/review/{{ inv.id }}/approved.pdf" title="{{ "The invoice with an APPROVED stamp and its coding page, to attach in the ERP or to file." | words }}"><span class="ms" aria-hidden="true">approval</span>Approved PDF</a>{% endif %}
       {% if inv.export_batch %}
       <span class="muted">{% if on_keying_sheet %}On keying sheet {{ inv.export_batch }} (to type into JD Edwards){% else %}Exported in batch {{ inv.export_batch }}{% endif %}: to correct it, undo the batch on the {{ page_title("exports") }} page first.</span>
       {% elif can("/review/1/correct") %}

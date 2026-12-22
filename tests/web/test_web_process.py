@@ -339,6 +339,21 @@ def test_once_there_is_room_again_the_files_in_line_are_read(app, client, store,
     assert finished(app, client)["result"]["ok"] == 1
 
 
+def test_a_file_that_takes_a_while_says_why(client, store):
+    """B-3952: a scan or a photo showed only "Reading and coding photo.jpg (1/1)" for 10 to 30 seconds, as if stuck."""
+    import datetime as dt
+
+    from ap_coder.web.pages.process import SLOW_SECONDS, SLOW_WHY, import_status
+
+    store.queue_imports([("/none/photo.jpg", None, None, "ab" * 32)], source="upload")
+    assert store.claim_import("someone", 60)
+    assert import_status(store)["note"] == "Reading and coding photo.jpg (1/1)"  # a clean PDF is done by then
+    since = dt.datetime.now() - dt.timedelta(seconds=SLOW_SECONDS + 1)
+    with store._conn() as conn:
+        conn.execute("UPDATE import_files SET started_at = ?", (since.isoformat(timespec="seconds"),))
+    assert import_status(store)["note"] == f"Reading and coding photo.jpg (1/1). {SLOW_WHY}"
+
+
 def test_stopping_the_dashboard_puts_the_file_under_way_back_in_line(store, monkeypatch):
     """The dashboard stopped (its window closed, Ctrl+C) while its import reads a file: the file goes back in line,
     its try not counted, and nothing more is taken, as a capture process's stop does. It stayed "reading" as the

@@ -82,6 +82,26 @@ def test_a_total_not_read_is_said_so_and_never_worked_out(reference, ground_trut
     assert found.message == f"subtotal + tax = {worked:.2f} but the total is 1.00"
 
 
+def test_an_invoice_with_every_amount_at_zero_says_none_was_read(reference, ground_truth):
+    """B-3951: nothing read off the page (a poor photo, a form with no prices): 0.00 = 0.00, so no check spoke and the
+    math said "All adds up". A person is told; one amount typed and the other checks take over."""
+    from ap_coder.coding.taxmath import math_check
+    from ap_coder.ops.help import help_for
+
+    gt = copy.deepcopy(ground_truth)
+    gt.update(subtotal=0.0, tax_total=0.0, grand_total=0.0, tax_lines=[], line_items=gt["line_items"][:1])
+    gt["line_items"][0].update(amount=0.0, unit_price=0.0)
+    coding = InvoiceCoding.model_validate(gt)
+    report = validate_coding(coding, reference)
+    (found,) = [i for i in report.issues if i.code == "NO_AMOUNTS_READ"]
+    assert found.severity == "warning" and report.requires_review and help_for("NO_AMOUNTS_READ")
+    math = math_check(coding)
+    assert not math["ok"] and math["text"] == "No amounts to add up"
+    gt["grand_total"] = 5.0
+    assert "NO_AMOUNTS_READ" not in _codes(validate_coding(InvoiceCoding.model_validate(gt), reference))
+    assert "NO_AMOUNTS_READ" not in _codes(validate_coding(InvoiceCoding.model_validate(ground_truth), reference))
+
+
 def test_line_math_and_numbering(reference, ground_truth):
     gt = copy.deepcopy(ground_truth)
     gt["line_items"][2]["quantity"] = 2

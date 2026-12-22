@@ -1179,7 +1179,8 @@ function showVendorMatch() {
     // vendor's record holds (D-428)
     const numbers = !vendorMatch.hasAttribute("data-tax-numbers") ? ""
       : [["GST/HST", found.gst], ["QST", found.qst], ["PST", found.pst]].map(([tax, n]) => (n ? ` · ${tax} ${n}` : "")).join("");
-    if (found.added) vendorLine("person_add", "warn", `Added here, not in JD Edwards yet${id}${numbers}`);
+    const system = document.body.hasAttribute("data-demo") ? "your accounting system" : "JD Edwards"; // (B-3953)
+    if (found.added) vendorLine("person_add", "warn", `Added here, not in ${system} yet${id}${numbers}`);
     else if (!vendors.enforced) vendorLine("history", "ok", "Approved before"); // no vendor master: a past vendor
     // in the list, but its number is no AN8 (JD Edwards not set up for it): plain, the error under it says why (B-827)
     else if (an8 !== undefined && !valid) vendorLine("info", "", ourWords(`In the vendor list${id}`) + numbers);

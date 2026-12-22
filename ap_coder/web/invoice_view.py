@@ -31,7 +31,7 @@ from typing import Any
 
 from ap_coder.ai import verifier
 from ap_coder.ai.extraction import kept_extraction
-from ap_coder.ai.pipeline import finalise_coding
+from ap_coder.ai.pipeline import CUT_OFF, finalise_coding
 from ap_coder.capture.bridge import review_issues
 from ap_coder.capture.types import DATE_FIELDS, CaptureResult
 from ap_coder.coding import banks, rules
@@ -217,6 +217,9 @@ def _findings(store: Store, inv: dict[str, Any], draft: Draft, coding: InvoiceCo
             if code == "LINE_AMOUNTS_TO_CHECK" and lines_settled(coding, ai):  # the lines were made to add up
                 continue
             report.issues.append(Issue(severity, code, message))
+    # The file cut off, found as it was read: part of the invoice may be missing whatever is typed since (B-3950).
+    as_read = (inv.get("validation") or {}).get("issues") or []
+    report.issues += [Issue(i["severity"], CUT_OFF, i["message"]) for i in as_read if i.get("code") == CUT_OFF]
     if numbers_deleted(coding, ai):  # a gap a person left deleting a line the AI read
         report.issues = [i for i in report.issues if i.code != "LINE_NUMBERING"]
     if draft.absent:  # fields the reviewer said are not on this invoice: nothing asks for them (D-60)

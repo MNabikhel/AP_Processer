@@ -28,6 +28,18 @@ amounts and the 33 lines of past coding it starts from are made up, and the date
 are clean ones, and you know them: the time measured is a demonstration, not a forecast. A poor scan takes longer and
 needs more checking.
 
+## If someone says "try this one"
+
+**Add invoices** → **Choose files**: a PDF, a scan, a phone photo or a saved email. A Word file: save it as a PDF first.
+
+- **The wait:** a PDF made by a computer takes a second or two; a scan or a photo often 10 to 30 seconds a page, and the
+  page says so. **Start the demo again** can be pressed once it is read.
+- **It will need a person:** the supplier is new, so there is no past coding to suggest accounts from, and approving takes
+  **Approve anyway** with a reason. That is the control working, not a fault.
+- **A statement, a quote, a locked or damaged file, the same invoice twice:** the page says so.
+- **Their file stays on this computer**, in `APCoder-demo` and its backups, even after **Start the demo again**. If it is a
+  real invoice, close AP Coder and delete the `APCoder-demo` folder after the meeting.
+
 ## If something fails
 
 - **Anything looks wrong:** **Start the demo again** and go on from step 1.

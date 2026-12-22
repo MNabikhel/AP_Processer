@@ -850,6 +850,12 @@ CHECKS: dict[str, CheckHelp] = {
         "never worked out from the lines and the tax).",
         "Check the subtotal, tax lines and total against the document; with no total read, type the total as printed.",
     ),
+    "NO_AMOUNTS_READ": CheckHelp(
+        TOTALS, "No amounts read",
+        "Every amount is 0.00: none was read from the page (a poor photo, a file with a page missing, a document "
+        "with no prices), or the invoice charges nothing. It is never approved without a person.",
+        "Type the lines, taxes and total as printed. If it is not an invoice, reject it.",
+    ),
     "POSTING_UNBALANCED": CheckHelp(
         TOTALS, "Posting doesn't balance",
         "The GL posting would not equal the amount payable, so the ERP entry would not balance.",

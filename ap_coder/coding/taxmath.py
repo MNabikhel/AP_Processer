@@ -101,6 +101,12 @@ class _Sums:
         return len(self.items)
 
 
+def nothing_to_add(coding: InvoiceCoding) -> bool:
+    """Every amount of the invoice nil: its subtotal, taxes, total and each line's."""
+    amounts = [coding.subtotal, coding.tax_total, coding.grand_total, *(li.amount for li in coding.line_items)]
+    return all(nil(a) for a in [*amounts, *(t.tax_amount for t in coding.tax_lines)])
+
+
 def math_check(coding: InvoiceCoding, setup: Any = None) -> dict[str, Any]:
     """Every sum on the invoice, worked out again from the lines as they are on screen: the lines add up to the
     subtotal; each tax is its rate on the lines whose tax code carries it (a PST-exempt line is "GST only"; QST on the
@@ -117,6 +123,8 @@ def math_check(coding: InvoiceCoding, setup: Any = None) -> dict[str, Any]:
     difference, else the lines marked with it). ``marks``: {line number: why} for the review screen to highlight."""
     sums, rows = _check(coding, setup)
     wrong = [r for r in rows if not r["ok"]]
+    if nothing_to_add(coding):  # 0.00 = 0.00 is no sum that adds up (B-3951)
+        return {"rows": rows, "ok": False, "marks": sums.marks, "text": "No amounts to add up"}
     return {"rows": rows, "ok": not wrong, "marks": sums.marks,
             "text": "All adds up" if not wrong else f"{plural(len(wrong), 'difference')}: "
             + ", ".join(r["what"] for r in wrong)}  # fmt: skip

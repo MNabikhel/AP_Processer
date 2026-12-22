@@ -124,7 +124,7 @@
   <section class="card">
     <div class="card-head">
       <div class="rq-card-title">Recently approved <span>{{ approved | length }} of {{ approved_total }}</span></div>
-      <a class="btn" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>{% if to_export %}Export to the ERP · {{ to_export }} ready{% else %}{{ page_title("exports") }}{% endif %}</a>
+      <a class="btn" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>{% if to_export %}Export {% if not live_demo %}to the ERP {% endif %}· {{ to_export }} ready{% else %}{{ page_title("exports") }}{% endif %}</a>
     </div>
     {% if not approved %}
     {{ ui.empty_note("No approved invoices yet", " Approved invoices are listed here.", "task_alt") }}

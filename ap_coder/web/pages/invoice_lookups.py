@@ -30,7 +30,7 @@ from ap_coder.core.store import Store
 from ap_coder.erp import jde_settings
 from ap_coder.web import account_lines, identity
 from ap_coder.web.access import is_admin, may_lift_hold
-from ap_coder.web.core import get_store, message, reference_or_none, refuse, reviewer
+from ap_coder.web.core import get_store, message, our_words, reference_or_none, refuse, reviewer
 from ap_coder.web.pages.invoice_router import _in_review, router
 
 # --- The vendor list ----------------------------------------------------------------------------------------------
@@ -276,7 +276,8 @@ def add_vendor(
         jde_settings.save(store, settings, actor=reviewer())
         said += f", with JD Edwards address number {an8}"
     kept = store.get_vendor(vendor_key(name)) or {}  # a number left blank keeps the one AP gave it (B-2549)
-    return message(f"{said}. Set it up in JD Edwards before it is paid: until then a person approves each of its "
-                   "invoices with “Approve anyway”.", "ok", icon="person_add", vendor=name, key=vendor_key(name),
+    todo = our_words(store)("Set it up in JD Edwards before it is paid")
+    return message(f"{said}. {todo}: until then a person approves each of its invoices with “Approve anyway”.", "ok",
+                   icon="person_add", vendor=name, key=vendor_key(name),
                    gst=kept.get("expected_gst") or "", qst=kept.get("qst_number") or "",
                    pst=kept.get("pst_number") or "")  # fmt: skip
