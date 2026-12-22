@@ -6,7 +6,7 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 ## Before (once, then a minute on the day)
 
 1. Close any AP Coder window. Double-click **`scripts\demo.bat`** (Mac or Linux: `scripts/demo.command`). The first
-   start on a computer needs the internet and takes a few minutes to set up. If its window mentions LM Studio, ignore it: the demo asks no model.
+   start on a computer needs the internet and takes a few minutes. Ignore any word about LM Studio: no model is asked.
 2. The browser opens on **Add invoices**. Give the demo once yourself, then press **Start the demo again** (at the foot
    of the menu): it is back at its beginning in seconds.
 3. On the day: plugged in, notifications off, **Start the demo again** once more, so the invoices carry this week's dates.
@@ -32,18 +32,15 @@ needs more checking.
 
 **Add invoices** → **Choose files**: a PDF, a scan, a phone photo or a saved email. A Word file: save it as a PDF first.
 
-- **The wait:** a PDF made by a computer takes a second or two; a scan or a photo often 10 to 30 seconds a page, and the
-  page says so. **Start the demo again** can be pressed once it is read.
-- **It will need a person:** the supplier is new, so there is no past coding to suggest accounts from, and approving takes
-  **Approve anyway** with a reason. That is the control working, not a fault.
+- **The wait:** a second or two for a PDF made by a computer, often 10 to 30 seconds a page for a scan or a photo.
+- **It will need a person:** a new supplier has no past coding, and approving it takes **Approve anyway** with a reason.
 - **A statement, a quote, a locked or damaged file, the same invoice twice:** the page says so.
-- **Their file stays on this computer**, in `APCoder-demo` and its backups, even after **Start the demo again**. If it is a
-  real invoice, close AP Coder and delete the `APCoder-demo` folder after the meeting.
+- **Their file stays on this computer**, even after **Start the demo again**. If it is a real invoice, close AP Coder and
+  delete the `APCoder-demo` folder after the meeting.
 
 ## If something fails
 
 - **Anything looks wrong:** **Start the demo again** and go on from step 1.
-- **An invoice's lines are off the screen:** the menu was unfolded there once. Fold it with the button at its top.
 - **The page doesn't open:** go to http://127.0.0.1:8501. Still nothing: close the black window, double-click `demo.bat` again.
 - **It opens with other invoices, or a longer menu:** an earlier demo's folder. Close the window, delete `APCoder-demo` in your
   user folder, and start it again.
