@@ -20,7 +20,7 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 | 3 | Open **Pacific Office Supply**, PO-77120: its lines are on the screen, the tax check just below | "The invoice on the left, what was read on the right. Every tax is worked out again: *All adds up*. Toner and paper have an account, from how this supplier's past invoices were coded. The monitor is new, so it asks instead of guessing." |
 | 4 | Click **Line 2: no GL account yet**, type **6010**, press Enter, then **Approve & teach** | "I pick the account. My approval teaches it." (The next invoice in line opens by itself: leave it.) |
 | 5 | **Queue** (top left) → **Add invoices** → **Add its next invoice** → **Go to the review queue** → open **PO-77311** (the last row) | "The same supplier's next invoice. The monitor already has 6010, learned a minute ago." Then **Approve & teach**. |
-| 6 | **Exports** → **Export 2 invoices** → open the file | "Approved invoices, their accounts and a summary, in Excel. Nothing is exported without a person's approval." |
+| 6 | **Exports** → **Export 2 invoices** → open the file | "Approved invoices, their lines by account and a summary, in Excel, with the same total on all three sheets. Nothing is exported without a person's approval." |
 | 7 | Back in the browser: **See the time saved** | "The time with AP Coder was measured just now: the reading, and each invoice on the screen. The time by hand is an estimate, from low to high; nobody was timed. The low end is typing alone, at published speeds; every assumption is below, and you can change it." |
 
 **If asked what is real:** the reading, the checks and the learning are the app's own, done live. The companies, the

@@ -215,8 +215,9 @@ class Demo:
         import openpyxl
 
         book = openpyxl.load_workbook(path)
-        rows = [r for r in book["Invoices"].iter_rows(min_row=2, values_only=True) if r[0]]
-        check(sorted((r[6], r[14]) for r in rows) == INVOICES, f"{path.name}, Invoices: {rows}")
+        heads, *rows = book["Invoices"].iter_rows(values_only=True)
+        number, total = heads.index("Invoice #"), heads.index("Total")
+        check(sorted((r[number], r[total]) for r in rows if r[number]) == INVOICES, f"{path.name}, Invoices: {rows}")
         summary = {r[0]: r[3] for r in book["By GL account"].iter_rows(min_row=2, values_only=True) if r[0]}
         check(summary == SUMMARY, f"{path.name}, By GL account: {summary}")
         book.close()

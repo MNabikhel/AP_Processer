@@ -300,7 +300,7 @@ def batch_file(store: Store, batch: int, fmt: str) -> tuple[bytes, str, str]:
     return exports.build(fmt, invoices, gl_names(store), batch, store.vendor_ids(), layout=layout(store),
                          tax_treatments=store.tax_treatments(), bank_accounts=bank_accounts(store),
                          joined=account_lines.in_use(reference_or_none(store)),
-                         supplier_first=store.due_from_supplier())  # fmt: skip
+                         supplier_first=store.due_from_supplier(), to_read=in_live_demo(store))  # fmt: skip
 
 
 # What the list of the invoices here the register already holds says of each bill's finding

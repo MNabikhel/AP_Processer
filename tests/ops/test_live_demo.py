@@ -120,6 +120,52 @@ def test_the_run_sheet_from_the_sample_invoices_to_excel_and_back_to_the_beginni
         assert _codes(store, "PO-77120")[1] == ["6000", "UNASSIGNED", "6000"]
 
 
+def test_the_demos_workbook_starts_with_what_a_person_looks_for_and_its_totals_tie_to_the_invoices(demo):
+    """D-448, the file opened in front of everyone: vendor and invoice first, no empty or technical column, and the
+    same total to the cent on its three sheets, a row for each currency."""
+    openpyxl = pytest.importorskip("openpyxl")
+    app, client, store = demo
+    for stem in ("laurentides_QC_TPS_TVQ_SIL-4471", "montroyal_QC_TPS_TVQ_ACMR-2026-1187",
+                 "northwind_ON_HST_CN-2026-0047", "cascade_US_SalesTax_INV-30981"):  # fmt: skip
+        _upload(app, client, (f"{stem}.pdf", (live_demo.SAMPLES / f"{stem}.pdf").read_bytes()))
+    for invoice in store.list_invoices(REVIEW):
+        coding = store.get_invoice(invoice["id"])["ai_output"]
+        if invoice["currency"] == "USD":  # what a document says is never a formula
+            coding = {**coding, "vendor_name": "=1+1 Ltd."}
+        store.approve_invoice(invoice["id"], coding, "Sam")
+    ids = [str(i["id"]) for i in store.list_invoices(APPROVED)]
+    made = client.post("/exports/create", data={"fmt": "xlsx", "ids": ids}, headers=PAGE).json()
+    batch = re.search(r"batch=(\d+)", made["redirect"]).group(1)
+    book = openpyxl.load_workbook(io.BytesIO(client.get(f"/exports/batches/{batch}/download?fmt=xlsx").content))
+
+    assert book.sheetnames == ["Invoices", "GL lines", "By GL account"]
+    due = {"CAD": 0, "USD": 0}  # in cents, from the invoices themselves
+    for i in ids:
+        final = store.get_invoice(int(i))["final_output"]
+        due[final["currency"]] += round(final["grand_total"] * 100)
+    for ws, total in zip(book.worksheets, ("Total", "Amount", "Amount"), strict=True):
+        heads, *rows = [list(r) for r in ws.iter_rows(values_only=True)]
+        assert heads[0] == ("GL account" if ws.title == "By GL account" else "Vendor")
+        assert not {"Batch", "AP Coder #", "Pay from", "Pay from GL", "Second approver"} & set(heads)
+        body, last = rows[:-2], rows[-2:]
+        assert all(any(r[n] not in (None, "") for r in body) for n in range(len(heads))), ws.title  # none empty
+        said = {r[heads.index("Currency")]: round(r[heads.index(total)] * 100) for r in last}
+        assert said == due and all("Total" in r for r in last), ws.title
+        for currency, cents in due.items():
+            added = sum(round(r[heads.index(total)] * 100) for r in body if r[heads.index("Currency")] == currency)
+            assert added == cents, (ws.title, currency)
+        assert ws.auto_filter.ref.endswith(str(len(rows) - 1)) and ws.freeze_panes == "A2"  # a sort leaves the totals
+        assert not [c.coordinate for row in ws.iter_rows() for c in row if c.data_type == "f"]
+    invoices = book["Invoices"]
+    column = {c.value: c.column for c in invoices[1]}
+    shown = {invoices.cell(n, column["Invoice #"]).value: n for n in range(2, invoices.max_row - 1)}
+    credit = invoices.cell(shown["CN-2026-0047"], column["Total"])
+    assert credit.value == -2316.5 and credit.number_format == "#,##0.00"
+    assert isinstance(invoices.cell(shown["CN-2026-0047"], column["Invoice date"]).value, dt.datetime)
+    vendors = {r[0] for r in invoices.iter_rows(min_row=2, values_only=True)}
+    assert {"Agence Créative Mont-Royal", "=1+1 Ltd."} <= vendors
+
+
 def test_the_demos_pages_show_no_figure_from_three_lines_and_no_setup_of_the_enterprise_parts(demo):
     """B-3936, seen giving the demo: "Coding accuracy 100.0%" right after a line had to be filled in, "about 10 minutes
     of review" (a rule of thumb) beside a measured time, a Reading tools button about LM Studio, exports for an ERP."""
