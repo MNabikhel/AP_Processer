@@ -56,6 +56,11 @@
 .an-bar-head {display: flex; justify-content: space-between; gap: 12px; font-size: 13px;}
 
 /* Supplier learning */
+.an-times {margin: 12px 0; max-width: 760px;}  /* Time saved: the measured time, and the estimate's sure and unsure parts */
+.an-time {display: flex; height: 16px; margin-top: 4px;}
+.an-time i {background: var(--lg-accent);}
+.an-time i.hand {background: #8a94a6;}
+.an-time i.maybe {background: repeating-linear-gradient(135deg, #c6ccd6 0 5px, #eceff3 5px 10px);}
 .an-supplier {padding-top: 12px; padding-bottom: 12px;}
 .an-supplier-actions {display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap;}
 .an-supplier-actions > details.tech {flex: 1; min-width: 0;}

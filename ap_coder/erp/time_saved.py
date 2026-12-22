@@ -2,7 +2,8 @@
 estimated, beside the same ones in AP Coder, measured.
 
 Nobody was timed keying them by hand: ``by_hand`` counts what a clerk would type of each invoice (``keyed``) and puts
-the ``Assumptions`` on it, each with its source or called an assumption (``SOURCES``), all of them editable. With AP
+the ``Assumptions`` on it, each with its source or called an assumption (``SOURCES``), all of them editable. The
+estimate is a range: from the typing alone, at published speeds (``typing``), to all of it (D-443). With AP
 Coder: the seconds it took to read the invoice (its ``timings_seconds`` and the page reader's), plus the seconds the
 invoice was open on the review screen (``add_open_time``, from static/js/time_open.js), which only a demo records. An
 invoice without both is left out of the totals, never filled in.
@@ -71,11 +72,16 @@ def keyed(doc: dict[str, Any]) -> dict[str, int]:
     return {"values": len(sizes), "keys": sum(sizes) + len(sizes), "lines": len(lines), "accounts": len(accounts)}
 
 
+def typing(count: dict[str, int], a: Assumptions) -> float:
+    """The low end of the estimate by hand: only the finding and typing of ``keyed``'s values, whose starting seconds
+    are published; no account looked up, no tax or total checked."""
+    return count["keys"] * a.key_seconds + count["values"] * a.field_seconds
+
+
 def by_hand(count: dict[str, int], a: Assumptions) -> float:
-    """The estimated seconds to key an invoice by hand (``keyed``'s counts times the assumptions). Picking it up and
+    """The high end: ``typing``, plus the accounts and the math at our own assumptions. Picking an invoice up and
     moving to the next is in neither side: with AP Coder, the queue between two invoices is not timed."""
-    return (count["keys"] * a.key_seconds + count["values"] * a.field_seconds + count["accounts"] * a.account_seconds
-            + a.math_seconds)  # fmt: skip
+    return typing(count, a) + count["accounts"] * a.account_seconds + a.math_seconds
 
 
 def add_open_time(store: Store, invoice_id: int, visit: str, seconds: float) -> None:
@@ -124,7 +130,9 @@ def compute(store: Store, a: Assumptions) -> dict[str, Any]:
         count, on_screen = keyed(doc), sum(visits.values())
         rows.append({
             "id": light["id"], "vendor": doc.get("vendor_name"), "number": doc.get("invoice_number"), **count,
-            "hand": by_hand(count, a), "read": read, "open": on_screen, "app": read + on_screen,
+            "low": typing(count, a), "hand": by_hand(count, a),
+            "read": read, "open": on_screen, "app": read + on_screen,
             "changed": _changed(store, light["id"], doc),
         })  # fmt: skip
-    return {"rows": rows, "untimed": untimed, "hand": sum(r["hand"] for r in rows), "app": sum(r["app"] for r in rows)}
+    return {"rows": rows, "untimed": untimed, "low": sum(r["low"] for r in rows),
+            "hand": sum(r["hand"] for r in rows), "app": sum(r["app"] for r in rows)}  # fmt: skip

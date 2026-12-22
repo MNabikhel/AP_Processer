@@ -5,6 +5,8 @@
 <link rel="stylesheet" href="{{ static_url('/static/imports.css') }}">{% endblock %}
 {% block subtitle %}{% if live_demo %}Approved invoices, to Excel. Each invoice goes out once; any export can be downloaded again.{% else %}{{ meta.subtitle }}{% endif %}{% endblock %}
 {% block content %}
+{# the live demo says "export" for a batch: one word for one thing (D-443) #}
+{% set batch = "export" if live_demo else "batch" %}
 {% macro format_tabs() -%}
 <div class="row">
   <span class="muted">ERP format</span>
@@ -18,9 +20,9 @@
 {%- endmacro %}
 {{ ui.tiles([
   ui.tile("Ready to export", ready | length, "outbox", "blue", (ready_total ~ " total") if ready else "nothing waiting"),
-  ui.tile("Batches", live | length, "inventory_2", "violet", (exported_count | plural("invoice")) ~ " exported"),
+  ui.tile("Exports made" if live_demo else "Batches", live | length, "inventory_2", "violet", (exported_count | plural("invoice")) ~ " exported"),
   ui.tile("Last export", live[0].created_at[:10] if live else "—", "event", "green",
-          ("batch " ~ live[0].id ~ " by " ~ (live[0].actor or "?")) if live else "nothing yet", text=True),
+          (batch ~ " " ~ live[0].id ~ " by " ~ (live[0].actor or "?")) if live else "nothing yet", text=True),
 ]) }}
 
 {% if time_saved and live %}{# a demo only (pages/time_saved.py): above the lists, on the first screen #}
@@ -86,9 +88,9 @@
 </section>
 
 {% if just %}
-{% set undo_text = "undo the batch below" if can("/exports/batches/1/undo") else "ask someone who may delete and undo to undo the batch below" %}
+{% set undo_text = "undo the " ~ batch ~ " below" if can("/exports/batches/1/undo") else "ask someone who may delete and undo to undo the " ~ batch ~ " below" %}
 <section class="card" id="made">
-  <h4>Batch {{ just.id }} is ready</h4>
+  <h4>{{ batch | capitalize }} {{ just.id }} is ready</h4>
   {% if just.format == jde_format %}
   <p class="muted">Load F0411Z1.csv and F0911Z1.csv into the Z-tables, then run R04110ZA in proof mode first, then final
     (see README.txt in the ZIP). If the load fails, {{ undo_text }} and export again.</p>
@@ -104,7 +106,7 @@
   </form>
   {% else %}
   <a class="btn primary" href="/exports/batches/{{ just.id }}/download?fmt={{ just.format }}" download{% if auto_download %} data-auto-download{% endif %}>
-    <span class="ms" aria-hidden="true">download</span>{{ "Download it again" if auto_download else "Download batch " ~ just.id }}</a>
+    <span class="ms" aria-hidden="true">download</span>{{ "Download it again" if auto_download else "Download " ~ batch ~ " " ~ just.id }}</a>
   {% endif %}
 </section>
 {% endif %}
@@ -231,13 +233,13 @@
 {% if not simple_screens %}{{ erp_tools }}{% endif %}
 
 <section class="card" id="batches">
-  <h4>Past batches</h4>
+  <h4>{{ "Past exports" if live_demo else "Past batches" }}</h4>
   {% if not batches %}
   {{ ui.empty_note("No exports yet", " Each export appears here and can be downloaded again.", "history") }}
   {% else %}
   <div class="table-wrap">
     <table class="apc-table">
-      <thead><tr><th>Batch</th><th>When</th><th>By</th><th class="r">Invoices</th><th class="r">Total</th><th>Format</th><th></th></tr></thead>
+      <thead><tr><th>{{ batch | capitalize }}</th><th>When</th><th>By</th><th class="r">Invoices</th><th class="r">Total</th><th>Format</th><th></th></tr></thead>
       <tbody>
         {% for b in batches %}
         <tr>
@@ -253,9 +255,9 @@
   {% if chosen %}
   <form method="get" action="/exports" class="row batch-pick">
     <input type="hidden" name="fmt" value="{{ fmt }}">
-    <label class="field inline">Batch
+    <label class="field inline">{{ batch | capitalize }}
       <select name="batch" data-autosubmit>
-        {% for b in live %}<option value="{{ b.id }}"{% if b.id == chosen.id %} selected{% endif %}>Batch {{ b.id }} · {{ b.created_at[:10] }} · {{ b.invoices | plural("invoice") }}</option>{% endfor %}
+        {% for b in live %}<option value="{{ b.id }}"{% if b.id == chosen.id %} selected{% endif %}>{{ batch | capitalize }} {{ b.id }} · {{ b.created_at[:10] }} · {{ b.invoices | plural("invoice") }}</option>{% endfor %}
       </select></label>
     <label class="field inline">Format
       <select name="bfmt" data-autosubmit>
@@ -359,17 +361,17 @@
     {% endif %}
     {% if can("/exports/batches/1/approved-pdfs.zip", "GET") %}
     <a class="btn" href="/exports/batches/{{ chosen.id }}/approved-pdfs.zip" download
-       title="Each invoice of the batch with an APPROVED stamp and its coding page{% if not live_demo %}: to attach in the ERP{% endif %}.">
-      <span class="ms" aria-hidden="true">approval</span>Approved PDFs (ZIP)</a>
+       title="Each invoice of the {{ batch }} with an APPROVED stamp and its coding page{% if not live_demo %}: to attach in the ERP{% else %}, in one ZIP file{% endif %}.">
+      <span class="ms" aria-hidden="true">approval</span>Approved PDFs{% if not live_demo %} (ZIP){% endif %}</a>
     {% endif %}
     {% if can("/exports/batches/1/undo") %}
     <details class="pop">
-      <summary class="btn"><span class="ms" aria-hidden="true">undo</span>Undo this batch…</summary>
+      <summary class="btn"><span class="ms" aria-hidden="true">undo</span>Undo this {{ batch }}…</summary>
       <div class="pop-body">
-        <p>Put the invoices of batch {{ chosen.id }} back in <i>Ready to export</i> {% if not live_demo %}(e.g. the ERP import failed){% endif %}. The batch
+        <p>Put the invoices of {{ batch }} {{ chosen.id }} back in <i>Ready to export</i>{% if not live_demo %} (e.g. the ERP import failed){% endif %}. The {{ batch }}
           stays in this list, marked as undone.</p>
-        <form method="post" action="/exports/batches/{{ chosen.id }}/undo" data-confirm="Undo batch {{ chosen.id }}? Its invoices go back to Ready to export.">
-          <button class="btn primary" type="submit">Undo batch</button>
+        <form method="post" action="/exports/batches/{{ chosen.id }}/undo" data-confirm="Undo {{ batch }} {{ chosen.id }}? Its invoices go back to Ready to export.">
+          <button class="btn primary" type="submit">Undo {{ batch }}</button>
         </form>
       </div>
     </details>

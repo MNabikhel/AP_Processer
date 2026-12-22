@@ -6,8 +6,8 @@ import pytest
 
 from ap_coder.core.store import Store
 from ap_coder.erp import time_saved
-from ap_coder.erp.time_saved import Assumptions, by_hand, keyed
-from ap_coder.web.pages.time_saved import spell
+from ap_coder.erp.time_saved import Assumptions, by_hand, keyed, typing
+from ap_coder.web.pages.time_saved import spell, spell_range
 from tests.browser import browser_on, settle, wait_until
 from tests.conftest import SAMPLES
 from tests.webclient import client_for, follow, gt, post
@@ -39,6 +39,7 @@ def test_what_a_clerk_would_key_is_counted_and_an_account_is_looked_up_once():
     assert count == {"values": 13, "keys": 97 + 13, "lines": 2, "accounts": 1}
     a = Assumptions(key_seconds=1, field_seconds=10, account_seconds=100, math_seconds=1000)
     assert by_hand(count, a) == 110 + 130 + 100 + 1000
+    assert typing(count, a) == 110 + 130  # the low end of the estimate: nothing of our own assumptions
 
 
 def test_only_invoices_with_both_times_measured_are_compared(demo):
@@ -80,6 +81,45 @@ def test_the_page_says_so_with_nothing_approved_then_compares_and_its_assumption
         assert post(client, "/time-saved/assumptions", {**values, "key_seconds": wrong}).status_code == 400
     for wrong in ({"visit": "x", "seconds": "1"}, {"visit": "1", "seconds": "nan"}, {"visit": "1", "seconds": "-1"}):
         assert post(client, f"/time-saved/open/{invoice}", wrong).status_code == 400
+
+
+def test_the_estimate_is_a_range_and_the_saving_said_is_never_more_than_it_shows(demo):
+    """D-443: the low end holds only the published seconds. With AP Coder slower than it, "no time saved" is said."""
+    client = client_for(demo)
+    invoice = add(demo)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    keys = keyed(gt())["keys"]  # at a second a key and nothing else: the low end
+    values = {"key_seconds": 1, "field_seconds": 0, "account_seconds": 0, "math_seconds": 60}
+    post(client, "/time-saved/assumptions", values)
+    said = spell_range(keys, keys + 60)
+    assert " to " in said
+    time_saved.add_open_time(demo, invoice, "1", keys - 23.0)  # 20 seconds under the low end, with 3 to read it
+    page = client.get("/time-saved").text
+    assert f"about <b>{said}</b>, by our estimate" in page and "About 20 seconds to 1 min 20 s less" in page
+    time_saved.add_open_time(demo, invoice, "1", keys + 27.0)  # over the low end, 30 seconds under the high one
+    assert "Between no time saved and about 30 seconds less" in client.get("/time-saved").text
+    time_saved.add_open_time(demo, invoice, "1", keys + 100.0)
+    assert "No time saved on this one" in client.get("/time-saved").text
+
+
+def test_seconds_somebody_changed_are_not_called_published_and_no_saving_is_of_0_seconds(demo):
+    """B-3974: with a key at 5 seconds the page still said the low end was "at published speeds"; and a saving under
+    a second was said as "About 0 seconds to 1 min less"."""
+    client = client_for(demo)
+    invoice = add(demo)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    keys = keyed(gt())["keys"]
+    time_saved.add_open_time(demo, invoice, "1", 1)
+    assert "at published speeds" in client.get("/time-saved").text
+    changed = {"key_seconds": 1, "field_seconds": 0, "account_seconds": 0, "math_seconds": 60}
+    post(client, "/time-saved/assumptions", changed)
+    page = client.get("/time-saved").text
+    assert "at published speeds" not in page and "at the seconds set below" in page
+    time_saved.add_open_time(demo, invoice, "1", keys - 3.4)  # 0.4 seconds under the low end, with 3 to read it
+    said = client.get("/time-saved").text
+    assert "Between no time saved and about 1 min less" in said and "0 seconds to" not in said
+    time_saved.add_open_time(demo, invoice, "1", keys + 56.6)  # 0.4 seconds under the high end
+    assert "No time saved on this one" in client.get("/time-saved").text
 
 
 def test_outside_a_demo_there_is_no_page_and_nobody_is_timed(demo, monkeypatch):
