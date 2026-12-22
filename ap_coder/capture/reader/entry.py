@@ -28,6 +28,7 @@ from ..types import (
     LineReading,
     PageLayout,
     Reading,
+    union_all,
 )
 from ._common import (
     _AS_PRINTED,
@@ -166,6 +167,8 @@ def read_fields(layout: DocLayout, received: dt.date | None = None) -> dict[str,
 
 
 def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
+    pages = [dataclasses.replace(page, lines=blocks_apart(page)) for page in layout.pages]
+    layout = dataclasses.replace(layout, pages=pages)
     text = layout.text()
     order = infer_day_first(text)
     # US invoices print month first. A Canadian supplier need not, whatever its currency or a US line on its letterhead
@@ -210,6 +213,64 @@ def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, li
                     r.method += "-ambiguous"
         return out
     return cands
+
+
+# The invoice's own labels, each with its colon, after other words on the line ("... Invoice No: ", "... Date: ").
+_NUMBER_INSIDE = re.compile(r"(?<=\S)\s+(?=(?:invoice|facture)\s*(?:no\b\.?|n\s?°|#|number|numero)\s*:\s*\S*\d)")
+
+_DATE_INSIDE = re.compile(
+    r"(?<=\S)\s+(?=(?:(?:invoice|due)\s*)?date(?:\s*(?:due|d'echeance))?\s*:\s*\S|(?:due|echeance)\s*:\s*\S)"
+)
+
+# A last word before the label that belongs to it ("Original Invoice No:", "Ship Date:"), and one that makes the words
+# before it a sentence or another label's.
+_LABEL_GOES_ON = re.compile(
+    r"(?:^|[^a-z])(?:original|originale|ref|reference|re|credit(?:ed)?|to|against|for|with|on|of|our|your|the|this|that|and|"
+    r"tax|sales|commercial|cash|previous|related|customer|client|order|commande|purchase|p\.?o\.?|ship\w*|deliver\w*|"
+    r"livraison|service|statement|print\w*|start\w*|end\w*|from|period\w*|quote\w*|work|job|project|invoice|facture|bill\w*|"
+    r"issue\w*|due|payment|paid|past|amount|balance|total|receipt|received|pour|de|du|la|le|sur|no|number)\W*$"
+)
+
+
+def blocks_apart(page: PageLayout) -> list[Line]:
+    """The page's lines, two blocks run together on each line read apart: the supplier's block and the invoice's
+    details side by side with one space between them ("Northern Birch Supply Invoice No: NB-40921" over "25 Kerrow Mill
+    Date: 4 November 2026"). Only where the invoice number's label and, on a line right above or under it, a date's
+    each follow two words and more that are no part of the label."""
+    cuts: dict[int, int] = {}
+    numbered: set[int] = set()
+    for i, line in enumerate(page.lines):
+        text = plain(line.text)
+        number = _NUMBER_INSIDE.search(text)
+        found = number or _DATE_INSIDE.search(text)
+        before = text[: found.start()] if found else ""
+        if len(before.split()) < 2 or ":" in before or _LABEL_GOES_ON.search(before):
+            continue
+        if len(text) != len(line.text) or len(text.split()) != len(line.words):
+            continue
+        cuts[i] = len(before.split())
+        if number:
+            numbered.add(i)
+    together: set[int] = set()
+    for i in numbered:
+        for step in (-1, 1):
+            at, last = i + step, page.lines[i]
+            while at in cuts and _row_after(last, page.lines[at]):
+                together |= {i, at}
+                at, last = at + step, page.lines[at]
+    out: list[Line] = []
+    for i, line in enumerate(page.lines):
+        if i in together:
+            left, right = line.words[: cuts[i]], line.words[cuts[i] :]
+            out += [Line(ws, union_all([w.box for w in ws]), " ".join(w.text for w in ws)) for ws in (left, right)]
+        else:
+            out.append(line)
+    return out
+
+
+def _row_after(a: Line, b: Line) -> bool:
+    """``a`` and ``b`` are rows of one block: at the same left edge, a line apart."""
+    return abs(a.box.x0 - b.box.x0) < 0.01 and abs(a.box.cy - b.box.cy) < 2.2 * max(a.box.height, b.box.height)
 
 
 def _dotted_dates(text: str) -> bool:
