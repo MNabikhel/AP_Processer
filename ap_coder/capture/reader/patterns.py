@@ -275,6 +275,21 @@ _LEGAL_END = re.compile(r"(?<![a-z])(?:inc|incorporated|ltd|ltee|limited|limitee
                         r"lp|ulc|plc|enr|s\.?e\.?n\.?c(?:\.?r\.?l)?)\.?$")  # fmt: skip
 
 
+# A numbered company's number: "9417-2288 Québec inc.", "1234567 Canada Inc.", "2876543 Ontario Limited".
+_NUMBERED_COMPANY = re.compile(
+    r"^(?:\d{4}\s?-\s?\d{4}(?=\s+quebec\s)|\d{6,10}(?=\s+(?:canada|quebec|ontario|british\s+columbia|b\.?c\.?|alberta|"
+    r"manitoba|saskatchewan|nova\s+scotia|new\s+brunswick|nouveau-brunswick|n\.?b\.?)\s))"
+)
+
+
+def _name_digits(name: str) -> int:
+    """How many digits ``name`` has, a numbered company's number apart: a name has few, an address or a phone more."""
+    p = plain(name).strip()
+    if _LEGAL_END.search(p):
+        p = _NUMBERED_COMPANY.sub("", p)
+    return sum(c.isdigit() for c in p)
+
+
 def _long_name(text: str) -> bool:
     """``text`` may be a long company name rather than a sentence: its legal form at the end and every word of four
     letters or more capitalised ("Western Canada Industrial Maintenance and Mechanical Contracting Services Ltd.", not
@@ -458,6 +473,7 @@ _MONTH_WORDS = r"jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
 _WEEKDAYS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun"
 
 _NOT_A_PARTY = re.compile(
+    r"^net\s*\d{1,3}(?!\d)|"  # payment terms in a header's cell: "Net 30 jours"
     r"^(?:subject|re|regarding|reference|object)\s*:|^(?:dear|mr|mrs|ms|miss|messrs)\b\.?\s|"
     r"^(?:advertiser|agency|buyer|product|brand|station|salesperson|sales\s*(?:office|region|rep(?:resentative)?)|"
     r"account\s*executive|contractor|actual|estimated?|program|campaign|market|demo|revision|comments?|remarks?)"
@@ -616,6 +632,22 @@ def _over_address(lines: list[Line], line: Line, under: bool = False) -> bool:
     )  # fmt: skip
 
 
+def _just_over(a: Box, b: Box) -> bool:
+    """``a`` is printed just over ``b``, starting where it starts."""
+    h = max(a.height, b.height, 0.008)
+    return a.page == b.page and abs(a.x0 - b.x0) < 0.02 and 0 < b.y0 - a.y1 + 0.3 * h < 1.5 * h
+
+
+def _trade_name_first(names: list[Reading]) -> None:
+    """A name over "9288-4410 Québec inc.": the supplier goes by its trade name (B-4172)."""
+    top = [r for r in names if r.method == "top-of-page"]
+    for r in top:
+        if _NUMBERED_COMPANY.match(plain(str(r.value))):
+            for o in top:
+                if o is not r and _just_over(o.boxes[0], r.boxes[0]):
+                    r.score = min(r.score, 0.95 * o.score)
+
+
 def _under_remit_label(page: PageLayout, label: Line) -> tuple[str, Box, float] | None:
     """The name on the first line under a remit-to label on its own ("PLEASE REMIT TO:" over "TEKSYSTEMS CANADA
     CORP"), its left edge lined up with the label's (or indented a little)."""
@@ -637,7 +669,7 @@ def _name_like(name: str) -> bool:
     return (
         2 < len(name) < 70
         and sum(c.isalpha() for c in name) >= 3
-        and sum(c.isdigit() for c in name) <= 3
+        and _name_digits(name) <= 3
         and not _NOT_NAME.match(p)
         and not _not_a_name(name)
         and not _CONTACT.search(p)
@@ -653,6 +685,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
     out: list[Reading] = [r for pg in layout.pages[:2] for r in _seller_named(pg)]
     heights = sorted((ln.box.height for ln in page.lines), reverse=True)
     tall = heights[min(2, len(heights) - 1)] if heights else 0.0
+    usual = heights[len(heights) // 2] if heights else 0.0
     customer_names = {plain(ln.text.strip()) for ln in layout.lines() if _in_bill_to(layout, ln)}
     # The line-items table starts below the header: nothing from it is the supplier's name.
     table_top = min((ln.box.y0 for ln in page.lines if _table_header_line(ln, page.lines)), default=1.0)
@@ -684,7 +717,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
         if _over_attention(page.lines, line):
             continue  # "Groupe Boisvert ltée" over "Attn: Accounts Payable": the customer, its "Bill To" unread
         longest = 100 if _long_name(text) else 70
-        if len(text) < 3 or len(text) > longest or _NOT_NAME.match(p) or sum(c.isdigit() for c in text) > 3:
+        if len(text) < 3 or len(text) > longest or _NOT_NAME.match(p) or _name_digits(text) > 3:
             continue
         if _not_a_name(text) or _SELLER_LABEL.fullmatch(p):
             continue  # a title, heading, placeholder, staff line, place, or the seller's label itself
@@ -707,8 +740,9 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
         score = 0.35
         if _COMPANY.search(p) or (_GLUED_FORM.search(p) and any(w.source not in _AS_PRINTED for w in line.words)):
             score += 0.35
-        if line.box.height >= tall * 0.95:
-            score += 0.15
+        if line.box.height >= tall * 0.95 and (_COMPANY.search(p) or line.box.height > usual * 1.05
+                                               or _over_address(page.lines, line)):  # fmt: skip
+            score += 0.15  # (a logo's page prints its headings and values in one size: "Représentant", "Ground")
         score += 0.12 * (1 - min(line.box.cy / 0.33, 1))
         if text.isupper() and len(text.split()) == 1:
             score -= 0.1
@@ -721,6 +755,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
             text = _ocr_name_fix(text)
         out.append(Reading("vendor_name", text, text, [union_all([w.box for w in words])] if words else [line.box],
                            min(score, 0.95) * _min_conf(line.words), "top-of-page"))  # fmt: skip
+    _trade_name_first(out)
     for sender in [r for r in out if r.method == "sender-line" and r.boxes]:
         # The address block under the sender's line is the customer's, shown through the envelope's window.
         sb = sender.boxes[0]

@@ -921,12 +921,14 @@ def _capped(fz: _Fusion, f: str, g: _Group, conf: float, raw: float, vouched: li
     # confirm it. Settled only by the day it arrived, it is likely at best, never verified.
     unsure = [_date_unsure(r) for r in readings] if f in DATE_FIELDS else []
     if unsure and all(unsure):
+        both = "with its year first or last" if any("+year-first" in r.method for r in readings) else (
+            "both day/month and month/day")  # fmt: skip
         if all(u == "ambiguous" for u in unsure):
             conf = min(conf, 0.6)
-            reasons.append("the date reads both day/month and month/day")
+            reasons.append(f"the date reads {both}")
         else:
             conf = min(conf, SINGLE_READER_CAP)
-            reasons.append("the date reads both day/month and month/day: the day it arrived chose one")
+            reasons.append(f"the date reads {both}: the day it arrived chose one")
     return conf
 
 

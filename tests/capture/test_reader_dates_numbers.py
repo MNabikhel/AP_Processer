@@ -13,7 +13,7 @@ import pytest
 from ap_coder.capture import analyze
 from ap_coder.capture.normalize import parse_date
 from ap_coder.capture.reader import read_fields
-from ap_coder.capture.types import VERIFIED, Box, DocLayout, PageLayout, Word
+from ap_coder.capture.types import CHECK, VERIFIED, Box, DocLayout, PageLayout, Word
 from tests.pdfs import text_pdf as _pdf
 
 TODAY = dt.date(2026, 10, 20)
@@ -486,6 +486,61 @@ def test_a_french_printed_received_or_service_date_is_not_the_invoice_date_besid
                      (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
             got = _read(_pdf(tmp_path, items, name="decoy.pdf")).fields["invoice_date"].value
             assert got == "2026-10-05", (decoy, first, got)
+
+
+def test_a_number_under_a_bare_numero_is_the_invoices_not_a_reference_in_a_note(tmp_path):
+    """B-4154: "Numéro" alone over the invoice's number, a header's cell, was no label (only "Numéro :"): a note's
+    "Réf. 48812-07" at the foot of the page was the invoice number, likely."""
+    items = [(40, 50, "Les Entreprises Boréal Rive inc."), (40, 120, "Numéro"), (200, 120, "Date de facture"),
+             (360, 120, "No de projet"), (40, 134, "69084"), (200, 134, "2026-08-15"), (360, 134, "6867"),
+             (40, 300, "Réf. 48812-07"), (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    assert _read(_pdf(tmp_path, items)).fields["invoice_number"].value == "69084"
+
+
+def _short_dated(tmp_path, dated: str, due: str, received: dt.date, *more):
+    items = [(40, 50, "Les Entreprises Boréal Rive inc."), (40, 64, "88, boul. Industriel"),
+             (40, 78, "Laval (Québec) H7L 4R9"), (330, 80, "Facture no :"), (430, 80, "57196"),
+             (330, 96, "Date :"), (430, 96, dated), (330, 112, "Échéance :"), (430, 112, due),
+             (350, 300, "Total"), (480, 300, "50,00 $"), *more]  # fmt: skip
+    return analyze(_pdf(tmp_path, items), ocr=False, today=received, tables=False).fields
+
+
+def test_a_two_digit_year_printed_first_is_settled_by_the_day_the_invoice_came_in(tmp_path):
+    """B-4150: "26-09-25" and "26-10-25", as many Quebec suppliers print 25 September and 25 October 2026, were read day
+    first: an invoice that came in on 28 September 2026 was dated 26 September 2025, due 26 October 2025, verified."""
+    got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2026, 9, 28))
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2026-09-25", "2026-10-25")
+    assert got["invoice_date"].status != VERIFIED
+    assert any("year first or last" in r for r in got["invoice_date"].reasons)
+    # Day first stays day first: the day it came in fits it.
+    got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2025, 9, 29))
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2025-09-26", "2025-10-26")
+    got = _short_dated(tmp_path, "25/03/26", "24/04/26", dt.date(2026, 3, 30))
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2026-03-25", "2026-04-24")
+
+
+def test_an_old_invoice_brought_in_late_is_never_likely_dated_this_year(tmp_path):
+    """B-4170: an invoice of 26 September 2025 ("26-09-25", day first) dropped in a year later was dated 25 September
+    2026, likely: both are dates an invoice may have, and the day it came in is no proof. A person checks it."""
+    for dated, received in (("26-09-25", dt.date(2026, 10, 2)), ("26-09-25", dt.date(2027, 1, 9)),
+                            ("26-09-24", dt.date(2026, 10, 2)), ("26.12.25", dt.date(2026, 12, 30))):  # fmt: skip
+        got = _short_dated(tmp_path, dated, "", received)["invoice_date"]
+        assert got.status == CHECK, (dated, received, got)
+    # A period's "01-09-25" has its year last: the value stays too.
+    got = _short_dated(tmp_path, "26-09-25", "", dt.date(2026, 10, 2), (40, 200, "Du 01-09-25 au 30-09-25"))
+    assert (got["invoice_date"].value, got["invoice_date"].status) == ("2025-09-26", CHECK)
+    # Where the other way is no invoice's date (2007, 2028), the day it came in settles it.
+    for dated, day, received in (("26-09-07", "2026-09-07", dt.date(2026, 9, 10)),
+                                 ("26/09/28", "2026-09-28", dt.date(2026, 10, 1)),
+                                 ("26-12-29", "2026-12-29", dt.date(2027, 1, 5))):  # fmt: skip
+        got = _short_dated(tmp_path, dated, "", received)["invoice_date"]
+        assert (got.value, got.status) == (day, "likely"), (dated, got)
+
+
+def test_a_two_digit_year_first_or_last_beside_a_date_with_its_year_last_is_checked(tmp_path):
+    """B-4150: with another date on the page that has its year last, "26-09-25" is not settled: a person checks it."""
+    got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2026, 9, 28), (40, 700, "Imprimé 27/09/2026"))
+    assert got["invoice_date"].status == CHECK
 
 
 def test_an_invoice_number_with_a_date_in_it_is_the_invoice_number_not_the_next_rows(tmp_path):
