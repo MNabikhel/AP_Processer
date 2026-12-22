@@ -317,7 +317,8 @@ class Reader:
                 flagged = bool(result.report and result.report.requires_review)
             line = result_line(name, result.output or {}, flagged)
         else:
-            line = {"text": f"{name}: {result.error}", "tone": "err", "icon": "error"}
+            why = str(result.error)
+            line = {"text": why if why.startswith(name) else f"{name}: {why}", "tone": "err", "icon": "error"}
         self.store.finish_import(row["id"], self.owner, IMPORT_DONE if result.ok else IMPORT_FAILED,
                                  invoice_id=getattr(result, "invoice_id", None), line=line,
                                  error=result.error or "")  # fmt: skip

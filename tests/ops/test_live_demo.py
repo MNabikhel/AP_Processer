@@ -21,6 +21,7 @@ from ap_coder.ops import live_demo
 from ap_coder.web.app import create_app
 from ap_coder.web.core import first_run
 from tests.conftest import ROOT
+from tests.pdfs import pdf_bytes
 from tests.web.test_web_invoice import form_of
 from tests.webclient import PAGE
 
@@ -141,6 +142,77 @@ def test_the_demos_pages_show_no_figure_from_three_lines_and_no_setup_of_the_ent
     exports = client.get(made["redirect"]).text
     assert "ERP" not in re.sub(r"(?s)<!--.*?-->", "", exports)
     assert 0 < exports.index("See the time saved") < exports.index('id="ready"')  # on the first screen, not below it
+
+
+def _upload(app, client, *files: tuple[str, bytes]) -> dict:
+    """A viewer's own files put in on Add invoices, read: what the card says once done."""
+    answer = client.post("/process/upload", files=[("files", f) for f in files], headers=PAGE).json()
+    assert answer["ok"], answer
+    assert app.state.jobs.get("process").wait(120)
+    return client.get("/process/status").json()
+
+
+OWN = ("Maple Fork Supply Ltd.", "12 Mill Road, Guelph, ON N1H 2A1", "INVOICE", "Invoice No: MF-2041",
+       "Invoice Date: 2026-12-10", "Bill to: Fabrikam Canada Ltd., Mississauga, ON",
+       "Description    Qty    Unit Price    Amount", "Safety vests    10    12.50    125.00", "Subtotal: 125.00",
+       "HST 13%: 16.25", "Total: 141.25")  # fmt: skip
+
+
+def _shown(page: str) -> str:
+    return re.sub(r"(?s)<!--.*?-->|<script.*?</script>", "", page)
+
+
+def test_a_viewers_own_invoice_is_checked_with_no_word_about_jd_edwards_or_an_erp(demo):
+    """B-3953: "This vendor is not in the vendor list imported from the ERP" was the first thing said of any invoice a
+    viewer handed over, on the queue and on its screen, with "set it up in JD Edwards" once the vendor was added."""
+    import pymupdf
+
+    app, client, store = demo
+    _upload(app, client, ("mine.pdf", pdf_bytes(*OWN)))
+    (invoice,) = store.list_invoices(REVIEW)
+    for added in (False, True):
+        if added:
+            form = {**form_of(store, invoice["id"]), "name": "Maple Fork Supply Ltd."}
+            answer = client.post(f"/review/{invoice['id']}/vendor", data=form, headers=PAGE).json()
+            assert answer["ok"] and "JD Edwards" not in str(answer), answer
+        said = "added to the vendor list from the review screen" if added else "This vendor is not in the vendor list"
+        page, queue = client.get(f"/review/{invoice['id']}").text, client.get("/review").text
+        assert said in page and (added or said in queue)
+        for text in (_shown(page), _shown(queue)):
+            assert not re.search(r"JD Edwards|LM Studio|\bERP\b", text), re.findall(r".{60}(?:JD Edwards|ERP).*", text)
+
+    def coded(rows):
+        return [{**row, "predicted_gl_code": "6000"} for row in rows]
+
+    # approved with a reason, as any vendor nobody set up: the approved list, the invoice and the export say none either
+    form = form_of(store, invoice["id"], coded)
+    bar = client.post(f"/review/{invoice['id']}/check", data=form, headers=PAGE).json()["sections"]["bar"]
+    form |= {"override": re.search(r'name="override" value="(\w+)"', bar)[1], "override_reason": "A sample to try"}
+    assert client.post(f"/review/{invoice['id']}/approve", data=form, headers=PAGE).json()["ok"]
+    for address in ("/review?tab=approved", f"/review/{invoice['id']}", "/exports", "/time-saved"):
+        text = _shown(client.get(address).text)
+        assert not re.search(r"JD Edwards|LM Studio|\bERP\b", text), (address, re.findall(r".{60}\bERP.*", text))
+    made = client.post("/exports/create", data={"fmt": "xlsx", "ids": [str(invoice["id"])]}, headers=PAGE).json()
+    assert made["ok"], made
+    stamped = client.get(f"/review/{invoice['id']}/approved.pdf").content  # (B-3956) its stamp said "ERP batch 1"
+    with pymupdf.open(stream=stamped, filetype="pdf") as doc:
+        text = "".join(p.get_text() for p in doc)
+    assert "export batch 1" in text and not re.search(r"JD Edwards|LM Studio|\bERP\b", text), text
+
+
+def test_a_viewers_damaged_file_and_one_with_no_amounts_say_so_and_the_demo_still_starts_again(demo):
+    """B-3950 and B-3951: a PDF cut off, its totals lost, read "0.00, All adds up" with only a line to code."""
+    app, client, store = demo
+    whole = (live_demo.SAMPLES / "northwind_ON_HST_NW-2026-0912.pdf").read_bytes()
+    snap = _upload(app, client, ("cut.pdf", whole[: len(whole) * 6 // 10]), ("note.pdf", pdf_bytes(*OWN[:7])),
+                   ("empty.pdf", b""))  # fmt: skip
+    assert "empty.pdf can't be opened as a PDF" in " ".join(line["text"] for line in snap["lines"])
+    assert "empty.pdf: empty.pdf" not in " ".join(line["text"] for line in snap["lines"])  # B-3954: named once
+    pages = {i["file_name"]: client.get(f"/review/{i['id']}").text for i in store.list_invoices(REVIEW)}
+    assert "looks cut off (its end is missing" in pages["cut.pdf"]
+    assert "very amount is 0.00: none could be read" in pages["note.pdf"] and "All adds up" not in pages["note.pdf"]
+    assert client.post("/demo/restart", headers=PAGE).json()["ok"]
+    assert not store.has_invoices() and "Add the sample invoices" in client.get("/").text
 
 
 def test_the_sample_dates_move_to_this_week_and_nothing_else_changes():

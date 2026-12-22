@@ -236,10 +236,11 @@ class ImportsMixin:
 
     def import_run(self, lines: int = 500) -> dict[str, Any] | None:
         """The latest run as the Process page shows it (None before the first): its batches; its files counted by
-        status; the names read now; the last ``lines`` lines said of its files, in the order they were done; the
-        names skipped as already in AP Coder; the errors of those failed, and each failed file (``failed``: its name,
-        error and the invoice made of it, kept in Failed / rejected); why a file waiting could not be read just
-        now (``held``, "" when none was); and how many of its invoices went in line for the page reader."""
+        status; the names read now (``reading_since``: when the first was begun); the last ``lines`` lines said of its
+        files, in the order they were done; the names skipped as already in AP Coder; the errors of those failed, and
+        each failed file (``failed``: its name, error and the invoice made of it, kept in Failed / rejected); why a
+        file waiting could not be read just now (``held``, "" when none was); and how many of its invoices went in
+        line for the page reader."""
         with self._conn() as conn:  # type: ignore[attr-defined]
             run = conn.execute("SELECT MAX(run) FROM import_batches").fetchone()[0]
             if run is None:
@@ -250,8 +251,9 @@ class ImportsMixin:
             counts = dict(conn.execute(f"SELECT f.status || CASE WHEN f.status = 'skipped' AND f.invoice_id IS NULL "
                                        f"THEN '-gone' ELSE '' END, COUNT(*) FROM import_files f WHERE {within} GROUP "
                                        f"BY 1", (ids,)).fetchall())  # fmt: skip
-            reading = [r[0] for r in conn.execute(f"SELECT f.name FROM import_files f WHERE {within} AND f.status = "
-                                                  f"'reading' ORDER BY f.started_at, f.id", (ids,))]  # fmt: skip
+            reading = [tuple(r) for r in conn.execute(
+                f"SELECT f.name, f.started_at FROM import_files f WHERE {within} AND f.status = 'reading' ORDER BY "
+                f"f.started_at, f.id", (ids,))]  # fmt: skip
             said = [json.loads(r[0]) for r in conn.execute(
                 f"SELECT f.line FROM import_files f WHERE {within} AND f.line IS NOT NULL ORDER BY f.finished_at "
                 f"DESC, f.id DESC LIMIT ?", (ids, int(lines)),
@@ -269,7 +271,8 @@ class ImportsMixin:
                 f"f.invoice_id FROM import_files f WHERE {within} AND f.status = 'done')", (ids,),
             ).fetchone()[0]  # fmt: skip
             ended = conn.execute(f"SELECT MAX(f.finished_at) FROM import_files f WHERE {within}", (ids,)).fetchone()[0]
-        return {"run": run, "batches": batches, "counts": {k: int(v) for k, v in counts.items()}, "reading": reading,
+        return {"run": run, "batches": batches, "counts": {k: int(v) for k, v in counts.items()},
+                "reading": [r[0] for r in reading], "reading_since": reading[0][1] if reading else None,
                 "lines": said, "skipped": skipped, "errors": [f"{f['name']}: {f['error']}" for f in failed],
                 "failed": failed, "held": held[0] if held else "",
                 "page_reads": int(queued or 0), "finished_at": ended}  # fmt: skip

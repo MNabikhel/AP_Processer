@@ -702,6 +702,16 @@ def run_summary(ok: int, read: int, skipped: list[str], emails: int, to_person: 
     return messages, label
 
 
+# Said beside a file still being read after ``SLOW_SECONDS`` (a PDF with its text is done within a second or two).
+SLOW_SECONDS = 3.0
+SLOW_WHY = ("If it is a scan or a photo, it is read as a picture, often 10 to 30 seconds a page: this page shows it as "
+            "soon as it is done")  # fmt: skip
+
+
+def _slow(since: str | None) -> bool:
+    return bool(since) and (dt.datetime.now() - dt.datetime.fromisoformat(str(since))).total_seconds() > SLOW_SECONDS
+
+
 def import_status(store: Store, settings: Settings | None = None) -> dict[str, Any]:
     """The Process page's card, as a job's snapshot (``Job.snapshot``): the import queue's latest run (D-168), the
     same in every web worker and after a restart. Running while any of its files is in line; then its summary."""
@@ -727,6 +737,8 @@ def import_status(store: Store, settings: Settings | None = None) -> dict[str, A
         elif reading:
             shown = ", ".join(reading[:3]) + (f" and {len(reading) - 3} more" if len(reading) > 3 else "")
             snap["note"] = f"Reading and coding {shown} ({read + 1}/{read + in_line})"
+            if _slow(run["reading_since"]):
+                snap["note"] += f". {SLOW_WHY}"
         else:
             snap["note"] = f"{ui.plural(in_line, 'file')} in line to be read"
             if run["held"]:  # what stopped the last try (the GL accounts open in Excel), said, not a spinner alone
