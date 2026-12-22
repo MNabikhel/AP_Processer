@@ -1293,9 +1293,9 @@ def test_opening_an_invoice_never_waits_for_another_writer_and_leaves_its_bookke
     the page's own work too, 3.7 s beside other programs (B-4436)."""
     import sqlite3
     import time
+    from contextlib import closing
 
     from ap_coder.core.store import dialect
-    from ap_coder.core.store._base import BRIEF_WAIT_MS
 
     first, second = [inv["id"] for inv in store.list_invoices(REVIEW)][:2]
     check(client, first)
@@ -1312,24 +1312,23 @@ def test_opening_an_invoice_never_waits_for_another_writer_and_leaves_its_bookke
         stored = [d for i, _, d in store.invoice_drafts() if i == second][0]["check"]
         return store.get_invoice(first)["adjusted_confidence"], stored, client.app.state.invoice_drafts[second]["check"]
 
-    briefs, real = [], dialect.set_busy_timeout
+    asked, real = [], dialect.set_busy_timeout
 
     def counted(conn: Any, ms: int) -> None:
-        if ms == BRIEF_WAIT_MS:
-            briefs.append(ms)
+        if ms < 30_000:  # (every wait a page asks for, however long; 30 s: the store's own, put back after)
+            asked.append(ms)
         real(conn, ms)
 
     monkeypatch.setattr(dialect, "set_busy_timeout", counted)
-    other = sqlite3.connect(store.path, timeout=30)
-    other.execute("BEGIN IMMEDIATE")  # another writer holds the database
-    for invoice_id in (first, second):
-        briefs.clear()
-        t0 = time.monotonic()
-        assert client.get(f"/review/{invoice_id}").status_code == 200
-        assert 0 < sum(briefs) < 3000, briefs  # milliseconds, each page
-        assert time.monotonic() - t0 < 25  # (one write that is not brief waits the store's own 30 s)
-    held = kept()
-    other.close()
+    with closing(sqlite3.connect(store.path, timeout=30)) as other:  # (let go of when a check below fails too)
+        other.execute("BEGIN IMMEDIATE")  # another writer holds the database
+        for invoice_id in (first, second):
+            asked.clear()
+            t0 = time.monotonic()
+            assert client.get(f"/review/{invoice_id}").status_code == 200
+            assert 0 < sum(asked) < 3000, asked  # milliseconds, each page
+            assert time.monotonic() - t0 < 25  # (one write that is not brief waits the store's own 30 s)
+        held = kept()
     assert held == (0.123, {"why": "what it said before"}, {"why": "what it said before"})  # left for the next
     assert client.get(f"/review/{first}").status_code == client.get(f"/review/{second}").status_code == 200
     assert kept() == (worked_out, blocker, blocker)
