@@ -73,8 +73,9 @@ def test_the_chat_models_answer_is_a_guess_and_says_how_it_compares_with_the_wea
     result = SimpleNamespace(coding=coding, model="", hints={1: "6000", 2: "6400", 3: "6000"})
     InvoicePipeline._local_accounts(SimpleNamespace(coder=SimpleNamespace(_local_model="m")), result, "")
     paper, toner, desk = coding.line_items
-    assert paper.predicted_gl_code == "6000" and "name matches the line too" in paper.reasoning_justification
-    assert toner.predicted_gl_code == "6010" and "pointed to 6400 instead" in toner.reasoning_justification
+    assert paper.predicted_gl_code == "6000"
+    assert "first account offered for the line too" in paper.reasoning_justification
+    assert toner.predicted_gl_code == "6010" and "the first account offered was 6400" in toner.reasoning_justification
     assert desk.predicted_gl_code == UNASSIGNED  # no answer for it: the weak match is not put in on its own
     assert guessed(paper.reasoning_justification) and guessed(toner.reasoning_justification)
 
