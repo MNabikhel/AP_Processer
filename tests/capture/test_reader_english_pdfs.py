@@ -8,6 +8,8 @@ import datetime as dt
 import io
 from pathlib import Path
 
+import pytest
+
 from ap_coder.capture import analyze, build_layout, read_fields
 from ap_coder.capture.normalize import parse_dates
 from ap_coder.capture.types import MISSING, VERIFIED
@@ -647,6 +649,78 @@ def test_a_deposit_or_holdback_under_a_printed_total_holds_the_total_for_a_perso
     assert _totals(tmp_path, _PLAIN, name="plain.pdf")["grand_total"].status == VERIFIED
     held = _totals(tmp_path, [*_PLAIN, "Holdback of 10% is payable within 60 days of completion."], name="note.pdf")
     assert held["grand_total"].status == VERIFIED
+
+
+@pytest.mark.parametrize(
+    ("taken", "asked"),
+    [
+        ("Advance paid", "Amount Payable"),
+        ("Amount Paid", "Balance payable"),
+        ("Paid to date", "Total Due"),
+        ("Retainer on file", "Balance owing"),
+        ("Déjà versé", "Solde à payer"),
+    ],
+)
+def test_a_smaller_amount_to_pay_under_the_total_holds_the_total_for_a_person_to_check(tmp_path, taken, asked):
+    """B-3908: "Total 621.50 | Advance paid (100.00) | Amount Payable 521.50" left the total verified at 621.50, more
+    than what is owed: only the words of a deposit, a holdback or "payment received" were known. Whatever was taken
+    off, a page asking for less than its total is a person's to check."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50"), (taken, "(100.00)"),
+                           (asked, "521.50")])  # fmt: skip
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, "check")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("Amount Payable", "621.50")],
+        [("Previous balance", "400.00"), ("Total amount due", "1,021.50")],
+        [("Amount due if paid by 2026-12-15", "609.07")],
+        [("Minimum order", "100.00")],
+        [("Amount Payable: $621.50", "")],
+    ],
+)
+def test_a_total_the_page_asks_for_in_full_stays_verified(tmp_path, rows):
+    """B-3908: the same total again, an older balance on top or the price for paying early is nothing taken off."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50"), *rows])
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, VERIFIED)
+
+
+def test_a_row_of_the_net_the_tax_and_the_total_asks_for_its_total(tmp_path):
+    """B-3928: "Total due | 550.00 | 71.50 | 621.50" was taken for a page asking for less than its total."""
+    row = [(230, 350, "Total due"), (340, 350, "550.00"), (420, 350, "71.50"), (500, 350, "621.50")]
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50")], extra=row)
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, VERIFIED)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Total (excluding holdback)", "Total (before discount)", "Total (excl. shipping)"],
+)
+def test_a_total_printed_as_before_something_else_than_tax_is_still_the_total(tmp_path, label):
+    """B-3928: "Total (excluding holdback) 621.50" was no total any more, only because of the words in its brackets."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), (label, "621.50")])
+    assert [f[k].value for k in ("subtotal", "hst_amount", "grand_total")] == [550.0, 71.5, 621.5]
+
+
+@pytest.mark.parametrize(
+    "label", ["Total Exclusive", "Total (excl. tax)", "Total (before tax)", "Total (excl. GST/HST)"]
+)
+def test_a_total_printed_as_exclusive_of_tax_is_the_subtotal(tmp_path, label):
+    """B-3909: "Total Exclusive 550.00 | Total HST 71.50 | Sub Total 621.50 | Total 621.50" (an accounting package's
+    usual layout) read 621.50 as the subtotal, which then did not add up."""
+    f = _totals(tmp_path, [(label, "$550.00"), ("Total HST", "$71.50"), ("Sub Total", "$621.50"), ("Total", "$621.50")])
+    got = [f[k].value for k in ("subtotal", "hst_amount", "grand_total")]
+    assert got == [550.0, 71.5, 621.5]
+    assert (f["subtotal"].status, f["grand_total"].status) == ("likely", VERIFIED)
+
+
+@pytest.mark.parametrize("label", ["Amount Payable", "Balance owing", "Solde à payer"])
+def test_an_amount_payable_is_the_total_when_no_other_is_printed(tmp_path, label):
+    """B-3908: a progress claim whose only total is "Amount Payable" had none read. Likely at most, never verified: a
+    holdback may be off it."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), (label, "621.50")])
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, "likely")
 
 
 def test_a_french_deposit_under_a_printed_total_holds_the_total_for_a_person_to_check(tmp_path):

@@ -33,6 +33,7 @@ from .labels import (
     _LabelHit,
 )
 from .values import (
+    _ANY_LABEL,
     _amounts_in,
     _boxes,
     _label_hits,
@@ -299,6 +300,36 @@ _TOTALS_ROW_FIELDS = (*AMOUNT_FIELDS,)
 COLUMN_GAP = 0.15  # a column of amounts ends at a gap taller than this (fraction of the page)
 
 _AMOUNT_PART = re.compile(r"^[$€£]?-?[\d.,]+\$?$|^[$€£]$")
+
+
+_BARE_TITLE = re.compile(
+    r"(?:(?:sales|tax|commercial)\s*)?(?:invoice|facture)|credit\s*(?:note|memo)|(?:note|avis)\s*de\s*credit"
+)
+
+_STREET_NUMBER = re.compile(r"\d{1,6}[A-Za-z]?")
+
+# The words after a street number: not "40921 Page 1", "40921 Net 30", "40921 Final", a weekday or a month, which follow
+# an invoice's number.
+_STREET_WORD = re.compile(
+    r"\s*,?\s+(?!(?:page|original|copy|copie|duplicata?|net|rev(?:ision|ised)?|of|account|due|customer|client|final|"
+    r"paid|draft|progress|project|projet|job|attn|terms|mon|tue|tues|wed|thu|thurs|fri|sat|sun|(?:mon|tues|wednes|thurs|"
+    r"fri|satur|sun)day|jan|feb|fev|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aout|"
+    r"sept?|oct|nov|dec)(?![a-z])|january|february|fevrier|march|april|avril|june|july|juillet|august|septemb|octob|"
+    r"novemb|decemb)(?=[a-z]{2})"
+)
+
+
+def _address_by_title(hit: _LabelHit, line: Line, got: Reading) -> bool:
+    """``got``, read from ``line`` under or beside a bare title ("INVOICE"), starts the supplier's address: a street
+    number or a postal code with words after it ("25 Kerrow Mill", "1200 Bay", "80331 München") that are no label
+    ("40921 Date: ..."), not the invoice's number."""
+    number = str(got.raw)
+    at = line.text.find(number)
+    if at < 0 or not _BARE_TITLE.fullmatch(hit.label_text.strip()) or not _STREET_NUMBER.fullmatch(number):
+        return False
+    after = plain(line.text[at + len(number) :])
+    word = _STREET_WORD.match(after)
+    return word is not None and not _ANY_LABEL.match(after, word.end())
 
 
 def _totals_heading_row(lines: list[Line], line: Line) -> bool:
@@ -601,6 +632,9 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
             if got and _after_another_label(other, got):
                 got = None
                 break  # "Delivery Date: Sep 20, 2026": that label's value, not this one's
+            if got and _address_by_title(hit, other, got):
+                got = None
+                break
             if got:
                 got.score *= 1.0 - min(other.box.x0 - line.box.x1, 0.4) * 0.5
                 rightmost = _rightmost_tax(field, hit, lines, other) if field in _RIGHTMOST else None
@@ -636,6 +670,9 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
                 if got and _after_another_label(other, got):
                     got = None
                     break  # "Due Date: Upon Receipt" over "Delivery Date: Sep 20, 2026": not the due date
+                if got and _address_by_title(hit, other, got):
+                    got = None
+                    break
                 if got:
                     break
                 if _label_hits(other) or _LABEL_SHAPE.search(plain(other.text).strip()):

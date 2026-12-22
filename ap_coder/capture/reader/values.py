@@ -437,6 +437,8 @@ _STREET = re.compile(
     r"^\s*,?\s*(?i:rue|boul(?:evard)?|av(?:enue)?|ch(?:emin)?|route|rang|mont[ée]e|hwy|highway)\b\.?\s+\S",
 )
 
+_POSTAL_CODE_FIRST = re.compile(r"[A-Za-z]\d[A-Za-z]\s\d[A-Za-z]\d(?![^\W_])")
+
 _DIGIT_LOOKALIKES = str.maketrans("01358", "OISSB")  # OCR's digits for letters
 
 _LABEL_WORDS = {"invoice", "facture", "number", "numero", "date", "total", "amount", "page", "order", "bill",
@@ -482,6 +484,8 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
             return None  # "782311542 RT 0001", "No. 123456782 RT0001": a business number, not an invoice or a PO
         if value.isdigit() and _STREET.search(text[b:]):
             return None  # a street number ("4833 Barrington St", "9777, boul. des Laurentides"), not an ID
+        if _POSTAL_CODE_FIRST.match(text[a:]):
+            return None  # "P3E 4S2 Sudbury": an address's postal code
         if re.fullmatch(r"(?i)(?:unit|suite|ste|bureau|apt|room|local|piece|box)\s*#?\s*\d+[a-z]?", value):
             return None  # part of an address ("Unit 7")
         if value.translate(_DIGIT_LOOKALIKES).strip("#:.-").casefold() in _LABEL_WORDS:
