@@ -12,7 +12,7 @@ import pytest
 
 from ap_coder.capture import analyze, build_layout, read_fields
 from ap_coder.capture.normalize import parse_dates
-from ap_coder.capture.types import MISSING, VERIFIED
+from ap_coder.capture.types import LIKELY, MISSING, VERIFIED
 from tests.pdfs import text_pdf as _pdf
 
 TODAY = dt.date(2026, 10, 20)
@@ -201,6 +201,48 @@ def test_lines_that_name_no_supplier_are_not_read_as_its_name(tmp_path):
         f = _read(_pdf(tmp_path, [*lines, (420, 40, "Invoice # 1001"), *_AMOUNTS], name=f"c{i}.pdf"))
         got = f["vendor_name"]
         assert not (got.value and str(got.value).startswith(bad) and got.status in (VERIFIED, "likely")), got
+
+
+def _head(tmp_path, name: str, *more):
+    items = [*([(40, 50, name)] if name else []), (40, 64, "88, boul. Industriel"), (40, 78, "Laval (Québec) H7L 4R9"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (330, 96, "Modalités :"), (430, 96, "Net 30 jours"),
+             (330, 112, "Transporteur :"), (430, 112, "Camion"), (330, 128, "Date :"), (430, 128, "2026-09-25"),
+             *more, (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    return analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+
+
+@pytest.mark.parametrize("name", ["9417-2288 Québec inc.", "9417-2288 Quebec Inc.", "12345678 Canada Inc.",
+                                  "2876543 Ontario Limited", "1234567 Alberta Ltd."])  # fmt: skip
+def test_a_numbered_company_is_the_supplier(tmp_path, name):
+    """B-4151: "9417-2288 Québec inc." was no name, as an address or a phone with more than three digits is none: no
+    supplier was read, or the payment terms' "Net 30 jours" as it, likely."""
+    assert _head(tmp_path, name).value == name
+
+
+@pytest.mark.parametrize("size", [10, 15])
+def test_a_trade_name_over_its_numbered_company_is_the_supplier(tmp_path, size):
+    """B-4172: with "9288-4410 Québec inc." under the shop's own name, the numbered company was the supplier, likely."""
+    items = [(40, 50, "Menuiserie Tardivel", size), (40, 65, "9288-4410 Québec inc."), (40, 80, "88, boul. Industriel"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+    assert got.value == "Menuiserie Tardivel"
+
+
+def test_a_name_in_the_page_s_one_size_over_its_address_is_a_likely_supplier(tmp_path):
+    """B-4172: a supplier with no "Inc." or "Ltd." on a page printed in one size was no longer likely (B-4151)."""
+    items = [(40, 50, "Hollowbrook Electric"), (40, 64, "77 Millrace Road"), (40, 78, "Guelph ON N1H 3T9"),
+             (330, 80, "Invoice No:"), (430, 80, "57196"), (330, 96, "Date:"), (430, 96, "2026-09-25"),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+    assert (got.value, got.status) == ("Hollowbrook Electric", LIKELY)
+
+
+def test_a_headers_words_are_never_a_likely_supplier_when_its_name_is_a_logo(tmp_path):
+    """B-4151: with the supplier's name in a picture only, a header's cell ("Net 30 jours", "Camion", "Représentant")
+    printed in the page's one size counted as large print, as a name is: it was the supplier, likely."""
+    got = _head(tmp_path, "", (330, 144, "Représentant"), (430, 144, "M. Roy"))
+    assert got.status not in (VERIFIED, LIKELY), got
+    assert "Net 30" not in str(got.value)
 
 
 def test_a_name_ending_in_a_province_s_letters_is_still_a_name(tmp_path):

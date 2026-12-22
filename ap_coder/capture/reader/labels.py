@@ -21,10 +21,19 @@ def _A(letters: str) -> str:
 
 _NO = r"(?:no\b\.?|nos?\.|n\s?°|nº|n o\b|#|number|num\b\.?|numero)"
 
+# A bill's charges of the period it is for, and those said to be before the tax ("Total charges this period", "New
+# charges before taxes").
+_THIS_PERIOD = r"(?:(?:for|in)\s*)?this\s*(?:billing\s*)?(?:period|month|bill)\b"
+_BEFORE_TAX = r"\s*\(?\s*(?:before|excl(?:uding|\.)?)\s*(?:sales\s*)?tax(?:es)?"
+_PERIOD_CHARGES = re.compile(
+    rf"(?:total\s*(?:of\s*)?)?(?:charges\s*{_THIS_PERIOD}|this\s*(?:billing\s*)?(?:period|month)\s*['’]?s?\s*charges)"
+)
+
+
 LABELS: dict[str, list[tuple[str, float]]] = {
     "invoice_number": [
         (rf"invoice\s*{_NO}", 1.0), (r"invoice\s*id\b", 0.95), (rf"inv\.?\s*{_NO}", 0.95),
-        (rf"facture\s*{_NO}", 1.0), (r"(?:no|n\s?°|nº|numero|n)\.?\s*(?:de\s*)?(?:la\s*)?facture", 1.0),
+        (rf"facture\s*{_NO}", 1.0), (r"(?:no|n\s?°|nº|numero|n|#)\.?\s*(?:de\s*)?(?:la\s*)?facture", 1.0),
         # "Facture de location no 4471", "FACTURE DE SERVICE 26-5010" (before the bare "Facture").
         (rf"facture\s*de\s*(?:location|service|transport|credit)\s*(?:{_NO}|(?=:?\s*[a-z]{{0,4}}-?\d[\w/-]{{3}}))", 0.95),
         (rf"bill\s*{_NO}", 0.9), (rf"document\s*{_NO}", 0.85), (r"invoice\s*ref(?:erence)?\b", 0.85),
@@ -39,16 +48,17 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (rf"avoir\s*{_NO}", 0.95), (r"(?:no|n\s?°|nº|numero)\.?\s*(?:de\s*)?(?:d\s*['’]?\s*)?avoir\b", 0.95),
     ],
     "po_number": [
+        (r"p\.?\s?o\.?\s*/\s*b\.?\s?c\b\.?", 0.95),  # "PO / BC": the bon de commande, not the province
         (r"p(?:\.|\s?/)?\s?o\.?(?![-\d])\s*(?!box\b|b\.?\s?p)(?:no\b\.?|#|number|n\s?°)?", 0.9), (r"purchase\s*order(?:\s*" + _NO + ")?", 1.0),
         (r"(?:your|customer|cust\.?|client)\s*(?:order|p(?:\.|\s?/)?\s?o\.?)(?:\s*" + _NO + ")?", 0.95),
-        (r"(?:votre\s*)?bon\s*de\s*commande(?:\s*" + _NO + ")?", 1.0), (r"buyer\s*(?:['’]?\s*s)?\s*(?:order|p(?:\.|\s?/)?\s?o\.?)(?:\s*" + _NO + ")?", 0.95), (r"(?:no|n\s?°|nº|n)\.?\s*(?:de\s*)?(?:bon\s*de\s*)?commande(?:\s*client)?", 0.95),
-        (r"commande\s*(?:client|no|n\s?°)", 0.8), (r"bill\s*to\s*p(?:\.|\s?/)?\s?o\.?\s*(?:no\b\.?|number|#)", 0.9), (r"order\s*ref(?:erence)?\b\.?", 0.7), (r"votre\s*(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?(?:commande|bon)", 0.95), (r"v\s?/\s?(?:commande|c(?:m?de)\b\.?|bon)", 0.9), (r"b\.\s?c\.(?!\s*(?:pst|v\d))\s*(?:#|no\b\.?|n\s?°)?", 0.8),
+        (r"(?:votre\s*)?bon\s*de\s*commande(?:\s*" + _NO + ")?", 1.0), (r"buyer\s*(?:['’]?\s*s)?\s*(?:order|p(?:\.|\s?/)?\s?o\.?)(?:\s*" + _NO + ")?", 0.95), (r"(?:no|n\s?°|nº|n)\.?\s*(?:de\s*)?(?:bon\s*de\s*)?commande(?:\s*client\b)?", 0.95),
+        (r"commande\s*(?:client|no|n\s?°)", 0.8), (r"bc\s*(?:du\s*)?client\b", 0.85), (r"bill\s*to\s*p(?:\.|\s?/)?\s?o\.?\s*(?:no\b\.?|number|#)", 0.9), (r"order\s*ref(?:erence)?\b\.?", 0.7), (r"votre\s*(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?(?:commande|bon)", 0.95), (r"v\s?/\s?(?:commande|c(?:m?de)\b\.?|bon)", 0.9), (r"(?:no|n\s?°|nº|numero)\.?\s*(?:de\s*)?b\.?\s?c\b\.?(?!\s*(?:pst|v\d))", 0.9), (r"b\.\s?c\.(?!\s*(?:pst|v\d))\s*(?:#|no\b\.?|n\s?°)?", 0.8),
     ],
     "invoice_date": [
         (r"invoice\s*date", 1.0), (r"date\s*(?:of\s*)?(?:issue|invoice)", 1.0), (r"issue\s*date", 0.95),
         (r"billing\s*date", 0.95), (r"bill\s*date", 0.9), (r"date\s*de\s*(?:la\s*)?factur(?:e|ation)", 1.0),
         (r"date\s*d'?\s*emission", 0.95), (r"statement\s*date", 0.8), (r"date\s*de\s*la\s*note", 0.8),
-        (r"inv\.?\s*date", 0.95), (r"date\s*(?:issued|of\s*issue)", 0.95), (r"issued(?:\s*on)?\b", 0.85), (r"issue\s*date", 0.95),
+        (r"inv\.?\s*date", 0.95), (r"date\s*(?:issued|of\s*issue)", 0.95), (r"(?:(?:bill|invoice)\s*)?issued(?:\s*on)?\b", 0.85), (r"issue\s*date", 0.95),
         (r"credit\s*(?:note|memo)\s*date", 0.95), (r"document\s*date", 0.85), (r"credit\s*date", 0.95), (r"date\s*du\s*credit", 0.9),
         (r"date\s*(?:de\s*)?facture\b", 1.0), (r"dated?\b(?!\s*(?:due|d'?echeance|de\s*commande|d'?expedition|de\s*livraison|du\s*service))", 0.55),
     ],
@@ -62,16 +72,21 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (r"sub\s*-?\s*total", 1.0), (r"sous\s*-?\s*total", 1.0), (r"net\s*amount", 0.9), (r"montant\s*net", 0.9),
         (r"total\s*(?:before|excl\.?|excluding|hors)\s*(?:tax(?:es)?|taxes|(?:gst\s*/\s*)?hst|gst|pst|qst)", 0.95),
         (r"amount\s*before\s*tax", 0.95), (r"montant\s*(?:avant|hors|sans)\s*taxes?", 0.95),
+        (r"(?:montant|total)\s*(?:imposable|taxable)", 0.7), (r"s\s*/\s*total", 0.95),
         (r"taxable\s*(?:amount|total)", 0.7),  # below a subtotal on a mixed invoice: the weaker label (B-1539)
         (r"net\s*total", 0.85), (r"total\s*ht\b", 0.9), (r"total\s*(?:avant|sans)\s*taxes?", 0.95),
         (r"total\s*partiel", 0.9), (r"merchandise\s*total", 0.8), (r"line\s*-?\s*items?\s*total", 0.85), (r"total\s*services", 0.5), (r"total\s*sales?\b(?!\s*tax)(?!\s*\(?\s*incl)", 0.8),
-        (r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b", 0.65),
+        (rf"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b(?!\s*{_THIS_PERIOD}(?!{_BEFORE_TAX}))", 0.65),
+        # A bill's charges of this period, said to be before the tax: "Current charges before taxes" (its total: below).
+        (rf"(?:(?:current|new)\s*charges|charges\s*{_THIS_PERIOD}){_BEFORE_TAX}", 0.95),
     ],
-    "hst_amount": [(rf"(?:total\s*)?(?:[a-z]{{2}}\s*)?(?:{_A('gst')}\s*/\s*)?{_A('hst')}", 1.0), (rf"(?:{_A('tps')}\s*/\s*)?{_A('tvh')}", 1.0), (r"harmoni[sz]ed\s*sales\s*tax", 1.0)],
-    "gst_amount": [(rf"(?:total\s*)?(?:federal\s+)?{_A('gst')}(?!\s*/\s*{_A('hst')})", 1.0), (rf"{_A('tps')}(?!\s*/\s*{_A('tvh')})", 1.0), (r"goods\s*and\s*services\s*tax", 1.0)],
+    "hst_amount": [(rf"(?:total\s*)?(?:[a-z]{{2}}\s*)?(?:{_A('gst')}\s*/\s*)?{_A('hst')}", 1.0), (rf"(?:{_A('tps')}\s*/\s*)?{_A('tvh')}", 1.0), (r"harmoni[sz]ed\s*sales\s*tax", 1.0), (r"taxe\s*de\s*vente\s*harmonisee", 1.0)],
+    "gst_amount": [(rf"(?:total\s*)?(?:federal\s+)?{_A('gst')}(?!\s*/\s*{_A('hst')})", 1.0), (rf"{_A('tps')}(?!\s*/\s*{_A('tvh')})", 1.0), (r"goods\s*and\s*services\s*tax", 1.0),
+                   (rf"taxe\s*federale\s*\(?\s*{_A('tps')}\s*\)?", 1.0), (r"taxe\s*sur\s*les\s*produits\s*et\s*(?:les\s*)?services", 1.0)],
     "pst_amount": [(rf"(?:[a-z]{{2}}\s*)?{_A('pst')}", 1.0), (rf"(?:[a-z]{{2}}\s*)?{_A('rst')}", 1.0), (rf"{_A('tvp')}", 1.0), (r"provincial\s*sales\s*tax", 1.0),
                    (r"retail\s*sales\s*tax", 1.0)],
-    "qst_amount": [(rf"(?:qc\s+)?{_A('qst')}", 1.0), (rf"{_A('tvq')}", 1.0), (r"quebec\s*sales\s*tax", 1.0)],
+    "qst_amount": [(rf"(?:qc\s+)?{_A('qst')}", 1.0), (rf"{_A('tvq')}", 1.0), (r"quebec\s*sales\s*tax", 1.0),
+                   (rf"taxe\s*(?:de\s*vente\s*)?provinciale\s*\(?\s*{_A('tvq')}\s*\)?", 1.0), (r"taxe\s*de\s*vente\s*du\s*quebec", 1.0)],
     "other_charges": [
         (r"(?:freight|shipping|delivery|handling|transport|livraison|frais\s*de\s*(?:livraison|transport|manutention)|"
          r"environmental\s*(?:fee|levy|handling)|eco\s*-?\s*fees?|ecofrais|fuel\s*surcharge|s\s*[/&]\s*h\b)", 0.9),
@@ -95,20 +110,23 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (rf"(?:less\s*:?\s*)?(?:{PCT}\s*)?{HOLDBACK}(?:\s*{PCT})?", 0.9),
     ],
     "tax_total": [
-        (r"total\s*(?:sales\s*)?tax(?:es)?\b", 1.0), (r"tax(?:es)?\s*total", 0.95), (r"total\s*des\s*taxes", 1.0),
+        (r"total\s*(?:sales\s*)?tax(?:es)?\b(?!\s*incl)", 1.0), (r"tax(?:es)?\s*total", 0.95), (r"total\s*des\s*taxes", 1.0),
         (r"taxes\b(?!\s*incl)", 0.6), (r"(?:[a-z]{2,3}\s+)?(?:state\s*|county\s*|city\s*|local\s*)?sales\s*tax\b", 0.85), (r"(?:[a-z]{2,3}\s+)?general\s*excise\s*tax\b", 0.85), (r"tax\s*(?:amount)?\s*$", 0.55), (r"tax\s*:", 0.6), (r"tax\s*[(@]?\s*\d{1,2}(?:[.,]\d{1,3})?\s*%", 0.85),
     ],
     "grand_total": [
         (r"(?:invoice\s*)?total\s*(?:amount\s*)?(?:due|payable)", 1.0), (r"amount\s*due", 0.95), (r"balance\s*due", 0.85),
         (r"total\s*a\s*payer", 1.0), (r"montant\s*(?:total|du|a\s*payer)", 1.0), (r"grand\s*total", 1.0),
         (r"invoice\s*total", 1.0), (r"total\s*de\s*la\s*facture", 1.0), (r"total\s*(?:cad|usd|\$)", 0.95),
-        (r"net\s*payable", 0.9), (r"please\s*pay", 0.85), (r"total\s*(?:amount|invoice)", 0.95),
+        (r"net\s*payable", 0.9), (r"please\s*pay", 0.85), (r"pay\s*this\s*amount", 0.9), (r"somme\s*due\b", 0.95), (r"total\s*(?:amount|invoice)", 0.95),
         # "Please remit 882.00", not "Please remit to:" over an address nor "Please remit payment upon receipt".
         (r"please\s*remit(?:\s*(?:this\s*)?amount)?(?!\s*[a-z/])", 0.85),
         # A bill's or a statement's charges of this period: the invoice's total, not the account's balance due with an
         # earlier one in it ("Previous balance 215.00 | New charges 882.00 | Total amount due 1,097.00"). The solver
         # still takes the total that adds up: "Current charges" before the tax is a subtotal.
-        (r"(?:total\s*)?(?:current|new)\s*charges|total\s*des\s*frais\s*courants|nouveaux\s*frais", 0.95),
+        (rf"(?:total\s*)?(?:current|new)\s*charges(?!{_BEFORE_TAX})|total\s*des\s*frais\s*courants|nouveaux\s*frais", 0.95),
+        # The same in other words: "Total charges this period", "Charges for this month", "This month's charges".
+        (rf"(?:total\s*)?charges\s*{_THIS_PERIOD}(?!{_BEFORE_TAX})", 0.95),
+        (rf"(?:total\s*(?:of\s*)?)?this\s*(?:billing\s*)?(?:period|month)\s*['’]?s?\s*charges(?!{_BEFORE_TAX})", 0.95),
         (r"total\s*this\s*invoice", 1.0), (r"net\s*(?:amount|balance)\s*(?:due|payable)", 1.0),
         (r"credit\s*total", 0.9), (r"amount\s*credited", 1.0), (r"total\s*credited", 1.0), (r"montant\s*credite", 1.0), (r"total\s*(?:du\s*)?credit", 0.9), (r"total\b", 0.75),
     ],
@@ -126,8 +144,9 @@ _TOTAL_EXCLUSIVE = (r"total\s*(?:exclusive\b(?!\s*of\b(?!\s*(?:sales\s*)?(?:tax|
 # Labels whose value is NOT the field: a reading next to one of these loses the field's label match.
 DISTRACTORS: dict[str, list[str]] = {
     "invoice_date": [r"order\s*date", r"p(?:\.|\s?/)?\s?o\.?\s*date", r"purchase\s*order\s*date", r"date\s*(?:shipped|ordered|delivered|received|paid|printed)",
+                     r"date\s*(?:out|in|rented|returned)\b", r"last\s*payment\s*date",  # a rental's, a bill's
                      r"date\s*of\s*(?:order|shipment|delivery|service|supply)", r"invoice\s*period", r"billing\s*period", r"ship(?:ping|ment)?\s*date", r"due\s*date", r"date\s*due", r"delivery\s*date",
-                     r"date\s*de\s*commande", r"date\s*d'?\s*expedition", r"date\s*de\s*livraison", r"echeance",
+                     r"date\s*de\s*commande", r"date\s*d'?\s*exigibilite", r"date\s*d'?\s*expedition", r"date\s*de\s*livraison", r"echeance",
                      r"service\s*(?:date|period)", r"period", r"periode", r"date\s*limite", r"payment\s*due",
                      r"date\s*de\s*la\s*commande", r"quote\s*date", r"date\s*de\s*soumission", r"printed", r"imprime",
                      # The French "date printed / received / of service / paid", a period's start or end (B-2536).
@@ -148,14 +167,14 @@ DISTRACTORS: dict[str, list[str]] = {
                        r"re(?:f\.?|:)?\s*invoice", r"ref\.?\s*(?:de\s*(?:la\s*)?)?facture"],
     "po_number": [r"po\s?-\s?\d", r"p(?:\.|\s?/)?\s?o\.?\s*box", r"p(?:\.|\s?/)?\s?o\.?\s*date", r"date\s*(?:du\s*)?(?:b\.?\s?c\.?|bon)", r"our\s*(?:order|ref)", r"notre\s*(?:commande|reference)", r"packing\s*slip", r"bon\s*de\s*livraison", r"c\.?\s?p\.?\s*\d", r"case\s*postale", r"sales\s*order", r"order\s*date",
                   r"date\s*de\s*commande"],
-    "grand_total": [r"sub\s*-?\s*total", r"sous\s*-?\s*total", r"total\s*(?:tax|taxes|des\s*taxes)", r"previous",
+    "grand_total": [r"sub\s*-?\s*total", r"sous\s*-?\s*total", r"total\s*(?:tax|taxes|des\s*taxes)(?![a-z])(?!\s*incl)", r"previous",
                     rf"total\s*(?:{_A('gst')}|{_A('hst')}|{_A('pst')}|{_A('qst')}|{_A('tps')}|{_A('tvh')}|{_A('tvq')})(?!\s*(?:incl|inclus))",
                     r"solde\s*(?:precedent|anterieur|reporte)", r"payments?\s*(?:received|recu)", r"paiements?\s*recus?",
                     r"(?:total\s*)?balance\s*(?:forward|brought\s*forward)", r"(?:total\s*)?(?:overdue|past\s*due)\s*(?:balance|amount)",
-                    r"total\s*(?:qty|quantity|quantite|items|articles|hours|heures|weight|poids)", r"discount",
+                    r"total\s*(?:des\s*)?(?:qty|quantity|quantite|items|articles|hours|heures|weight|poids)", r"discount",
                     r"escompte", r"remise", r"credit\s*applied", r"total\s*ht\b", r"total\s*(?:before|avant|hors|excl)",
-                    _TOTAL_EXCLUSIVE,
-                    r"net\s*total", r"total\s*partiel", r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b"],
+                    _TOTAL_EXCLUSIVE, r"net\s*total", r"total\s*partiel",
+                    rf"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b(?!\s*{_THIS_PERIOD}(?!{_BEFORE_TAX}))"],
     "subtotal": [],
     "tax_total": [r"tax\s*(?:id|reg|registration|no|number|#)", r"taxable", r"taxe?s?\s*incl", r"before\s*tax",
                   r"avant\s*taxes", r"hors\s*taxes", r"excl", r"exempt"],
@@ -280,6 +299,7 @@ WEAK_LABELS: dict[str, list[tuple[str, float, bool]]] = {
         # A receipt's or a hotel bill's own number: "Receipt Number 334567", "Receipt # No.: 9876", "Folio Number: 12345".
         (rf"receipt\s*(?:{_NO}|id\b)", 0.8, True), (rf"folio\s*{_NO}", 0.7, True),
         (r"factuur\b(?!\s*(?:datum|adres|totaal|bedrag|nummer))", 0.45, False),
+        (r"numero\s*$", 0.45, False),  # a header's cell: "Numéro" over the number
         (r"numero\s*:(?!\s*\(?\d{3}\)?[\s.-]*\d{3}[\s.-]*\d{4})", 0.45, False),  # "NUMERO: ABC12345", not a phone
     ],
     "invoice_date": [(r"receipt\s*date", 0.9, True), (r"fecha\b", 0.55, False)],
@@ -333,6 +353,9 @@ UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
     # German: the customer's order ("Bestellung: B123456789", "Bestell-Nr"), not its date ("Bestellung vom 01.03.").
     "po_number": [
         (r"(?:ihre\s*)?bestellung(?:\s*(?:nr\b\.?|nummer))?(?!\s*vom)", 0.85), (r"(?:ihre\s*)?bestell\s*-?\s*(?:nr\b\.?|nummer)", 0.85),
+        # A Quebec supplier's short forms: "Votre no de commande", "V/Commande", "B/C", "No B/C".
+        (r"votre\s*(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?(?:commande|b\s?/\s?c)|v\s*/\s*(?:commande|b\s?/\s?c)", 0.9),
+        (r"(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?(?:b\s?/\s?c\b|bc\s*no\b\.?)", 0.85),
     ],
     # "Invoice Due Date" (a grid's heading), Canada Post's "Your payment is due by", Amazon's "TOTAL AMOUNT DUE ON
     # August 3, 2014", Dutch and German labels ("Zahlungsziel" may be the terms instead: only a date is read).
@@ -340,6 +363,7 @@ UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
         (r"invoice\s*due\s*date", 0.95), (r"(?:your\s*)?payment\s*is\s*due\s*(?:by|on)\b", 0.9),
         (r"(?:total\s*)?(?:amount|balance)\s*due\s*(?:on|by)\b(?![^|]*(?:deliver|account|as\s*of|discount|after|livraison))", 0.85), (r"vervaldag", 0.95), (r"falligkeitstag", 0.9),
         (r"zahlungsziel", 0.8),
+        (r"date\s*d'?\s*exigibilite", 0.95), (r"(?:exigible|payable|du)\s*le\b", 0.85), (r"date\s*de\s*paiement\s*due?\b", 0.9),
     ],
     # An accounting package's "Total Exclusive" over its "Total GST", and "Total (excl. tax)" (B-3909).
     "subtotal": [(_TOTAL_EXCLUSIVE, 0.95)],
@@ -431,6 +455,10 @@ _PST_REG = re.compile(r"(?<![a-z])(?:p\.?s\.?t|r\.?s\.?t|t\.?v\.?p)(?![a-z])[\s.
                       r"(?:pst-?)?\d[\d-]{5,12}\d(?![\d.,%])")  # fmt: skip
 
 
+# "Commande émise le", "Soumission 881 émise le": the order's or the quote's date, not the invoice's (B-4171).
+_ORDERS = re.compile(r"(?<![a-z])(?:commande|soumission|devis|contrat|permis|bon)(?![a-z])(?!.*facture)")
+
+
 def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None = None) -> list[_LabelHit]:
     hits: list[_LabelHit] = []
     for field, pats in _LABELS.items():
@@ -466,7 +494,8 @@ def _hits_at(line: Line, text: str, starts: list[int], chained: set[int] | None 
                     end = nxt.end()
                 label_text = text[st:end]
                 box_start = st if chained and st in chained else 0
-                if _distracted(field, text[st:]):
+                if _distracted(field, text[st:]) or (
+                        field == "invoice_date" and text.startswith("emis", st) and _ORDERS.search(text[:st])):  # fmt: skip
                     continue
                 both = _PST_OR_QST.match(text, end) if field == "pst_amount" else None
                 if field == "hst_amount" and "/" in label_text:

@@ -209,7 +209,7 @@ _FOR_REFERENCE = re.compile(
 # The label of the invoice's total, printed with its code ("Total USD", "Amount Due (CAD)", "Montant dû CAD"): the
 # code is on the total's amount, though the layout may read the label and the amount in two columns.
 _TOTAL_LABEL = re.compile(
-    r"^\W*(?:GRAND\s+|INVOICE\s+)?TOTAL\b|AMOUNT\s+DUE|BALANCE\s+DUE|TOTAL\s+(?:DUE|PAYABLE)|MONTANT\s+(?:TOTAL|D[UÛ]|[AÀ]\s+PAYER)"
+    r"^\W*(?:GRAND\s+|INVOICE\s+)?TOTAL\b|AMOUNT\s+DUE|BALANCE\s+DUE|TOTAL\s+(?:DUE|PAYABLE)|MONTANT\s+(?:TOTAL|D[UÛ]|[AÀ]\s+PAYER)|SOLDE\s+(?:D[UÛ]|[AÀ]\s+PAYER)\b"
     r"|TOTAL\s+[AÀ]\s+PAYER"
 )
 

@@ -46,6 +46,7 @@ from ._common import (
 )
 from .labels import (
     _DISTRACT,
+    _PERIOD_CHARGES,
     _PROVINCE_TAX_NAMED,
     _PST_OR_QST,
     _PST_REG,
@@ -93,6 +94,7 @@ from .values import (
     _DAY_FIRST,
     _DEPOSIT,
     _DISCOUNT_SENTENCE,
+    _NAMED_DATE,
     _ON_RECEIPT,
     _amounts_in,
     _boxes,
@@ -162,12 +164,12 @@ def read_fields(layout: DocLayout, received: dt.date | None = None) -> dict[str,
     right of its label sits a row lower, level with the next label's. The boxes are given on the page as scanned."""
     skews = {page.number: page.skew for page in layout.pages if abs(page.skew) >= STRAIGHTEN_FROM}
     if not skews:
-        return _read_fields_on(layout, received)
+        return _year_first(_read_fields_on(layout, received), layout, received)
     level = straightened(layout)
     level = DocLayout([dataclasses.replace(p, skew=0.0, turn=page.turn, dpi=page.dpi) for p, page in
                        zip(level.pages, layout.pages, strict=True)], layout.source, layout.pages_left_out,
                       layout.pages_unread_locally)  # fmt: skip
-    cands = _read_fields_on(level, received)
+    cands = _year_first(_read_fields_on(level, received), level, received)
     for readings in cands.values():
         for r in readings:
             r.boxes = [_on_tilted_page(b, skews[b.page]) if b.page in skews else b for b in r.boxes]
@@ -410,11 +412,58 @@ def _row_after(a: Line, b: Line) -> bool:
     return abs(a.box.x0 - b.box.x0) < 0.01 and abs(a.box.cy - b.box.cy) < 2.2 * max(a.box.height, b.box.height)
 
 
+# An invoice older than this is flagged as too old (``confidence``): no date to weigh another against.
+BELIEVABLE_YEARS = 3
+
+_SHORT_DATE = re.compile(r"(\d{2})([-/.])(\d{2})\2(\d{2})")
+
+
+def _year_first(
+    cands: dict[str, list[Reading]], layout: DocLayout, received: dt.date | None
+) -> dict[str, list[Reading]]:
+    """26-09-25 on an invoice that came in at the end of September 2026 is 25 September 2026, the year first as many
+    Quebec suppliers print it, not 26 September 2025. Read so only when the day it came in says so: the
+    invoice date the other way is months away from that day or after it. Likely (at best, as a 03/04/2026 is) only when
+    the other way is no date an invoice has: after the day it came in, or more than ``BELIEVABLE_YEARS`` before it. Last
+    year's 26 September is one, on an old invoice brought in late: a person checks it (B-4170). With another date on
+    the page that has its year last, the value stays, for a person to check too."""
+    top = (cands.get("invoice_date") or [None])[0]
+    if received is None or top is None or not (first := _year_first_date(top)):
+        return cands
+    flipped = {"invoice_date": [dataclasses.replace(top, value=first)]}
+    if _received_fit(cands, received) > 0 or _received_fit(flipped, received) <= 0:
+        return cands
+    age = (received - dt.date.fromisoformat(top.value)).days
+    believable = 0 <= age <= BELIEVABLE_YEARS * 366
+    printed = [m.groups() for m in _NUMERIC_DATE_PARTS.finditer(layout.text())]
+    # "14/05/2026", "05/14/26", "01-09-25" on an invoice of 2026: the year is printed last
+    last = any(len(y) == 4 or not 1 <= int(m) <= 12 or not 1 <= int(y) <= 31
+               or abs(2000 + int(d) - received.year) > BELIEVABLE_YEARS for d, m, y in printed)  # fmt: skip
+    for f in ("invoice_date", "due_date"):
+        for r in cands.get(f, []):
+            if first := _year_first_date(r):
+                r.method = r.method.replace("-ambiguous", "").replace("+received", "") + "+year-first"
+                r.method += "-ambiguous" if last or believable else "+received"
+                r.value = r.value if last else first
+    return cands
+
+
+def _year_first_date(r: Reading) -> str | None:
+    """The date ``r`` was read from, its two-digit year first (YYYY-MM-DD); None when it is printed another way."""
+    m = _SHORT_DATE.fullmatch(str(r.raw).strip())
+    try:
+        return dt.date(2000 + int(m[1]), int(m[3]), int(m[4])).isoformat() if m else None
+    except ValueError:
+        return None
+
+
 def _dotted_dates(text: str) -> bool:
     """The page's numeric dates (day, month and year) are printed with points: 05.03.2018."""
     seps = [m.group(0)[len(m.group(1))] for m in _NUMERIC_DATE.finditer(text)]
     return bool(seps) and seps.count(".") > len(seps) / 2
 
+
+_NUMERIC_DATE_PARTS = re.compile(r"(?<![\d.,/-])(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?![\d.,/-])")
 
 _NUMERIC_DATE = re.compile(r"(?<!\d)(?<!\d[.,/-])(\d{1,2})[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})(?!\d)(?![.,/-]\d)")
 
@@ -869,28 +918,71 @@ def _of_this_kind(layout: DocLayout, hits: dict[str, list[_LabelHit]]) -> None:
         hits["invoice_number"] = [h for h in named if not h.credit_only]
 
 
+def _several_days(hit: _LabelHit, by_page: dict[int, list[Line]]) -> bool:
+    """The column under a line table's "Date" heading prints more than one day."""
+    box = hit.line.box
+    under = [ln for ln in by_page[box.page] if ln.box.y0 > box.y1 - 0.002 and abs(ln.box.x0 - box.x0) < 0.03]
+    return len({r.value for ln in under if (r := _value_reading("invoice_date", ln, 0, 1.0, "x"))}) > 1
+
+
+def _field_hits(lines: list[Line], by_page: dict[int, list[Line]]) -> dict[str, list[_LabelHit]]:
+    """Every label of each field on the pages, but those over the line table's own columns."""
+    hits: dict[str, list[_LabelHit]] = {}
+    column_dates: list[_LabelHit] = []  # the line table's own "Date" headings
+    for ln in lines:
+        in_table_head = None
+        for hit in _label_hits(ln):
+            if hit.field in AMOUNT_FIELDS or hit.field == "invoice_date":
+                if in_table_head is None:
+                    in_table_head = _table_header_line(ln, by_page.get(ln.box.page, []))
+                if in_table_head and hit.field == "invoice_date" and hit.strength < _NAMED_DATE:
+                    column_dates.append(hit)  # (not "Bill date", which names the invoice's wherever it is)
+                    continue
+                if in_table_head and hit.field in AMOUNT_FIELDS:
+                    continue  # "Total" over the line-items' amount column is not the invoice total
+            hits.setdefault(hit.field, []).append(hit)
+    if column_dates:
+        # "Date" over the line table's first column (each fuel purchase's day) is the invoice's only when no other
+        # date is, and the column prints one day. A bare "Date" under the table ("Received by ____ Date: ...") may be a
+        # signature's: beside the column's days it leaves the date for a person to check, as two dates do.
+        dated = [h for h in hits.get("invoice_date", []) if _labelled([h], by_page[h.line.box.page])]
+        table = min((h.line.box.page, h.line.box.y0) for h in column_dates)
+        if not any(h.strength >= _NAMED_DATE or (h.line.box.page, h.line.box.y0) < table for h in dated):
+            hits.setdefault("invoice_date", []).extend(
+                h for h in column_dates if dated or not _several_days(h, by_page))  # fmt: skip
+    return hits
+
+
+def _charges_before_tax(hits: dict[str, list[_LabelHit]]) -> list[_LabelHit]:
+    """ "Total charges this month | 500.00" with the tax right under it: the subtotal's label too, for the solver to
+    take the one that adds up."""
+    amounts = [h for field in AMOUNT_FIELDS for h in hits.get(field, [])]
+    out = []
+    for hit in hits.get("grand_total", []):
+        if not _PERIOD_CHARGES.match(plain(hit.label_text)):
+            continue
+        box = hit.line.box
+        under = [h for h in amounts if h.line.box.page == box.page and h.line.box.y0 > box.y1 - 0.002]
+        nxt = min(under, key=lambda h: h.line.box.y0, default=None)
+        if nxt is not None and nxt.field in (*_TAX_FIELDS, "tax_total"):
+            out.append(dataclasses.replace(hit, field="subtotal", strength=0.65))
+    return out
+
+
 def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     lines = list(layout.lines())
     by_page: dict[int, list[Line]] = {}
     for ln in lines:
         by_page.setdefault(ln.box.page, []).append(ln)
     under = {page for page, page_lines in by_page.items() if labels_under_values(page_lines)}
-    hits: dict[str, list[_LabelHit]] = {}
+    hits = _field_hits(lines, by_page)
     discounts: list[Reading] = []
-    for ln in lines:
-        in_table_head = None
-        for hit in _label_hits(ln):
-            if hit.field in AMOUNT_FIELDS:
-                if in_table_head is None:
-                    in_table_head = _table_header_line(ln, by_page.get(ln.box.page, []))
-                if in_table_head:
-                    continue  # "Total" over the line-items' amount column is not the invoice total
-            hits.setdefault(hit.field, []).append(hit)
     tabled = _row_tables(hits, by_page)
     _of_this_kind(layout, hits)
     _net_of_commission(hits, by_page)
     taxes_at = [h.line for f in (*_TAX_FIELDS, "tax_total") for h in hits.get(f, [])]
     _claim_totals(hits, taxes_at)
+    hits["subtotal"] += _charges_before_tax(hits)
     for field in _TAX_FIELDS:
         # A tax's code in a column of the line items ("HST ON" on every row, the line's amount beside it): a tax is
         # printed once, or once a rate, not on three rows and more with the same words.
@@ -1031,13 +1123,23 @@ def _at(r: Reading) -> tuple[float, ...]:
     return (b.page, round(b.x0, 4), round(b.y0, 4)) if b else (id(r),)
 
 
+def _us_tax_row(line: Line, lines: list[Line]) -> bool:
+    """``line`` is a US sales tax's row: its label (``_US_TAX_ROW``), an amount at its right."""
+    return bool(_US_TAX_ROW.match(plain(line.text))) and any(
+        looks_like_money(_RATE.sub(" ", ln.text)) for ln in _right_of(lines, line)
+    )
+
+
 def _us_tax_rows(cands: dict[str, list[Reading]], by_page: dict[int, list[Line]], items: list[LineReading],
                  under: set[int]) -> list[Reading]:  # fmt: skip
     """The tax total's readings of a US invoice's state, county and city sales tax rows (``_US_TAX_ROW``), for the
     solver to add up (``totals._rows_summed``): only in the totals block, under a subtotal read and on no line item's
     row, each at the left of one amount alone on its row (B-2870, B-2874); one a label read already ("WA State Sales
-    Tax") is not read twice."""
+    Tax") is not read twice. With no subtotal read, two such rows or more leave the total tax to a person (B-4153)."""
     subtotals = [r.boxes[0] for r in cands.get("subtotal", []) if r.boxes]
+    if not subtotals and sum(_us_tax_row(ln, lines) for lines in by_page.values() for ln in lines) > 1:
+        for r in cands.get("tax_total", []):  # a state's tax beside a county's, not added up: not the whole for sure
+            r.method += UNMEASURED
     rows = [b for item in items for b in item.boxes]
     read = {_at(r) for r in cands.get("tax_total", []) if r.boxes}
     out: list[Reading] = []
