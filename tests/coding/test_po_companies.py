@@ -3,6 +3,7 @@ orders whose lines never mix; an invoice quoting it bills the one of its supplie
 (held for a person, never a guess)."""
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
@@ -11,6 +12,8 @@ from ap_coder.coding.po import match_invoice, pick_order
 from ap_coder.core.keys import order_key
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store
+from ap_coder.core.store.learning import one_snapshot
+from ap_coder.core.store.vendors import SKIP_WORDS_SETTING
 
 
 def _line(number, company, supplier, description, price, order_type="OP", line=1, quantity=10):
@@ -104,6 +107,62 @@ def test_what_an_invoice_bills_counts_on_its_own_companys_order_only(store, tmp_
     assert store.po_invoices("00100-OP-4512") == []
     rows, _, _ = store.billing_rows(["00200-OP-4512", "00100-OP-4512"], [])
     assert sorted(r[2] or "" for r in rows) == ["", "00200-OP-4512"] and None in [r[2] for r in rows]  # held: neither
+
+
+def test_the_vendor_list_is_not_read_again_for_each_invoice_of_a_number_two_orders_share(store, tmp_path, monkeypatch):
+    """B-4250: which invoices bill an order whose number another order has asks the vendor list's supplier numbers, and
+    asked them inside a read of one moment, where nothing kept was taken: the whole list (25,000 vendors) was read and
+    worked out again for every such invoice checked. What is kept is taken there while the list has not changed, and
+    a change of the list is seen at the next invoice."""
+    rows = [{"vendor_name": "Lakeside Steel Ltd", "erp_id": "20001"}]
+    store.import_vendor_master(rows)
+    store.add_invoice(tmp_path / "a.pdf", _invoice("Lakeside Steel Ltd", "4512", 14.0, "200", invoice="INV-9"), {})
+    read, whole = [], Store._vendor_ids
+    monkeypatch.setattr(Store, "_vendor_ids", lambda self, *words: read.append(1) or whole(self, *words))
+    coding = InvoiceCoding.model_validate(_invoice("Lakeside Steel Ltd", "4512", 14.0, "200"))
+
+    def check() -> int:
+        read.clear()
+        with store.session():
+            assert match_invoice(coding, store).po["po_key"] == "00200-OP-4512"
+        return len(read)
+
+    assert check() == 1
+    assert [check(), check()] == [0, 0]
+    store.import_vendor_master([{"vendor_name": "Lakeside Steel Ltd", "erp_id": "20002"}])
+    assert check() == 1 and store.vendor_ids()["lakeside steel"] == "20002"
+
+
+def test_the_supplier_numbers_kept_answer_a_read_of_one_moment_only_while_the_vendor_list_is_as_it_was(store):
+    """B-4250: inside a read of one moment, the numbers kept are taken only when made of the vendor list that read
+    sees: one begun before a change goes on with the list as it was, one begun after it has the new number."""
+    store.import_vendor_master([{"vendor_name": "Lakeside Steel Ltd", "erp_id": "20001"}])
+    other = Store(store.path)
+    with store.session(), store._conn() as conn:
+        with one_snapshot(conn):
+            assert store.vendor_ids(snapshot=True)["lakeside steel"] == "20001"
+            with ThreadPoolExecutor(1) as pool:  # (another page's connection)
+                pool.submit(other.import_vendor_master,
+                            [{"vendor_name": "Lakeside Steel Ltd", "erp_id": "20002"}]).result()  # fmt: skip
+                assert pool.submit(other.vendor_ids).result()["lakeside steel"] == "20002"  # (kept from now on)
+            assert store.vendor_ids(snapshot=True)["lakeside steel"] == "20001"
+        with one_snapshot(conn):
+            assert store.vendor_ids(snapshot=True)["lakeside steel"] == "20002"
+
+
+def test_a_word_that_marks_a_retired_supplier_saved_is_seen_by_the_supplier_numbers_kept(store):
+    """B-4256: the supplier numbers find a name by the words that mark a retired supplier too, a setting apart from the
+    vendor list: saved, the numbers kept still went by the words from before, and a read of one moment, which worked
+    them out afresh, took them too (B-4250)."""
+    store.import_vendor_master([{"vendor_name": "Lakeside Steel Ltd", "erp_id": "20001"}])
+    number = {}
+    for words in ("", "OLDNAME", ""):
+        store.set_setting(SKIP_WORDS_SETTING, words)
+        with store.session(), store._conn() as conn, one_snapshot(conn):
+            inside = store.vendor_ids(snapshot=True).number_of("OLDNAME Lakeside Steel Ltd")
+        number[words] = store.vendor_ids().number_of("OLDNAME Lakeside Steel Ltd")
+        assert inside == number[words] == store._vendor_ids().number_of("OLDNAME Lakeside Steel Ltd")
+    assert number == {"": "", "OLDNAME": "20001"}
 
 
 def test_pick_order_never_guesses():

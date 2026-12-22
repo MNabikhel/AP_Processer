@@ -5,13 +5,14 @@ import sqlite3
 import threading
 import unicodedata
 from contextlib import contextmanager
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 
 from ap_coder.core import chart
 from ap_coder.core.chart import AccountPairs, ChartSettings
-from ap_coder.core.store import Store
+from ap_coder.core.store import Store, chart_index
 from ap_coder.core.store.chart_index import IndexedPairs
 from tests import chart_files as cf
 from tests.core.test_chart import _chart, _units
@@ -65,6 +66,53 @@ def test_the_store_asks_the_database_and_the_account_box_searches_it(loaded):
     assert pairs.search("") == [] and pairs.search(f"{cf.CLOSED} 5410") == []  # (a closed unit's: never offered)
     assert pairs.search("5410", units=frozenset({cf.OTHER})) == [[f"{cf.OTHER}.5410", "Stationery and Paper",
                                                                    pairs.name_of(cf.OTHER)]]  # fmt: skip
+
+
+def test_the_business_units_of_a_code_are_read_once_until_the_chart_changes(tmp_path, monkeypatch):
+    """B-4254: where a GL code is offered was read and checked, business unit by business unit (1,000 of them), again
+    for each account proposed on each line of each invoice. It is kept as each account asked is, with the reference
+    data: another chart, a business unit closed or another setting gives another answer at once."""
+    store = Store(tmp_path / "ap.db")
+    store.import_business_units(_units().rows)
+    store.import_chart(_chart().rows)
+    pairs, asked, reader = store.account_pairs(), [], IndexedPairs._reader
+    monkeypatch.setattr(IndexedPairs, "_reader", lambda self: asked.append(1) or reader(self))
+    on = pairs.bus_of("5410")
+    assert len(on) > 1 and asked
+    asked.clear()
+    assert pairs.bus_of("5410") == pairs.bus_of(" 5410 ") == on and not asked
+    assert pairs.bus_of("9999") == () and asked  # (another code: asked)
+
+    store.import_business_units([replace(u, status="N") if u.code == on[0] else u for u in _units().rows])
+    assert store.account_pairs().bus_of("5410") == on[1:]
+    store.save_chart_settings(ChartSettings(never_offered=("5410",)))
+    assert store.account_pairs().bus_of("5410") == ()
+    store.save_chart_settings(ChartSettings())
+    store.import_chart([r for r in _chart().rows if r.bu != on[1]])
+    assert on[1] not in store.account_pairs().bus_of("5410")
+
+
+def test_the_business_units_of_a_code_read_inside_a_write_are_its_own_and_never_kept(loaded):
+    """B-4257: inside a write under way, a code's business units are read as that write leaves them, and what it reads
+    is never kept: undone, the shared chart would go on answering what was never saved."""
+    pairs = loaded.account_pairs()
+    first, second = sorted(code for code in pairs.offered_codes() if pairs.bus_of(code))[:2]
+    pairs = IndexedPairs(loaded, pairs.settings)
+    on = {first: pairs.bus_of(first)}  # (kept before the write; the second is first asked inside it)
+    with pytest.raises(ZeroDivisionError), loaded.session(), loaded._conn() as conn:
+        conn.execute("DELETE FROM chart_accounts WHERE object != ''")
+        assert pairs.bus_of(first) == pairs.bus_of(second) == ()
+        raise ZeroDivisionError
+    assert pairs.bus_of(first) == on[first] and pairs.bus_of(second) == IndexedPairs(loaded).bus_of(second) != ()
+
+
+def test_the_business_units_of_codes_kept_stay_within_their_bound(loaded, monkeypatch):
+    pairs = IndexedPairs(loaded)
+    codes = sorted(pairs.offered_codes())
+    monkeypatch.setattr(chart_index, "UNITS_KEPT", 5)
+    first = [pairs.bus_of(code) for code in codes]
+    assert 0 < sum(len(on) + 1 for on in pairs._on.values()) <= 5 and codes[-1] in pairs._on
+    assert [pairs.bus_of(code) for code in codes] == first
 
 
 @pytest.mark.parametrize("settings", SETTINGS)

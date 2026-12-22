@@ -304,8 +304,14 @@ def park(request: Request, invoice_id: int, reason: str = Form(""), follow_up: s
         store.park_invoice(invoice_id, reviewer(), reason.strip(), follow.isoformat() if follow else None)
     except ValueError:
         return changed_meanwhile(request, invoice_id)
-    return done(request, after, flash_message(f"Invoice #{invoice_id} parked. It is in the Parked tab.", "ok",
+    return done(request, after, flash_message(f"{_as_printed(inv)}, parked. It is in the Parked tab.", "ok",
                                               icon="pause_circle"))  # fmt: skip
+
+
+def _as_printed(inv: dict[str, Any]) -> str:
+    """An invoice as a person knows it: "Silvertip Software Inc., invoice 71200" (its file's name with no supplier)."""
+    number = inv.get("invoice_number")
+    return f"{inv.get('vendor_name') or inv.get('file_name')}" + (f", invoice {number}" if number else "")
 
 
 @router.post("/review/{invoice_id:int}/manager")
@@ -391,7 +397,9 @@ def reject(request: Request, invoice_id: int, reason: str = Form(""), show: str 
         store.reject_invoice(invoice_id, reviewer(), reason.strip())
     except ValueError:
         return changed_meanwhile(request, invoice_id)
-    return done(request, after, flash_message(f"Invoice #{invoice_id} rejected.", "ok", icon="block"))
+    return done(request, after, flash_message(
+        f"{_as_printed(inv)}, rejected. To bring it back: To review → Failed / rejected → Reopen.", "ok",
+        icon="block"))  # fmt: skip
 
 
 NOTE_ACTIONS = ("note", "parked", "sent_back")  # what the notes card lists

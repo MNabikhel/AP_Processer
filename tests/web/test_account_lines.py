@@ -544,9 +544,22 @@ def test_the_bar_says_in_one_sentence_what_approving_does_and_what_is_to_fix(cha
     closed = four.check()["sections"]["bar"]
     assert "To fix: an account for 4 lines</button>" in closed and "data-goto-pick" in closed
     assert "Approving posts 1,393.61 CAD on 4 lines and teaches AP Coder this coding once that is fixed." in closed
-    assert four.not_ready.startswith("Pick a GL account for 4 lines")  # what the approval's refusal says, as before
+    # what Ctrl+Enter says while Approve is closed: the screen's own words, it has no cost center box (B-4206)
+    assert four.not_ready == "Pick an account for 4 lines"
     credit = _page(chart_company, chart_company_client, "credit_note").check()["sections"]["bar"]
     assert "Approving credits -606.90 CAD on 1 line" in credit
+
+
+def test_a_finding_about_an_invoice_detail_is_a_button_to_its_box(chart_company, chart_company_client):
+    """B-4201: of the findings listed at the top only a line's was a link; "Subtotal + tax = ... but the total is ..."
+    had to be found on the form by eye (its right-click menu apart)."""
+    page = _page(chart_company, chart_company_client, "usd_new_supplier")
+    checks = page.check()["sections"]["checks"]
+    item = checks.split('data-code="VENDOR_NOT_IN_MASTER"', 1)[1].split("</li>", 1)[0]
+    assert 'class="rvw-goto" data-goto-field="vendor_name"' in item and "not in the" in item
+    line = checks.split('data-code="GL_UNASSIGNED"', 1)[1].split("</li>", 1)[0]
+    assert "data-goto-line" in line and "data-goto-field" not in line  # a line's, as before
+    assert "Press F8 to go to the next one." in checks and "Press G" not in checks  # G typed in a box is a letter
 
 
 def test_what_approval_still_needs_in_the_words_of_one_account_box():

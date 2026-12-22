@@ -1067,6 +1067,7 @@ def _journal_reads(store, monkeypatch) -> dict[str, int]:
 def _fresh_process():
     sp._KEPT.clear()
     sp._WHOLE.clear()
+    sp._BOOK.clear()
     sp._MADE.clear()
 
 
@@ -1162,6 +1163,31 @@ def test_a_first_look_while_a_load_holds_the_write_lock_works_the_journal_out_on
     assert read == {"names": 1, "remarks": 1} and len(store.learned_stamps()) == 4
 
 
+def test_a_big_journals_book_and_its_names_are_kept_side_by_side(store, monkeypatch):
+    """B-4251: the journal as a whole for a supplier it does not have (its book) passes the bytes the names and offices
+    are kept within once the journal is big (200,000 lines: 54 MB): each let the other go, so all four were read back
+    from the database for every invoice of a supplier the journal does not have. The book is kept apart; another
+    journal loaded is read at once."""
+    load_chart(store)
+    load_journal(store, monthly(6400, "LARKSPUR SUPPLY", JANITOR, "{month} janitorial", 4))
+    _fresh_process()
+    size = sp._WHOLE.size
+    monkeypatch.setattr(sp._WHOLE, "size", lambda kept: sp._WHOLE.most + 1 if isinstance(kept[1], sp.Book)
+                        else size(kept))  # fmt: skip
+    asked, whole = [], sp._whole
+    monkeypatch.setattr(sp, "_whole", lambda s, stamp, what: asked.append(what) or whole(s, stamp, what))
+    assert prior_for(store, "Fernhill Paving").book.index.entries
+    assert sorted(asked) == sorted([sp.NAMES, sp.OFFICES, sp.LATEST, sp.BOOK])
+    asked.clear()
+    assert prior_for(store, "Thistle Paving").book.index.entries
+    assert prior_for(store, "Copperline Courier").book.index.entries
+    assert asked == []
+    load_journal(store, monthly(6500, "THISTLE PAVING", CARPET, "{month} carpets", 5), name="more.csv")
+    asked.clear()
+    assert prior_for(store, "Copperline Courier").book.suppliers and prior_for(store, "Thistle Paving").accounts
+    assert sorted(asked) == sorted([sp.NAMES, sp.OFFICES, sp.LATEST, sp.BOOK])
+
+
 def test_what_the_caches_let_go_of_the_journal_as_a_whole_is_read_back_not_worked_out_again(store, monkeypatch):
     """A real journal's remarks vary far more than the made-up one's: its book and names pass the caches' bytes, so
     each let the other go and every invoice of a supplier the journal does not have read the whole journal again (104
@@ -1175,6 +1201,7 @@ def test_what_the_caches_let_go_of_the_journal_as_a_whole_is_read_back_not_worke
     _fresh_process()
     monkeypatch.setattr(sp._KEPT, "most", 1)
     monkeypatch.setattr(sp._WHOLE, "most", 1)
+    monkeypatch.setattr(sp._BOOK, "most", 1)
     read = _journal_reads(store, monkeypatch)
     keyed = []
     key = sp.vendor_key

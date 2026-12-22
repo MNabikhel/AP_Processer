@@ -464,7 +464,10 @@ def test_park_needs_a_reason_and_comes_back(client, store):
 def test_reject_and_reopen(client, store):
     inv_id = store.list_invoices(REVIEW)[0]["id"]
     answer = client.post(f"/review/{inv_id}/reject", data={"reason": "not our invoice"}, headers=PAGE).json()
-    assert store.get_invoice(inv_id)["status"] == REJECTED and "rejected" in flash_text(client, answer)
+    said, inv = flash_text(client, answer), store.get_invoice(inv_id)
+    assert inv["status"] == REJECTED and "rejected" in said
+    # which one, as its paper says it, and the way back: "Invoice #16 rejected." named no invoice a person has (B-4208)
+    assert f"{inv['vendor_name']}, invoice {inv['invoice_number']}, rejected" in said and "Reopen" in said
     assert "/restore" in client.get(f"/review/{inv_id}").text
     client.post(f"/review/{inv_id}/restore", headers=PAGE)
     assert store.get_invoice(inv_id)["status"] == REVIEW

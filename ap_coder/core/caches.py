@@ -156,9 +156,9 @@ class Kept:
 # finds them): one whose entries grow with the database is a ``Bounded``, kept within its bytes.
 CACHES: dict[str, Kept] = {
     # The ones that grow with the database: bounded by bytes, the ones used longest ago going first.
-    "ap_coder.core.store.summary:_MEMO": Kept(86 * MB, "Bounded; 64 answers (the vendor list of 20,000 vendors: "
-                                                       "15 MB); 26 MB of its 112 given to the journal as a whole "
-                                                       "(20), the column names folded (4) and a pull's dates (2)"),
+    "ap_coder.core.store.summary:_MEMO": Kept(83 * MB, "Bounded; 64 answers (the vendor list of 20,000 vendors: "
+                                                       "15 MB); 29 MB of its 112 given to the journal as a whole "
+                                                       "(23), the column names folded (4) and a pull's dates (2)"),
     "ap_coder.core.store._base:_FEEDBACK": Kept(96 * MB, "Bounded; 8 memories of FEEDBACK_READ lessons (50,000: "
                                                          "64 MB)"),
     "ap_coder.core.store._base:_PAST_MEMORY": Kept(80 * MB, "Bounded; PAST_KEPT vendors, PAST_ROWS_KEPT lessons"),
@@ -170,11 +170,12 @@ CACHES: dict[str, Kept] = {
     "ap_coder.ai.supplier_prior:_KEPT": Kept(6 * MB, "Bounded; the supplier priors (D-212: 4.6 KB a supplier, the "
                                                      "950 of a year's journal 5 MB) and each chart's account names "
                                                      "(0.3 MB)"),
-    "ap_coder.ai.supplier_prior:_WHOLE": Kept(20 * MB, "Bounded; the journal's names, its offices' words and the "
-                                                       "journal as a whole while a new supplier is coded (D-226: "
-                                                       "the made-up year 1.8 MB; a group's 50,000 suppliers' names "
-                                                       "16 MB), each read back from the database once let go "
-                                                       "(D-396: a varied journal's book, 127 MB, never kept)"),
+    "ap_coder.ai.supplier_prior:_WHOLE": Kept(17 * MB, "Bounded; the journal's names, its offices' words and its "
+                                                       "latest date (a group's 50,000 suppliers' names 16 MB), each "
+                                                       "read back from the database once let go (D-396)"),
+    "ap_coder.ai.supplier_prior:_BOOK": Kept(6 * MB, "Bounded; the journal as a whole, for a new supplier (D-226: the "
+                                                     "made-up year 1 MB), apart from the names (B-4251); a bigger one "
+                                                     "is kept alone (200,000 lines 54 MB, a varied journal's 127 MB)"),
     "ap_coder.coding.po:_KEPT": Kept(24 * MB, "Bounded (PO_KEPT_MOST); POs of PO_KEPT_FROM invoices or more (the "
                                               "300,000 seed's one, 3,382 invoices of 8 lines: 22.5 MB)"),
     "ap_coder.coding.po:_MATCHED": Kept(6 * MB, "Bounded (MATCHED_MOST); the matches of the POs read at each ask"),

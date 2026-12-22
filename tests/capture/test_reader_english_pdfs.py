@@ -5,6 +5,7 @@ sample invoices). Every fixture is generated here: small PDFs of a few lines."""
 from __future__ import annotations
 
 import datetime as dt
+import io
 from pathlib import Path
 
 from ap_coder.capture import analyze, build_layout, read_fields
@@ -417,6 +418,37 @@ def test_a_page_whose_text_runs_up_the_page_is_read_turned(tmp_path):
     assert f["invoice_date"].value == "2021-08-06"
     assert f["po_number"].value == "2B3035175"
     assert (f["subtotal"].value, f["hst_amount"].value, f["grand_total"].value) == (540600.0, 70278.0, 610878.0)
+
+
+def test_telling_which_way_a_pages_text_runs_never_unpacks_its_pictures(tmp_path, monkeypatch):
+    """B-4252: which way the text of a page runs was asked with the page's pictures, each made a file again in memory
+    and thrown away: the whole scan, twice a page (0.09 s of the processor each). Only the text is asked, and the same
+    turn found with a picture among the lines."""
+    import pymupdf
+    from PIL import Image
+
+    from ap_coder.capture import layout
+
+    picture = io.BytesIO()
+    Image.effect_noise((200, 200), 60).save(picture, "PNG")
+    doc = pymupdf.open()
+    for turn in (90, 0):
+        page = doc.new_page(width=612, height=792)
+        for n in range(8):
+            at = (80 + n * 60, 700) if turn else (80, 80 + n * 60)
+            page.insert_text(at, f"Invoice line {n} of this page", fontsize=9, rotate=turn)
+        page.insert_image(pymupdf.Rect(150, 200, 400, 400), stream=picture.getvalue())
+    asked, get_text = [], pymupdf.Page.get_text
+
+    def seen(self, *args, **kwargs):
+        found = get_text(self, *args, **kwargs)
+        asked.append([b for b in found["blocks"] if b.get("image")] if isinstance(found, dict) else [])
+        return found
+
+    monkeypatch.setattr(pymupdf.Page, "get_text", seen)
+    assert [layout._text_turn(page) for page in doc] == [90, 0]
+    assert len(asked) == 2 and not any(asked)
+    doc.close()
 
 
 def test_a_gst_hst_amount_with_no_subtotal_to_tell_its_rate_is_not_verified_as_either_tax(tmp_path):

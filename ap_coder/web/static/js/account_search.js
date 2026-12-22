@@ -51,7 +51,8 @@ export function lineUnit(state, line) {
 
 /** The picker's sections for one Account box. ``state``: {entries (null until the list is here), byValue, total,
     supplier: [[account, lines, name, unit]], home, failed}; ``line``: {candidates: [[account, name, unit, reason]],
-    was: the account the box held before it was typed in}. Returns {sections: [{label, items}], note}. */
+    was: the account the box held before it was typed in}. Returns {sections: [{label, items}], note, offered: the first
+    is one suggested for this line}. */
 export function search(state, line, typed) {
   const text = typed.trim();
   const known = (account, name, unit) => state.byValue.get(account) || entry(account, name, unit);
@@ -74,7 +75,7 @@ export function search(state, line, typed) {
       .slice(0, GROUP_MOST);
     if (onUnit.length) sections.push({ label: `On ${unit}${onUnit[0][0].unit ? ` · ${onUnit[0][0].unit}` : ""}`, items: onUnit.map(([e]) => shown(e)) });
     const note = loading || `Type a number, words or a business unit's name: all ${state.total.toLocaleString("en-CA")} accounts are searched.`;
-    return { sections: sections.filter((s) => s.items.length), note };
+    return { sections: sections.filter((s) => s.items.length), note, offered: candidates.length > 0 };
   }
   const whole = joined(text) || text;
   const ws = fold(text).split(/\s+/).filter(Boolean);

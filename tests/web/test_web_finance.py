@@ -108,6 +108,15 @@ def test_search_with_a_nul_in_it_answers_the_page(client, busy):
     assert client.get("/search", params={"q": "gra\x00nite"}).status_code == 200
 
 
+def test_find_an_invoice_opens_in_its_search_box_until_something_is_found(client):
+    """B-4205: every look-up began with a click (or 16 Tabs) to reach the quick search; with invoices found, the
+    focus is left alone."""
+    box = client.get("/search").text.split('type="search" name="q"', 1)[1].split(">", 1)[0]
+    assert " autofocus" in box
+    found = client.get("/search?q=a").text.split('type="search" name="q"', 1)[1].split(">", 1)[0]
+    assert "autofocus" not in found
+
+
 def test_search_downloads_the_stamped_pdf_only_when_fully_approved(client, busy):
     approved = busy.list_invoices(APPROVED)[0]
     data = attachment(client.get(f"/search/{approved['id']}/approved.pdf"), "approved.pdf", "application/pdf")

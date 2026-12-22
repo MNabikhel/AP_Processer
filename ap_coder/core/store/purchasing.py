@@ -557,11 +557,12 @@ class PurchasingMixin:
         with self._conn() as conn:
             return fetch_rows(conn, f"{_ORDERS} WHERE number_key = ? ORDER BY po_key", (number,))
 
-    def _order_owners(self, conn: Any, rows: list[tuple[int, str, str]]) -> dict[int, str | None]:
+    def _order_owners(self, conn: Any, rows: list[tuple[int, str, str]], snapshot: bool = False
+                      ) -> dict[int, str | None]:  # fmt: skip
         """{invoice id: the order it bills (its key), None when its number is several orders' and none is the one
         (``po.pick_order``: by its supplier, then its company)} of ``rows`` ((id, the number it quotes, its vendor
         key)), those whose number is an order's; on ``conn``. One query for all the orders, and one for the companies
-        of the invoices whose number is shared."""
+        of the invoices whose number is shared. ``snapshot``: ``conn`` is in a read of one moment (``vendor_ids``)."""
         numbers = sorted({number for _, number, _ in rows if number})
         if not numbers:
             return {}
@@ -571,7 +572,7 @@ class PurchasingMixin:
             orders.setdefault(order["number_key"], []).append(order)
         shared = [n for n, number, _ in rows if len(orders.get(number, ())) > 1]
         companies = dict(conn.execute(_COMPANIES, (json.dumps(shared),)).fetchall()) if shared else {}
-        ids = self.vendor_ids() if shared else {}
+        ids = self.vendor_ids(snapshot) if shared else {}
         owners: dict[int, str | None] = {}
         for n, number, vendor in rows:
             found = orders.get(number)
@@ -580,9 +581,9 @@ class PurchasingMixin:
                 owners[n] = picked["po_key"] if picked else None
         return owners
 
-    def _billing_number(self, conn: Any, key: str) -> tuple[str, set[int] | None]:
+    def _billing_number(self, conn: Any, key: str, snapshot: bool = False) -> tuple[str, set[int] | None]:
         """(the number invoices quote the order ``key`` by, the ids of those of them that bill it: None for all, its
-        number no other order's), on ``conn``."""
+        number no other order's), on ``conn``; ``snapshot``: as ``_order_owners``'."""
         head = conn.execute("SELECT number_key FROM purchase_orders WHERE po_key = ?", (key,)).fetchone()
         number = (head[0] if head else "") or key
         if not head or conn.execute("SELECT COUNT(*) FROM purchase_orders WHERE number_key = ?",
@@ -590,7 +591,7 @@ class PurchasingMixin:
             return number, None
         quoting = [tuple(r) for r in conn.execute("SELECT id, po_key, vendor_key FROM invoices WHERE po_key = ?",
                                                   (number,))]  # fmt: skip
-        return number, {n for n, owner in self._order_owners(conn, quoting).items() if owner == key}
+        return number, {n for n, owner in self._order_owners(conn, quoting, snapshot).items() if owner == key}
 
     def received_po_keys(self) -> list[str]:
         """The POs month-end accrues lines of (not closed, a line received), in ``purchase_orders``' order."""
@@ -898,7 +899,8 @@ class PurchasingMixin:
             if conn.in_transaction:
                 return None
             with one_snapshot(conn):
-                quoted, owned = self._billing_number(conn, key)  # (its number another order's too, D-267)
+                # (its number another order's too, D-267)
+                quoted, owned = self._billing_number(conn, key, snapshot=True)
                 summary_id, first, last, quoting = conn.execute(_PO_MOMENT, (quoted,)).fetchone()
                 quoting = sorted(n for n in json.loads(quoting) if owned is None or n in owned)
                 todo = quoting
