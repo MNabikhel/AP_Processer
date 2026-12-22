@@ -353,3 +353,66 @@ def test_rows_of_one_size_of_type_are_put_together_as_before():
         ("A12", 0.195, 0.100, 0.22, 0.113), ("Total", 0.60, 0.100, 0.64, 0.112), ("95.00", 0.70, 0.101, 0.74, 0.112),
     ]]  # fmt: skip
     assert sorted(ln.text for ln in group_lines(words, 1)) == ["95.00", "Invoice no - A12", "Total"]
+
+
+def _drawn(tmp_path: Path, items: list[tuple]) -> Path:
+    """A page of (x, y, text, size, face)."""
+    import pymupdf
+
+    with pymupdf.open() as doc:
+        page = doc.new_page(width=612, height=792)
+        for x, y, text, size, face in items:
+            page.insert_text((x, y), text, fontsize=size, fontname=face)
+        doc.save(tmp_path / "drawn.pdf")
+    return tmp_path / "drawn.pdf"
+
+
+def _small(*rows: tuple) -> list[tuple]:
+    return [(x, y, text, 8, "cour") for x, y, text in rows]
+
+
+@pytest.mark.parametrize("size,gap", [(20, 23), (24, 33)])
+def test_a_suppliers_name_and_a_title_in_one_large_type_stay_two(tmp_path, size, gap):
+    """B-3899: B-3891 measured the gap between a supplier's name and the title beside it, both large, at their size
+    and put them on one line ("Prairie Fasteners Ltd. AVOIR") where small text stood on the row: a credit read right
+    before was read as a bill, "verified", with nothing said. A heading's space is about as wide as its letters."""
+    import pymupdf
+
+    name = "Prairie Fasteners Ltd."
+    title = 36 + pymupdf.get_text_length(name, "hebo", size) + gap
+    after = title + pymupdf.get_text_length("AVOIR", "hebo", size) + 14
+    got = _read(_drawn(tmp_path, [
+        (36, 60, name, size, "hebo"), (title, 60, "AVOIR", size, "hebo"),
+        *_small((after, 58, "Page 1 of 1 2026-09-20"), (36, 76, "2004 Portage Ave"), (36, 88, "Red Deer, AB T4N 3T2"),
+                (400, 140, "No:"), (480, 140, "AT-7731"), (400, 154, "Date:"), (480, 154, "2026-09-20"),
+                (380, 420, "Subtotal"), (500, 420, "1,900.00"), (380, 435, "GST 5%"), (500, 435, "95.00"),
+                (380, 450, "Total"), (500, 450, "1,995.00")),
+    ])).fields  # fmt: skip
+    assert (got["grand_total"].value, got["gst_amount"].value) == (-1995.0, -95.0)
+    assert got["vendor_name"].value == name
+
+
+def test_a_small_cr_after_a_large_total_is_the_totals_own(tmp_path):
+    """B-3899: the "CR" of a large total set in small type came off it (B-3891 measured the space before it at the
+    small type's size), and the total of a credit was read positive."""
+    got = _read(_drawn(tmp_path, [
+        *_small((36, 60, "Prairie Fasteners Ltd."), (36, 76, "Red Deer, AB T4N 3T2"),
+                (400, 140, "No:"), (480, 140, "AT-7731"), (400, 154, "Date:"), (480, 154, "2026-09-20"),
+                (330, 420, "Subtotal"), (480, 420, "1,900.00 CR"), (330, 435, "GST 5%"), (490, 435, "95.00 CR")),
+        (330, 480, "Total", 8, "cour"), (430, 480, "1,995.00", 20, "cour"), (538, 480, "CR", 6, "cour"),
+    ])).fields  # fmt: skip
+    assert [got[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [-1900.0, -95.0, -1995.0]
+
+
+def test_a_name_beside_a_tall_heading_and_the_address_under_it_stay_two_rows():
+    """Three sizes of type (B-3899): the address under the supplier's name, level with the foot of a tall heading but
+    not with the name, was put on the name's row ("Juniper 2004 Portage Lane Ave Supply Inc.")."""
+    from ap_coder.capture.layout import group_lines
+    from ap_coder.capture.types import Box, Word
+
+    words = [Word(t, Box(1, x0, y0, x1, y1), 1.0, "text") for t, x0, y0, x1, y1 in [
+        ("CREDIT", 0.50, 0.036, 0.70, 0.090), ("NOTE", 0.73, 0.036, 0.86, 0.090),
+        ("Juniper", 0.06, 0.060, 0.13, 0.080), ("Supply", 0.137, 0.060, 0.20, 0.080),
+        ("2004", 0.06, 0.080, 0.09, 0.092), ("Portage", 0.094, 0.080, 0.14, 0.092), ("Ave", 0.144, 0.080, 0.17, 0.092),
+    ]]  # fmt: skip
+    assert sorted(ln.text for ln in group_lines(words, 1)) == ["2004 Portage Ave", "CREDIT NOTE", "Juniper Supply"]
