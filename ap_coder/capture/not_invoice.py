@@ -28,7 +28,37 @@ TITLES = {
     "order acknowledgment": "Order acknowledgment", "sales order confirmation": "Sales order confirmation",
     "confirmation de commande": "Confirmation de commande", "staff notice": "Staff notice", "notice": "Notice",
     "memo": "Memo", "memorandum": "Memorandum",
+    "sales quote": "Sales quote", "price quotation": "Price quotation", "price quote": "Price quote",
+    "budget quote": "Budget quote", "offre de prix": "Offre de prix",
+    "sales order acknowledgement": "Sales order acknowledgement",
+    "sales order acknowledgment": "Sales order acknowledgment",
+    "accuse de reception de commande": "Accusé de réception de commande",
+    "bordereau d'expedition": "Bordereau d'expédition", "bordereau d’expedition": "Bordereau d'expédition",
 }  # fmt: skip
+# Titles that also head a box of an invoice ("Work Order | 4471"), name a paper stapled to one or a telephone company's
+# bill ("Account statement"): they count only when the page says invoice, bill or credit nowhere.
+WEAK_TITLES = {
+    "proposal": "Proposal", "sales order": "Sales order", "work order": "Work order",
+    "purchase order": "Purchase order", "bon de travail": "Bon de travail", "bon de commande": "Bon de commande",
+    "devis": "Devis",
+    "bill of lading": "Bill of lading", "connaissement": "Connaissement", "pick ticket": "Pick ticket",
+    "picking slip": "Picking slip", "delivery ticket": "Delivery ticket", "delivery slip": "Delivery slip",
+    "delivery receipt": "Delivery receipt", "account statement": "Account statement",
+    "monthly statement": "Monthly statement", "etat de compte": "État de compte",
+    "etat de compte client": "État de compte client", "shipping order": "Shipping order",
+    "payment receipt": "Payment receipt", "recu de paiement": "Reçu de paiement",
+}  # fmt: skip
+# A pro forma is an invoice in name only: a price before the goods, with an invoice to follow. Its title, alone or with
+# its number; not on a page titled "Invoice" too, which may name the pro forma it bills.
+_PRO_FORMA = re.compile(r"(?:(?:invoice|facture)\s*)?pro\s*-?\s*forma(?:\s*(?:invoice|facture))?"
+                        r"(?:\s*(?:no\b\.?|n°|#|number)?[\s:#.]*[a-z]{0,4}-?\d[\w/-]*)?")  # fmt: skip
+_INVOICE_TITLE = re.compile(r"(?:(?:tax|sales|commercial|service|rental|final)\s+)?(?:invoice|facture)")
+# "Bill To" and "Invoice To" are the customer's label, "Bill of lading" a carrier's paper: none says invoice.
+_NO_BILL = re.compile(r"\b(?:(?:bill|invoice)(?:ed)?[ -]to|bill of lading)\b")
+# What such a paper prints on itself ("THIS IS NOT AN INVOICE", "Ceci n'est pas une facture").
+_SAYS_NOT = re.compile(
+    r"\b(?:this|it) is not an? (?:tax )?invoice\b(?! (?:until|unless))|\bceci n\s*['’]?\s*est pas une facture\b"
+)
 # A title that says it is one after all (a credit note is an invoice here: ``credit_titled``).
 _INVOICE = re.compile(r"\b(invoice|facture|credit (note|memo)|note de credit|avoir|debit (note|memo)|bill)\b")
 TOP = 0.4  # a title is in this part of the first page
@@ -53,16 +83,25 @@ def _pieces(line: Line) -> list[str]:
     return [plain(" ".join(piece)).strip(" .:*-") for piece in pieces if piece]
 
 
+def _says_invoice(piece: str) -> bool:
+    return bool(_INVOICE.search(_NO_BILL.sub("", piece)))
+
+
 def _title(layout: DocLayout) -> str:
     """What the first page's title calls the document when that is not an invoice ("" otherwise): a piece of a row
     that is one of ``TITLES`` and nothing else, in the top of the page, with no title saying invoice above it."""
     first = layout.pages[0]
-    found = [(line.box.cy, TITLES[piece]) for line in first.lines if line.box.cy < TOP for piece in _pieces(line)
-             if piece in TITLES]  # fmt: skip
+    pieces = [(line.box.cy, piece) for line in first.lines for piece in _pieces(line)]
+    top = [piece for at, piece in pieces if at < TOP]
+    if any(_PRO_FORMA.fullmatch(piece) for piece in top) and not any(_INVOICE_TITLE.fullmatch(piece) for piece in top):
+        return "Pro forma"
+    billed = any(_says_invoice(piece) or re.search(r"\bcredit\b", piece) for _at, piece in pieces)
+    titles = TITLES if billed else {**TITLES, **WEAK_TITLES}
+    found = [(at, titles[piece]) for at, piece in pieces if at < TOP and piece in titles]
     if not found:
         return ""
     at, title = min(found)
-    said = any(_INVOICE.search(piece) for line in first.lines if line.box.cy <= at + 0.01 for piece in _pieces(line))
+    said = any(_says_invoice(piece) for y, piece in pieces if y <= at + 0.01)
     return "" if said else title
 
 
@@ -104,6 +143,8 @@ def not_an_invoice(layout: DocLayout, fields: dict[str, Any], items: list[Any]) 
     title = _title(layout)
     if title:
         return f'its title is "{title}"'
+    if any(_SAYS_NOT.search(plain(line.text)) for line in layout.pages[0].lines):
+        return "it says it is not an invoice"
     rows = _listed(layout)
     if rows:
         return f"it lists {rows} invoices with their balances or payments, as a statement or a remittance advice does"

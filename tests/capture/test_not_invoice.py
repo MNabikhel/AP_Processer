@@ -76,6 +76,26 @@ def test_an_invoice_is_not_told_it_is_something_else(tmp_path):
     assert _finding(text_pdf(tmp_path, [*bill, (400, 76, "Bill Number: 005308")], name="utility.pdf")) == []
 
 
+def test_a_pro_forma_a_proposal_or_an_order_is_told_by_its_title(tmp_path):
+    body = [(50, 60, "Northgate Supply Ltd."), (400, 90, "Date: 2026-01-12"), (50, 120, "Bill To"),
+            (50, 134, "Clearview Contractors LP"), (50, 200, "Description"), (500, 200, "Amount"),
+            (50, 216, "Filter cartridge 10 in."), (500, 216, "100.00"), (400, 332, "Total"),
+            (500, 332, "105.00")]  # fmt: skip
+    for printed, title in (("PRO FORMA INVOICE", "Pro forma"), ("Proforma Invoice No. 5521", "Pro forma"),
+                           ("FACTURE PRO-FORMA", "Pro forma"), ("Proposal", "Proposal"), ("WORK ORDER", "Work order"),
+                           ("BILL OF LADING", "Bill of lading"), ("SALES QUOTE", "Sales quote"),
+                           ("ÉTAT DE COMPTE", "État de compte")):  # fmt: skip
+        found = _finding(text_pdf(tmp_path, [*body, (400, 60, printed)], name="other.pdf"))
+        assert found == [("warning", SAID.format(why=f'its title is "{title}"'))], printed
+    # The same words in a box of an invoice, or the pro forma it bills, are references.
+    for box in ("Work Order", "Bill of Lading", "Pro forma invoice 5521"):
+        rows = [*body, (400, 60, "INVOICE"), (400, 104, box)]
+        assert _finding(text_pdf(tmp_path, rows, name="reference.pdf")) == [], box
+    said = [*body, (50, 700, "THIS IS NOT AN INVOICE - an invoice will follow")]
+    assert _finding(text_pdf(tmp_path, said, name="said.pdf")) == [
+        ("warning", SAID.format(why="it says it is not an invoice"))]  # fmt: skip
+
+
 def test_a_document_that_is_not_an_invoice_is_kept_for_a_person_never_rejected(tmp_path, documents):
     from ap_coder.ai.pipeline import InvoicePipeline
     from ap_coder.coding.bulk import AFTER_PROCESSING

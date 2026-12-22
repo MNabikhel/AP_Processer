@@ -512,6 +512,55 @@ def test_an_unlabelled_customer_block_lower_down_is_not_the_supplier(tmp_path):
             assert _read(path)["vendor_name"].value == "Northwind Supply Ltd.", (second, street)
 
 
+def test_an_unlabelled_customer_with_a_legal_form_is_not_the_supplier_without_one(tmp_path):
+    """No "Bill To" over the customer's block, and only the customer's name ends in "Ltd.": it was the supplier,
+    likely. The name at the top, over an address of its own, is the supplier; with only a picture for a letterhead,
+    the customer's name is never more than checked."""
+    page = [(350, 180, "Customer PO"), (450, 180, "A66229"), (50, 126, "Northgate Constructors Ltd."),
+            (50, 139, "88 Rexdale Blvd"), (50, 152, "Hamilton, ON L8E 2L9"),
+            (380, 110, "Invoice #:"), (470, 110, "INV-1001"), *_AMOUNTS]  # fmt: skip
+    top = [(50, 50, "Kestrel Paving", 13), (50, 63, "1420 Industrial Road"), (50, 76, "Calgary, AB T2C 4X5")]
+    got = _read(_pdf(tmp_path, [*top, *page]))["vendor_name"]
+    assert (got.value, got.status) == ("Kestrel Paving", "check")
+    assert _read(_pdf(tmp_path, page))["vendor_name"].status == "check"
+
+
+def test_whose_company_the_supplier_is_a_title_and_a_forms_box_are_not_its_name(tmp_path):
+    name = [(50, 50, "Iron Ridge Trucking", 14)]
+    street = [(50, 78, "1420 Industrial Road"), (50, 91, "Calgary, AB T2C 4X5"), (400, 110, "Invoice # 1001")]
+    for line in ("A Beaver Creek Group of Companies company", "Part of the Beaver Creek Group of Companies",
+                 "A member of the Red Maple Group of Companies", "Waste Services Division"):  # fmt: skip
+        got = _read(_pdf(tmp_path, [*name, (50, 64, line), *street, *_AMOUNTS]))["vendor_name"]
+        assert got.value == "Iron Ridge Trucking", (line, got)
+    # The letterhead is a picture: a title, a box's label or its value is not the supplier.
+    for rows in ([(400, 50, "CREDIT ADJUSTMENT", 14)], [(400, 50, "Printed"), (480, 50, "2026-10-01")],
+                 [(50, 180, "Ordered By"), (50, 193, "Dana Whitlock")],
+                 [(50, 180, "Job:"), (150, 180, "Hwy 7 Overpass")],
+                 [(50, 180, "Charge To")], [(50, 180, "Period")], [(50, 180, "No connaissement")],
+                 [(50, 180, "Branch"), (50, 193, "611-2450"),
+                                                (200, 180, "Ship Date"), (200, 193, "2026-10-01")],
+                 [(50, 180, "Vendeur :"), (150, 180, "Sam Oduya")]):  # fmt: skip
+        got = _read(_pdf(tmp_path, [*rows, (400, 110, "Invoice # 1001"), *_AMOUNTS]))["vendor_name"]
+        assert got.value is None, (rows, got)
+    # The title run onto the name on its row.
+    got = _read(_pdf(tmp_path, [(50, 50, "Polar Heating ULC CREDIT MEMO", 14), *street, *_AMOUNTS]))["vendor_name"]
+    assert got.value == "Polar Heating ULC"
+
+
+def test_a_name_with_no_company_s_word_over_a_date_or_a_number_is_still_the_supplier(tmp_path):
+    for under in ("October 5, 2026", "1-800-555-0142", "812345672RT0001"):
+        rows = [(50, 50, "Kestrel Paving", 13), (50, 63, under), (400, 110, "Invoice # 1001")]
+        got = _read(_pdf(tmp_path, [*rows, *_AMOUNTS]))["vendor_name"]
+        assert got.value == "Kestrel Paving", (under, got)
+
+
+def test_a_supplier_named_only_at_the_foot_is_read_for_a_person_to_check(tmp_path):
+    for foot in ("Polar Fasteners Corp.  1420 Industrial Road, Calgary AB T2C 4X5",
+                 "Polar Fasteners Corp. GST/HST Registration No. 81234 5672 RT0001"):  # fmt: skip
+        got = _read(_pdf(tmp_path, [(400, 50, "INVOICE", 14), (400, 80, "Invoice # 1001"), *_AMOUNTS, (50, 740, foot)]))
+        assert (got["vendor_name"].value, got["vendor_name"].status) == ("Polar Fasteners Corp.", "check"), foot
+
+
 def test_sideways_text_in_the_margin_does_not_turn_an_upright_page(tmp_path):
     import pymupdf
 

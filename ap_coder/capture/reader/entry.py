@@ -932,9 +932,12 @@ _PO_MENTION = re.compile(
     r"|(?<![a-z])bon\s*de\s*commande\s*(?:n\s?[o°]|numero)(?![a-z])\.?\s*[:#]?"
 )
 
-# "Your reference" / "Votre référence": European invoices give the customer's order number so, but it may be another
-# reference of the customer's. Read only when no PO label gives one.
-_YOUR_REFERENCE = re.compile(r"(?:your|votre)\s*ref(?:erence)?(?![a-z])\.?")
+# "Your reference" / "Votre référence", "Customer Ref.", "Réf. client", "V/Réf.": the customer's order number is often
+# given so, but it may be another reference of the customer's. Read only when no PO label gives one.
+_YOUR_REFERENCE = re.compile(
+    r"(?:(?:your|votre|customer|cust\.?|client)\s*|v\s?/\s?)ref(?:erence)?(?![a-z])\.?(?:\s*(?:no\b\.?|#|number))?"
+    r"|ref(?:erence)?\.?\s*(?:du\s*)?(?:client|customer)(?![a-z])"
+)
 
 _ASKS_FOR_PO = re.compile(
     r"(?:quote|reference|indicate|include|mention|show|rappeler|indiquer)\s*(?:the\s*|your\s*|our\s*|this\s*|le\s*|votre\s*)?$"
