@@ -271,8 +271,8 @@ left blank, and how many you accepted as read. *Accepted* only means that nobody
 value. With fewer than ten invoices it gives no percentage. It also shows how long the reading took and how long the
 invoices were on your screen.
 
-**To pass it on:** the box at its foot holds counts and seconds only, no supplier, number, amount, account, date or file
-name. What you see in it is all there is. Nothing is sent: you copy it or save it.
+**To pass it on:** the box at its foot holds counts only: no supplier, number, amount, account, date, file name, time or
+percentage. What you see in it is all there is. Nothing is sent: you copy it or save it.
 
 **To erase it all:** close AP Coder, delete the folder `APCoder-my-invoices`, and empty the Recycle Bin (the Trash on a Mac).
 Delete too any Excel file or PDF you saved from it: they are in your Downloads folder.

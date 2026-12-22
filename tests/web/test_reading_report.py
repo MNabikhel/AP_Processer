@@ -1,5 +1,5 @@
 """How the reading did (/reading-report, D-452): made-up invoices with a mistake of each kind planted in what was read,
-and every count checked; the version to pass on holds nothing of any invoice."""
+and every count checked; the version to pass on holds counts only, nothing of any invoice."""
 
 from __future__ import annotations
 
@@ -156,15 +156,14 @@ def test_the_version_to_pass_on_is_all_on_the_page_and_holds_nothing_of_an_invoi
     assert "attachment" in saved.headers["content-disposition"]
     box = re.search(r'(?s)<textarea id="reading-counts"[^>]*>(.*?)</textarea>', client.get("/reading-report").text)[1]
     assert box == saved.text == counts_text(reading_report.compute(store))
-    # every row is one of these, whatever the invoices: fixed words, and a count, a share or seconds
-    assert "Supplier\n  Corrected, shown as sure: 2\n" in saved.text and "Accepted as read: 7 (63%)" in saved.text
+    # every row is one of these, whatever the invoices: fixed words and counts
+    assert "Supplier\n  Corrected, shown as sure: 2\n" in saved.text and "Accepted as read: 7\n" in saved.text
     allowed = [r"AP Coder: how the reading did on \d+ approved invoices?", r"Counts only\.", "",
                "Supplier|Invoice number|Invoice date|Subtotal|Taxes|Total|Account of each line|Lines of the invoices",
                r"  (Corrected, shown as sure|Corrected, marked to check"
                r"|Left blank, filled in|Added by the person|Removed by the person"
                r"|With another amount): \d+",
-               r"  Accepted as read: \d+ \(\d+%\)",
-               r"(Reading time|Time on the review screen): \d+\.\d seconds in all, \d+ timed",
+               r"  Accepted as read: \d+",
                r"Accepted means that nobody corrected it\. It does not prove that it is right\."]  # fmt: skip
     for row in saved.text.splitlines():
         assert any(re.fullmatch(pattern, row) for pattern in allowed), row
@@ -173,13 +172,15 @@ def test_the_version_to_pass_on_is_all_on_the_page_and_holds_nothing_of_an_invoi
 
 
 @pytest.mark.parametrize("n", [9, 10])
-def test_no_percentage_is_given_for_fewer_than_ten_invoices(store, n):
+def test_no_percentage_under_ten_invoices_and_never_a_share_or_a_time_in_what_is_passed_on(store, n):
     for number in range(n):
         approve(store, number)
     page = client_for(store).get("/reading-report").text
     text = counts_text(reading_report.compute(store))
-    assert ("(100%)" in text) == (">100%<" in page) == (n == 10)
-    assert ("too few for a percentage" in page) == ("too few for a percentage" in text) == (n == 9)
+    assert (">100%<" in page) == (n == 10)
+    assert ("too few for a percentage" in page) == (n == 9)
+    # B-4450: a time or a share of a few invoices tells of one of them
+    assert "%" not in text and "seconds" not in text and "timed" not in text
 
 
 def test_nothing_approved_yet_and_a_company_server(store, monkeypatch):

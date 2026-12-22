@@ -13,7 +13,8 @@ Each value counts once, as one of ``OUTCOMES``:
 * ``LEFT``: AP Coder read nothing, or gave the line no account, and the person filled it in.
 * ``ACCEPTED``: approved as read. Nobody proved it right: a mistake the person missed is in here too.
 
-``counts_text`` is the version to pass on: numbers and the fixed words of this file, nothing of any invoice.
+``counts_text`` is the version to pass on: counts and the fixed words of this file, nothing of any invoice. No time and
+no share: of a few invoices, either would tell of one of them (B-4450).
 """
 
 from __future__ import annotations
@@ -204,20 +205,14 @@ def share(count: dict[str, int], invoices: int) -> str:
 
 
 def counts_text(report: dict[str, Any]) -> str:
-    """The version to pass on, whole: only counts, seconds and fixed words."""
+    """The version to pass on, whole: only counts and fixed words."""
     n = report["invoices"]
     rows = [f"AP Coder: how the reading did on {n} approved invoice{'' if n == 1 else 's'}", "Counts only.", ""]
     for name, count in report["fields"].items():
-        said = share(count, n)
         rows.append(LABELS[name])
-        rows += [f"  {words}: {count[key]}" + (f" ({said})" if said and key == ACCEPTED else "")
-                 for key, words in OUTCOMES.items()]  # fmt: skip
+        rows += [f"  {words}: {count[key]}" for key, words in OUTCOMES.items()]
     lines = report["lines"]
     rows += ["Lines of the invoices", f"  Added by the person: {lines['added']}"]
     rows += [f"  Removed by the person: {lines['removed']}", f"  With another amount: {lines['amounts']}", ""]
-    for words, (seconds, timed) in (("Reading time", report["read"]), ("Time on the review screen", report["screen"])):
-        rows.append(f"{words}: " + (f"{seconds:.1f} seconds in all, {timed} timed" if timed else "not timed"))
-    rows += ["", "Accepted means that nobody corrected it. It does not prove that it is right."]
-    if n < FEWEST:
-        rows.append(f"Fewer than {FEWEST} invoices: too few for a percentage.")
+    rows.append("Accepted means that nobody corrected it. It does not prove that it is right.")
     return "\n".join(rows) + "\n"
