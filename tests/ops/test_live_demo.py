@@ -368,10 +368,12 @@ def test_both_launchers_start_the_demo_and_the_run_sheet_names_what_is_on_the_sc
 
 
 @pytest.mark.skipif(os.name == "nt", reason="scripts/demo.command is the Mac's and Linux's; Windows has demo.bat")
-def test_the_mac_and_linux_launcher_starts_ap_coder_on_the_demos_own_folder(tmp_path):
+@pytest.mark.parametrize(("launcher", "data"), [("demo", "APCoder-demo"), ("my_invoices", "APCoder-my-invoices")])
+def test_the_mac_and_linux_launcher_starts_ap_coder_on_the_demos_own_folder(tmp_path, launcher, data):
     app = tmp_path / "AP Coder"
     (app / "scripts").mkdir(parents=True)
-    shutil.copy2(ROOT / "scripts" / "demo.command", app / "scripts" / "demo.command")
+    for name in ("demo.command", "my_invoices.command"):
+        shutil.copy2(ROOT / "scripts" / name, app / "scripts" / name)
     says = '#!/bin/bash\necho "$AP_DEMO|$AP_PRIVATE_DIR|$AP_REVIEWER|$1"\n'
     (app / "APProcessor.command").write_text(says, encoding="utf-8")
     (app / "APProcessor.command").chmod(0o755)
@@ -380,7 +382,7 @@ def test_the_mac_and_linux_launcher_starts_ap_coder_on_the_demos_own_folder(tmp_
     (home / ".ap_coder" / "settings.json").write_text('{"reviewer": "Sam"}', encoding="utf-8")
     env = {k: v for k, v in os.environ.items() if k != "AP_REVIEWER"} | {"HOME": str(home)}
     done = subprocess.run(
-        [str(app / "scripts" / "demo.command"), "--no-start"], env=env, capture_output=True, text=True
+        [str(app / "scripts" / f"{launcher}.command"), "--no-start"], env=env, capture_output=True, text=True
     )
-    assert done.stdout.strip() == f"1|{home}/APCoder-demo|Demo reviewer|--no-start", done.stderr
+    assert done.stdout.strip() == f"1|{home}/{data}|Demo reviewer|--no-start", done.stderr
     assert (home / ".ap_coder" / "demo_settings.json").read_text(encoding="utf-8") == '{"reviewer": "Sam"}'

@@ -44,6 +44,7 @@ from ap_coder.erp import (
     jde_tax_areas,
     jde_voucher,
     jde_zfiles,
+    reading_report,
     registers,
     stamp,
 )
@@ -500,6 +501,7 @@ def exports_page(
         ready_total=by_currency(ready),
         live=live,
         time_saved=time_saved.shown(request),
+        own_approved=time_saved.shown(request) and reading_report.own_approved(store),
         batches=[
             {
                 **b,

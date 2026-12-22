@@ -11,6 +11,8 @@ rem  folder is never touched. On a Mac or Linux: scripts/demo.command. Run sheet
 rem ===========================================================================================
 setlocal
 set "AP_PRIVATE_DIR=%USERPROFILE%\APCoder-demo"
+rem  scripts\my_invoices.bat: the same, in another folder, to try invoices of your own.
+if "%AP_MY_INVOICES%"=="1" set "AP_PRIVATE_DIR=%USERPROFILE%\APCoder-my-invoices"
 rem  A demo: it never cleans up your own AP Coder folder or moves its desktop shortcut (B-1510).
 set "AP_DEMO=1"
 rem  The per-user settings (the reviewer name, the installs) as a copy for the demo, kept beside the real

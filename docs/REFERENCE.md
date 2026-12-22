@@ -229,6 +229,7 @@ No page sets these and a pilot needs none of them; each is read from the environ
 | `AP_DEVELOPER_TOOLS` | developers | `1` shows the developers' pages on this computer (Learning → Readers, the training data, What's new for developers), as the switch on Settings → About does; shown as on there, never saved |
 | `AP_ENV_FILE` | the dashboard, set by `--env-file` | the .env the dashboard reads again for every page; else the data folder's, then the current folder's, then the project's |
 | `AP_DEMO` | `scripts/demo.bat`, `scripts/demo.command` | `1` with `AP_PRIVATE_DIR` naming a folder of its own: the live demo (`docs/DEMO_RUN_SHEET.md`). A new folder opens ready to give, without signing in (never the laptop's own folder), and has the Time saved page (/time-saved, with the time each invoice was open on the review screen: recorded in a demo only) |
+| `AP_MY_INVOICES` | `scripts/my_invoices.bat`, `scripts/my_invoices.command` | `1` makes the demo's launcher use the folder `APCoder-my-invoices` instead of `APCoder-demo`, to try invoices of your own ([PILOT.md](PILOT.md#try-ten-of-your-own-invoices)) |
 | `AP_DEMO_MODELS` | the release check | `1`: the live demo asks LM Studio's models too; it asks none by default, so it goes the same on every laptop |
 | `AP_READ_PAGES` | the benchmark, developers | how many pages of a file are read on this computer (default 60: the first ones and the last five) |
 | `AP_OCR_ENGINE` | the benchmark | forces the OCR engine (`ppocrv4` or `ppocrv5`); default: PP-OCRv4 when its models are there |

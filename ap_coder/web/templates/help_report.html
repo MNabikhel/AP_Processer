@@ -53,6 +53,14 @@
     {% endif %}
   </section>
 
+  {% if not server_mode %}
+  <section class="card">
+    <h4><span class="ms" aria-hidden="true">fact_check</span> 4. How the reading did</h4>
+    <p class="muted">What was read right on the invoices you approved, and what you corrected; with a version to pass on, counts only.</p>
+    <a class="btn" href="/reading-report">Open the report</a>
+  </section>
+  {% endif %}
+
   <section class="card">
     <h4><span class="ms" aria-hidden="true">description</span> If AP Coder would not start, or a page went wrong</h4>
     {% if logs %}

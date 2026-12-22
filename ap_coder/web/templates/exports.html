@@ -29,6 +29,10 @@
 <section class="card"><div class="row"><span>How long did these invoices take, and how long by hand?</span>
   <a class="btn" href="/time-saved"><span class="ms" aria-hidden="true">schedule</span>See the time saved</a></div></section>
 {% endif %}
+{% if own_approved %}{# the same demo, with invoices of one's own in it (pages/reading_report.py) #}
+<section class="card"><div class="row"><span>You approved invoices of your own: what did AP Coder read right?</span>
+  <a class="btn" href="/reading-report"><span class="ms" aria-hidden="true">fact_check</span>How the reading did</a></div></section>
+{% endif %}
 
 <section class="card" id="ready">
   <h4>Ready to export</h4>

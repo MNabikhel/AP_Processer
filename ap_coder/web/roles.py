@@ -240,6 +240,7 @@ RULES: dict[tuple[str, str], str] = {
         "POST /insights/assumptions",
         # A demo's only (D-440): 404 on a server, whoever asks
         "GET /time-saved", "POST /time-saved/assumptions", "POST /time-saved/open/{invoice_id:int}",
+        "GET /reading-report", "GET /reading-report/counts.txt",  # 404 on a server too (D-452)
         "GET /settings", "GET /settings/{tab}", "GET /settings/azure-check", "POST /settings/azure-check",
         "POST /settings/azure-check/test", "POST /settings/review",
         "POST /settings/data/open-folder", "POST /help/report/open-logs", "POST /settings/data/backup",

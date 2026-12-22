@@ -5,6 +5,8 @@
 # at a time). "Start the demo again", at the foot of the menu, puts it back to its beginning. The run sheet:
 # docs/DEMO_RUN_SHEET.md.
 export AP_PRIVATE_DIR="$HOME/APCoder-demo"
+# scripts/my_invoices.command: the same, in another folder, to try invoices of your own.
+if [ "$AP_MY_INVOICES" = "1" ]; then export AP_PRIVATE_DIR="$HOME/APCoder-my-invoices"; fi
 # A demo: it never cleans up your own AP Coder folder or moves its desktop shortcut (B-1510).
 export AP_DEMO=1
 # The per-user settings (your name, the installs) as a copy for the demo, kept beside the real file (B-1505).

@@ -2,6 +2,7 @@
 
 Files: ``exports`` (Excel and CSV; ``export_layout``: a CSV of your own), JD Edwards (below), ``stamp``
 (approval-stamped PDFs) and ``hub`` (the finance hub feed). Reports: ``insights``, ``time_saved`` (the demo's page),
+``reading_report`` (how the reading did on your own invoices),
 ``spend``, ``accruals`` (month-end), ``controls`` (internal audit), ``dupaudit`` (duplicate payments), ``statements``
 (vendor statements), ``recurring`` (regular vendors), ``directory`` and ``search`` (the invoice directory);
 ``registers`` reads the ERP's invoice register, ``journal`` its past invoice coding; ``import_specs``: the columns each

@@ -34,6 +34,8 @@ needs more checking.
 
 - **The wait:** a second or two for a PDF made by a computer, often 10 to 30 seconds a page for a scan or a photo.
 - **It will need a person:** a new supplier has no past coding, and approving it takes **Approve anyway** with a reason.
+- **Several of their own:** in a folder of their own, with a report of what was read right
+  ([PILOT.md](PILOT.md#try-ten-of-your-own-invoices)).
 - **A statement, a quote, a locked or damaged file, the same invoice twice:** the page says so.
 - **Their file stays on this computer**, even after **Start the demo again**. If it is a real invoice, close AP Coder and
   delete the `APCoder-demo` folder after the meeting.

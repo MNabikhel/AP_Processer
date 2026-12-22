@@ -94,7 +94,7 @@ def add_open_time(store: Store, invoice_id: int, visit: str, seconds: float) -> 
         store.set_setting(OPEN_SETTING, json.dumps(times))
 
 
-def _read_seconds(meta: dict[str, Any]) -> float | None:
+def read_seconds(meta: dict[str, Any]) -> float | None:
     """How long AP Coder took to read an invoice, the page reader's own reading included. None: not measured (the ready
     made demo invoices of ``ops/demo.load_demo`` come with typical figures, not measured ones)."""
     timings = meta.get("timings_seconds")
@@ -122,7 +122,7 @@ def compute(store: Store, a: Assumptions) -> dict[str, Any]:
     for light in store.list_invoices_full():
         if light["status"] != APPROVED:
             continue
-        read, visits = _read_seconds(light["meta"]), times.get(str(light["id"]))
+        read, visits = read_seconds(light["meta"]), times.get(str(light["id"]))
         if read is None or not visits:
             untimed += 1
             continue
