@@ -1462,7 +1462,7 @@ AMOUNT_COLUMN = 0.04  # a row's amount ends this close to the amount column's ri
 
 # A tax's or a total's row in a table read without its headings, in any wording ("Umsatzsteuer 19 %", "Steuerbasisbetrag
 # USt. 7%", "GST 5%", "Positionssumme", "Rechnungssumme netto", "Total TTC"): no line.
-_TAX_ROW = re.compile(r"\b(?:tax(?:es)?|gst|hst|pst|qst|tps|tvq|tvh|rst|vat|tva|ust|mwst|iva|btw|ppn)\b|"
+_TAX_ROW = re.compile(r"\b(?:tax(?:es)?|[ghpqr]\.?s\.?t|t\.?p\.?s|t\.?v\.?[qhp]|vat|tva|ust|mwst|iva|btw|ppn)\b|"
                       r"steuer|summe|gesamt|\btotal|totaal|\bsomme\b|\bnetto\b|\bbrutto\b|betrag\b|\bh\.?t\.?$|\bttc\b|"
                       r"amount\s*due|balance\s*due|solde\s*(?:du|a\s*payer)\b")  # fmt: skip
 

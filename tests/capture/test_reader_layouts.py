@@ -244,6 +244,19 @@ def test_the_lines_of_every_site_are_read_when_the_sites_totals_prove_them(tmp_p
     assert amounts == [200.0, 50.0, 120.0, 30.0] if second == "$150.00" else amounts[:2] == [200.0, 50.0]
 
 
+@pytest.mark.parametrize("taxes", [[("H.S.T. @ 13%", "$52.00")], [("G.S.T. 5%:", "$20.00"), ("P.S.T. 8%:", "$32.00")],
+                                   [("T.V.H. 13 %", "$52.00")]])  # fmt: skip
+def test_the_taxes_added_up_under_the_subtotal_are_no_group_of_lines(tmp_path, taxes):
+    """B-3993: "H.S.T. @ 13%" over "Tax Total" was taken for a second site over its total (B-4107): the tax was a line,
+    and the lines no longer added up."""
+    path = _bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Description", "Amount"), ("Bin service", "$250.00"), ("Recycling", "$150.00"), ("Net amount", "$400.00"),
+        *taxes, ("Tax Total", "$52.00"), ("Total (incl. tax)", "$452.00")))  # fmt: skip
+    for tables in (False, True):  # from the words' places alone, and with the PDF's own tables
+        result = analyze(path, ocr=False, today=TODAY, tables=tables)
+        assert [li.amount for li in result.line_items] == [250.0, 150.0]
+
+
 def test_one_label_under_its_value_with_a_quote_number_under_the_next(tmp_path):
     """A scan's tilt runs most of a labels-under grid's labels into one line, so the page is not seen to print its
     labels under their values; "Inv # / No de facture" still has its number just over it, and the number under it is
