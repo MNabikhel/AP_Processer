@@ -235,6 +235,7 @@ RULES: dict[tuple[str, str], str] = {
     **_rules(
         SETTINGS,
         "POST /process/open-folder", "POST /demo/load", "POST /demo/remove",
+        "POST /demo/samples", "POST /demo/restart",  # the live demo's: refused anywhere else
         "POST /exports/layout", "POST /exports/layout/preview",
         "POST /insights/assumptions",
         "GET /settings", "GET /settings/{tab}", "GET /settings/azure-check", "POST /settings/azure-check",

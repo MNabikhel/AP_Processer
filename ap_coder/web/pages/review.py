@@ -61,6 +61,7 @@ from ap_coder.web.core import (
     flash_message,
     get_settings,
     get_store,
+    in_live_demo,
     invoice_dir,
     keying_to_set_up,
     local_url,
@@ -458,6 +459,8 @@ def review_page(request: Request, tab: str = "review", show: str = "all", q: str
     # The queue's invoices only (in review, parked, waiting for a second approval), and the others counted: a year of
     # approved invoices is not read on every visit (D-110). The tabs only show their counts: a few seconds behind
     # (B-1738); the first start's page counts its steps by them: exact.
+    if in_live_demo(store) and not store.has_invoices():  # the demo begins by adding its invoices
+        return RedirectResponse("/process", status_code=303)
     if reference is None or not store.has_invoices():
         return _getting_started(request, store, store.status_counts())
     counts = store.status_counts(settled=True)

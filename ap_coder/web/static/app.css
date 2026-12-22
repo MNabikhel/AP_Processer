@@ -497,6 +497,8 @@ pre {white-space: pre-wrap; overflow-wrap: anywhere; background: var(--lg-head);
 .rail-foot {flex: none; padding: 10px 0 12px 10px; border-top: 1px solid var(--lg-hairline); background: var(--lg-surface);
   display: flex; flex-direction: column; gap: 8px;}
 .rail-demo {margin: 0;}
+.rail-restart {margin: 0 0 10px;}
+.rail-restart .btn {width: 100%;}
 /* Keyboard: the first Tab of every page offers to skip the rail */
 .skip {position: absolute; left: 8px; top: -48px; z-index: 100; padding: 8px 14px; border-radius: var(--lg-r);
   background: var(--lg-surface); color: var(--lg-text); box-shadow: var(--lg-focus); font-weight: 500;}

@@ -29,6 +29,12 @@ Each sample has three files with the same name:
 With the sample GL and tax setup only (`data/`, no purchase orders or vendor list), every sample passes the controls with no errors. Only the US
 invoice raises a warning (`TAX_NON_CANADIAN`).
 
+## The live demo
+
+`scripts/demo.bat` (Windows) or `scripts/demo.command` (Mac, Linux) opens a demo that reads eight of these PDFs and
+one of `demo_day/`, with their dates moved to the last few days. `live_demo_history.csv` is the made-up past coding of
+the same suppliers it learns from (`ap_coder/ops/live_demo.py`, `docs/DEMO_RUN_SHEET.md`).
+
 ## Regenerating the files
 
 ```

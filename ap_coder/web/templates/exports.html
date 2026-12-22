@@ -410,7 +410,7 @@
   {% endif %}
 </section>
 {% endset %}
-{% if simple_screens %}
+{% if simple_screens and not live_demo %}
 <details class="card expander" id="tools"{% if tools_open %} open{% endif %}>
   <summary><span class="ms" aria-hidden="true">build</span>Other formats and tools</summary>
   {% if ready %}{{ format_tabs() }}{% endif %}

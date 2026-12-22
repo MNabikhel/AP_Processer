@@ -18,6 +18,7 @@ pages:
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import datetime as dt
 import email.utils
 import getpass
@@ -48,7 +49,7 @@ from ap_coder.core import envfile, import_lock, paths, problems
 from ap_coder.core.config import Settings, process_var
 from ap_coder.core.store import Store, default_db_path, reports
 from ap_coder.core.store.sign_in import LAPTOP, LAPTOP_IDLE_SECONDS, SIGN_IN
-from ap_coder.ops import health, offline
+from ap_coder.ops import health, live_demo, offline
 from ap_coder.web import core, identity, roles
 from ap_coder.web.errors import FriendlyErrors
 from ap_coder.web.identity import THIS_COMPUTER, Identity, from_this_computer, is_this_computer
@@ -390,7 +391,9 @@ def start_background_work(settings_factory: Callable[[], Settings], store: Store
     from ap_coder.coding.bulk import RECHECK_LEASE, QueueRecheck
     from ap_coder.erp import jde_sync
 
-    reader = page_worker.start_background(settings_factory, lambda: store, cache_dir=core.cache_dir(store))
+    reader = None  # (the live demo asks no model)
+    if not live_demo.models_off(store):
+        reader = page_worker.start_background(settings_factory, lambda: store, cache_dir=core.cache_dir(store))
     # The optional Azure check (Settings → Reading): it does nothing while it is off, the default.
     azure = azure_check.start_background(settings_factory, lambda: store)
     # The JD Edwards API's nightly sync and voucher queue (D-104): nothing while both its steps are off.
@@ -411,6 +414,16 @@ def start_background_work(settings_factory: Callable[[], Settings], store: Store
     # every process, the Vendors page's totals as the others, B-2050)
     store.background_answers = True
     return reader, azure, jde, recheck, bulk, Runner(lambda: store).start(), Refresher(lambda: store).start()
+
+
+def _without_models(settings_factory: Callable[[], Settings]) -> Callable[[], Settings]:
+    """The settings with no chat model asked: the live demo's (``ops/live_demo.py``)."""
+
+    def without() -> Settings:
+        settings = settings_factory()
+        return dataclasses.replace(settings, llm=dataclasses.replace(settings.llm, provider="off"))
+
+    return without
 
 
 def create_app(settings: Settings | None = None, store: Store | None = None, *, address: str = "127.0.0.1",
@@ -440,6 +453,8 @@ def create_app(settings: Settings | None = None, store: Store | None = None, *, 
     if laptop:  # its owner's working day, not the server's 30 minutes
         store.session_idle = LAPTOP_IDLE_SECONDS
     settings_factory: Callable[[], Settings] = (lambda: settings) if settings is not None else EnvSettings()
+    if settings is None and live_demo.models_off(store):
+        settings_factory = _without_models(settings_factory)
     lifespan = _lifespan(store, settings_factory, server=server, background=background, start_reader=start_reader)
     off = {"telemetry": dict(NO_TELEMETRY)} if "telemetry" in inspect.signature(FastAPI).parameters else {}
     app = FastAPI(title="AP Coder", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan, **off)

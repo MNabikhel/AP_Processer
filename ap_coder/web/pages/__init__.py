@@ -204,6 +204,7 @@ PINNED = {"settings", "help"}  # at the rail's foot, always on screen
 # address still opens.
 SIMPLE_MAIN: tuple[str, ...] = ("review", "process", "exports", "search", "learning", "rules")
 SIMPLE_SETUP: tuple[str, ...] = ("accounts", "jde_files", "vendors", "activity", "settings")
+DEMO_MAIN: tuple[str, ...] = ("review", "process", "exports")  # all of the live demo's (``core.in_live_demo``)
 SIMPLE_KEYS = {*SIMPLE_MAIN, *SIMPLE_SETUP, "help"}
 # With JD Edwards (Settings → About, ``core.jde_shown``) and in Simple screens, in every menu and page title: JD
 # Edwards' own words (a supplier, not a vendor), and the exports are what AP keys into it (``core.page_meta``).

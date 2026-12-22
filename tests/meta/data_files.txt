@@ -38,6 +38,7 @@ samples/ground_truth/prairie_SK_GST_PST_PNS-104882.json
 samples/ground_truth/redriver_MB_GST_RST_RRO-55821.json
 samples/harbourview_NS_HST_HPS-2026-0347.pdf
 samples/laurentides_QC_TPS_TVQ_SIL-4471.pdf
+samples/live_demo_history.csv
 samples/montroyal_QC_TPS_TVQ_ACMR-2026-1187.pdf
 samples/northwind_ON_HST_CN-2026-0047.pdf
 samples/northwind_ON_HST_NW-2026-0912.pdf

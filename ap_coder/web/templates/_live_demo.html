@@ -1,0 +1,25 @@
+{# Add invoices in the live demo (ops/live_demo.py): its next step, and what in it is made up. Needs: demo_step. #}
+<section class="card" id="live-demo">
+  <div class="card-head"><h4>{{ "Next: the same supplier's next invoice" if demo_step == "next" else "Sample invoices" }}</h4>
+    {{ ui.pill("Demo · made-up data", "gray", "science") }}</div>
+  {% if demo_step == "add" %}
+  <p>Eight PDF invoices from eight suppliers across Canada. AP Coder reads each one now, on this computer, then suggests
+    its accounts and checks its taxes.</p>
+  <form method="post" action="/demo/samples" data-job="/process/status" class="row">
+    <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">play_arrow</span>Add the sample invoices</button>
+  </form>
+  {% elif demo_step == "review" %}
+  <p>The sample invoices are added. Correct and approve Pacific Office Supply's invoice PO-77120 in the review queue, then
+    come back here for its next one.</p>
+  {% elif demo_step == "next" %}
+  <p>You approved PO-77120 from Pacific Office Supply. Here is the invoice it sends next: see what AP Coder learned.</p>
+  <form method="post" action="/demo/samples" data-job="/process/status" class="row">
+    <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">play_arrow</span>Add its next invoice</button>
+  </form>
+  {% else %}
+  <p>Every sample invoice is added. Approve what is left, or export what you approved to Excel.</p>
+  <div class="row"><a class="btn primary" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>Go to Exports</a></div>
+  {% endif %}
+  <p class="muted small">The companies and amounts are made up, and the invoices are dated in the last few days. The suggested
+    accounts come from a sample history of 33 past invoice lines, loaded as a company would load its own.</p>
+</section>
