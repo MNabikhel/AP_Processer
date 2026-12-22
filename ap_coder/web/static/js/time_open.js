@@ -9,7 +9,9 @@ const visit = String(Date.now());
 let seconds = 0;
 let last = 0; // counted up to here
 let active = 0; // the last sign of somebody
-let gone = document.hidden; // in a tab not looked at yet, or left for another page: nothing counts until it is shown
+// in a tab not looked at yet, or left for another page: nothing counts until it is shown. One that was in front, by the
+// browser's own record, and left while it loaded is a look at another tab.
+let gone = document.hidden && !performance.getEntriesByType("visibility-state").some((e) => e.name === "visible");
 let kept = 0; // the seconds AP Coder answered that it has
 
 function count() {

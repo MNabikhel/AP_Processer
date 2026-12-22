@@ -97,6 +97,32 @@ def test_the_page_says_so_with_nothing_approved_then_compares_and_its_assumption
         assert post(client, f"/time-saved/open/{invoice}", wrong).status_code == 400
 
 
+def test_a_measured_time_is_never_said_as_less_than_it_was(demo):
+    """B-4345: 42.4 seconds were said as "42 seconds", and two such invoices as less than they took together."""
+    invoice = add(demo)
+    time_saved.add_open_time(demo, invoice, "1", 39.4)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    page = client_for(demo).get("/time-saved").text
+    assert "1 invoice took <b>43 seconds</b> with AP Coder" in page
+    assert "<b>43 seconds</b></div>" in page and "<b>43 seconds</b><div" in page and "on screen 40 seconds" in page
+
+
+def test_the_page_says_how_much_of_a_long_break_counts_and_who_is_left_out(demo):
+    """B-4346: "a longer break is not counted", when its first 5 minutes are; and of several invoices left out, "it
+    was approved from the queue"."""
+    client = client_for(demo)
+    for number in ("Q-1", "Q-2"):
+        demo.approve_invoice(add(demo, invoice_number=number), gt(), "Sam", bulk=True)
+    page = client.get("/time-saved").text
+    assert "2 approved invoices left out" in page and "because it was" not in page
+    invoice = add(demo)
+    time_saved.add_open_time(demo, invoice, "1", 10.0)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    page = " ".join(client.get("/time-saved").text.split())
+    assert "only the first 5 min count" in page and "a longer break is not counted" not in page
+    assert "because it was" not in page
+
+
 def test_the_estimate_is_a_range_and_the_saving_said_is_never_more_than_it_shows(demo):
     """D-443: the low end holds only the published seconds. With AP Coder slower than it, "no time saved" is said."""
     client = client_for(demo)
@@ -227,6 +253,25 @@ def test_in_a_browser_a_long_break_is_not_counted(demo, chromium):
         wait_until(page, lambda: counted(demo, behind) >= 8)
     assert 318 <= counted(demo, invoice) <= 330
     assert 8 <= counted(demo, behind) <= 20
+
+
+def test_in_a_browser_an_invoice_left_while_it_loads_counts_once_the_person_is_back(demo, chromium):
+    """B-4344: opened in front, then another tab at once, before the page's scripts ran: it was taken for a tab nobody
+    had looked at, and the time until the person came back was left out."""
+    invoice = add(demo)
+    with browser_on(chromium, client_for(demo).app) as (browser, base):
+        page = browser.new_page()  # (in front: the browser's own record says so; the page is told it is hidden)
+        page.add_init_script('Object.defineProperty(document, "hidden", { value: true, configurable: true })')
+        page.goto(f"{base}/review/{invoice}")
+        settle(page)
+        page.wait_for_timeout(6000)  # longer than a send is apart: what is counted from the return alone is under 5 s
+        assert counted(demo, invoice) == 0
+        page.evaluate("""() => {
+            Object.defineProperty(document, "hidden", { value: false, configurable: true });
+            document.dispatchEvent(new Event("visibilitychange"));
+        }""")
+        wait_until(page, lambda: counted(demo, invoice) > 0)
+    assert counted(demo, invoice) >= 6
 
 
 def test_in_a_browser_a_time_not_saved_is_sent_again(demo, chromium):
