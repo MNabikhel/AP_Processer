@@ -41,7 +41,7 @@ from .reader import (
     sign_to_confirm,
     without_account_rows,
 )
-from .reader.progress import layout_rows, read_progress
+from .reader.progress import progress_billing
 from .types import (
     AMOUNT_FIELDS,
     BESIDE_ANOTHER_LABEL,
@@ -910,7 +910,7 @@ def _held_back_total(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
     before the holdback, the work this period and its taxes, which the coding takes (D-274), printed or not. Whether it
     or the amount due after the holdback is posted is AP's call, so a person checks it, as a total printed above a
     holdback is (D-47, B-2492, B-2946). One read as that keeps its reading."""
-    progress = read_progress(layout_rows(layout))
+    progress = progress_billing(layout)
     if not progress or not progress["adds_up"] or progress["release"] or not (progress["holdback"] or 0) > 0:
         return
     total = round(progress["this_period"] + sum(progress["taxes"].values()), 2)

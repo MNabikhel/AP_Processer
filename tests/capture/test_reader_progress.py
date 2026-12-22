@@ -75,6 +75,75 @@ def test_the_gst_on_the_work_less_the_holdback_adds_up_too():
         60000.0, {"GST": 2700.0}, 56700.0, True)  # fmt: skip
 
 
+@pytest.mark.parametrize(
+    "holdback",
+    ["Lien Holdback 10%", "Less: 10% Statutory Holdback", "Builders Lien Holdback (10%)", "Current Holdback (10%)",
+     "Holdback This Period 10%", "Holdback Retained 10%"],
+)  # fmt: skip
+@pytest.mark.parametrize("work", ["Total This Period", "Gross Billing", "Total Current Billing", "Current Work"])
+def test_a_billing_is_read_whatever_its_work_and_its_holdback_are_called(tmp_path, work, holdback):
+    """B-3919: "Lien holdback 10%" was no holdback, and "Total this period" the invoice's total: the net after the
+    holdback was read as a verified subtotal and the work as a verified total, with nothing said."""
+    from ap_coder.capture import analyze
+
+    rows = [(work, "$87,145.67"), (holdback, "($8,714.57)"), ("GST 5%", "$4,357.28"), ("Net Amount Due", "$82,788.38")]
+    items = list(HEAD)
+    for n, (label, amount) in enumerate(rows):
+        items += [(330, 300 + 16 * n, label), (480, 300 + 16 * n, amount)]
+    fields = analyze(text_pdf(tmp_path, items), tables=False).fields
+    assert (fields["subtotal"].value, fields["gst_amount"].value) == (87145.67, 4357.28)
+    assert (fields["grand_total"].value, fields["grand_total"].status) == (91502.95, "check")
+
+
+def test_the_net_after_the_holdback_is_not_the_subtotal(tmp_path):
+    """The GST charged on the net, itself printed as "Subtotal": the work this period is the subtotal, for the coding
+    too, and the lines are not taken down by the holdback."""
+    read = read_progress(["Total This Period   101,400.00", "Current Holdback (10%)   (10,140.00)",
+                          "Subtotal   91,260.00", "Add HST 13%   11,863.80",
+                          "Total Due This Invoice   103,123.80"])  # fmt: skip
+    assert (read["this_period"], read["holdback"], read["taxes"], read["amount_due"], read["adds_up"]) == (
+        101400.0, 10140.0, {"HST": 11863.8}, 103123.8, True)  # fmt: skip
+
+
+@pytest.mark.parametrize("before", ["Less previous certificates for payment", "Less previous payments",
+                                    "Less previous applications"])  # fmt: skip
+def test_an_application_worked_out_to_date_bills_its_net_and_never_the_work_before(tmp_path, before):
+    """B-3920: a G702 that holds back 10% of all the work to date and takes off what was certified before, net of its
+    own holdback: 200,000.00 less 20,000.00 less 90,000.00 is the 90,000.00 billed. The work to date less those
+    certificates (110,000.00) was taken for the work this period, 10,000.00 more than was done, and coded so."""
+    from ap_coder.capture import analyze
+
+    rows = [("1. Contract sum to date", "500,000.00"), ("2. Total completed and stored to date", "200,000.00"),
+            ("3. Less holdback 10%", "20,000.00"), ("4. Total earned less holdback", "180,000.00"),
+            (f"5. {before}", "90,000.00"), ("6. Net amount this claim", "90,000.00"), ("7. GST 5%", "4,500.00"),
+            ("8. Current payment due", "94,500.00")]  # fmt: skip
+    assert read_progress(_rows(tmp_path, rows))["adds_up"] is False
+    items = list(HEAD)
+    for n, (label, amount) in enumerate(rows):
+        items += [(50, 200 + 16 * n, label), (480, 200 + 16 * n, amount)]
+    fields = analyze(text_pdf(tmp_path, items, name="to_date.pdf"), tables=False).fields
+    assert (fields["subtotal"].value, fields["gst_amount"].value) == (90000.0, 4500.0)
+    assert (fields["grand_total"].value, fields["grand_total"].status) == (94500.0, "check")
+
+
+def test_the_contract_and_the_work_to_date_are_never_the_total(tmp_path):
+    """B-3921: a holdback release under its contract's figures: "Total contract value" was read as the
+    invoice's total."""
+    from ap_coder.capture import analyze
+
+    items = list(HEAD)
+    for n, (label, amount) in enumerate([("Total contract value", "827,500.00"), ("Total billed to date", "827,500.00"),
+                                         ("Holdback retained to date", "82,750.00")]):  # fmt: skip
+        items += [(50, 180 + 13 * n, label), (270, 180 + 13 * n, amount)]
+    items += [(50, 240, "Description"), (480, 240, "Amount"), (50, 258, "Release of 10% holdback"),
+              (480, 258, "82,750.00")]  # fmt: skip
+    totals = [("Subtotal", "82,750.00"), ("GST 5%", "4,137.50"), ("Total due", "86,887.50")]
+    for n, (label, amount) in enumerate(totals):
+        items += [(330, 300 + 16 * n, label), (480, 300 + 16 * n, amount)]
+    fields = analyze(text_pdf(tmp_path, items), tables=False).fields
+    assert (fields["subtotal"].value, fields["grand_total"].value) == (82750.0, 86887.5)
+
+
 def test_a_billing_whose_amounts_do_not_add_up_is_read_but_said_so():
     """The work to date less the work before is not the work this period, or the amount due is not the work less the
     holdback plus the tax: read, never used (``adds_up`` False)."""

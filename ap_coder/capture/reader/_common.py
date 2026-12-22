@@ -46,7 +46,7 @@ _HEAD = {
     "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars)"),
     "quantity": re.compile(r"^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures)\b"),
     "unit_price": re.compile(r"^(unit\s*price|price|rate|unit\s*cost|net\s*price|prix(\s*unit(?:aire|\.)?)?|taux|p\.?u\.?|cost)(?![a-z0-9])"),
-    "amount": re.compile(r"^(amount|total(?:\s*price)?|montant|line\s*total|ext(?:ended)?\.?\s*(?:price|amount)?|extension|net\s*(?:worth|amount|value)|value|valeur|prix\s*total|fees|honoraires|frais)\b"),
+    "amount": re.compile(r"^(amount|total(?!\s*(?:(?:work\s*)?(?:completed|billed|earned)|previous|contract|to\s*date))(?:\s*price)?|montant|line\s*total|ext(?:ended)?\.?\s*(?:price|amount)?|extension|net\s*(?:worth|amount|value)|value|valeur|prix\s*total|fees|honoraires|frais)\b"),
 }  # fmt: skip
 
 # A line table's amount before tax under a heading that says so ("Net", "Excl. tax", "Before tax", "Pre-tax", "Montant
@@ -88,6 +88,21 @@ def us_address(text: str) -> bool:
 
 
 PREPAID = TAKEN_OFF  # a payment made before the invoice, taken off its total
+
+# A progress billing's words (plain text), for its labels here and in ``progress`` and ``schedule``. A percent as a
+# label prints it: "10%", "(10 %)".
+PCT = r"\(?\s*\d{1,2}(?:[.,]\d{1,2})?\s*%\s*\)?"
+HOLDBACK = r"(?:holdback|hold\s*back|retainage|retention|retenue(?:\s*de\s*garantie)?)"
+# Held back until the work is done: "Less 10% holdback", "Lien holdback 10%", "Less: 10% Statutory Holdback", "Retenue
+# 10 %". Not what is held so far ("Holdback retained to date"), nor one paid out ("Holdback release").
+HELD_BACK = (rf"(?:(?:less|moins|minus|deduct)\s*:?\s*)?(?:{PCT}\s*)?(?:(?:current|new|statutory|legal|"
+             r"(?:(?:builder|construction|mechanic)s?\s*['’]?\s*s?\s*)?lien|construction|contract)\s*)*"
+             rf"(?:{PCT}\s*)?{HOLDBACK}(?!\s*(?:(?:retained|withheld|held)\s*)?(?:to\s*date|releas|invoice|payable|"
+             r"receivable|balance|a\s*ce\s*jour))(?:\s*(?:retained|withheld|deducted|held))?")  # fmt: skip
+# This billing's own, not the contract's nor the work's to date: "this period", "current billing".
+THIS_PERIOD = r"(?:this|current)\s*(?:period|claim|billing|application|draw|month|estimate|certificate)"
+# "Work completed this period" with nothing but its amount after it: a claim's subtotal, or a line's own words.
+WORK_THIS_PERIOD = rf"(?:value\s*of\s*)?work\s*(?:completed|performed|done)\s*{THIS_PERIOD}(?=[\s:$]*(?:[\d(]|$))"
 
 
 def _table_header_line(line: Line, page_lines: list[Line]) -> bool:

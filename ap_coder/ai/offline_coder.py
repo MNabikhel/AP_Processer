@@ -25,7 +25,7 @@ from ..capture.bridge import TAX_FIELD, printed_taxes, said_pages, vendor_record
 from ..capture.confidence import apply_supplier_record, reading_confidence
 from ..capture.reader import us_address
 from ..capture.reader.patterns import OUR_NAMES
-from ..capture.reader.progress import PROGRESS_LINE, layout_rows, read_progress
+from ..capture.reader.progress import PROGRESS_LINE, progress_billing
 from ..capture.types import LIKELY, QUANTITY_NOTE, VERIFIED, CaptureResult, DocLayout, Line
 from ..capture.workflow import (
     apply_header_lessons,
@@ -967,7 +967,7 @@ def _progress_values(values: dict[str, Any], layout: DocLayout | None) -> tuple[
     printed (``reader.progress``, no release): the work this period the subtotal, each tax as printed and no other
     (it adds up without one: a supplier's template reading another layout's spot, B-2949), the total the one before
     the holdback (the work and the taxes), whatever totals the reader chose (its amount due is net of the holdback)."""
-    progress = read_progress(layout_rows(layout)) if layout is not None else None
+    progress = progress_billing(layout) if layout is not None else None
     if not progress or not progress["adds_up"] or progress["release"]:
         return values, None
     taxes = progress["taxes"]
@@ -1124,7 +1124,7 @@ def local_extraction(path: str | Path, layout: DocLayout | None = None) -> Extra
     ocr_conf = [w.conf for w in words if w.source == "ocr"]
     content = f"\n\n{PAGE_BREAK}\n\n".join("\n".join(line.text for line in page.lines) for page in layout.pages)
     return ExtractionResult(
-        progress=read_progress(layout_rows(layout)),  # a progress billing's amounts (D-274)
+        progress=progress_billing(layout),  # a progress billing's amounts (D-274)
         source=str(path),
         model_id=f"local-{layout.source}",
         content=content,

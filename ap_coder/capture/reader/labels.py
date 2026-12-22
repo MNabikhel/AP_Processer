@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from ..types import (
     Line,
 )
+from ._common import HELD_BACK, HOLDBACK, PCT, THIS_PERIOD, WORK_THIS_PERIOD
 
 
 # (regex on plain lowercase text, strength). Regexes match at the label's start.
@@ -85,9 +86,10 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         # de crédit NC-55" (B-2626).
         (r"(?:less\s*:?\s*)?credits?\s*(?:memo\s*|note\s*)?applied|less\s*:?\s*credit\s*(?:memo|note)?|"
          r"credits?\s*appliques?|moins\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit", 0.9),
-        # Held back until the work is done: "Less 10% holdback", "Holdback 10%", "Retenue 10 %", "Less retainage 10%".
-        (r"(?:less\s*:?\s*)?(?:\(?\d{1,2}(?:[.,]\d{1,2})?\s*%\)?\s*)?(?:holdback|retainage|retenue)"
-         r"(?:\s*\(?\d{1,2}(?:[.,]\d{1,2})?\s*%\)?)?", 0.9),
+        # Held back until the work is done: "Less 10% holdback", "Lien holdback this period 10%", "Retenue 10 %".
+        (rf"{HELD_BACK}(?:\s*(?:for\s*)?{THIS_PERIOD})?(?:\s*{PCT})?", 0.9),
+        # One paid out, or held so far ("Holdback release", "Holdback retained to date"): the total is a person's to check.
+        (rf"(?:less\s*:?\s*)?(?:{PCT}\s*)?{HOLDBACK}(?:\s*{PCT})?", 0.9),
     ],
     "tax_total": [
         (r"total\s*(?:sales\s*)?tax(?:es)?\b", 1.0), (r"tax(?:es)?\s*total", 0.95), (r"total\s*des\s*taxes", 1.0),
@@ -232,6 +234,27 @@ MORE_LABELS: dict[str, list[tuple[str, float]]] = {
 for _field, _pats in MORE_LABELS.items():
     LABELS[_field] = [*LABELS[_field], *_pats]
 
+# A progress billing's labels: the work billed this period, before the holdback or less it, the amount due for it, and
+# a tax added ("Add GST 5%").
+BILLING_LABELS: dict[str, list[tuple[str, float]]] = {
+    "subtotal": [
+        (rf"(?:total|gross)\s*(?:amount|value|work|progress)?\s*(?:completed|performed|billed|claimed)?\s*{THIS_PERIOD}", 0.9),
+        (r"gross\s*(?:billing|claim|progress)\b", 0.9), (r"current\s*work\b", 0.8), (WORK_THIS_PERIOD, 0.85),
+        (rf"net\s*(?:billing|claim|before\s*tax(?:es)?|{THIS_PERIOD})\b", 0.9), (r"current\s*amount\s*before\s*tax(?:es)?", 0.95),
+        (rf"(?:amount|total)\s*(?:less|net\s*of|after)\s*{HOLDBACK}", 0.9),
+    ],
+    "grand_total": [
+        (rf"(?:(?:current|net|total)\s*)*(?:payment|amount|balance)?\s*(?:due|payable)\s*(?:for\s*)?{THIS_PERIOD}", 1.0),
+        (r"current\s*(?:payment|amount|balance)\s*(?:due|payable)", 1.0), (r"amount\s*payable", 0.95),
+        (r"total\s*(?:including|incl\.?|with)\s*tax(?:es)?", 0.95),
+    ],
+    **{f"{tax}_amount": [(rf"(?:add|plus)\s*:?\s*(?:{_RATE_FIRST})?(?:{'|'.join(_A(name) for name in names)})", 0.95)]
+       for tax, names in (("hst", ("hst", "tvh")), ("gst", ("gst", "tps")), ("pst", ("pst", "rst", "tvp")), ("qst", ("qst", "tvq")))},
+}  # fmt: skip
+
+for _field, _pats in BILLING_LABELS.items():
+    LABELS[_field] = [*LABELS[_field], *_pats]
+
 # Weak labels (sweep 4): words that name the invoice's number or date on some documents and something else on others.
 # A value read after one is its own evidence pattern ("weak-label-..."): never verified or likely on a real label's
 # measured record. A fallback one (``True``) is read only when no other label for the field is on the document: on a
@@ -285,6 +308,13 @@ DISTRACTORS["tax_total"] += [r"btw\s*[a-z]{2}\s*\d", r"btw\s*prijs", r"u\.?\s?st
                              r"(?:n\s?[°º]|no\b\.?|numero)\s*(?:de\s*)?tva", r"vat\s*(?:no\b|reg|number|id\b|#)"]  # fmt: skip
 
 DISTRACTORS["grand_total"] += [r"totaal\s*excl", r"totale\s*imponibile"]
+
+# The contract's, the work's to date or the work's before the tax, on a progress billing: never what it bills ("Total
+# contract value", "Total completed and stored to date", "Total earned less retainage", "Gross amount this claim").
+DISTRACTORS["grand_total"] += [
+    r"total\s*(?:(?:original|revised|adjusted|current)\s*)?(?:sub\s*-?\s*)?contract", r"total\s*(?:[a-z&]+\s+){0,4}to\s*date",
+    r"total\s*(?:earned|previous)", rf"(?:gross|total)\s*(?:amount|value|work|progress)\s*{THIS_PERIOD}", rf"gross\s*{THIS_PERIOD}",
+]  # fmt: skip
 
 # "TOTAL HST INCL." is the total with the tax in it, not the tax.
 for _field in ("hst_amount", "gst_amount"):

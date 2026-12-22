@@ -67,6 +67,7 @@ from .patterns import (
     _registration_numbers,
     _vendor_names,
 )
+from .progress import billed_totals
 from .spatial import (
     _aligned,
     _below,
@@ -283,14 +284,14 @@ def _date_fit(cands: dict[str, list[Reading]]) -> int:
 
 
 _PREPAYMENT = re.compile(
-    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|holdback|retainage|retenue|depot|acompte|"
+    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|hold\s*back|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
 
 _DISCOUNT = re.compile(
     r".*(discount|escompte|rabais|remise|abschlag|rabatt|abzgl|abzuglich|nachlass|pre\s*-?\s*payment|deposit|"
-    r"payments?\s*(?:applied|received)|holdback|retainage|retenue|depot|acompte|"
+    r"payments?\s*(?:applied|received)|hold\s*back|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
@@ -842,7 +843,7 @@ def _solved_totals(
     printed, before or after a printed total: the totals may add up without it, and it is dropped, but whether the
     total before or after it is posted is still AP's call (D-47). Not a line item's own words ("Holdback release -
     Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). Last, the taxes beside the supplier's number that these
-    totals prove (``_taxes_proven``)."""
+    totals prove (``_taxes_proven``). A progress billing that adds up has its own totals (``_progress_totals``)."""
     rows = [b for item in items for b in item.boxes]
     taken_off = any(
         TAKEN_OFF in r.method
@@ -851,12 +852,45 @@ def _solved_totals(
         for r in cands.get("other_charges", [])
     )
     cands = _solve_totals(cands, line_sum)
+    taken_off = _progress_totals(cands, layout) or taken_off
     if taken_off or any(TAKEN_OFF in r.method for r in cands.get("other_charges", [])):
         for r in cands.get("grand_total", []):
             if TAKEN_OFF not in r.method:
                 r.method += TAKEN_OFF
     _taxes_proven(cands, hits, list(layout.lines()), -1 if credit_printed_positive(layout) else 1)
     return cands
+
+
+def _progress_totals(cands: dict[str, list[Reading]], layout: DocLayout) -> bool:
+    """The totals of a progress billing that holds part of it back and adds up as printed (``progress``), first in
+    ``cands``: the work this period the subtotal, its taxes, and the total before the holdback, as the coding takes
+    them (D-274); of one worked out to date, the net it bills and its amount due. Whatever the solver chose adds up
+    another way: the net after the holdback a subtotal, the work a total. Each where it is printed; a total printed
+    nowhere has no box. Whether it is one."""
+    billing = billed_totals(layout)
+    if billing is None or credit_printed_positive(layout):
+        return False
+    said = {"subtotal": billing["subtotal"], "grand_total": billing["grand_total"],
+            **{f"{name.lower()}_amount": tax for name, tax in billing["taxes"].items()}}  # fmt: skip
+    for field in ("subtotal", *_TAX_FIELDS, "other_charges", "grand_total"):
+        if field not in said:
+            cands[field] = []  # (it adds up without: a tax it does not print, the holdback)
+            continue
+        value, read = said[field], cands.get(field, [])
+        first = next((r for r in read if abs(r.value - value) < 0.005), None) or _printed_as(field, value, layout)
+        cands[field] = [first, *[r for r in read if r is not first]]
+    return True
+
+
+def _printed_as(field: str, value: float, layout: DocLayout) -> Reading:
+    """The reading of an amount a progress billing's rows say, where the page prints it last."""
+    for line in reversed(list(layout.lines())):
+        for amount, a, b in _amounts_in(line.text):
+            if abs(abs(amount) - abs(value)) < 0.005 and looks_like_money(line.text[a:b]):
+                words = _span_words(line, a, b)
+                return Reading(field, value, line.text[a:b].strip(), _boxes(words), 0.8 * _min_conf(words),
+                               "progress" + UNMEASURED)  # fmt: skip
+    return Reading(field, value, f"{value:,.2f}", [], 0.6, "progress" + UNMEASURED)
 
 
 # Terms printed as a sentence with no label (plain text): "15 days from date of invoice.", "15 jours suivant la date de
