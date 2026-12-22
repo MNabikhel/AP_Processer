@@ -789,7 +789,7 @@ def _labels_a_customer(page: PageLayout) -> bool:
         p = plain(line.text).strip()
         if _names_the_customer(p):
             beside = [plain(o.text) for o in _right_of(page.lines, line)[:1]]
-            if not any(re.fullmatch(r"\W*[a-z]{0,3}-?\d[\d-]*", v) for v in (p.partition(":")[2], *beside)):
+            if not any(re.fullmatch(r"\W*[a-z]{0,6}[\s-]?\d[\w-]*", v) for v in (p.partition(":")[2], *beside)):
                 return True
     return False
 
