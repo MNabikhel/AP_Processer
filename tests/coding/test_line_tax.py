@@ -422,6 +422,29 @@ def test_a_closer_reading_the_cells_explain_line_by_line_is_sure(cells, legend, 
     assert not any(line_tax.tax_guessed(li) for li in got)
 
 
+@pytest.mark.parametrize("province, cells, legend, amounts, gst, provincial", [
+    ("QC", ["T", "T", "E"], "Codes de taxe : T = taxable, E = TPS exonérée", (10.10, 20.30, 15.0), 1.53, 3.03),
+    ("QC", ["T", "T", "E"], "Codes de taxe : T = taxable, E = TVQ exonérée", (10.10, 20.30, 15.0), 1.53, 3.03),
+    ("MB", ["T", "E", "T", "T", "E"], "Tax codes: T = taxable, E = PST exempt",
+     (4118.17, 1850.0, 111.93, 80.52, 120.34), 215.54, 301.75),
+    ("MB", ["Taxable", "GST exempt", "Taxable", "Taxable", "GST exempt"], "",
+     (4118.17, 1850.0, 111.93, 80.52, 120.34), 215.54, 301.75),
+])  # fmt: skip
+def test_tax_rounded_line_by_line_adds_up_as_the_plain_reading_has_it(
+        province, cells, legend, amounts, gst, provincial):  # fmt: skip
+    """B-3918: a line with no tax at all marked exempt from one, the others charged tax rounded line by line (0.51 and
+    1.02 on 10.10 and 20.30, where 5% of 30.40 is 1.52). The plain reading makes the tax charged, as the Tax check works
+    it out; taken as wrong, the closer one put the GST on the exempt line, or left every line to check."""
+    kind, rate = ("QST", 0.09975) if province == "QC" else ("PST", 0.07)
+    lines = [_line(k, a, description=f"Item {k}") for k, a in enumerate(amounts, 1)]
+    subtotal = round(sum(amounts), 2)  # (what each tax was charged on is not known yet: the whole subtotal)
+    taxes = [_tax("GST", round(gst / subtotal, 6), subtotal, gst),
+             _tax(kind, round(provincial / subtotal, 6), subtotal, provincial, province)]  # fmt: skip
+    got = prefill(lines, taxes, cells, parse_legend(legend), rate_for=lambda t, _p: 0.05 if t == "GST" else rate).lines
+    assert [tax_code_of(li) for li in got] == [f"GST+{kind}" if c.startswith("T") else "EXEMPT" for c in cells]
+    assert not any(line_tax.tax_guessed(li) for li in got)
+
+
 def test_a_rate_printed_with_one_decimal_is_not_zero_rated():
     """B-2541: the "0%" at the end of "5.0%" or "13.0%" read as zero-rated, so a legend "G = GST 5.0%" gave every
     line the code ZERO; a rate of 0% or 0.0% still is zero-rated."""

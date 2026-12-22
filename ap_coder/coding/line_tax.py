@@ -33,7 +33,7 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from .money import CENT, PRINTED_BASE, half_up, in_cents, nil, solver_cents, tax_right, times, within
+from .money import CENT, PRINTED_BASE, add_up, half_up, in_cents, nil, solver_cents, tax_right, times, within
 from .tax import CANADIAN_TAX_TYPES, LAWFUL_OTHER_RATES, REGIME, TAX_TYPES
 
 EXEMPT, ZERO_RATED, OUT_OF_SCOPE = "exempt", "zero_rated", "out_of_scope"
@@ -799,19 +799,25 @@ def _cells(lines: Sequence[Any], printed: Sequence[str] | None, legend: dict[str
 
 
 def _adds_up(done: Prefill, tax_lines: Sequence[Any], rate_for: Callable[[str, str], float | None] | None) -> bool:
-    """Whether the lines each tax charged is on make it, and no line carries one that is not charged."""
+    """Whether the lines each tax charged is on make it, and no line carries one that is not charged: as the solver
+    holds them to a tax's base, or as the Tax check works a tax out rounded line by line (``tax_right``): a cent of tax
+    is 20 cents of base at 5%, more than the solver allows a few lines (B-3918)."""
     charged = charged_types(tax_lines)
     carried = [(float(_get(li, "amount") or 0), _get(li, "taxes_applied") or []) for li in done.lines]
     if any(t not in charged for _, taxes in carried for t in taxes):
         return False
     for tax_type in charged:
-        on = sum(amount for amount, taxes in carried if tax_type in taxes)
+        amounts = [amount for amount, taxes in carried if tax_type in taxes]
+        on = sum(amounts)
         bases = [_charged_on(tax_type, tax_lines, rate_for)]
         charging = _charging(tax_type, tax_lines)
         # The rate in force too: one worked out from the whole subtotal can look like another (``settled_tax_lines``)
         if len(charging) == 1 and rate_for is not None and tax_type != "OTHER":
             if rate := rate_for(tax_type, str(_get(charging[0], "province") or "")):
                 bases.append((float(_get(charging[0], "tax_amount") or 0) / rate, rate))
+        tax = sum(float(_get(t, "tax_amount") or 0) for t in charging)
+        if tax_right(tax, (add_up(times(a, rate) for a in amounts) for _, rate in bases)):
+            continue
         if all(abs(half_up(on - base)) * 100 > solver_cents(len(carried), rate or 0.05) for base, rate in bases):
             return False
     return True
