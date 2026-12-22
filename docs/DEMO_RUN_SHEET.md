@@ -33,7 +33,7 @@ are clean ones, and you know them: the time measured is a demonstration, not a f
 
 - **The wait:** a second or two for a PDF made by a computer, often 10 to 30 seconds a page for a scan or a photo.
 - **No paper at hand?** After step 5, **Add invoices** → **Add two harder ones: a scan and a photo**: about half a minute,
-  then the page says what was read well and what to check.
+  then the page says how many values it is sure of and which to check.
 - **It will need a person:** a new supplier has no past coding, and approving it takes **Approve anyway** with a reason.
 - **A statement, a quote, a locked or damaged file, the same invoice twice:** the page says so.
 - **Their file stays on this computer**, even after **Start the demo again**. If it is a real invoice, close AP Coder and

@@ -37,13 +37,13 @@
   <ul>
     {% for p in demo_pictures %}
     <li><a class="link" href="/review/{{ p.id }}">{{ p.vendor }}</a>, {{ p.paper }}:
-      {% if not p.check %}all {{ p.printed }} main values read well.
+      {% if not p.check %}all {{ p.printed }} main values marked Verified or Likely.
       {%- elif not p.sure %}not sure of any of its {{ p.printed }} main values. Every one is marked Check.
-      {%- else %}{{ p.sure }} of {{ p.printed }} main values read well. Marked to check: {{ p.check | join(", ") }}.{% endif %}</li>
+      {%- else %}{{ p.sure }} of {{ p.printed }} main values marked Verified or Likely. To check: {{ p.check | join(", ") }}.{% endif %}</li>
     {% endfor %}
   </ul>
-  <p>On both, check the lines against the page: from a picture, letters and spaces are often misread. The accounts are for a person to
-    pick: these suppliers have no past coding.</p>
+  <p>Check the lines of a picture against the page: letters and spaces are often misread. The accounts are for a person to pick: a new
+    supplier has no past coding.</p>
   {% endif %}
   <p class="muted small">Pictures made by a program to look like a scan and a photo. Their dates are part of the picture (December
     2026), so later on they read as overdue.</p>

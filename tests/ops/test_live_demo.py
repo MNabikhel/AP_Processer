@@ -368,6 +368,21 @@ def test_the_scan_and_the_photo_are_offered_only_once_the_path_is_done(demo, mon
     assert client.post("/demo/harder", headers=PAGE).json().get("ok") is not True
 
 
+def test_the_harder_card_says_only_its_marks_and_fits_one_picture_alone(demo, monkeypatch):
+    """B-4400: one picture in (added with Choose files, or the other not read) was told "On both", and a value AP Coder
+    only marks sure was said to be "read well": the card knows its marks, not whether a value is right."""
+    app, client, store = demo
+    _add(app, client)
+    pacific, _ = _codes(store, "PO-77120")
+    only = {"id": pacific, "vendor_name": "Pacific Office Supply", "file_name": "x.pdf", "paper": "a poor scan"}
+    monkeypatch.setattr(live_demo, "harder_in", lambda s: [only])
+    page = client.get("/process").text
+    card = page[page.index('id="live-demo-harder"') :]
+    card = card[: card.index("</section>")]
+    assert "On both" not in card and "read well" not in card
+    assert "marked Verified or Likely" in card or "To check:" in card
+
+
 def test_the_harder_samples_are_small_go_into_the_bundle_and_add_up():
     from scripts.build_offline_bundle import excluded
 
@@ -389,6 +404,8 @@ def test_every_value_misread_on_the_harder_samples_is_marked_to_check(demo):
     and the lines, whose words OCR does misread, are said to need a look. The demo adds two of them by its button, says
     of each how much was read well, and starts again without them."""
     pytest.importorskip("rapidocr")
+    from scripts.make_sample_pdf import HARDER as HARDER_MADE
+
     app, client, store = demo
     folder = live_demo.SAMPLES / "harder"
     answers = json.loads((folder / "answers.json").read_text(encoding="utf-8"))
@@ -406,6 +423,9 @@ def test_every_value_misread_on_the_harder_samples_is_marked_to_check(demo):
         fields = store.get_capture(invoice)["fields"]
         wanted = {k: v for k, v in right.items() if k not in ("taxes", "line_items")}
         wanted |= {f"{tax.lower()}_amount": amount for tax, amount in right["taxes"].items()}
+        wanted["tax_total"] = round(sum(right["taxes"].values()), 2)  # (the card counts these two as well)
+        made = next(m for m in HARDER_MADE.values() if m["number"] == right["invoice_number"])
+        wanted["gst_hst_registration_number"] = "".join(re.search(r"(\d{9}) (RT\d{4})", made["supplier"][2]).groups())
         for field, value in wanted.items():
             read = fields.get(field) or {"value": None, "status": "missing"}
             same = read["value"] == value or str(read["value"]) == str(value)
