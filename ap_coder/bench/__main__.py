@@ -50,6 +50,7 @@ def _add_parts(sub: Any) -> Any:
         companies_speed,
         di_compare,
         jde_po_vouchers,
+        jobs,
         load,
         pilot_day,
         reviewer_trial,
@@ -58,7 +59,7 @@ def _add_parts(sub: Any) -> Any:
     )
 
     parts = (load, seed, volume, coding_journal, di_compare, adversarial, jde_po_vouchers, companies_speed, pilot_day,
-             reviewer_trial)  # fmt: skip
+             reviewer_trial, jobs)  # fmt: skip
     for part in parts:
         part.add_parser(sub)
     return load

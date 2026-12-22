@@ -9,7 +9,9 @@ a. the supplier's commonest remark *shape* for that account (``supplier_prior.re
    period (``period_of``: the month its lines name, else the invoice date), and its invoice number after "INV". The
    office the remark ends with stays as the supplier's usual one: free text, never looked up;
 b. no remark for that account yet: the supplier's commonest shape overall, only when one shape is on most of its
-   lines (``MOST``) and it has ``supplier_prior.SURE_LINES`` of them;
+   lines (``MOST``) and it has ``supplier_prior.SURE_LINES`` of them; but the commonest one of its object.subsidiary
+   on other business units (a job new to the supplier) when they never had that shape; never one with a word only
+   another business unit's remarks have ("rebar Elm" on another job: ``Prior.unit_words``, B-4300);
 c. else from the invoice: the line's own description shortened to 30 characters at a word end (``shortened``:
    filler words and long numbers dropped first, a month kept), else the account's name.
 
@@ -28,6 +30,7 @@ from collections import Counter
 from collections.abc import Mapping
 from typing import Any, NamedTuple
 
+from ..ai.line_match import keys
 from ..ai.supplier_prior import SURE_LINES, AccountUse, Prior, Remark, account_name, is_part, prior_for
 from ..core.chart import join_account, split_account
 from ..core.keys import SPLIT_PART
@@ -383,19 +386,34 @@ def _usual(prior: Prior | None, account: str) -> tuple[AccountUse, Remark, str] 
         said = "the remark AP typed for this supplier's account here" if usual.typed else (
             "this supplier's usual remark for this account")  # fmt: skip
         return use, usual, f"{said}, {times}"
+    unit, code = split_account(account)
+    alike = tuple(u for u in prior.accounts if u.code == code and u.remarks)
+    overall = _commonest(prior, prior.accounts, unit)
+    if not alike or (overall is not None and any(r.shape == overall[1].shape for u in alike for r in u.remarks)):
+        return overall
+    return _commonest(prior, alike, unit, f"for {code} on other business units") or overall
+
+
+def _commonest(prior: Prior, uses: tuple[AccountUse, ...], unit: str,
+               which: str = "") -> tuple[AccountUse, Remark, str] | None:  # fmt: skip
+    """The remark most of the supplier's lines on ``uses`` have (rule b), as ``_usual`` gives it; None when no one
+    shape is, or when it has a word that is another business unit's than ``unit``."""
     said: Counter[str] = Counter()
-    for u in prior.accounts:
+    for u in uses:
         for remark in u.remarks:
             said[remark.shape] += remark.lines
-    total = sum(u.remarked for u in prior.accounts)
+    total = sum(u.remarked for u in uses)
     if not said or total < SURE_LINES:
         return None
     shape, lines = said.most_common(1)[0]
     if lines <= MOST * total:
         return None
-    use, usual = max(((u, r) for u in prior.accounts for r in u.remarks if r.shape == shape),
+    use, usual = max(((u, r) for u in uses for r in u.remarks if r.shape == shape),
                      key=lambda found: found[0].last_date)  # fmt: skip
-    return use, usual, f"this supplier's usual remark, {lines} of its {total} lines (none for this account yet)"
+    if unit and any(prior.unit_words.get(word, unit) != unit for word in keys(usual.example)):
+        return None
+    return use, usual, (f"this supplier's usual remark{f' {which}' if which else ''}, {lines} of its {total} lines "
+                        "(none for this account yet)")  # fmt: skip
 
 
 def suggested(line: Any, invoice: Any, prior: Prior | None, account: str,

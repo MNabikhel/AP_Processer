@@ -8,7 +8,8 @@ through a real server, ``day``). For the JD Edwards work: ``jde_exports`` (a mad
 real layouts, written from the truth ``jde_company`` builds out of ``jde_names``), ``jde_group`` (a made-up group
 of companies, Canadian and US; their speed: ``companies_speed``; their whole set of tables with history at volume,
 as a pull's CSV parts: ``with_history``, ``pull_csvs``), ``jde_po_vouchers`` (the voucher match test's PO-matched
-invoices), ``coding_journal`` (GL coding from last year's journal) and ``pilot_day`` (a pilot day end to end, its
+invoices), ``coding_journal`` (GL coding from last year's journal), ``jobs`` (finding the job an invoice is for) and
+``pilot_day`` (a pilot day end to end, its
 tables loaded from the workbook or, the rehearsal of ``jde import``, from a pull: ``--whole-set --load pull``), and
 ``jde_timed`` (a pull's load timed table by table, and the first invoices and pages after it: docs/SCALE.md).
 Beside them: ``adversarial`` (invoices carrying text addressed to software), ``reviewer_trial`` (the AI reviewer's

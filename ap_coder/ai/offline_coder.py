@@ -16,7 +16,7 @@ import functools
 import logging
 import re
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -38,8 +38,10 @@ from ..capture.workflow import (
     supplier_record,
 )
 from ..coding import companies
+from ..coding.po import of_supplier, pick_order
 from ..coding.tax import OUTSIDE_CANADA, TaxRateTable
 from ..coding.vendors import bank_digit_count, cut_bank_details
+from ..core.keys import po_key
 from ..core.memory import vendor_key
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import (
@@ -54,6 +56,7 @@ from ..core.schema import (
 from ..core.store.vendor_master import without_number
 from .extraction import ExtractionResult
 from .inference import CHAT_SUGGESTED, MODEL_SUGGESTED, CodingResult
+from .job_signs import Signs, offer, page_signs
 from .suggest import by_pairs, candidates, why_left
 from .supplier_prior import Candidate, Prior, account_name, prior_for
 
@@ -654,7 +657,8 @@ def credited_invoice(text: str) -> str:
 class _Evidence:
     """What an invoice's lines are coded from: the vendor, AP's approvals and the accounts; with a journal loaded
     the supplier's coding (``prior``); with a chart of accounts the cost centers the vendor's approved lines used
-    (``units``) and the invoice's ship-to and attention lines (``addressed``: ``addressed_to``)."""
+    (``units``), the invoice's ship-to and attention lines (``addressed``: ``addressed_to``) and the jobs its page
+    names (``signs``: ``job_signs.page_signs``), which order what a line left for a person is offered alone."""
 
     vendor: str
     feedback: list[dict[str, Any]]
@@ -664,6 +668,7 @@ class _Evidence:
     prior: Prior | None = None
     units: tuple[str, ...] = ()
     addressed: str = ""
+    signs: Signs = Signs()
 
 
 def supplier_evidence(store: Any, vendor: Any, key: str, reference: ReferenceData,
@@ -681,6 +686,27 @@ def supplier_evidence(store: Any, vendor: Any, key: str, reference: ReferenceDat
         return prior, ()
     name = vendor if isinstance(vendor, str) else str(vendor.get("display_name") or "")
     return prior, tuple(sorted(store.vendor_lessons(name, key).cost_centers))
+
+
+def _evidence(store: Any, found: dict[str, Any] | None, ev: _Evidence, values: dict[str, Any], text: str,
+              layout: DocLayout | None, company: str) -> _Evidence:  # fmt: skip
+    """``ev`` with the supplier's coding (``found``: its row of the vendor list) and the jobs the page names."""
+    prior, units = supplier_evidence(store, found or ev.vendor, ev.key, ev.reference, company)
+    signs = _job_signs(store, ev.reference, text, layout, ev.addressed, str(values.get("po_number") or ""), ev.key,
+                       str((found or {}).get("erp_id") or ""), company)  # fmt: skip
+    return replace(ev, prior=prior, units=units, signs=signs)
+
+
+def _job_signs(store: Any, reference: ReferenceData, text: str, layout: DocLayout | None, addressed: str,
+               number: str, key: str, supplier: str, company: str) -> Signs:  # fmt: skip
+    """The jobs the page names (``job_signs.page_signs``), with the loaded order it quotes when that is the
+    supplier's own; none with no chart imported."""
+    if reference.pairs is None:
+        return Signs()
+    orders = store.orders_numbered(po_key(number)) if number and store is not None else []
+    mine = pick_order([o for o in orders if of_supplier(o, key, supplier)], key, supplier, company)
+    order = store.purchase_order(mine["po_key"]) if mine else None
+    return page_signs(text, layout, reference, addressed, order, "" if orders else number, company)
 
 
 def kept_offered(found: list[Candidate], reference: ReferenceData) -> list[Candidate]:
@@ -746,10 +772,12 @@ def _coded_line(number: int, reading: tuple[str, float, float, float], ev: _Evid
         why = f"{why}; {RENAMED} (read “{printed}”)"
     if worked:
         why = f"{why}; quantity {quantity:g} worked out from {worked}: {QUANTITY_NOTE}"
+    if best is None and ev.signs.closed:
+        why = f"{why} {ev.signs.closed}."
     filled = best or (top if unit else None)
     kept = [] if best is not None else [
         {**c.kept(), "name": c.name or account_name(reference, c.business_unit, c.code)}
-        for c in kept_offered(found, reference)
+        for c in offer(kept_offered(found, reference), found, description, ev.signs, reference, ev.prior)
     ]  # fmt: skip
     return LineItem(
         line_number=number,
@@ -889,8 +917,8 @@ def code_from_capture(capture: CaptureResult, reference: ReferenceData, feedback
         flags.append("")
         subtotal = round(subtotal + tip[1], 2)
     company = companies.early(store, vendor, values.get("gst_hst_registration_number"), values.get("po_number"), text)
-    prior, units = supplier_evidence(store, found or vendor, key, reference, company)
-    evidence = _Evidence(vendor, feedback, reference, default_gl, key, prior, units, addressed_to(text))
+    evidence = _Evidence(vendor, feedback, reference, default_gl, key, addressed=addressed_to(text))
+    evidence = _evidence(store, found, evidence, values, text, layout, company)
     hints: dict[int, str] = {}
     offered: dict[int, list[Candidate]] = {}
     worked = [li.quantity_from for li in readings]
