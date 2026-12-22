@@ -19,6 +19,7 @@ def _pdf(path: Path, cells: list[tuple], pages: int = 1) -> Path:
         for x, y, text, *size in cells:
             if n * 792 <= y < (n + 1) * 792:
                 page.insert_text((x, y - n * 792), text, fontsize=size[0] if size else 9)
+    assert not path.is_dir(), "a file's name, not a folder (B-4471: Windows cannot save over a folder; Linux does)"
     doc.save(path)
     return path
 
@@ -690,7 +691,7 @@ def _quebec(tmp_path, *rows, head=()):
              (40, 200, "Description"), (480, 200, "Montant"), (40, 215, "Entretien"), (480, 215, "1 000,00 $"),
              *[(330, 300 + 15 * n, label) for n, (label, _) in enumerate(rows)],
              *[(480, 300 + 15 * n, amount) for n, (_, amount) in enumerate(rows)]]  # fmt: skip
-    return analyze(_pdf(tmp_path, items), tables=False).fields
+    return analyze(_pdf(tmp_path / "quebec.pdf", items), tables=False).fields
 
 
 @pytest.mark.parametrize("total", ["Solde dû", "Solde à payer", "Amount Payable / Montant à payer",
@@ -725,7 +726,7 @@ def test_a_due_date_worded_in_french_is_not_the_invoice_date(tmp_path, dated, du
     items = [(40, 50, "Les Entreprises Boréal Rive inc.", 14), (330, 80, "Facture no :"), (450, 80, "57196"),
              (330, 96, due), (450, 96, "2026-10-25"), (330, 112, dated), (450, 112, "2026-09-25"),
              (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
-    f = analyze(_pdf(tmp_path, items), tables=False).fields
+    f = analyze(_pdf(tmp_path / "issued.pdf", items), tables=False).fields
     assert (f["invoice_date"].value, f["due_date"].value) == ("2026-09-25", "2026-10-25")
 
 
@@ -736,7 +737,7 @@ def test_the_day_an_order_was_issued_is_not_the_invoice_date(tmp_path, order):
              (330, 96, "Date"), (450, 96, "2026-09-25"), order,
              *([] if "881" in order[2] else [(450, 112, "2026-08-30")]),
              (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
-    got = analyze(_pdf(tmp_path, items), tables=False).fields["invoice_date"]
+    got = analyze(_pdf(tmp_path / "due.pdf", items), tables=False).fields["invoice_date"]
     assert (got.value, got.status) == ("2026-09-25", "likely")
 
 

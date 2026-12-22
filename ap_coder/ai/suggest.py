@@ -932,7 +932,11 @@ def _likeliest_first(description: str, amount: float | None, ordered: list[Candi
     month). An account whose name says the line's kind and that nothing offered yet is added, on a business unit as
     any other source's (``_placed``). This vendor's own approved lines like it stay first; an account the supplier
     never used counts for as much as the supplier's lines went to new accounts before. It only orders and adds: no
-    line is coded by it."""
+    line is coded by it.
+
+    With account strings (``by_pairs``) an account is added only where some are offered and none is of the line's kind,
+    and one the supplier never used comes before its own only for being of that kind when none of its own is (B-4470):
+    "Finance & Accounting" on a telephone line is who ordered it, no audit fee."""
     line = kinds(keys(description))
     named, weight = kinds_named(reference)
     of = sum(weight.get(kind, 1.0) for kind in line)
@@ -955,6 +959,11 @@ def _likeliest_first(description: str, amount: float | None, ordered: list[Candi
     there = {c.code for c in ordered}
     codes = {code for kind in line for code in named.get(kind, ()) if code not in there}
     codes &= frozenset(reference.line_accounts()) if codes else codes
+    strings = by_pairs(reference, prior)
+    of_kind = [c for c in ordered if like(c.code, c.account)[0]] if strings else []
+    own_kind = any(tiers.get(c.account) == TIER["supplier"] for c in of_kind)
+    if strings and (of_kind or not ordered):
+        codes = set()
     more = sorted((-like(code)[0], code) for code in codes if like(code)[0] >= KIND_LEAST)[:KIND_OFFERED]
     ordered = ordered + [c for _, code in more if (c := _placed(reference, code, "", units, "words", 0.0, []))]
     # Of an account the supplier never used: how often its lines went to a new one, and one of several it may be.
@@ -976,15 +985,16 @@ def _likeliest_first(description: str, amount: float | None, ordered: list[Candi
             said = f"{_plural(lines, 'line')} of exactly this amount ({amount:,.2f}) went to it in JD Edwards"
             c.reasons.insert(0, said)
         c.reason = "; ".join(c.reasons)
-        scored.append((tier, c.score if tier == TIER["vendor"] else score, c))
+        ahead = not strings or tier >= TIER["supplier"] or bool(kind and not own_kind)
+        scored.append((tier, c.score if tier == TIER["vendor"] else score, c, ahead))
     # A code the supplier's lines went to, on a business unit they never did, comes after it on those they did.
     own: dict[str, float] = {}
-    for tier, score, c in scored:
+    for tier, score, c, _ in scored:
         if tier == TIER["supplier"]:
             own[c.code] = min(score, own.get(c.code, score))
-    scored = [(tier == TIER["vendor"], min(score, own.get(c.code, score)) if tier < TIER["supplier"] else score, tier,
-               c) for tier, score, c in scored]  # fmt: skip
-    return [c for *_, c in sorted(scored, key=lambda found: found[:3], reverse=True)]
+    scored = [(tier == TIER["vendor"], ahead, min(score, own.get(c.code, score)) if tier < TIER["supplier"] else score,
+               tier, c) for tier, score, c, ahead in scored]  # fmt: skip
+    return [c for *_, c in sorted(scored, key=lambda found: found[:4], reverse=True)]
 
 
 def _unit(cost_center: str) -> str:

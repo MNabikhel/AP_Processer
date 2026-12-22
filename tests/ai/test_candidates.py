@@ -273,6 +273,19 @@ def test_an_account_of_the_lines_kind_the_supplier_never_used_is_offered_too(sto
     assert "the line reads as courier and parcels (“waybill”), as the account's name does" in offered["reason"]
 
 
+def test_a_supplier_with_an_account_of_the_lines_kind_is_offered_its_own_accounts_first(store):
+    """B-4470: with account strings, an account the supplier never used came before its own for being of the line's kind
+    too, one nothing else offered was added beside its own of that kind, and a new supplier's line that nothing known
+    speaks for was offered accounts by its kind alone."""
+    vouchers = [*monthly(740075, "BRIGHTWAY JANITORIAL LTD.", JANITOR, "{month} building", 6),
+                *monthly(740075, "BRIGHTWAY JANITORIAL LTD.", COURIER, "{month} chg", 1)]  # fmt: skip
+    reference = _books(store, vouchers)
+    assert [c["account"] for c in _offered(store, reference, "Colis express - connaissement")] == [COURIER, JANITOR]
+    named = [c["account"] for c in _offered(store, reference, "Courier parcel")]  # (the other courier account's name)
+    assert named[:2] == [COURIER, JANITOR] and len(named) > 2
+    assert _offered(store, reference, "Colis express - connaissement", name="Harlow Peak Ltd.") == []
+
+
 def test_the_same_amount_every_month_puts_the_account_it_went_to_first(store):
     """B-3903: a landlord's lines of 4,512.30 went to one account every month and its other lines to another; the
     line of 4,512.30 was offered the account used most. An amount the journal has for one of the supplier's accounts
