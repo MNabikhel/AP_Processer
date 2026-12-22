@@ -689,7 +689,8 @@ def _built(number: str, name: str, found_by: str, note: str, lines: list[dict[st
         word_lines={w: dict(c) for w, c in counted.words.items()},
         word_weight={w: 1.0 / len(c) for w, c in counted.words.items() if len(c) > 1},
         recent=_aged(counted.uses.values(), weight),
-        amounts={cents: dict(c) for cents, c in list(counted.amounts.items())[-AMOUNTS_KEPT:]},
+        amounts={cents: dict(c) for cents, c in list(counted.amounts.items())[-AMOUNTS_KEPT:]}
+        if len(counted.uses) > 1 else {},  # (with one account an amount tells nothing apart)
     )  # fmt: skip
 
 

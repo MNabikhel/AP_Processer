@@ -143,6 +143,8 @@ def test_the_ai_coder_codes_a_new_vendor_then_learns_from_the_approval(setup, lm
     lines = result.output["line_items"]
     assert [li["predicted_gl_code"] for li in lines] == [gl_for(t["description"]) for t in first.truth["line_items"]]
     assert all(li["reasoning_justification"].startswith(MODEL_SUGGESTED) for li in lines)
+    # An account offered first for what was bought, or its amount, is not said to match by its name (B-3902).
+    assert not any("account's name" in li["reasoning_justification"] for li in lines)
     codes = {i["code"] for i in result.report.to_dict()["issues"]}
     assert "JDE_NO_AN8" in codes  # the JD Edwards findings run on the AI's coding (no address number yet)
 

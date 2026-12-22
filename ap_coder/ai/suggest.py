@@ -838,7 +838,7 @@ def _placed(reference: ReferenceData, code: str, unit: str, units: list[str], so
 def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]], reference: ReferenceData,
                limit: int = 20, default_gl: str = "", key: str | None = None, prior: Prior | None = None,
                units: Iterable[str] = (), addressed: str = "",
-               amount: float | None = None) -> list[Candidate]:  # fmt: skip
+               amount: float | None = None, jobs: str = "") -> list[Candidate]:  # fmt: skip
     """Up to ``limit`` account strings for one invoice line, the likeliest first, from every source: this vendor's
     approved lines like it, the supplier's coding (``prior``: ``supplier_prior.prior_for``), other vendors' lines
     like it, the vendor master's default (``default_gl``) and the words of the accounts' names. Each is a pair
@@ -850,8 +850,8 @@ def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]
     is offered, with a chart imported, the accounts the journal as a whole has for the line's words and the vendor's
     name (``supplier_prior.from_book``, D-226), as other vendors' lines: never coded by them. A line left for a
     person has the likeliest accounts first by what kind of purchase it reads as and its ``amount``
-    (``_likeliest_first``), and those on the business unit it (or else the invoice's ship-to, attention and job
-    lines, ``addressed``) names before them (``_named_unit_first``).
+    (``_likeliest_first``), and those on the business unit it (or else the invoice's ship-to and attention
+    lines, ``addressed``, and the ``jobs`` it names) names before them (``_named_unit_first``).
 
     With no chart imported and no journal loaded these are ``suggest_gl``'s own, uncut: the GL code and the past
     line's cost center."""
@@ -913,13 +913,13 @@ def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]
         if ordered[0].auto and offered[ordered[0].account][0] == TIER["supplier"]:
             ordered = _unless_another_kind(description, ordered, prior, reference, used)
         if ordered[0].auto:
-            ordered = _unless_another_unit(description, ordered, reference, used, addressed)
+            ordered = _unless_another_unit(description, ordered, reference, used, (addressed, jobs))
     if not ordered or not (ordered[0].auto or ordered[0].check):  # left for a person
         tiers = {account: tier for account, (tier, _) in offered.items()}
         ordered = _likeliest_first(description, amount, ordered, tiers, prior, reference, used)
         if reference.pairs is not None:
             own = {account for account, tier in tiers.items() if tier >= TIER["supplier"]}
-            ordered = _named_unit_first(description, ordered, own, reference, prior, addressed)
+            ordered = _named_unit_first(description, ordered, own, reference, prior, f"{addressed}\n{jobs}")
     return ordered[:limit]
 
 
@@ -1043,34 +1043,32 @@ def _on_new_unit(unit: str, ordered: list[Candidate], reference: ReferenceData) 
 
 
 def _unless_another_unit(description: str, ordered: list[Candidate], reference: ReferenceData, units: list[str],
-                         addressed: str = "") -> list[Candidate]:  # fmt: skip
+                         printed: Iterable[str] = ()) -> list[Candidate]:  # fmt: skip
     """``ordered``, whose first is about to code the line with no one picking: as it is, unless the line names
     another business unit than the first's that has its account (``supplier_prior.units_named``: the unit's name or
-    its number), or names none and the invoice's ship-to, attention or job lines (``addressed``) do (B-2371). Then the
-    line is left for a person, the account on the unit named most strongly first, its ``check`` saying why. A line
-    that names the first's own unit is coded, whatever the invoice is addressed to; so is one that names a unit only
-    with a word of another kind ("Desk to desk delivery" and IT - Service Desk, which has no courier account)."""
+    its number), or names none and the invoice does (B-2371). ``printed``: its ship-to and attention lines, then the
+    jobs it names, each read on its own: one that names the first's unit says nothing for the other. Then the line is
+    left for a person, the account on the unit named most strongly first, its ``check`` saying why. A line that names
+    the first's own unit is coded, whatever the invoice is addressed to; so is one that names a unit only with a word
+    of another kind ("Desk to desk delivery" and IT - Service Desk, which has no courier account)."""
     top = ordered[0]
-    named, said = units_named(reference, description), "the line"
-    if not named and addressed:
-        named, said = units_named(reference, addressed), ADDRESSED
-    if not named or top.business_unit in named:
-        return ordered
-    for unit in sorted(named, key=lambda u: (-named[u], u)):
-        there = next((c for c in ordered if c.business_unit == unit and c.code == top.code), None)
-        there = there or _placed(reference, top.code, unit, units, top.source, top.score, list(top.reasons))
-        if there is not None and there.business_unit == unit and not there.guess:
-            break
-    else:
-        return ordered
-    top.auto = False
-    name = reference.pairs.name_of(unit)
-    there.reasons.insert(0, f"{said} names the business unit {name}")
-    there.reason = "; ".join(there.reasons)
-    there.check = (
-        f"This supplier's lines usually go to {top.account}, but {said} names the business unit {name}: check it"
-    )
-    return [there, *(c for c in ordered if c is not there)]
+    line = units_named(reference, description)
+    for named, said in [(line, "the line")] if line else [(units_named(reference, t), ADDRESSED) for t in printed]:
+        if top.business_unit in named:
+            continue
+        for unit in sorted(named, key=lambda u, named=named: (-named[u], u)):
+            there = next((c for c in ordered if c.business_unit == unit and c.code == top.code), None)
+            there = there or _placed(reference, top.code, unit, units, top.source, top.score, list(top.reasons))
+            if there is None or there.business_unit != unit or there.guess:
+                continue
+            top.auto = False
+            name = reference.pairs.name_of(unit)
+            there.reasons.insert(0, f"{said} names the business unit {name}")
+            there.reason = "; ".join(there.reasons)
+            there.check = (f"This supplier's lines usually go to {top.account}, but {said} names the business unit "
+                           f"{name}: check it")  # fmt: skip
+            return [there, *(c for c in ordered if c is not there)]
+    return ordered
 
 
 def _sure(top: Candidate, offered: dict[str, tuple[int, Candidate]], found: list[Suggestion],

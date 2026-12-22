@@ -319,6 +319,31 @@ def test_a_job_the_invoice_names_leaves_a_line_the_suppliers_one_account_would_h
     assert usual.line_items[0].predicted_cost_center == MAIN  # (no job named: coded as before)
 
 
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Attn: IT - Service Desk\nJob No: {main}",  # each names a unit: the usual one named does not hide the other
+        "Project: General Administration\nShip to: Maple Ridge Holdings Ltd.\nIT - Service Desk",
+        "Attn: IT - Service Desk\nWidgets   Cost centre {main}   100.00",
+        "Attn: General Administration\nJob No: {it}",
+    ],
+)
+def test_a_job_of_the_usual_unit_never_hides_a_ship_to_that_names_another(store, header):
+    """B-3930: an invoice for the attention of one business unit with a job of the supplier's usual one was held before jobs
+    were read, and coded to the usual one with nobody told once they were. Two units printed: a person picks."""
+    reference = _books(store, monthly(740075, "BRIGHTWAY JANITORIAL LTD.", f"{MAIN}.7510.5107", "{month}", 12))
+    text = header.format(main=int(MAIN), it=int(IT))
+    offered = {c["account"] for c in _offered(store, reference, "Data plan", invoice_text=text)}
+    assert offered >= {f"{MAIN}.7510.5107", f"{IT}.7510.5107"}
+
+
+@pytest.mark.parametrize("header", ["Project notes: IT - Service Desk", "Project nominal IT - Service Desk"])
+def test_a_word_that_only_starts_like_a_jobs_number_names_no_job(store, header):
+    reference = _books(store, monthly(740075, "BRIGHTWAY JANITORIAL LTD.", f"{MAIN}.7510.5107", "{month}", 12))
+    read = code_from_capture(captured(NAME, "Data plan"), reference, [], store, text=header).coding.line_items[0]
+    assert read.predicted_cost_center == MAIN
+
+
 PHONE = "7510.5107"
 
 

@@ -45,7 +45,7 @@ expect less of a real company. On this page's benchmark, whose wording was not l
 
 A weak suggestion is never put in the line on its own, whether or not the local chat model is running (B-463):
 the line stays blank, and the chat model, when it answers, is asked about it. The model's account says so
-("Suggested by the local model", and whether the account name agrees), is marked on the review screen ("A guess,
+("Suggested by the local model", and whether it is the first account offered), is marked on the review screen ("A guess,
 not learned yet: check it"), never lets its invoice be approved without a person, however trusted its supplier,
 and when the reviewer keeps it, it counts as the reviewer's own coding, not "coded as suggested": coding accuracy
 measures only what was learned from AP's approvals. A line the model gives no account stays blank.

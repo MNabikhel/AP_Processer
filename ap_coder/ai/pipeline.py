@@ -737,9 +737,9 @@ class InvoicePipeline:
             why = f"{MODEL_SUGGESTED}: {reason}" if reason else MODEL_SUGGESTED
             hint = hints.get(n)
             if hint == gl:
-                why += " (the account's name matches the line too)"
+                why += " (the first account offered for the line too)"
             elif hint:
-                why += f" (the account's name pointed to {hint} instead)"
+                why += f" (the first account offered was {hint})"
             li.reasoning_justification = why
             li.decided_by = decided("model", model=model)  # a guess: a person checks it
         _say_on({n: li for n, li in todo.items() if n not in picks}, notes)
