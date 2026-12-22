@@ -942,6 +942,32 @@ def test_another_amount_in_the_invoices_own_currency_is_not_questioned(tmp_path,
     assert (currency, amount, said) == ("CAD", 1130.0, [])
 
 
+@pytest.mark.parametrize(
+    ("label", "amount", "warned"),
+    [
+        ("TOTAL INVOICE AMOUNT PAYABLE", "345.30", True),
+        ("Total amount due", "345.30", True),
+        ("CAD equivalent, amount due", "345.30", False),
+        ("Total amount due", "250.00", False),
+    ],
+)
+def test_an_amount_to_pay_in_another_currency_than_the_total_read_is_to_confirm(tmp_path, label, amount, warned):
+    """B-3910: a broker's invoice with its lines and "TOTAL USD US$ 250.00" in US dollars, then "TOTAL INVOICE AMOUNT
+    PAYABLE | CAD | 345.30": the total was verified at 250.00 USD and nothing said the page asks for Canadian
+    dollars."""
+    code = "CAD" if amount == "345.30" else "USD"
+    items = [
+        (50, 60, "Lakeshore Customs Brokers Inc."), (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"),
+        (400, 92, "Date: 2026-04-15"), (400, 108, "Currency: USD"), (50, 160, "Description"), (500, 160, "Amount"),
+        (50, 178, "Customs clearance"), (500, 178, "250.00"), (380, 260, "Subtotal"), (500, 260, "US$ 250.00"),
+        (380, 276, "TOTAL USD"), (500, 276, "US$ 250.00"), (50, 300, "Exchange rate: 1 USD = 1.3812 CAD"),
+        (50, 330, label), (420, 330, code), (500, 330, amount),
+    ]  # fmt: skip
+    r = analyze(_pdf(tmp_path, items), ocr=False, today=dt.date(2026, 10, 20), tables=False)
+    assert (r.fields["currency"].value, r.fields["grand_total"].value) == ("USD", 250.0)
+    assert any(c["code"] == "CURRENCY_OF_TOTAL" for c in r.checks) == warned
+
+
 @pytest.mark.parametrize("note", ["USD cheques: PO Box 14", "Wire USD: 004-10202"])
 def test_a_note_beside_the_total_is_not_its_currency(tmp_path, note):
     """B-3885: the total's label and amount in one run of text, and a note on its row in the left column naming the

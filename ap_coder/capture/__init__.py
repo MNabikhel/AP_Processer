@@ -28,7 +28,15 @@ from .confidence import LABELS, TAKEN_OFF_REASON, TAX_FIELDS, fuse
 from .instructions import addressed_to_software
 from .layout import IMAGE_EXTENSIONS, CannotRead, build_layout, ocr_available, read_pages
 from .locate import OTHER_LABEL, OWN_LABEL, labels_beside, locate, ocr_copy
-from .normalize import _TOTAL_LABEL, _codes_in_order, currency_statements, find_amounts, looks_like_money
+from .normalize import (
+    _EXCHANGE,
+    _FOR_REFERENCE,
+    _TOTAL_LABEL,
+    _codes_in_order,
+    currency_statements,
+    find_amounts,
+    looks_like_money,
+)
 from .not_invoice import not_an_invoice, several_invoices
 from .reader import (
     STRAIGHTEN_FROM,
@@ -572,6 +580,9 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
                       "no charge of this invoice; check that the total is this invoice's alone"}  # fmt: skip
 
 
+_TO_PAY = re.compile(
+    r"(?:TOTAL|AMOUNT|BALANCE)[^\d]{0,20}\s(?:DUE|PAYABLE)\b|(?:TOTAL|MONTANT|SOLDE)\s+(?:[AÀ]\s+PAYER|D[UÛ])\b"
+)
 CURRENCY_CHECK = "CURRENCY_OF_TOTAL"  # the page's amounts say another currency than the one read (``currency_check``)
 
 
@@ -590,8 +601,9 @@ def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[st
     printed with another currency's code ("Total CAD 1,130.00"), or all that says the currency read is an amount the
     total may convert to ("Amount in USD (for reference only): 824.82", its total 1,130.00; ``CONVERTED_FROM_CAD``).
     Where the page says that currency elsewhere too ("All amounts in USD", "Total USD"), an amount in it is one more
-    amount: a balance after a deposit, a contract's price. The currency stays as read: no words tell which is right (a
-    warning, ``bridge.review_issues``). None when nothing contradicts it."""
+    amount: a balance after a deposit, a contract's price. Or the page asks for an amount in another currency than the
+    total read ("Total USD 250.00 | Total amount payable CAD 345.30"). The currency stays as read: no words tell which
+    is right (a warning, ``bridge.review_issues``). None when nothing contradicts it."""
     read, total = fields.get("currency"), fields.get("grand_total")
     if read is None or total is None or not read.value or not isinstance(total.value, (int, float)) or not total.value:
         return None
@@ -623,6 +635,13 @@ def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[st
                 return {**check, "detail": f"the currency read is {said}, but the total of {due:,.2f} is marked "
                                            f"{codes[0]}: check which currency the invoice is billed in"}  # fmt: skip
             confirmed = confirmed or codes == [said]
+        # "TOTAL INVOICE AMOUNT PAYABLE | CAD | 345.30" under a total of US$ 250.00: what the page asks for.
+        asked = " ".join([text, *(o.text.upper() for o in beside(page, line)[1])])
+        if _TO_PAY.search(text) and not (_FOR_REFERENCE.search(asked) or _EXCHANGE.search(asked)):
+            codes, amounts = _codes_in_order(asked), _amounts(asked)
+            if len(codes) == 1 and codes[0] != said and len(amounts) == 1 and abs(amounts[0] - due) >= 0.005:
+                return {**check, "detail": f"the page asks for {amounts[0]:,.2f} {codes[0]}, but the total read is "
+                                           f"{due:,.2f} {said}: check which of the two to pay"}  # fmt: skip
         for code, end in currency_statements(text):
             if code != said:
                 continue
