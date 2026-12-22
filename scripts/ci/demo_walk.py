@@ -14,7 +14,8 @@ has a space and an accent), the pictures (``pictures``), the workbooks and AP Co
 3. The day itself: started again with every proxy and package index pointing at a closed port. The run sheet's steps
    are clicked in Chromium, the exported workbook is opened, "Start the demo again" is pressed, and all of it is done
    once more. A second double-click only opens the browser on it again.
-4. Started with its port taken by another program: it opens on the next one, and says so.
+4. Started with its port taken by another program: it opens on the next one, and says so. Then with the presenter's
+   own AP Coder, on its very first start, open from the same folder: it says at once to close that one.
 
 A step that does not show what the run sheet says ends the run (exit 1), with a picture of the page and what AP
 Coder's window said. The browser may ask nothing but this computer.
@@ -104,7 +105,8 @@ def end(window: subprocess.Popen) -> None:
     if WINDOWS:
         subprocess.run(["taskkill", "/PID", str(window.pid), "/T", "/F"], capture_output=True)
     else:
-        os.killpg(window.pid, signal.SIGTERM)
+        with contextlib.suppress(ProcessLookupError):  # (it ended by itself)
+            os.killpg(window.pid, signal.SIGTERM)
     window.wait(30)
 
 
@@ -196,6 +198,29 @@ def second_double_click(app: Path, env: dict[str, str], log: Path, opened: Path,
     sent = opened.read_text(encoding="utf-8").split()
     check([a.rstrip("/") for a in sent] == [base, base], f"after a second double-click the browser was sent to {sent}")
     print("    double-clicked again: the browser is sent to the same page", flush=True)
+
+
+def own_open_first(app: Path, env: dict[str, str], work: Path) -> None:
+    """The presenter's own AP Coder, on its very first start, open from the same folder: the demo says at once to close
+    it (B-4324, B-4325), and leaves it running."""
+    own = app / ("APProcessor.bat" if WINDOWS else "APProcessor.command")
+    log = work / "window-own.txt"
+    with log.open("w", encoding="utf-8") as out:
+        window = subprocess.Popen(["cmd", "/c", str(own)] if WINDOWS else [str(own)], env=env,
+                                  stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT,
+                                  start_new_session=not WINDOWS)  # fmt: skip
+    began = time.monotonic()
+    try:
+        while not (found := re.search(r"AP Coder is running at (http://127\.0\.0\.1:\d+)", window_said(log))):
+            check(window.poll() is None, f"their own AP Coder ended before it opened: {window_said(log)}")
+            check(time.monotonic() - began < START_WAIT, f"their own AP Coder did not open: {window_said(log)}")
+            time.sleep(0.5)
+        stops(app, env, work / "window-own-open.txt", 120, "already open from this folder on another data folder")
+        check(b"ap-coder" in asked(f"{found[1]}/healthz"), "the demo stopped their own AP Coder")
+        check(window.poll() is None, "their own AP Coder's window ended")
+    finally:
+        if window.poll() is None:
+            end(window)
 
 
 class Demo:
@@ -380,6 +405,8 @@ def main(argv: list[str] | None = None) -> int:
             with socket.create_server(("127.0.0.1", PORT)):
                 with started(app, user, cut_off(env), log, opened, START_WAIT, None, at=PORT + 1):
                     check("in use by another program" in window_said(log), "the window does not say the port is taken")
+            print("--- started while the presenter's own AP Coder is open from the same folder", flush=True)
+            own_open_first(app, cut_off(env), work)
     except BaseException as exc:
         print(f"--- AP Coder's window ({log.name}):\n{log.read_text(encoding='utf-8', errors='replace')[-15000:]}")
         print(f"FAILED: {exc}")

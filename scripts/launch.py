@@ -627,13 +627,19 @@ def make_way_for_venv(argv: list[str]) -> int | None:
     return None
 
 
+def start_again(hint: str) -> str:
+    """``hint``, naming in a demo the demo's own file: the other one opens the person's own AP Coder (B-4321)."""
+    if not demo_start():
+        return hint
+    for said in ("start AP Coder again", "open APProcessor.command again"):
+        hint = hint.replace(said, f"double-click {launcher_name()} again")
+    return hint
+
+
 def failed(exc: SetupError) -> int:
     say()
     line("fail", str(exc))
-    hint = (
-        exc.hint.replace("start AP Coder again", f"double-click {launcher_name()} again") if demo_start() else exc.hint
-    )
-    say(f"  What to do: {hint}")
+    say(f"  What to do: {start_again(exc.hint)}")
     if log(""):
         say(f"  (Everything this start said is also in {log_path()}.)")
     return 1
@@ -649,11 +655,11 @@ def unexpected(exc: BaseException) -> int:
     say()
     line("fail", f"AP Coder stopped on an unexpected error ({type(exc).__name__}: {exc}).")
     if logged:
-        say(f"  What to do: start AP Coder again. If it happens again, send IT the log {log_path()} (it has the "
-            "details).")  # fmt: skip
+        say(f"  What to do: {start_again('start AP Coder again')}. If it happens again, send IT the log {log_path()} "
+            "(it has the details).")  # fmt: skip
     else:
         sys.stderr.write(details)
-        say("  What to do: start AP Coder again. If it happens again, send IT the message above.")
+        say(f"  What to do: {start_again('start AP Coder again')}. If it happens again, send IT the message above.")
     return 1
 
 
@@ -2329,12 +2335,16 @@ def note_holder(handle: Any) -> None:
 
 
 def note_settled_data() -> None:
-    """The lock file's data folder written again once it is settled: a person's very first start took the lock before
-    one was on record (B-4324). By either phase of the start that holds the lock."""
+    """The data folder said again in the lock file once it is settled: a person's very first start took the lock before
+    one was on record (B-4324). Added at the end (the newest line is the one read), never written over: the first phase
+    holds the lock, and on Windows this second one can't write its first byte (B-4325)."""
+    data = str(paths.private_dir())
+    if lock_holders_data() == data:
+        return
     try:
-        with open(LOCK, "a+b") as handle:
-            note_holder(handle)
-    except OSError:  # (no lock file can be made here: ``take_lock``)
+        with open(LOCK, "ab") as handle:
+            handle.write(b"\n" + data.encode("utf-8") + b"\n")
+    except (OSError, ValueError):  # (no lock file can be made here: ``take_lock``)
         pass
 
 
@@ -2495,7 +2505,8 @@ def start_dashboard(rest: list[str], state: dict) -> int:
     running.clear_takeover()
     if demo_start():
         say("Starting the demo: it opens in your browser. Keep this window open while you use it; close it to stop.")
-        say("What to click then: docs\\DEMO_RUN_SHEET.md. If no browser opens, type the address below into one.")
+        sheet = "docs\\DEMO_RUN_SHEET.md" if WINDOWS else "docs/DEMO_RUN_SHEET.md"
+        say(f"What to click then: {sheet}. If no browser opens, type the address below into one.")
     else:
         say("Starting AP Coder: it opens in your browser. Keep this window open while you use it; close it to stop.")
     try:

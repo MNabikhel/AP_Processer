@@ -252,7 +252,13 @@ def test_a_demo_that_stops_names_the_demos_own_file_to_start_again(launch, monke
     assert all(name in hint and "APProcessor" not in hint for hint in hints), hints
     launch.failed(launch.disk_full_error())
     assert f"and double-click {name} again" in capsys.readouterr().out
+    launch.failed(launch.SetupError("An Intel Python.", launch.ROSETTA_HINT.format(root="here")))
+    launch.unexpected(RuntimeError("made up"))
+    said = capsys.readouterr().out
+    assert said.count(f"double-click {name} again") == 2 and "APProcessor" not in said and "start AP Coder" not in said
     monkeypatch.delenv("AP_DEMO")
+    launch.unexpected(RuntimeError("made up"))
+    assert "What to do: start AP Coder again." in capsys.readouterr().out
     hints = [launch.network_advice(), launch.file_in_use_error().hint, launch.path_too_long_error().hint]
     assert all("APProcessor" in hint and name not in hint for hint in hints), hints
 
