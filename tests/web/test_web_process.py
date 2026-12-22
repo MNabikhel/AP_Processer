@@ -352,6 +352,7 @@ def test_a_file_that_takes_a_while_says_why(client, store):
     with store._conn() as conn:
         conn.execute("UPDATE import_files SET started_at = ?", (since.isoformat(timespec="seconds"),))
     assert import_status(store)["note"] == f"Reading and coding photo.jpg (1/1). {SLOW_WHY}"
+    assert SLOW_WHY.startswith("If it is a scan or a photo")  # a PDF waiting for the chat model is neither (B-3955)
 
 
 def test_stopping_the_dashboard_puts_the_file_under_way_back_in_line(store, monkeypatch):

@@ -165,6 +165,8 @@ def _shown(page: str) -> str:
 def test_a_viewers_own_invoice_is_checked_with_no_word_about_jd_edwards_or_an_erp(demo):
     """B-3953: "This vendor is not in the vendor list imported from the ERP" was the first thing said of any invoice a
     viewer handed over, on the queue and on its screen, with "set it up in JD Edwards" once the vendor was added."""
+    import pymupdf
+
     app, client, store = demo
     _upload(app, client, ("mine.pdf", pdf_bytes(*OWN)))
     (invoice,) = store.list_invoices(REVIEW)
@@ -192,6 +194,10 @@ def test_a_viewers_own_invoice_is_checked_with_no_word_about_jd_edwards_or_an_er
         assert not re.search(r"JD Edwards|LM Studio|\bERP\b", text), (address, re.findall(r".{60}\bERP.*", text))
     made = client.post("/exports/create", data={"fmt": "xlsx", "ids": [str(invoice["id"])]}, headers=PAGE).json()
     assert made["ok"], made
+    stamped = client.get(f"/review/{invoice['id']}/approved.pdf").content  # (B-3956) its stamp said "ERP batch 1"
+    with pymupdf.open(stream=stamped, filetype="pdf") as doc:
+        text = "".join(p.get_text() for p in doc)
+    assert "export batch 1" in text and not re.search(r"JD Edwards|LM Studio|\bERP\b", text), text
 
 
 def test_a_viewers_damaged_file_and_one_with_no_amounts_say_so_and_the_demo_still_starts_again(demo):
@@ -204,7 +210,7 @@ def test_a_viewers_damaged_file_and_one_with_no_amounts_say_so_and_the_demo_stil
     assert "empty.pdf: empty.pdf" not in " ".join(line["text"] for line in snap["lines"])  # B-3954: named once
     pages = {i["file_name"]: client.get(f"/review/{i['id']}").text for i in store.list_invoices(REVIEW)}
     assert "looks cut off (its end is missing" in pages["cut.pdf"]
-    assert "No amounts were read from the page" in pages["note.pdf"] and "All adds up" not in pages["note.pdf"]
+    assert "very amount is 0.00: none could be read" in pages["note.pdf"] and "All adds up" not in pages["note.pdf"]
     assert client.post("/demo/restart", headers=PAGE).json()["ok"]
     assert not store.has_invoices() and "Add the sample invoices" in client.get("/").text
 

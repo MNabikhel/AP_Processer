@@ -423,8 +423,8 @@ def _totals_checks(coding: InvoiceCoding, reference: ReferenceData, add: Any) ->
         add(ERROR, "SUBTOTAL_MISMATCH", f"the lines add up to {line_sum:.2f} but the subtotal is {coding.subtotal:.2f}"
             + (TAX_INCLUDED_HINT if prices_include_tax(coding) else ""))  # fmt: skip
     if nothing_to_add(coding):  # 0.00 = 0.00 hides a page nothing was read from (B-3951)
-        add(WARNING, "NO_AMOUNTS_READ", "No amounts were read from the page: every amount is 0.00. Type them as "
-            "printed, or reject it if it is not an invoice")  # fmt: skip
+        add(WARNING, "NO_AMOUNTS_READ", "every amount is 0.00: none could be read, or the invoice charges nothing. "
+            "Type the amounts as printed, or reject it if it is not an invoice")  # fmt: skip
     # A cent, or a total rounded to the nickel for cash with its rounding a line (B-1907).
     if not within(computed_total, coding.grand_total, CENT) and not cash_rounded(
         computed_total, coding.grand_total, (li.amount for li in coding.line_items)

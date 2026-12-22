@@ -704,8 +704,8 @@ def run_summary(ok: int, read: int, skipped: list[str], emails: int, to_person: 
 
 # Said beside a file still being read after ``SLOW_SECONDS`` (a PDF with its text is done within a second or two).
 SLOW_SECONDS = 3.0
-SLOW_WHY = ("A scan or a photo is read as a picture, often 10 to 30 seconds a page: this page shows it as soon as it "
-            "is done")  # fmt: skip
+SLOW_WHY = ("If it is a scan or a photo, it is read as a picture, often 10 to 30 seconds a page: this page shows it as "
+            "soon as it is done")  # fmt: skip
 
 
 def _slow(since: str | None) -> bool:

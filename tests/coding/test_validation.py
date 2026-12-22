@@ -95,6 +95,8 @@ def test_an_invoice_with_every_amount_at_zero_says_none_was_read(reference, grou
     report = validate_coding(coding, reference)
     (found,) = [i for i in report.issues if i.code == "NO_AMOUNTS_READ"]
     assert found.severity == "warning" and report.requires_review and help_for("NO_AMOUNTS_READ")
+    # (B-3955) a page that prints 0.00, a repair under warranty, was told that nothing was read from it
+    assert found.message.startswith("every amount is 0.00: none could be read, or the invoice charges nothing")
     math = math_check(coding)
     assert not math["ok"] and math["text"] == "No amounts to add up"
     gt["grand_total"] = 5.0

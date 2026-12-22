@@ -852,7 +852,7 @@ CHECKS: dict[str, CheckHelp] = {
     ),
     "NO_AMOUNTS_READ": CheckHelp(
         TOTALS, "No amounts read",
-        "Every amount is 0.00: none was read from the page (a poor photo, a file with a page missing, a document "
+        "Every amount is 0.00: none could be read from the page (a poor photo, a file with a page missing, a document "
         "with no prices), or the invoice charges nothing. It is never approved without a person.",
         "Type the lines, taxes and total as printed. If it is not an invoice, reject it.",
     ),
