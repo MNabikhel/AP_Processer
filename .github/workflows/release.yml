@@ -168,6 +168,7 @@ jobs:
           NO_PROXY: 127.0.0.1,localhost
           AP_DEMO_DAY_URL: http://127.0.0.1:8596
           AP_DEMO_DAY_WAIT: "7200"
+          AP_DEMO_MODELS: "1"  # the demo asks no model unless told to; this check is of the real ones
         run: |
           $p = Start-Process -FilePath 'cmd.exe' -ArgumentList '/c','scripts\demo.bat','--port','8596' -PassThru `
             -RedirectStandardOutput launch.out -RedirectStandardError launch.err
