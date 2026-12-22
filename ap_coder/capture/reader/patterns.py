@@ -624,14 +624,32 @@ def _own_address(lines: list[Line], line: Line) -> bool:
             and bool(_STREET_START.match(plain(nxt.text).strip())))  # fmt: skip
 
 
+_TAX_NUMBER = re.compile(r"\b(?:gst|hst|tps|tvh|bn|business\s+n\w*)\b.*\d{3}\s?\d{3}\s?\d{3}|\d{9}\s?rt\s?\d{4}")
+_REACHED_AT = re.compile(r"@|\bwww\.|\(?\b\d{3}\)?[-. ]\s?\d{3}[-. ]\d{4}\b")  # an e-mail, a web page, a phone number
+
+
+def _seller_signs(lines: list[Line], name: Reading) -> int:
+    """What the block under ``name`` prints of a supplier's own: 2, its tax number; 1, how to reach it; 0, neither."""
+    box = name.boxes[0]
+    block = [plain(o.text) for o in lines if 0 < o.box.cy - box.cy < 0.1 and abs(o.box.x0 - box.x0) < 0.02]
+    return 2 if any(map(_TAX_NUMBER.search, block)) else int(any(map(_REACHED_AT.search, block)))
+
+
 def _customers_below(lines: list[Line], names: list[Reading]) -> list[Reading]:
     """Of the names at the top of the page, the customer's in a block with no "Bill to" over it, under the supplier's
     larger name and address: each name is over an address of its own, and the smaller one below is the customer's ("Big
-    Spruce Rentals" over "Fernhill Ltd."). Each is scored down."""
+    Spruce Rentals" over "Fernhill Ltd."). Each is scored down. Not a block that says more of itself as a supplier's
+    does than the one above: a customer printed large at the top, the supplier's tax number under its own address."""
     blocks = [r for r in names if r.method == "top-of-page" and r.boxes and any(
         ln.box.cy == r.boxes[0].cy and _own_address(lines, ln) for ln in lines)]  # fmt: skip
     customers = [r for r in blocks if any(o.boxes[0].y1 < r.boxes[0].y0
-                 and o.boxes[0].height >= LETTERHEAD_LARGER * r.boxes[0].height for o in blocks)]  # fmt: skip
+                 and o.boxes[0].height >= LETTERHEAD_LARGER * r.boxes[0].height
+                 and _seller_signs(lines, o) >= _seller_signs(lines, r) for o in blocks)]  # fmt: skip
+    if any(r is max(names, key=lambda n: n.score) for r in customers):
+        # The larger name above it wins by its size alone when its block prints nothing of a supplier's own: a guess.
+        for r in names:
+            if r.method == "top-of-page" and r not in customers and r.boxes and not _seller_signs(lines, r):
+                r.method += UNMEASURED
     for r in customers:
         r.score *= 0.3
     return customers

@@ -32,6 +32,7 @@ from ._common import (
 from .labels import (
     _DISTRACT,
     _LABELS,
+    _PERIOD_CHARGES,
 )
 from .values import (
     _amounts_in,
@@ -1336,6 +1337,16 @@ def read_line_items(layout: DocLayout, tables: dict[int, list[Box]] | None = Non
     return items
 
 
+def _over_subtotal(line: Line, lines: list[Line]) -> bool:
+    """The first row of the totals under ``line`` is a subtotal's."""
+    below = sorted((ln for ln in lines if ln.box.y0 > line.box.y1 - 0.002), key=lambda ln: ln.box.y0)
+    for p in (plain(ln.text) for ln in below):
+        at = {f: m.end() for f in _TOTAL_LABELS for rx, _ in _LABELS[f] if (m := rx.match(p))}
+        if at:
+            return max(at, key=lambda f: at[f]) == "subtotal"
+    return False
+
+
 def _totals_row(line: Line, lines: list[Line]) -> bool:
     """``line`` starts with a subtotal's, a total's or the tax's label: the line table ends at it. Not an item named
     with one's word, priced as the lines are ("Total Station survey rental | 2 | 250.00 | 500.00", B-2538): words
@@ -1346,6 +1357,8 @@ def _totals_row(line: Line, lines: list[Line]) -> bool:
     if not ends:
         return False
     end, field = max(ends)
+    if _PERIOD_CHARGES.match(p) and not p.startswith("total") and _over_subtotal(line, lines):
+        return False  # "Charges for this month | 500.00" right over "Subtotal": the table's last item
     rest = p[end:].lstrip()
     if not _NAMED_ITEM.match(p[end:]) or any(rx.match(p) for rx in _DISTRACT[field]):
         return True  # "Total", "Total: 700.00", "Total hours" (no grand total, still under the lines)
@@ -1667,9 +1680,11 @@ _RUNNING = re.compile(
     r"brought\s*forward|carried\s*forward|balance\s*forward|report|ubertrag|page\s*(?:sub\s*-?\s*)?total"
 )
 
-# A bill's charges added up, no item: "Current charges", "New charges before taxes", "Charges this period".
+# A bill's charges added up, no item: "Current charges", "Charges this period". The words end there: "This month's
+# rent" and "New charges - keys" are items.
 _CHARGES_SUM = re.compile(
-    r"(?:total\s*)?(?:(?:current|new)\s*charges|(?:charges\s*(?:for\s*)?)?this\s*(?:period|month))"
+    r"(?:total\s*)?(?:(?:current|new)\s*charges|(?:charges\s*(?:(?:for|in)\s*)?)?this\s*(?:billing\s*)?(?:period|month|bill)"
+    r"(?:\s*['’]?s?\s*charges)?)[\s:.]*$"
 )
 
 _LISTED_WORDS = re.compile(r"[^\W\d_]{4,}")

@@ -24,6 +24,10 @@ _NO = r"(?:no\b\.?|nos?\.|n\s?°|nº|n o\b|#|number|num\b\.?|numero)"
 # charges before taxes").
 _THIS_PERIOD = r"(?:(?:for|in)\s*)?this\s*(?:billing\s*)?(?:period|month|bill)\b"
 _BEFORE_TAX = r"\s*\(?\s*(?:before|excl(?:uding|\.)?)\s*(?:sales\s*)?tax(?:es)?"
+_PERIOD_CHARGES = re.compile(
+    rf"(?:total\s*(?:of\s*)?)?(?:charges\s*{_THIS_PERIOD}|this\s*(?:billing\s*)?(?:period|month)\s*['’]?s?\s*charges)"
+)
+
 
 LABELS: dict[str, list[tuple[str, float]]] = {
     "invoice_number": [

@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from ap_coder.capture import analyze
-from ap_coder.capture.types import MISSING, VERIFIED
+from ap_coder.capture.types import CHECK, MISSING, VERIFIED
 from tests.pdfs import text_pdf as _pdf
 
 TODAY = dt.date(2026, 10, 20)
@@ -90,6 +90,21 @@ def test_the_larger_name_over_its_own_address_is_the_supplier_not_the_customers_
     assert f.value == name and f.status != VERIFIED
 
 
+def _customer_first(tmp_path, *cells):
+    return _read(_pdf(tmp_path, [
+        (50, 50, "City of Westmere", 16), (50, 66, "77 Millpond Crescent"), (50, 79, "Barrie, ON L4M 1A1"),
+        (50, 130, "Alderbrook Paving Ltd."), (50, 144, "412 Tannery Road"), (50, 157, "Guelph, ON N1H 2A1"),
+        *cells, *_TABLE])).fields["vendor_name"]  # fmt: skip
+
+
+def test_a_customer_printed_larger_above_the_supplier_is_not_the_supplier(tmp_path):
+    """B-4120: with the customer in large type at the top and the supplier's block, its tax number in it, below, the
+    customer was read as the supplier, likely and nobody told. With the number elsewhere the page does not say which
+    is which: a person checks it."""
+    assert _customer_first(tmp_path, (50, 171, "GST/HST No. 123456782 RT0001")).value == "Alderbrook Paving Ltd."
+    assert _customer_first(tmp_path, (50, 740, "GST/HST No. 123456782 RT0001", 8)).status == CHECK
+
+
 @pytest.mark.parametrize("words", ["Total charges this period", "This month's charges", "Charges for this month"])
 def test_a_bills_charges_of_this_period_are_its_total_not_the_amount_due_with_an_earlier_balance(tmp_path, words):
     """B-4101: the period's charges in these words were no total: the amount due, an earlier balance in it, was read as
@@ -99,6 +114,30 @@ def test_a_bills_charges_of_this_period_are_its_total_not_the_amount_due_with_an
         ("New charges before taxes", "$400.00"),
         ("HST", "$52.00"), (words, "$452.00"), ("Please pay by 2026-10-01", "$752.00")))).fields  # fmt: skip
     assert (got["subtotal"].value, got["hst_amount"].value, got["grand_total"].value) == (400.0, 52.0, 452.0)
+
+
+@pytest.mark.parametrize("words", ["Total charges this month", "Charges this period"])
+def test_a_bills_charges_of_this_period_right_over_the_tax_are_its_subtotal(tmp_path, words):
+    """B-4121: "Total charges this month | 400.00" over the HST was the total's label only: the subtotal and the lines
+    were lost."""
+    got = _read(_bill(tmp_path, *_BILL_DATES, *_rows(
+        220, ("Business line", "$300.00"), ("Long distance", "$100.00"), (words, "$400.00"), ("HST 13%", "$52.00"),
+        ("Amount due", "$452.00"))))  # fmt: skip
+    assert [got.fields[f].value for f in ("subtotal", "hst_amount", "grand_total")] == [400.0, 52.0, 452.0]
+    assert [li.amount for li in got.line_items] == [300.0, 100.0]
+
+
+@pytest.mark.parametrize("words, heads", [
+    ("This month's rent", ()), ("This month's rent", [("Description", "Amount")]),
+    ("Charges for this month", [("Description", "Amount")]),
+])  # fmt: skip
+def test_an_item_that_names_this_month_is_a_line(tmp_path, words, heads):
+    """B-4122: "This month's rent" was taken for the sum of a bill's charges, and "Charges for this month" in a table
+    for its total: the lines were lost."""
+    got = _read(_bill(tmp_path, *_BILL_DATES, *_rows(
+        220, *heads, ("Parking stalls", "$100.00"), (words, "$300.00"), ("Subtotal", "$400.00"), ("HST 13%", "$52.00"),
+        ("Total", "$452.00"))))  # fmt: skip
+    assert [li.amount for li in got.line_items] == [100.0, 300.0]
 
 
 def test_a_date_in_figures_beside_a_totals_label_is_no_amount(tmp_path):
@@ -152,6 +191,19 @@ def test_a_fuel_cards_purchases_are_its_lines_over_two_pages_and_their_days_not_
         assert got.fields["invoice_date"].value == want
         assert [(li.quantity, li.unit_price, li.amount) for li in got.line_items] == [
             (100.0, 1.5, 150.0), (80.0, 1.25, 100.0), (50.0, 1.4, 70.0)]  # fmt: skip
+
+
+def test_a_signatures_date_under_the_table_is_not_surely_the_invoice_date(tmp_path):
+    """B-4123: with the purchases' days left out, "Received by ____ Date: ..." at the bottom became the invoice date,
+    likely, where a person had been asked to check it."""
+    path = _pdf(tmp_path, [
+        (50, 50, "Redpine Fuel Services Inc.", 15), (340, 130, "Invoice number: 553120"),
+        *[(x, 220, words) for x, words in _FUEL], *_purchases(236, *_FILLS), (400, 300, "Subtotal"),
+        (530, 300, "320.00"),
+        (400, 316, "HST 13%"), (530, 316, "41.60"), (400, 332, "Total"), (530, 332, "361.60"),
+        (50, 600, "Received by:"), (250, 600, "Date: 2026-09-20"),
+    ])  # fmt: skip
+    assert _read(path).fields["invoice_date"].status == CHECK
 
 
 def test_a_date_under_a_label_of_a_tight_grid_is_not_the_period_beside_it(tmp_path):

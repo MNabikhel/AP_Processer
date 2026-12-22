@@ -41,6 +41,7 @@ from ._common import (
 )
 from .labels import (
     _DISTRACT,
+    _PERIOD_CHARGES,
     _PROVINCE_TAX_NAMED,
     _PST_OR_QST,
     _PST_REG,
@@ -660,11 +661,32 @@ def _field_hits(lines: list[Line], by_page: dict[int, list[Line]]) -> dict[str, 
                 if in_table_head and hit.field in AMOUNT_FIELDS:
                     continue  # "Total" over the line-items' amount column is not the invoice total
             hits.setdefault(hit.field, []).append(hit)
-    if column_dates and not any(_labelled([h], by_page[h.line.box.page]) for h in hits.get("invoice_date", [])):
+    if column_dates:
         # "Date" over the line table's first column (each fuel purchase's day) is the invoice's only when no other
-        # date is, and the column prints one day.
-        hits.setdefault("invoice_date", []).extend(h for h in column_dates if not _several_days(h, by_page))
+        # date is, and the column prints one day. A bare "Date" under the table ("Received by ____ Date: ...") may be a
+        # signature's: beside the column's days it leaves the date for a person to check, as two dates do.
+        dated = [h for h in hits.get("invoice_date", []) if _labelled([h], by_page[h.line.box.page])]
+        table = min((h.line.box.page, h.line.box.y0) for h in column_dates)
+        if not any(h.strength >= _NAMED_DATE or (h.line.box.page, h.line.box.y0) < table for h in dated):
+            hits.setdefault("invoice_date", []).extend(
+                h for h in column_dates if dated or not _several_days(h, by_page))  # fmt: skip
     return hits
+
+
+def _charges_before_tax(hits: dict[str, list[_LabelHit]]) -> list[_LabelHit]:
+    """ "Total charges this month | 500.00" with the tax right under it: the subtotal's label too, for the solver to
+    take the one that adds up."""
+    amounts = [h for field in AMOUNT_FIELDS for h in hits.get(field, [])]
+    out = []
+    for hit in hits.get("grand_total", []):
+        if not _PERIOD_CHARGES.match(plain(hit.label_text)):
+            continue
+        box = hit.line.box
+        under = [h for h in amounts if h.line.box.page == box.page and h.line.box.y0 > box.y1 - 0.002]
+        nxt = min(under, key=lambda h: h.line.box.y0, default=None)
+        if nxt is not None and nxt.field in (*_TAX_FIELDS, "tax_total"):
+            out.append(dataclasses.replace(hit, field="subtotal", strength=0.65))
+    return out
 
 
 def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
@@ -686,6 +708,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         if not _TOTAL_SALE.match(plain(h.label_text))
         or any(t.box.page == h.line.box.page and t.box.y0 > h.line.box.y1 - 0.002 for t in taxes_at)
     ]  # "Total Sale" is the subtotal only over the taxes; under them ("HST 71.50 | Total Sale 621.50") it is the total
+    hits["subtotal"] += _charges_before_tax(hits)
     for field in _TAX_FIELDS:
         # A tax's code in a column of the line items ("HST ON" on every row, the line's amount beside it): a tax is
         # printed once, or once a rate, not on three rows and more with the same words.
