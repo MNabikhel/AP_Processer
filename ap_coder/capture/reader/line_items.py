@@ -208,6 +208,60 @@ class _Titles:
     blank: list[str]  # a credit's number field with nothing on its row: "CREDIT MEMO:", its number on the line below
 
 
+# A credit's title but its last word or two, as OCR cuts a large one into pieces: "CREDIT" | "MEMO", "NOTE DE" | "CRÉDIT".
+_TITLE_BEGUN = re.compile(r"^(?:credit|(?:note|avis)(?:\s+de)?)$")
+_TITLE_WHOLE = re.compile(r"^(?:credit\s(?:note|memo(?:randum)?)|(?:note|avis)\sde\scredit)[^\w:]*$")
+_TITLE_TALLER = 1.25  # a title in pieces is set this much larger than the page's ordinary line: two cells are not
+
+
+def _set_large(page: PageLayout, ln: Line) -> bool:
+    return ln.box.height >= _TITLE_TALLER * statistics.median(o.box.height for o in page.lines)
+
+
+def _without_speck(page: PageLayout, ln: Line, p: str) -> str:
+    """A large title without the speck a scan put before it (".CREDITMEMO"); ``p`` as it is when it is no title alone or
+    with its number, or is set as small as the rest: a sentence's "'Credit memo' must be asked for", a form's
+    "|CREDIT MEMO" box."""
+    bare = p.lstrip(" .,:;'`|")
+    if bare == p or not _set_large(page, ln):
+        return p
+    m = _CREDIT_TITLE.match(bare)
+    rest = bare[m.end() :].strip() if m else ""
+    alone = _INVOICE_TITLE.match(bare) or (m and (_NO_NUMBER.match(rest) or _a_document_number(rest)))
+    return bare if alone else p
+
+
+def _title_in_pieces(page: PageLayout, ln: Line) -> str:
+    """ "CREDIT MEMO" when ``ln`` is the first piece of that title and the other lies beside it, or just under it, in the
+    same large type; "" when they do not plainly make one title (small words in two cells, far apart, of two sizes)."""
+    said = ln.text.strip()
+    if not _TITLE_BEGUN.match(plain(said).strip()):
+        return ""
+    if not _set_large(page, ln):
+        return ""
+    last = ln
+    while _TITLE_BEGUN.match(plain(said).strip()):
+        after = next((o for o in page.lines if o is not last and _goes_on(page, last, o)
+                      and (_TITLE_BEGUN.match(p := plain(f"{said} {o.text}").strip()) or _TITLE_WHOLE.match(p))), None)  # fmt: skip
+        if after is None:
+            return ""
+        said, last = f"{said} {after.text.strip()}", after
+    return said
+
+
+def _goes_on(page: PageLayout, a: Line, b: Line) -> bool:
+    """``b`` goes on where ``a`` stops, in type of the same size: next to it on its row, or on the row just under it."""
+    small, large = sorted((a.box.height, b.box.height))
+    if large > 1.4 * small:
+        return False
+    size = large * page.height / max(page.width, 1.0)  # the type's height as a fraction of the page's width
+    if min(a.box.y1, b.box.y1) - max(a.box.y0, b.box.y0) > 0.6 * small:
+        return -0.2 * size <= b.box.x0 - a.box.x1 <= 2.0 * size
+    beneath = -0.2 * large <= b.box.y0 - a.box.y1 <= large
+    edges = (b.box.x0 - a.box.x0, b.box.cx - a.box.cx, b.box.x1 - a.box.x1)  # set to the left, centred, to the right
+    return beneath and min(map(abs, edges)) <= 0.5 * size
+
+
 def _top_titles(layout: DocLayout) -> _Titles:
     found = _Titles([], [], [], [], [])
     if not layout.pages:
@@ -217,7 +271,9 @@ def _top_titles(layout: DocLayout) -> _Titles:
     for ln in page.lines:
         if ln.box.cy >= 0.35:
             continue
-        p, said = _title_words(page, ln), ln.text.strip()
+        pieces = _title_in_pieces(page, ln)
+        said = pieces or ln.text.strip()
+        p = _without_speck(page, ln, plain(pieces).strip() if pieces else _title_words(page, ln))
         m = _CREDIT_TITLE.match(p)
         if m:
             rest = p[m.end() :]

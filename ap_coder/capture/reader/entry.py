@@ -8,6 +8,7 @@ import datetime as dt
 import re
 from collections import Counter
 
+from ..layout import group_lines
 from ..normalize import (
     _codes_in_order,
     currency_evidence,
@@ -30,6 +31,7 @@ from ..types import (
     LineReading,
     PageLayout,
     Reading,
+    Word,
     union_all,
 )
 from ._common import (
@@ -169,7 +171,125 @@ def read_fields(layout: DocLayout, received: dt.date | None = None) -> dict[str,
     return cands
 
 
+# What only the customer's own rubber stamp asks for, where AP codes and approves the invoice by hand.
+_CODING_LABEL = re.compile(
+    r"(?:cost\s*(?:code|type)|g\s*/\s*l|g\.?l\.?\s*(?:code|acct|account|#|no)|coded\s*by|entered\s*by|"
+    r"ok(?:ay)?\s*to\s*pay|approved|approuve\s*par|code\s*de\s*cout)(?![a-z])(?:\s*(?:for\s*payment|by)(?![a-z]))?\W*"
+)
+# Its other rows' labels, which a supplier prints too.
+_STAMP_LABEL = re.compile(
+    r"(?:job|project|projet|phase|acct|account|compte|amount|amt|montant|total|p\s*\.?\s*o|date|gst|hst|pst|qst|tps|tvq|"
+    r"vendor|voucher|batch|received|recu|entered|posted|initials?|accounts\s*payable)(?![a-z])"
+    r"\s*\.?\s*(?:(?:no|number|code|#)(?![a-z])\.?)?\W*"
+)
+# A row no such stamp has: the block is the supplier's own, the customer's cost code printed among its fields.
+_SUPPLIERS_ROW = re.compile(
+    r"(?:invoice|facture|inv|due|terms|termes|payment|bill\s*to|sold\s*to|ship|sub\s*-?\s*total|customer|purchase)(?![a-z])"
+)
+_AMOUNT_ROW = re.compile(r"(?:amount|amt|montant|total|gst|hst|pst|qst|tps|tvq)(?![a-z])")
+_STAMP_ROWS = 3  # a coding stamp has at least this many rows of labels, one under the other
+
+
+def _coding_stamp(page: PageLayout) -> set[int]:
+    """The words (by ``id``) of a coding or approval stamp on a scanned page ("JOB # / COST CODE / G/L / AMOUNT / PO # /
+    APPROVED / DATE", filled in by hand): three rows of labels or more, one under the other, one of them asked for by
+    no supplier. None of a block that holds a supplier's own row ("Invoice No.", "Terms"), whatever else it says."""
+    rows: list[tuple[Word, list[Word], bool, bool]] = []  # (first word, the row's words, coding label, supplier's row)
+    for line in page.lines:
+        size = line.box.height * page.height / max(page.width, 1.0)
+        for i, word in enumerate(line.words):
+            if i and word.box.x0 - line.words[i - 1].box.x1 < 0.6 * size:
+                continue  # inside a sentence: "Net 30 on approved credit"
+            rest = plain(" ".join(w.text for w in line.words[i : i + 4]))
+            coding, theirs = _CODING_LABEL.match(rest), _SUPPLIERS_ROW.match(rest)
+            label = coding or _STAMP_LABEL.match(rest)
+            if theirs or label:
+                words = _stamp_row(page, line, i, label.end()) if label else [word]
+                rows.append((word, words, bool(coding), bool(theirs)))
+    rows.sort(key=lambda r: r[0].box.y0)
+    for first in (r for r in rows if r[2]):
+        box = first[0].box
+        size = box.height * page.height / max(page.width, 1.0)
+        column = [r for r in rows if abs(r[0].box.x0 - box.x0) < 1.5 * size]
+        start = end = next(i for i, r in enumerate(column) if r is first)
+        while start and column[start][0].box.y0 - column[start - 1][0].box.y0 < 2.6 * box.height:
+            start -= 1
+        while end + 1 < len(column) and column[end + 1][0].box.y0 - column[end][0].box.y0 < 2.6 * box.height:
+            end += 1
+        block = column[start : end + 1]
+        # An "APPROVED" stamped over the totals stands above "GST" and "Total": two of its rows ask for no amount.
+        others = sum(not _AMOUNT_ROW.match(plain(r[0].text)) for r in block)
+        if len(block) >= _STAMP_ROWS and others >= 2 and not any(r[3] for r in block):
+            return {id(w) for r in block for w in r[1]}
+    return set()
+
+
+def _stamp_row(page: PageLayout, line: Line, at: int, label_end: int) -> list[Word]:
+    """The words of a stamp's row whose label starts at word ``at`` of ``line`` (``label_end`` letters long): the label
+    and what is written after it, up to a gap or to a label of the supplier's own print beside the stamp."""
+    size = line.box.height * page.height / max(page.width, 1.0)
+    words, taken = [line.words[at]], len(plain(line.words[at].text)) + 1
+    after = line.words[at + 1 :]
+    while after and taken < label_end:
+        words.append(after[0])
+        taken += len(plain(after[0].text)) + 1
+        after = after[1:]
+    if not after:  # what is written there may be a line of its own
+        beside = [o for o in page.lines if o is not line and 0 <= o.box.x0 - words[-1].box.x1 < 8 * size
+                  and abs(o.box.cy - line.box.cy) < 0.7 * line.box.height]  # fmt: skip
+        after = min(beside, key=lambda o: o.box.x0).words if beside else []
+    wide = 8 * size
+    for i, word in enumerate(after):
+        rest = plain(" ".join(w.text for w in after[i : i + 3]))
+        if word.box.x0 - words[-1].box.x1 > wide or any(
+            rx.match(rest) for rx in (_CODING_LABEL, _STAMP_LABEL, _SUPPLIERS_ROW)
+        ):
+            break
+        words.append(word)
+        wide = 1.2 * size
+    return words
+
+
 def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
+    """The fields as the supplier printed them: a scan's coding stamp is the customer's writing, and its date, amounts and
+    tax are none of the invoice's. The PO number and the date written there are read where the page prints none under a
+    label, as before (a person checks both). A block that holds the page's only total, or the tax that makes up its
+    total, is the supplier's own print signed off under it ("GST / Total / Approved by / Date"): read as printed."""
+    stamps = {p.number: _coding_stamp(p) for p in layout.pages if any(w.source == "ocr" for w in p.words[:1])}
+    if not any(stamps.values()):
+        return _read_as_printed(layout, received)
+    pages = []
+    for page in layout.pages:
+        if stamps.get(page.number):
+            words = [w for w in page.words if id(w) not in stamps[page.number]]
+            page = dataclasses.replace(page, words=words, lines=group_lines(words, page.number))
+        pages.append(page)
+    cands = _read_as_printed(dataclasses.replace(layout, pages=pages), received)
+    whole = _read_as_printed(layout, received)
+    if whole.get("grand_total") and not cands.get("grand_total"):
+        return whole
+    if not _adds_up(cands):
+        amounts = ("subtotal", *_TAX_FIELDS, "tax_total") if _adds_up(whole) else ()
+        if not amounts and not any(cands.get(f) for f in _TAX_FIELDS):
+            amounts = _TAX_FIELDS  # nothing tells whose tax it is: read as before, for a person to check
+        cands.update({f: whole[f] for f in amounts if whole.get(f)})
+    for f in ("po_number", "invoice_date"):
+        if whole.get(f) and not any(not _UNLABELLED.match(r.method) for r in cands.get(f, [])[:1]):
+            cands[f] = whole[f]
+    return cands
+
+
+_UNLABELLED = re.compile(r"weak-|date-time|letter-dated")  # how a value with no label of its own is read
+
+
+def _adds_up(cands: dict[str, list[Reading]]) -> bool:
+    """The subtotal and the taxes read make the total read, with one tax at least."""
+    first = {f: cands[f][0].value for f in ("subtotal", "grand_total", *_TAX_FIELDS) if cands.get(f)}
+    total, sub = first.pop("grand_total", None), first.pop("subtotal", None)
+    return bool(total and sub and first) and abs(sub + sum(first.values()) - total) < 0.005
+
+
+def _read_as_printed(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
     pages = [dataclasses.replace(page, lines=blocks_apart(page)) for page in layout.pages]
     layout = dataclasses.replace(layout, pages=pages)
     text = layout.text()
