@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 
 import pymupdf
+import pytest
 
 from ap_coder.capture import analyze
 from ap_coder.capture.reader import _ocr_name_fix
@@ -488,6 +489,52 @@ def test_a_scanned_credit_memo_with_cr_run_into_its_amounts_reads_them_negative(
     assert fields["subtotal"].value == -10118.53
     assert fields["hst_amount"].value == -1315.41
     assert fields["grand_total"].value == -11433.94
+
+
+def _with_large_title(pieces: list[tuple[float, float, float, str]]):
+    """A credit printed without signs, its number under "Document No:", titled by large OCR lines: (x, y, height, text),
+    each a line of its own as OCR cut it."""
+    from ap_coder.capture.layout import _line
+    from ap_coder.capture.types import Box, Word
+
+    layout = _ocr_page([(0.08, 0.06, "Northwind Supply Ltd."), (0.56, 0.16, "Document No: 063418"),
+                        (0.56, 0.18, "Date: 2026-10-20"), (0.08, 0.3, "Description"), (0.85, 0.3, "Line Total"),
+                        (0.08, 0.33, "Returned steel brackets"), (0.84, 0.33, "310.00"),
+                        (0.72, 0.43, "Subtotal:"), (0.84, 0.43, "310.00"), (0.72, 0.45, "GST 5%:"),
+                        (0.84, 0.45, "15.50"), (0.72, 0.47, "Total:"), (0.84, 0.47, "325.50")])  # fmt: skip
+    page = layout.pages[0]
+    for x, y, height, text in pieces:
+        word = Word(text, Box(1, x, y, x + 0.75 * height * len(text), y + height), 0.95, "ocr")
+        page.words.append(word)
+        page.lines.append(_line([word], 1))
+    return layout
+
+
+@pytest.mark.parametrize("pieces", [
+    [(0.60, 0.06, 0.026, "CREDIT"), (0.76, 0.061, 0.025, "MEMO")],  # beside each other, set wide apart
+    [(0.72, 0.05, 0.026, "CREDIT"), (0.72, 0.085, 0.026, "NOTE")],  # one above the other
+    [(0.45, 0.06, 0.026, "NOTE"), (0.57, 0.06, 0.026, "DE"), (0.65, 0.06, 0.028, "CRÉDIT")],
+    [(0.60, 0.06, 0.026, ".CREDITMEMO")],  # whole, a speck before it
+])  # fmt: skip
+def test_a_large_credit_title_ocr_cut_into_pieces_is_the_title_it_makes(tmp_path, pieces):
+    """B-3911: a scan's large heading comes from OCR in two pieces, "CREDIT" and "MEMO": the credit was read as an
+    invoice to pay, with only a warning. Two large pieces side by side, or one just under the other, make one title."""
+    capture = analyze(tmp_path / "credit.pdf", layout=_with_large_title(pieces), tables=False, second_read=False,
+                      today=dt.date(2026, 11, 1))  # fmt: skip
+    assert capture.credit_note
+    assert [capture.fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [-310.0, -15.5, -325.5]
+
+
+@pytest.mark.parametrize("pieces", [
+    [(0.60, 0.14, 0.014, "CREDIT"), (0.70, 0.14, 0.014, "NOTE")],  # as small as the rest: a form's two cells
+    [(0.40, 0.06, 0.026, "CREDIT"), (0.80, 0.06, 0.026, "NOTE")],  # far apart
+    [(0.60, 0.06, 0.026, "CREDIT"), (0.76, 0.07, 0.014, "MEMO")],  # not the same type
+    [(0.60, 0.04, 0.026, "CREDIT"), (0.76, 0.04, 0.026, "MEMO"), (0.60, 0.09, 0.026, "INVOICE")],  # an invoice's too
+])  # fmt: skip
+def test_credit_and_memo_that_make_no_one_title_turn_no_sign(tmp_path, pieces):
+    capture = analyze(tmp_path / "invoice.pdf", layout=_with_large_title(pieces), tables=False, second_read=False,
+                      today=dt.date(2026, 11, 1))  # fmt: skip
+    assert not capture.credit_note and capture.fields["grand_total"].value == 325.5
 
 
 def test_a_credit_memos_amount_read_positive_is_never_verified_or_likely(tmp_path):
