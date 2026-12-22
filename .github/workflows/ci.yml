@@ -1,10 +1,21 @@
 name: CI
 
+# A run by hand of the smaller set says so in the list of runs; every other run keeps GitHub's own title (empty here)
+run-name: ${{ inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main' && format('CI as a pull request runs it, {0}', github.ref_name) || '' }}
+
 on:
   push:
     branches: [main]  # a branch's commits run once, as its pull request (pushing a claude/** branch too ran it twice)
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope:
+        # A working branch checked by hand: "as a pull request" runs exactly a pull request's jobs (D-451). On main it
+        # changes nothing: everything runs there, so a smaller run is never taken for main's full pass.
+        description: What to run (main always runs everything)
+        type: choice
+        options: [everything, as a pull request]
+        default: everything
   schedule:
     - cron: "17 8 * * *"  # nightly on main: everything, as after a merge (D-260)
 
@@ -26,7 +37,7 @@ env:
 jobs:
   plan:
     # Which parts of the test matrix run (D-260): a pull request the cells marked "pull_request" in
-    # .github/ci-tests.json, main (a merge, nightly, by hand) all of them.
+    # .github/ci-tests.json, and so does a run by hand "as a pull request" (not on main); any other run all of them.
     name: Which test parts run
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -39,7 +50,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: pick
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "${{ github.event_name }}" = pull_request ] || [ "${{ inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main' }}" = true ]; then
             echo "tests=$(jq -c '[.[] | select(.pull_request)]' .github/ci-tests.json)" >> "$GITHUB_OUTPUT"
           else
             echo "tests=$(jq -c . .github/ci-tests.json)" >> "$GITHUB_OUTPUT"
@@ -54,7 +65,7 @@ jobs:
       fail-fast: false
       matrix:
         # The cells are in .github/ci-tests.json (the plan job picks them): the whole suite on every Python on Ubuntu
-        # (about 27 minutes in one job), and on Windows, several times slower, on 3.12 (the Python APProcessor.bat
+        # (about 47 minutes in one job), and on Windows, several times slower, on 3.12 (the Python APProcessor.bat
         # installs first) and on the newest (3.14: the one the pilot laptop has), both with the OCR engine, so the
         # tests that read scans run on Windows (they skip without it; its PP-OCRv4 models come inside the rapidocr
         # package: nothing is downloaded); the fast tier on the other two. Each is split into even parts run side by
@@ -240,7 +251,7 @@ jobs:
     # every pull request runs it in the tests above). On Windows it runs on main after each merge, and by hand
     # (workflow_dispatch), not in a pull request: it held the whole run back by 15 minutes (D-233).
     name: The JD Edwards sync at the company's size on Windows (Python ${{ matrix.python }}; main only)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')
     runs-on: windows-latest
     timeout-minutes: 45  # about 21 minutes in a passing run: a hang ends here, not after 6 hours
     strategy:
@@ -457,7 +468,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     env:
       AP_NO_PAUSE: "1"
       AP_ALLOW_INTERNET: "1"  # set up online, from PyPI (no wheelhouse here); the offline bundle job runs without it
@@ -606,7 +617,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]  # 3.14: what a new laptop gets from python.org
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     timeout-minutes: 30
     env:
       AP_NO_PAUSE: "1"
@@ -920,7 +931,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]  # 3.14: what a new laptop gets from python.org
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     timeout-minutes: 20  # the install about 3 minutes, the share's run under one: a hang ends here
     env:
       AP_NO_PAUSE: "1"
@@ -956,7 +967,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]  # 3.14: what a new laptop gets from python.org
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     timeout-minutes: 20  # the install about 3 minutes, the day a few: a hang ends here
     env:
       AP_NO_PAUSE: "1"
@@ -1037,7 +1048,7 @@ jobs:
     # unzip it to a fresh folder, hide every other Python, double-click APProcessor.command with the internet
     # cut off (every proxy points at a closed port, as in the Windows job), then read the sample invoices.
     name: Offline bundle on macOS (no internet)
-    if: github.event_name != 'pull_request'  # GitHub's few Mac machines: main and nightly only (D-260)
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')  # GitHub's few Mac machines: main and nightly only (D-260)
     runs-on: macos-latest
     timeout-minutes: 25  # about 6 minutes in a passing run: a hang ends here, not after 6 hours
     env:
@@ -1140,7 +1151,7 @@ jobs:
     # old folder; and GitHub's ZIP of this main with the old .wheelhouse copied in again, which must stop with one
     # plain sentence naming the Mac bundle (not a list of packages).
     name: The pilot tester's Mac (Python 3.14 only) updated from PR 8
-    if: github.event_name != 'pull_request'  # GitHub's few Mac machines: main and nightly only (D-260)
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')  # GitHub's few Mac machines: main and nightly only (D-260)
     runs-on: macos-latest
     timeout-minutes: 25
     env:
@@ -1363,7 +1374,7 @@ jobs:
     # remove, and the plist is gone. scripts/ci/macos_service.py (it prints the service's logs and what launchd says
     # on a failure, and removes the test daemon).
     name: The server's service on macOS (launchd)
-    if: github.event_name != 'pull_request'  # GitHub's few Mac machines: main and nightly only (D-260)
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')  # GitHub's few Mac machines: main and nightly only (D-260)
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -1429,7 +1440,7 @@ jobs:
           - {name: "PR 1, its data in private", sha: db95511, how: by-hand, where: new-folder}
           - {name: "PR 8, the last before the web app", sha: e1cf61a, how: launcher, where: new-folder}
         # a pull request: no Mac (GitHub's few Mac machines: main and nightly, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"os":"macos-latest"}]' || '[]') }}
     defaults:
       run:
         shell: bash

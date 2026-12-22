@@ -528,8 +528,9 @@ about 11,000 tests in about 37 minutes, the browser tests skipping as they do wi
 they run too, about 13 minutes more (CI runs them in a job of their own). Both serially on a quiet 4-core machine
 (November 2026: the sums of tests/test_times.json, which CI measures every night: `python -m tests.times pull`, D-339,
 brings them in); beside other runs on the same cores, about one and a half times that. CI splits the whole suite
-across its machines: a pull request's checks take about 23 minutes, main's after a merge about 35. Lint with `ruff
-check ap_coder tests scripts && ruff format --check ap_coder tests scripts`.
+across its machines: a pull request's checks take about 23 minutes, main's after a merge about 35. A branch with no pull
+request yet: `gh workflow run ci.yml --ref BRANCH -f scope="as a pull request"` runs a pull request's jobs; without
+`-f`, all of main's (D-451). Lint with `ruff check ap_coder tests scripts && ruff format --check ap_coder tests scripts`.
 
 ## Phase 2 hooks (beyond the pilot)
 
