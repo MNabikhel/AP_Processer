@@ -638,6 +638,16 @@ def _just_over(a: Box, b: Box) -> bool:
     return a.page == b.page and abs(a.x0 - b.x0) < 0.02 and 0 < b.y0 - a.y1 + 0.3 * h < 1.5 * h
 
 
+def _trade_name_first(names: list[Reading]) -> None:
+    """A name over "9288-4410 Québec inc.": the supplier goes by its trade name (B-4172)."""
+    top = [r for r in names if r.method == "top-of-page"]
+    for r in top:
+        if _NUMBERED_COMPANY.match(plain(str(r.value))):
+            for o in top:
+                if o is not r and _just_over(o.boxes[0], r.boxes[0]):
+                    r.score = min(r.score, 0.95 * o.score)
+
+
 def _under_remit_label(page: PageLayout, label: Line) -> tuple[str, Box, float] | None:
     """The name on the first line under a remit-to label on its own ("PLEASE REMIT TO:" over "TEKSYSTEMS CANADA
     CORP"), its left edge lined up with the label's (or indented a little)."""
@@ -745,11 +755,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
             text = _ocr_name_fix(text)
         out.append(Reading("vendor_name", text, text, [union_all([w.box for w in words])] if words else [line.box],
                            min(score, 0.95) * _min_conf(line.words), "top-of-page"))  # fmt: skip
-    for r in [r for r in out if r.method == "top-of-page" and _NUMBERED_COMPANY.match(plain(str(r.value)))]:
-        # "Menuiserie Tardivel" over "9288-4410 Québec inc.": the supplier goes by its trade name (B-4172).
-        for o in out:
-            if o is not r and o.method == "top-of-page" and _just_over(o.boxes[0], r.boxes[0]):
-                r.score = min(r.score, 0.95 * o.score)
+    _trade_name_first(out)
     for sender in [r for r in out if r.method == "sender-line" and r.boxes]:
         # The address block under the sender's line is the customer's, shown through the envelope's window.
         sb = sender.boxes[0]
