@@ -102,6 +102,26 @@ def test_the_estimate_is_a_range_and_the_saving_said_is_never_more_than_it_shows
     assert "No time saved on this one" in client.get("/time-saved").text
 
 
+def test_seconds_somebody_changed_are_not_called_published_and_no_saving_is_of_0_seconds(demo):
+    """B-3974: with a key at 5 seconds the page still said the low end was "at published speeds"; and a saving under
+    a second was said as "About 0 seconds to 1 min less"."""
+    client = client_for(demo)
+    invoice = add(demo)
+    demo.approve_invoice(invoice, gt(), "Sam")
+    keys = keyed(gt())["keys"]
+    time_saved.add_open_time(demo, invoice, "1", 1)
+    assert "at published speeds" in client.get("/time-saved").text
+    changed = {"key_seconds": 1, "field_seconds": 0, "account_seconds": 0, "math_seconds": 60}
+    post(client, "/time-saved/assumptions", changed)
+    page = client.get("/time-saved").text
+    assert "at published speeds" not in page and "at the seconds set below" in page
+    time_saved.add_open_time(demo, invoice, "1", keys - 3.4)  # 0.4 seconds under the low end, with 3 to read it
+    said = client.get("/time-saved").text
+    assert "Between no time saved and about 1 min less" in said and "0 seconds to" not in said
+    time_saved.add_open_time(demo, invoice, "1", keys + 56.6)  # 0.4 seconds under the high end
+    assert "No time saved on this one" in client.get("/time-saved").text
+
+
 def test_outside_a_demo_there_is_no_page_and_nobody_is_timed(demo, monkeypatch):
     invoice = add(demo)
     monkeypatch.delenv("AP_DEMO")

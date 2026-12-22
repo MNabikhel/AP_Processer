@@ -31,6 +31,7 @@ needs more checking.
 ## If something fails
 
 - **Anything looks wrong:** **Start the demo again** and go on from step 1.
+- **An invoice's lines are off the screen:** the menu was unfolded there once. Fold it with the button at its top.
 - **The page doesn't open:** go to http://127.0.0.1:8501. Still nothing: close the black window, double-click `demo.bat` again.
 - **It opens with other invoices, or a longer menu:** an earlier demo's folder. Close the window, delete `APCoder-demo` in your
   user folder, and start it again.

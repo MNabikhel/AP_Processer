@@ -84,8 +84,14 @@
    each (D-75). */
 @media (min-width: 1101px) and (max-width: 1699px) {.inv-split {grid-template-columns: minmax(0, 11fr) minmax(0, 9fr);}}
 @media (min-width: 1700px) {.inv-split {grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);}}
-/* The live demo (D-443): the menu folded to its icons, so each line is one row and the Tax check is on the first screen. */
-@media (min-width: 1200px) and (max-width: 1699px) {.inv-split.inv-demo {grid-template-columns: minmax(400px, 1fr) clamp(690px, 60%, 900px);}}
+/* The live demo (D-443): the form wider, so the lines are on the first screen: with the menu folded to its icons, or
+   where there is room for it open too (B-3976). */
+@media (min-width: 1240px) and (max-width: 1699px) {
+  html.menu-folded .inv-split.inv-demo {grid-template-columns: minmax(400px, 1fr) clamp(690px, 60%, 900px);}
+}
+@media (min-width: 1460px) and (max-width: 1699px) {
+  .inv-split.inv-demo {grid-template-columns: minmax(400px, 1fr) clamp(690px, 60%, 900px);}
+}
 .inv-split > .col > * + * {margin-top: 12px;}
 .inv-split .card {padding: 14px 16px;}
 .inv-split .card.flush {padding: 0;}
@@ -1009,9 +1015,9 @@ html:has(.inv-acct) .inv-actionbar-left .rvw-post {flex: 1 1 auto;}
     ". slot slot slot slot slot" ". ledger ledger ledger ledger ledger" ". more more more more more";}
 }
 
-/* The live demo on a 1280 or 1366 projector (D-443): a line is two short rows, its description over its account,
-   amounts and tax code, all in full under one row of headings (its lines have no cost center). */
-@container lines (min-width: 640px) and (max-width: 719px) {
+/* The live demo (D-443): a line is two short rows, its description over its account, amounts and tax code, under one
+   row of headings (its lines have no cost center); on a wider laptop too, where one row cut them off (B-3976). */
+@container lines (min-width: 640px) {
   .inv-demo .inv-lines-grid.show-qty:not(.has-cc) {--cols: 32px minmax(0, 1fr) 100px 122px 52px 74px 36px;
     --areas: "no gl amt tax qty price del";}
   .inv-demo .inv-lines-grid.show-qty:not(.has-cc) thead {position: static; width: auto; height: auto; overflow: visible; clip: auto;}

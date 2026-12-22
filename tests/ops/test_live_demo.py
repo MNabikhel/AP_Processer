@@ -170,6 +170,11 @@ def test_the_demo_is_said_in_the_words_of_somebody_seeing_it_for_the_first_time(
     exports = re.sub(r"(?s)<!--.*?-->|<[^>]+>", " ", client.get(made["redirect"]).text)
     assert "Past exports" in exports and "Undo this export" in exports and "Export 1 is ready" in exports
     assert not re.search(r"(?i)\bbatch(es)?\b|\bZIP\b", exports)
+    approved = client.get(f"/review/{pacific}").text  # B-3975: the approved invoice said "batch", the page "export"
+    assert "Exported in export 1" not in approved and "In export 1: to correct it, undo the export on" in approved
+    assert client.post("/exports/batches/1/undo", headers=PAGE).json()["ok"]
+    assert "Export 1 is not" in client.post("/exports/batches/1/undo", headers=PAGE).text
+    assert "Export 1 was undone" in client.get("/exports/batches/1/download?fmt=xlsx").text
 
 
 @pytest.mark.slow
@@ -209,6 +214,29 @@ def test_in_a_browser_the_lines_and_the_tax_check_are_on_a_projectors_screen(dem
             settle(page)
             _, box = page.locator("#dropzone").evaluate(top_and_foot)
             assert page.locator("#upload-go").evaluate(top_and_foot)[0] >= box + 8
+
+
+@pytest.mark.slow
+def test_in_a_browser_the_demos_review_screen_fits_with_the_menu_open_and_on_a_wider_laptop(demo, chromium):
+    """B-3976: with the menu unfolded (to "Start the demo again") the page was 118 px wider than a 1280 screen, and at
+    1440 and 1536 the lines' quantities and account names were cut off more than in the ordinary app."""
+    app, client, store = demo
+    _add(app, client)
+    montroyal, _ = _codes(store, "ACMR-2026-1187")  # quantities of four figures
+    cut = """() => [...document.querySelectorAll(".inv-lines td input, .inv-lines textarea")].filter((e) =>
+        e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => [e.name, e.value])"""
+    with browser_on(chromium, app) as (browser, base):
+        page = browser.new_page()
+        for menu in ("open", "folded"):
+            page.goto(f"{base}/process")
+            page.evaluate("(menu) => localStorage.setItem('apc-menu-folded', menu)", menu)
+            for width, height in ((1200, 700), (1280, 720), (1366, 768), (1440, 900), (1536, 864)):
+                page.set_viewport_size({"width": width, "height": height})
+                page.goto(f"{base}/review/{montroyal}")
+                settle(page)
+                assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0, (menu, width)
+                if width >= 1440 and (menu, width) != ("open", 1440):
+                    assert page.evaluate(cut) == [], (menu, width)
 
 
 def test_the_sample_dates_move_to_this_week_and_nothing_else_changes():

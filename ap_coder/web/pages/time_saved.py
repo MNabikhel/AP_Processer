@@ -62,7 +62,7 @@ def time_saved_page(request: Request) -> HTMLResponse:
     boxes = [{"name": name, "label": label, "source": source, "value": getattr(a, name)}
              for name, (label, source) in SOURCES.items()]  # fmt: skip
     return render(request, "time_saved.html", "time_saved", title="Time saved", s=time_saved.compute(store, a),
-                  boxes=boxes, spell=spell, spell_range=spell_range,
+                  boxes=boxes, changed=a != Assumptions(), spell=spell, spell_range=spell_range,
                   idle=time_saved.IDLE_SECONDS, text_keys=time_saved.TEXT_KEYS)  # fmt: skip
 
 

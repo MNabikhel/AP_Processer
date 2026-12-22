@@ -23,10 +23,10 @@
     <li><div class="an-bar-head"><span>By hand, estimated</span><b>{{ spell_range(s.low, s.hand) }}</b></div>
       <div class="an-time"><i class="hand" style="width: {{ (100 * s.low / longest) | round(1) }}%"></i><i class="maybe" style="width: {{ (100 * (s.hand - s.low) / longest) | round(1) }}%"></i></div></li>
   </ul>
-  <p>{% if s.low > s.app %}About {{ spell_range(s.low - s.app, s.hand - s.app) }} less, as an estimate.{% elif s.hand > s.app %}Between no time saved and about {{ spell(s.hand - s.app, True) }} less, as an estimate.{% else %}No time saved on {{ "this one" if s.rows | length == 1 else "these" }}, by that estimate.{% endif %}
+  <p>{% if s.low - s.app >= 1 %}About {{ spell_range(s.low - s.app, s.hand - s.app) }} less, as an estimate.{% elif s.hand - s.app >= 1 %}Between no time saved and about {{ spell(s.hand - s.app, True) }} less, as an estimate.{% else %}No time saved on {{ "this one" if s.rows | length == 1 else "these" }}, by that estimate.{% endif %}
     The time with AP Coder was measured here. Nobody was timed keying by hand.</p>
-  <p class="muted">The low end is finding and typing alone, at published speeds. The high end adds looking up the accounts and
-    checking the taxes and the total, for which the seconds are our own assumption.</p>
+  <p class="muted">The low end is finding and typing alone, {{ "at the seconds set below" if changed else "at published speeds" }}. The high end adds looking up the accounts and
+    checking the taxes and the total, for which the seconds are {{ "the ones set below" if changed else "our own assumption" }}.</p>
   <p class="muted">A few clean, made-up invoices, approved by somebody who knows them: a demonstration, not a forecast for other invoices.</p>
 </section>
 <section class="card">

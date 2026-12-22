@@ -647,7 +647,8 @@ def live_batch(store: Store, batch: int) -> dict[str, Any]:
     if known is None:
         raise HTTPException(status_code=404, detail="There is no such export batch.")
     if known["undone_at"]:
-        raise HTTPException(status_code=410, detail=f"Batch {batch} was undone: its invoices can be exported again.")
+        said = f"{_batch_word(store)} {batch} was undone: its invoices can be exported again."
+        raise HTTPException(status_code=410, detail=said)
     return known
 
 
@@ -697,13 +698,13 @@ def undo_batch(request: Request, batch: int) -> JSONResponse:
     store = get_store(request)
     known = store.export_batch(batch)
     if known is None or known["undone_at"]:
-        return refuse(f"Batch {batch} is not an export that can be undone.")
+        return refuse(f"{_batch_word(store)} {batch} is not an export that can be undone.")
     try:  # refused in the same transaction when JD Edwards has (or may have) one of its vouchers (D-104, D-105)
         count = jde_post.undo_batch(store, batch, actor=current_reviewer())
     except jde_post.Locked as exc:
         return refuse(str(exc))
     except ValueError:  # undone meanwhile (another click, another tab)
-        return refuse(f"Batch {batch} is not an export that can be undone.")
+        return refuse(f"{_batch_word(store)} {batch} is not an export that can be undone.")
     return done(
         request,
         "/exports",
