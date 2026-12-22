@@ -136,12 +136,48 @@ class Counted:
 
 
 def _counting(context: Any) -> Any:
+    """``context`` with the requests of its pages under way in ``under_way``. What a page left behind is no longer
+    counted once the next one has come in its place: Chromium never says how a request ended whose page was left while
+    it was under way (its icon, an image, a check), answered or not, so ``settle`` waited for it in vain (B-4020).
+    Playwright's own networkidle forgets them at the same moment."""
     under_way: set[Any] = set()
-    context.on("request", lambda r: under_way.add(r))  # (Playwright marks a handler: a set's own method takes no mark)
+    coming: dict[Any, Any] = {}  # a frame: the page it asked for, not come yet
+
+    def asked(request: Any) -> None:
+        under_way.add(request)
+        if request.is_navigation_request():
+            with contextlib.suppress(Exception):  # (a new window's first page: no frame yet, and nothing left behind)
+                coming[request.frame] = request
+
+    def failed(request: Any) -> None:
+        under_way.discard(request)
+        for frame in [f for f, r in coming.items() if r is request]:
+            del coming[frame]  # (a download, a page called off: the page before it stays, and its requests with it)
+
+    def came(frame: Any) -> None:
+        page = coming.pop(frame, None)
+        if page is None:
+            return  # only the address changed (history.pushState): the same page, still waiting for its requests
+        under_way.difference_update([r for r in under_way if r is not page and _of_frame(r, frame)])
+
+    def opened(page: Any) -> None:
+        page.on("framenavigated", came)
+
+    context.on("request", asked)
     context.on("requestfinished", lambda r: under_way.discard(r))
-    context.on("requestfailed", lambda r: under_way.discard(r))
+    context.on("requestfailed", failed)
+    context.on("page", opened)
+    for page in context.pages:
+        opened(page)
     context.under_way = under_way
     return context
+
+
+def _of_frame(request: Any, frame: Any) -> bool:
+    try:
+        return request.frame is frame
+    except Exception:  # (a worker's request: no frame)
+        return False
 
 
 def _asked_by(request: Any, page: Any) -> bool:
