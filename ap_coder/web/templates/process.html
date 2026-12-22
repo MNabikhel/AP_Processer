@@ -192,7 +192,7 @@
     <section class="card">
       <h4>Recently processed</h4>
       <div>{% for inv in recent %}{{ ui.recent_row(inv) }}{% endfor %}</div>
-      {% if recent_waiting %}<a class="link" href="/review">Go to the review queue <span class="ms" aria-hidden="true">arrow_forward</span></a>{% endif %}
+      {% if recent_waiting %}<a class="link to-queue" href="/review">Go to the review queue <span class="ms" aria-hidden="true">arrow_forward</span></a>{% endif %}
     </section>
     {% endif %}
   </div>

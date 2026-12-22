@@ -78,6 +78,24 @@ def test_account_names_and_the_vendor_master_alone_only_suggest(reference):
     assert master.gl_code == "6800" and not master.auto
 
 
+def test_a_vendors_usual_account_that_is_also_its_default_codes_a_new_line(reference, store):
+    """B-4303: AP coded four different lines of a vendor to its default account of the vendor list. The next line like
+    none of them stopped the whole invoice's reading ("decided by one of ..., not 'master'"). It is coded by those
+    approvals, and says so; the default alone still codes nothing."""
+    store.import_vendor_master([{"vendor_name": "Acme", "default_gl": "6800"}])
+    lines = ["Same-day run downtown", "Pallet to Calgary", "Fuel surcharge", "Customs papers"]
+    feedback = _history(*(("Acme", "6800", d) for d in lines))
+    dock = _capture("Acme", "Waiting time at the dock")
+    line = code_from_capture(dock, reference, feedback, store).coding.line_items[0]
+    assert line.predicted_gl_code == "6800" and line.decided_by == {"source": "vendor", "usual": True}
+    assert "all 4 different lines AP coded for this vendor went to it" in line.reasoning_justification
+    fewer = code_from_capture(dock, reference, feedback[:3], store).coding.line_items[0]
+    assert fewer.predicted_gl_code == UNASSIGNED
+    lunch = _capture("Acme", "Lunch with the drivers")
+    meal = code_from_capture(lunch, reference, feedback, store).coding.line_items[0]
+    assert meal.predicted_gl_code == UNASSIGNED  # (another kind of thing: a person's, as without the default)
+
+
 def test_the_accounts_words_are_worked_out_once_for_the_chart(reference, monkeypatch):
     """Each line suggested went over the words of every account of the chart again (1,500 on the seed: 12,000 times
     for a check of an invoice of 8 lines after each approval, when the memory's suggestions are new). Worked out once

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from ..core.paths import PROJECT_DIR
-from ..core.store import APPROVED, Store, load_sample_setup, load_sample_vendor_master
+from ..core.store import APPROVED, REVIEW, Store, load_sample_setup, load_sample_vendor_master
 
 SAMPLES = PROJECT_DIR / "samples"
 HISTORY_FILE = SAMPLES / "live_demo_history.csv"
@@ -149,12 +149,13 @@ def offers_harder(store: Store) -> bool:
 
 def step(store: Store) -> str:
     """How far the demo is: "add" (the sample invoices are not in yet), "review" (the invoice to
-    correct is not approved yet), "next" (the supplier's next invoice can be added) or "done"."""
+    correct is not approved yet), "next" (the supplier's next invoice can be added), "check" (it is in, not approved
+    yet) or "done"."""
     status = {i["invoice_number"]: i["status"] for i in store.list_invoices()}
     if CORRECTED not in status:
         return "add"
     if FOLLOWS in status:
-        return "done"
+        return "check" if status[FOLLOWS] == REVIEW else "done"
     return "next" if status[CORRECTED] == APPROVED else "review"
 
 

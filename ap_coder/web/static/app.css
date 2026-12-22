@@ -586,6 +586,8 @@ pre {white-space: pre-wrap; overflow-wrap: anywhere; background: var(--lg-head);
 /* position: a visually hidden label (absolute) in a wide table stays in this box instead of widening the page */
 .table-wrap {overflow-x: auto; position: relative; max-width: 100%;}
 .link {display: inline-flex; align-items: center; gap: 4px; font-size: 13.5px; font-weight: 500;}
+/* The demo's next invoice still being read: the queue is offered once it is in it (B-4301). */
+[data-demo] .grid-3-2:has(#job[data-state="running"]) .to-queue {display: none;}
 
 /* ==== Buttons and fields ===================================================================================== */
 .btn {display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 14px;

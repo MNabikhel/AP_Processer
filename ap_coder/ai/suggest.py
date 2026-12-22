@@ -634,6 +634,7 @@ def _suggested(description: str, line: frozenset[str], key: str, memory: _Memory
             s.reasons.append(reason)
         if auto:
             strong[gl] = max(strong.get(gl, -1), PRIORITY[source])
+            s.source = source if s.source == "master" else s.source  # the default only agrees: say what codes (B-4303)
 
     if default_gl:
         add(default_gl, 0.5, "the vendor's default GL account in the vendor master", "master")
@@ -704,7 +705,6 @@ def _suggested(description: str, line: frozenset[str], key: str, memory: _Memory
         if n == sum(usual.values()) and n >= USUAL_MIN_LINES:
             add(gl, 0.45 + 0.01 * min(n, 5), f"all {n} different lines AP coded for this vendor went to it", "usual",
                 n >= USUAL_AUTO_LINES and not stale(gl, memory.newest[key]))  # fmt: skip
-
     words_of_line = tokens(description)
     if words_of_line:
         line_stems = _stems(words_of_line)

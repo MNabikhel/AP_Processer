@@ -17,6 +17,8 @@
   <form method="post" action="/demo/samples" data-job="/process/status" class="row">
     <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">play_arrow</span>Add its next invoice</button>
   </form>
+  {% elif demo_step == "check" %}
+  <p>Open PO-77311 in the review queue: its monitor shows what AP Coder learned from PO-77120. Then approve it.</p>
   {% else %}
   <p>Every sample invoice is added. Approve what is left, or export what you approved to Excel.</p>
   <div class="row"><a class="btn primary" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>Go to {{ page_title("exports") }}</a></div>

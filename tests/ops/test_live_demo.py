@@ -101,7 +101,10 @@ def test_the_run_sheet_from_the_sample_invoices_to_excel_and_back_to_the_beginni
     _add(app, client)
     second, codes = _codes(store, "PO-77311")
     assert codes == ["6000", "6000", "6010"]
+    card = client.get("/process").text  # B-4302: it pointed at the exports before this invoice was approved
+    assert "Open PO-77311 in the review queue" in card and "Go to Exports" not in card
     assert client.post(f"/review/{second}/approve", data=form_of(store, second), headers=PAGE).json()["ok"]
+    assert "Go to Exports" in client.get("/process").text
 
     page = client.get("/exports").text
     assert "Excel workbook" in page and "JD Edwards" not in page
@@ -333,6 +336,33 @@ def test_in_a_browser_the_lines_and_the_tax_check_are_on_a_projectors_screen(dem
             settle(page)
             _, box = page.locator("#dropzone").evaluate(top_and_foot)
             assert page.locator("#upload-go").evaluate(top_and_foot)[0] >= box + 8
+
+
+@pytest.mark.slow
+def test_in_a_browser_a_click_too_early_or_on_the_way_does_not_lose_the_presenter(demo, chromium):
+    """B-4300: a click on a button before the page's scripts had loaded (Approve pressed twice) left the page for a
+    white one saying only "Use the AP Coder page for this.". B-4301: while the next invoice was being read, Recently
+    processed offered a queue it was not in yet."""
+    app, client, store = demo
+    with browser_on(chromium, app) as (browser, base):
+        page = browser.new_page(viewport={"width": 1366, "height": 768})
+        held = []
+        page.route("**/js/app.js*", lambda route: held.append(route))  # drawn, its scripts on their way
+        page.goto(f"{base}/process", wait_until="commit")
+        page.get_by_role("button", name="Add the sample invoices").click()
+        page.wait_for_timeout(500)
+        assert held and page.url == f"{base}/process"
+        assert page.get_by_role("heading", name="Add invoices").is_visible() and not store.has_invoices()
+        page.unroute("**/js/app.js*")
+        page.goto(f"{base}/process")
+        settle(page)
+        page.get_by_role("button", name="Add the sample invoices").click()  # and the same button, once they are there
+        page.locator("#job-actions a").wait_for(timeout=120_000)  # (there once all are read)
+        settle(page)
+        link = page.locator("section", has_text="Recently processed").get_by_role("link", name="Go to the review queue")
+        assert link.is_visible()
+        page.evaluate("document.getElementById('job').dataset.state = 'running'")  # (as process.js marks it)
+        assert not link.is_visible()
 
 
 @pytest.mark.slow

@@ -8,6 +8,7 @@
   <link rel="icon" href="{{ static_url('/assets/icon.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ static_url('/static/app.css') }}">
   <link rel="stylesheet" href="{{ static_url('/static/picker.css') }}">
+  <script src="{{ static_url('/static/js/early_click.js') }}"></script>
   {% block head %}{% endblock %}
 </head>
 <body data-page="{{ page }}"{% if server_mode %} data-server{% endif %}{% if our_words is defined and our_words("vendor") != "vendor" %} data-supplier{% endif %}{% if live_demo %} data-demo{% endif %}>
