@@ -115,6 +115,67 @@ def test_in_a_browser_settle_waits_for_what_an_action_started_where_networkidle_
         assert page.inner_text("#out") == "after" and page.get_attribute("body", "aria-busy") is None
 
 
+# A page with a request under way when it is left (#go), as its address alone changes (#same) or as it downloads a file
+# (#file); it writes each answer it gets.
+LEFT = (b"<html><body><p id=out></p><button id=go>Go</button><button id=same>Same</button>"
+        b"<a id=file href=/file>File</a><script>"
+        b"const ask = () => fetch('/slow').then((r) => r.text()).then((t) => (out.textContent += t));"
+        b"const on = (id, f) => (document.getElementById(id).onclick = f);"
+        b"on('go', () => { fetch('/slow', {method: 'POST'}); ask();"
+        b"setTimeout(() => location.assign('/next'), 100); });"
+        b"on('same', () => { ask(); history.pushState(null, '', '/same'); });"
+        b"on('file', () => { ask(); });</script></body></html>")  # fmt: skip
+
+
+def test_in_a_browser_settle_never_waits_for_a_page_left_and_still_waits_for_the_one_shown(chromium):
+    """B-4020: Chromium never says how a request ended whose page was left while it was under way, answered or not, so
+    ``settle`` on the next page failed after 15 s with "icon.svg still under way" (or a check, or the vendor list),
+    by chance on a busy computer. A request of the page shown counts as before, also once its address alone changed
+    or a file was downloaded from it."""
+    import asyncio
+    import threading
+
+    from tests.browser import browser_on, settle
+
+    answered = threading.Event()  # /slow is answered once the test says so
+
+    async def app(scope, receive, send):
+        if scope["type"] != "http":
+            return
+        path, headers = scope["path"], [(b"content-type", b"text/html")]
+        while path == "/slow" and not answered.is_set():
+            await asyncio.sleep(0.01)
+        if path == "/file":
+            headers.append((b"content-disposition", b"attachment; filename=a.txt"))
+        await send({"type": "http.response.start", "status": 200, "headers": headers})
+        await send({"type": "http.response.body", "body": {"/slow": b"after", "/file": b"file"}.get(path, LEFT)})
+
+    def waits_for_the_answer(out: str) -> None:
+        with pytest.raises(AssertionError, match="/slow'] still under way"):
+            settle(page, wait=0.5)
+        answered.set()
+        settle(page)
+        assert page.inner_text("#out") == out
+
+    with browser_on(chromium, app) as (browser, base):
+        page = browser.new_page()
+        page.goto(base + "/")
+        page.click("#go")
+        page.wait_for_url("**/next")
+        answered.set()
+        settle(page)
+        assert page.inner_text("#out") == ""  # the next page, which asked for nothing yet
+        answered.clear()
+        page.click("#same")
+        assert page.url.endswith("/same")
+        waits_for_the_answer("after")
+        answered.clear()
+        with page.expect_download():
+            page.click("#file")
+        page.evaluate("history.pushState(null, '', '/again')")
+        waits_for_the_answer("afterafter")
+
+
 def test_no_browser_test_waits_for_networkidle_after_its_page_opened():
     """B-2851: ``wait_for_load_state("networkidle")`` waits only for the page's opening; after an action it returns at
     once. A test waits with tests/browser.py's ``settle`` (or for what the page should show)."""
