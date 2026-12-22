@@ -633,6 +633,17 @@ def test_the_invoice_number_under_the_suppliers_own_words_is_read_not_another_re
     assert f["invoice_number"].value is None
 
 
+@pytest.mark.parametrize("title", ["INVOICE", "FACTURE"])
+def test_ten_digits_in_groups_under_a_bare_title_are_for_a_person_to_check(tmp_path, title):
+    """B-3994: "905-5550-142" under "INVOICE", which may be a phone number, was the number, likely. Under a label
+    that says number it is one."""
+    for at in ((350, 74), (450, 60)):
+        f = _maple(tmp_path, [(350, 60, title), (*at, "905-5550-142"), (350, 90, "Date: 2026-10-05")])
+        assert (f["invoice_number"].value, f["invoice_number"].status) == ("905-5550-142", "check"), at
+    f = _maple(tmp_path, [(350, 60, title), (350, 74, "No: 905-5550-142"), (350, 90, "Date: 2026-10-05")])
+    assert (f["invoice_number"].value, f["invoice_number"].status) == ("905-5550-142", "likely")
+
+
 def test_a_wide_date_of_the_next_column_is_not_the_date_of_the_label_it_reaches_under(tmp_path):
     # Centred cells: "Sun September 20, 2026" (the due date) reaches under "Invoiced On", and was its date, likely.
     f = _maple(tmp_path, [(400, 60, "Invoice # 20417"), (200, 110, "Due Date"), (290, 110, "Invoiced On"),

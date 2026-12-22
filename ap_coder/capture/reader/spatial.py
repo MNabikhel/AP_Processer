@@ -15,6 +15,7 @@ from ..normalize import (
 from ..types import (
     AMOUNT_FIELDS,
     DATE_FIELDS,
+    UNMEASURED,
     Box,
     Line,
     Reading,
@@ -629,7 +630,7 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
             continue  # "VAT 0% - export of goods outside the EU": a note about the tax, no amount of it
         inline = _value_reading(field, line, hit.end, 0.95 * hit.strength, "label-inline")
         if inline:
-            out.append(inline)
+            out.append(_maybe_a_phone(hit, inline))
             continue
         if field in ("invoice_number", "po_number") and _OWN_VALUE.match(rest):
             continue  # "NO.4 &6,": the label's value is printed after it and is no number; the next line's is not its
@@ -707,8 +708,17 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if got is None and field in _HEADER_IDS_AND_DATES:
             got = _far_right_header(field, hit, lines)
         if got is not None:
-            out.append(got)
+            out.append(_maybe_a_phone(hit, got))
     return out
+
+
+def _maybe_a_phone(hit: _LabelHit, got: Reading) -> Reading:
+    """``got``, for a person to check when it is ten digits in groups that start as a phone number does, under or beside
+    a bare title ("INVOICE" over "905-5550-142"): only a label that says number makes such a one the invoice's."""
+    if (_BARE_TITLE.fullmatch(hit.label_text.strip()) and re.fullmatch(r"\d{3}-\d+-\d+", str(got.raw))
+            and sum(c.isdigit() for c in str(got.raw)) == 10):  # fmt: skip
+        got.method += UNMEASURED
+    return got
 
 
 def _date_under(field: str, values: Line, label_box: Box) -> int:

@@ -481,8 +481,9 @@ _MONTH_WORDS = r"jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec"
 
 _WEEKDAYS = r"monday|tuesday|wednesday|thursday|friday|saturday|sunday|mon|tue|tues|wed|thu|thur|thurs|fri|sat|sun"
 
+_TERMS_ALONE = re.compile(r"^net\s*\d{1,3}(?!\d)")  # payment terms in a header's cell: "Net 30 jours"
+
 _NOT_A_PARTY = re.compile(
-    r"^net\s*\d{1,3}(?!\d)|"  # payment terms in a header's cell: "Net 30 jours"
     r"^(?:subject|re|regarding|reference|object)\s*:|^(?:dear|mr|mrs|ms|miss|messrs)\b\.?\s|"
     r"^(?:advertiser|agency|buyer|product|brand|station|salesperson|sales\s*(?:office|region|rep(?:resentative)?)|"
     r"account\s*executive|contractor|actual|estimated?|program|campaign|market|demo|revision|comments?|remarks?)"
@@ -519,6 +520,8 @@ def _not_a_name(text: str) -> bool:
     words = p.split()
     if len(words) > 8 and not (len(words) <= 12 and _long_name(text)):
         return True  # a sentence of the page's notes, not a name
+    if _TERMS_ALONE.match(p) and not _LEGAL_END.search(p):
+        return True  # payment terms, not "Net 9 Networks Inc."
     if _NOT_A_PARTY.search(p):
         return True  # a subject line, a salutation, a column's label, a month, opening hours
     if _COMPANY.search(p):

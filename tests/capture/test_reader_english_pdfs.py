@@ -235,6 +235,17 @@ def test_a_numbered_customer_under_a_logo_is_for_a_person_to_check(tmp_path, nam
     assert (own.value, own.status) == (name, LIKELY if y < 100 else CHECK)  # (low on the page: an envelope's window)
 
 
+@pytest.mark.parametrize("name", ["Net 9 Networks Inc.", "Net 30 Payroll Ltd."])
+def test_a_company_named_as_payment_terms_are_is_the_supplier(tmp_path, name):
+    """B-3996: such a name was taken for payment terms ("Net 30 jours") and passed over: a word of the line table was
+    the supplier."""
+    items = [(40, 50, name), (40, 64, "77 Millrace Road"), (40, 78, "Guelph ON N1H 3T9"), (330, 80, "Invoice No:"),
+             (430, 80, "57196"), (330, 96, "Date:"), (430, 96, "2026-09-25"), (40, 140, "Bill To"),
+             (40, 154, "Fernhill Construction Ltd."), (40, 240, "Services"), (480, 240, "Charges"),
+             (40, 256, "Monthly fee"), (480, 256, "50.00"), (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    assert _read(_pdf(tmp_path, items))["vendor_name"].value == name
+
+
 @pytest.mark.parametrize("size", [10, 15])
 def test_a_trade_name_over_its_numbered_company_is_the_supplier(tmp_path, size):
     """B-4172: with "9288-4410 Québec inc." under the shop's own name, the numbered company was the supplier, likely."""
@@ -782,6 +793,7 @@ def test_a_deposit_or_holdback_under_a_printed_total_holds_the_total_for_a_perso
         ("Déjà versé", "Solde à payer"),
         ("Avance", "Somme due"),  # B-3992
         ("Less retainer", "Pay this amount"),
+        ("Paid", "Owing"),  # B-3995
     ],
 )
 def test_a_smaller_amount_to_pay_under_the_total_holds_the_total_for_a_person_to_check(tmp_path, taken, asked):

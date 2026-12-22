@@ -368,8 +368,9 @@ UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
     # An accounting package's "Total Exclusive" over its "Total GST", and "Total (excl. tax)" (B-3909).
     "subtotal": [(_TOTAL_EXCLUSIVE, 0.95)],
     # "Amount Payable", "Balance owing", "Solde à payer": below a bare "Total", which is the invoice's before a deposit
-    # (B-3908).
-    "grand_total": [(r"(?:amount|balance)\s*(?:payable|owing)|solde\s*(?:a\s*payer|du\b(?!\s*[a-z]))", 0.7)],
+    # (B-3908); "Owing" alone, under "Paid" (B-3995).
+    "grand_total": [(r"(?:amount|balance)\s*(?:payable|owing)|solde\s*(?:a\s*payer|du\b(?!\s*[a-z]))", 0.7),
+                    (r"owing\b(?!\s*[a-z])", 0.7)],
 }  # fmt: skip
 
 for _field, _pats in UNMEASURED_LABELS.items():
