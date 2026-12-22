@@ -1,4 +1,4 @@
-# Demo run sheet: six minutes
+# Demo run sheet: five minutes
 
 One path on made-up invoices: add, read, check, correct, approve, export to Excel, then the time it took. Once set up
 it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing to type before you start.
@@ -17,9 +17,9 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 |---|---|---|
 | 1 | **Add the sample invoices** | "Eight PDF invoices from made-up suppliers, from Vancouver to Halifax. It is reading them now, on this laptop." |
 | 2 | **Go to the review queue** | "Six are ready. Two need a person, and it says why: a line with no account." |
-| 3 | Open **Pacific Office Supply**, PO-77120 | "The invoice on the left, what was read on the right. Every tax is worked out again: *All adds up*. Toner and paper have an account, from how this supplier's past invoices were coded. The monitor is new, so it asks instead of guessing." |
+| 3 | Open **Pacific Office Supply**, PO-77120, scroll down to the lines and the tax check | "The invoice on the left, what was read on the right. Every tax is worked out again: *All adds up*. Toner and paper have an account, from how this supplier's past invoices were coded. The monitor is new, so it asks instead of guessing." |
 | 4 | Click **Line 2: no GL account yet**, type **6010**, press Enter, then **Approve & teach** | "I pick the account. My approval teaches it." (The next invoice in line opens by itself: leave it.) |
-| 5 | **Add invoices** → **Add its next invoice** → **Go to the review queue** → open **PO-77311** (the last row) | "The same supplier's next invoice. The monitor already has 6010, learned a minute ago." Then **Approve & teach**. |
+| 5 | **Add invoices** → **Add its next invoice** → **Go to the review queue** → open **PO-77311** (the last row), scroll down to **Line items** | "The same supplier's next invoice. The monitor already has 6010, learned a minute ago." Then **Approve & teach**. |
 | 6 | **Exports** → **Export 2 invoices** → open the file | "Approved invoices, their accounts and a summary, in Excel. Nothing is exported without a person's approval." |
 | 7 | Back in the browser: **See the time saved** | "The time with AP Coder was measured just now: the reading, and each invoice on the screen. The time by hand is an estimate, nobody was timed; every assumption is below, and you can change it." |
 
