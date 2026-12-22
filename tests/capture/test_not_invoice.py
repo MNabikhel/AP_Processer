@@ -77,6 +77,7 @@ def test_an_invoice_is_not_told_it_is_something_else(tmp_path):
 
 
 def test_a_pro_forma_a_proposal_or_an_order_is_told_by_its_title(tmp_path):
+    """B-3927: each was taken for an invoice with no word said."""
     body = [(50, 60, "Northgate Supply Ltd."), (400, 90, "Date: 2026-01-12"), (50, 120, "Bill To"),
             (50, 134, "Clearview Contractors LP"), (50, 200, "Description"), (500, 200, "Amount"),
             (50, 216, "Filter cartridge 10 in."), (500, 216, "100.00"), (400, 332, "Total"),

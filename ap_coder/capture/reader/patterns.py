@@ -186,7 +186,7 @@ _BILL_TO = re.compile(r"^(bill(?:ed)?[\s-]*to|charged?[\s-]*to|sold[\s-]*to|ship
                       r"(?:service|billing|shipping)\s*address|"
                       # French as "Facturé à" and as "Facturer à" (B-2783).
                       r"account\s*(?:holder|name)|customer|client|factur(?:[ée]|er)\s*a|vendu\s*a|livr(?:[ée]|er)?\s*a|"
-                      r"expedier\s*a|adresse\s*de\s*(?:livraison|facturation)|attention|attn|"
+                      r"expedier?\s*a|adresse\s*de\s*(?:livraison|facturation)|attention|attn|"
                       # The customer under another name (B-1542): "Prepared for:", "Destinataire :", "Adressé à :".
                       r"prepared\s*for|purchaser|buyer|recipient|destinataire|adresse\s*a)(?:\b|(?<=:))")  # fmt: skip
 
@@ -764,8 +764,9 @@ def _names_the_customer(p: str) -> bool:
 
 def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
     """The best name on a page with no bill-to label may be the customer's, over its address in an envelope's window.
-    With another name higher up, over an address of its own and printed as large, that one is the supplier; with none
-    and the name well below the page's top (the letterhead a picture), it stays. A person checks it either way."""
+    With another name higher up, over an address of its own and printed as large, that one is the supplier; with a
+    smaller one, or none and the name well below the page's top (the letterhead a picture), it stays. A person checks it
+    either way."""
     if not out or out[0].method != "top-of-page" or not out[0].boxes:
         return
     if any(_names_the_customer(plain(ln.text).strip()) for ln in page.lines):
@@ -776,19 +777,19 @@ def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
     ]
 
     def heads(name: Box, until: float) -> bool:
-        return any(name.y1 - 0.002 < a.y0 < min(until, name.y1 + 0.06)
+        return any(name.y1 - 0.4 * name.height < a.y0 < min(until, name.y1 + 0.06)
                    and (abs(a.x0 - name.x0) < 0.02 or abs(a.cx - name.cx) < 0.03) for a in addresses)  # fmt: skip
 
     if not heads(b, 1.0):
         return
     over = [r for r in out[1:] if r.method == "top-of-page" and r.boxes and r.boxes[0].y1 < b.y0 - 0.02
-            and r.boxes[0].height >= 0.95 * b.height and heads(r.boxes[0], b.y0)]  # fmt: skip
-    if over:
-        first = min(over, key=lambda r: r.boxes[0].y0)
+            and heads(r.boxes[0], b.y0)]  # fmt: skip
+    first = min(over, key=lambda r: r.boxes[0].y0, default=None)
+    if first and first.boxes[0].height >= 0.95 * b.height:
         first.score = best.score + 0.001
         first.method += UNMEASURED
         out.sort(key=lambda r: -r.score)
-    elif b.y0 > 0.12:
+    elif first or b.y0 > 0.12:
         best.method += UNMEASURED
 
 

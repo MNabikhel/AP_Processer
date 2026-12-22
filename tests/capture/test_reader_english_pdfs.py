@@ -513,7 +513,7 @@ def test_an_unlabelled_customer_block_lower_down_is_not_the_supplier(tmp_path):
 
 
 def test_an_unlabelled_customer_with_a_legal_form_is_not_the_supplier_without_one(tmp_path):
-    """No "Bill To" over the customer's block, and only the customer's name ends in "Ltd.": it was the supplier,
+    """B-3926: no "Bill To" over the customer's block, and only the customer's name ends in "Ltd.": it was the supplier,
     likely. The name at the top, over an address of its own, is the supplier; with only a picture for a letterhead,
     the customer's name is never more than checked."""
     page = [(350, 180, "Customer PO"), (450, 180, "A66229"), (50, 126, "Northgate Constructors Ltd."),
@@ -523,6 +523,9 @@ def test_an_unlabelled_customer_with_a_legal_form_is_not_the_supplier_without_on
     got = _read(_pdf(tmp_path, [*top, *page]))["vendor_name"]
     assert (got.value, got.status) == ("Kestrel Paving", "check")
     assert _read(_pdf(tmp_path, page))["vendor_name"].status == "check"
+    small = [(50, 40, "Kestrel Paving", 8), (50, 50, "1420 Industrial Road", 8), (50, 85, "Eastport Builders Inc.", 13),
+             (50, 98, "12 Commerce Way"), (380, 110, "Invoice #:"), (470, 110, "INV-1001"), *_AMOUNTS]  # fmt: skip
+    assert _read(_pdf(tmp_path, small))["vendor_name"].status == "check"
 
 
 def test_whose_company_the_supplier_is_a_title_and_a_forms_box_are_not_its_name(tmp_path):
@@ -537,6 +540,7 @@ def test_whose_company_the_supplier_is_a_title_and_a_forms_box_are_not_its_name(
                  [(50, 180, "Ordered By"), (50, 193, "Dana Whitlock")],
                  [(50, 180, "Job:"), (150, 180, "Hwy 7 Overpass")],
                  [(50, 180, "Charge To")], [(50, 180, "Period")], [(50, 180, "No connaissement")],
+                 [(50, 180, "Expédié à")],
                  [(50, 180, "Branch"), (50, 193, "611-2450"),
                                                 (200, 180, "Ship Date"), (200, 193, "2026-10-01")],
                  [(50, 180, "Vendeur :"), (150, 180, "Sam Oduya")]):  # fmt: skip

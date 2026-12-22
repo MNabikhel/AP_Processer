@@ -503,7 +503,7 @@ def test_an_invoice_number_with_a_date_in_it_is_the_invoice_number_not_the_next_
 
 
 def test_the_day_a_supplier_says_it_invoiced_is_the_date_not_the_day_of_the_order_or_the_work(tmp_path):
-    """Labels the reader did not know ("Invoiced On", "Doc. Date", "Facturé le") gave no date, and "Date Out" or
+    """B-3924: labels the reader did not know ("Invoiced On", "Doc. Date", "Facturé le") gave no date, and "Date Out" or
     "Date travaux" was read as a bare "Date": the day a machine left the yard was the invoice date, likely."""
     for label, other in (("Invoiced On", "Date Out"), ("Doc. Date", "Date Entered"), ("Invoiced", "Date In"),
                          ("Facturé le", "Date travaux"), ("Émise le", "Date du bon"),
@@ -528,8 +528,8 @@ def test_a_date_of_eight_digits_after_its_label_is_read_for_a_person_to_check(tm
 
 
 def test_the_invoice_number_under_the_suppliers_own_words_is_read_not_another_reference(tmp_path):
-    """The labels "Doc. No.", "Our Invoice No." and "Notre facture" were passed over, and a "Ref #" elsewhere on the
-    page was the invoice number, likely; so was the customer's own reference ("Réf. client")."""
+    """B-3925: the labels "Doc. No.", "Our Invoice No." and "Notre facture" were passed over, and a "Ref #" elsewhere on
+    the page was the invoice number, likely; so was the customer's own reference ("Réf. client")."""
     for label, number, other in (("Doc. No.", "00012524", "Ref #"), ("Our Invoice No.", "9782384561", "Ref #"),
                                  ("Notre facture", "4700872", "Réf. client"),
                                  ("No. document", "A855456", "Réf. client"),
