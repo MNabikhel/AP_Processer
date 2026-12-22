@@ -4,9 +4,9 @@ Short, true answers for the person giving the [demo](DEMO_RUN_SHEET.md), checked
 Where the answer is "we don't know yet", say so.
 
 1. **What happens to our invoices? Does anything leave this computer?**
-   No. The demo reads, checks and keeps everything in one folder on this laptop, `APCoder-demo`, and sends nothing out.
-   Only its first setup uses the internet, to download programs, before any invoice is added. An invoice you give us
-   to try stays in that folder until the folder is deleted.
+   No. The demo reads and checks everything on this laptop and sends nothing out. Only its first setup uses the
+   internet, to download programs, before any invoice is added. An invoice you give us to try stays in the
+   `APCoder-demo` folder until that is deleted; an Excel file we export is also in the browser's Downloads folder.
 2. **What if it is wrong?**
    A line it has no good basis for is left empty, and approval stays closed until a person fills it. Every tax and
    total is worked out again, and a difference is shown. But the checks cannot tell a valid account from the right
@@ -30,7 +30,8 @@ Where the answer is "we don't know yet", say so.
 7. **Is this AI? Does it train on our data?**
    In this demo no AI chat model is asked: written rules read the PDF, and accounts come from past coding and
    approvals. (A scan's letters are recognised by a small model on this laptop.) What it learns is a list of approved
-   lines, kept in the same folder. The full app can also ask AI models that run on your own computers.
+   lines, kept in the same folder. The full app can also ask AI models that run on your own computers, and an
+   administrator can switch on your company's own Azure service to read invoices: those would then leave the computer.
 8. **Does it work with our accounting system?**
    We don't know yet. The demo gives an Excel file; the full app also writes CSV files. A connection to JD Edwards is
    built, but it has never been tried on a real one. Loading the file into your system would have to be tested.

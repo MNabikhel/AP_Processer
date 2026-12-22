@@ -634,6 +634,8 @@ def _suggested(description: str, line: frozenset[str], key: str, memory: _Memory
             s.reasons.append(reason)
         if auto:
             strong[gl] = max(strong.get(gl, -1), PRIORITY[source])
+            if s.source == "master":  # the default only agrees: what codes the line is said (B-4303)
+                s.source = source
 
     if default_gl:
         add(default_gl, 0.5, "the vendor's default GL account in the vendor master", "master")

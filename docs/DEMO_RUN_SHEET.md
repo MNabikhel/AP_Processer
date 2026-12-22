@@ -40,8 +40,8 @@ needs more checking.
 
 ## If something fails
 
-- **Approved with the wrong account:** **Undo** (top right), type 6010, approve again.
-- **Anything looks wrong:** **Queue** (it brings the menu back), **Start the demo again**, **OK**, and go on from step 1.
+- **Approved with the wrong account:** **Undo** (top right), click the wrong account on its line, type 6010, press Enter, approve again.
+- **Anything looks wrong:** **Start the demo again**, **OK**, and go on from step 1. (On an invoice, **Queue** brings the menu back.)
 - **The page doesn't open:** go to http://127.0.0.1:8501. Still nothing: close the black window, double-click `demo.bat` again.
 - **It opens with other invoices, or a longer menu:** an earlier demo's folder. Close the window, delete `APCoder-demo` in your
   user folder, and start it again.
