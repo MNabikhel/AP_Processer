@@ -1311,6 +1311,8 @@ def test_the_gst_and_the_provinces_tax_in_one_amount_are_said_as_that_not_as_a_f
     (40.0, 6.0, "", "", ""), (40.0, 6.0, "BC", "", ""),
     (40.0, 5.99, "QC", "QC", "Quebec's GST and QST"), (20.0, 3.0, "QC", "QC", "Quebec's GST and QST"),
     (200.0, 24.0, "AB", "MB", "Manitoba's GST and RST"), (200.0, 24.0, "BC", "MB", "British Columbia's GST and PST"),
+    # half a cent, rounded up (B-3898): 15% of 3.10 is 0.465, the 0.47 charged; 5% of 42.30 is 2.115
+    (3.1, 0.47, "NB", "NB", ""), (-4.1, -0.62, "NL", "NL", ""), (42.3, 6.34, "QC", "QC", "GST 2.12 and QST 4.22"),
 ])  # fmt: skip
 def test_an_hst_in_one_amount_is_not_said_to_be_the_gst_and_the_qst(base, amount, ship_to, supplier, named, reference):
     """B-3886: "Tax 6.00" on 40.00 in New Brunswick is the HST at 15%, but within a cent of Quebec's 14.975%: a person
