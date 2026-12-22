@@ -192,8 +192,9 @@ PAGES: list[Page] = [
 # entry drawn by base.html.
 # ``jde_loaded``: the rows of what the JD Edwards files page loaded (/jde-files/loaded/..., D-221); ``jde_workbook``:
 # all of its reports in one workbook (/jde-files/workbook/..., D-266).
+# ``time_saved``: the demo's before and after (/time-saved), 404 anywhere else.
 MORE_MODULES: list[str] = ["invoice", "azure", "who", "login", "users", "admin", "admin_roles", "downloads",
-                           "jde_loaded", "jde_workbook"]  # fmt: skip
+                           "jde_loaded", "jde_workbook", "time_saved"]  # fmt: skip
 
 BY_KEY: dict[str, Page] = {p.key: p for p in PAGES}
 PINNED = {"settings", "help"}  # at the rail's foot, always on screen

@@ -29,7 +29,8 @@ PANEL = {"/admin", "/admin/sign-in", "/admin/users/{user_id:int}", "/admin/users
          "/admin/roles/{key}/delete"}  # fmt: skip  # the Admin panel's own routes, made since (D-249, D-250)
 # Add invoices' View uploads (D-426): allowed to whoever opens Add invoices.
 UPLOADS = {"/process/uploads"}
-DEMO = {"/demo/samples", "/demo/restart"}  # the live demo's buttons (D-441): as /demo/load, an Admin's
+# The live demo's buttons (D-441) and its Time saved page (D-440; 404 on a server): an Admin's, as /demo/load.
+DEMO = {"/demo/samples", "/demo/restart", "/time-saved", "/time-saved/assumptions", "/time-saved/open/{invoice_id:int}"}
 # Excel twins of a CSV of before, a workbook to read (B-2633): each allowed to whoever the CSV is.
 TWINS = {"/month-end/accruals.xlsx", "/statements/reconciliation.xlsx", "/jde-files/loaded/{what}.xlsx"}
 # A vendor's own page, once a card under the list: allowed to whoever the list is.

@@ -97,7 +97,7 @@ from ap_coder.web.files import (
     receive_sheet,
     spec_sheet,
 )
-from ap_coder.web.pages import downloads
+from ap_coder.web.pages import downloads, time_saved
 
 router = page_router()  # each plain handler: one connection a request
 
@@ -493,6 +493,7 @@ def exports_page(
         ready=rows,
         ready_total=by_currency(ready),
         live=live,
+        time_saved=time_saved.shown(request),
         batches=[
             {
                 **b,

@@ -1,10 +1,11 @@
 """ERP files and reports, from the approved invoices.
 
 Files: ``exports`` (Excel and CSV; ``export_layout``: a CSV of your own), JD Edwards (below), ``stamp``
-(approval-stamped PDFs) and ``hub`` (the finance hub feed). Reports: ``insights``, ``spend``, ``accruals``
-(month-end), ``controls`` (internal audit), ``dupaudit`` (duplicate payments), ``statements`` (vendor statements),
-``recurring`` (regular vendors), ``directory`` and ``search`` (the invoice directory); ``registers`` reads the ERP's
-invoice register, ``journal`` its past invoice coding; ``import_specs``: the columns each imported file needs.
+(approval-stamped PDFs) and ``hub`` (the finance hub feed). Reports: ``insights``, ``time_saved`` (the demo's page),
+``spend``, ``accruals`` (month-end), ``controls`` (internal audit), ``dupaudit`` (duplicate payments), ``statements``
+(vendor statements), ``recurring`` (regular vendors), ``directory`` and ``search`` (the invoice directory);
+``registers`` reads the ERP's invoice register, ``journal`` its past invoice coding; ``import_specs``: the columns each
+imported file needs.
 
 JD Edwards E1, one subject a module, each importing only the ones before it, a name imported from its home
 (``jde_settings.load``, never through ``jde``): ``jde_formats`` (dates, amounts), ``jde_settings`` (``JdeSettings``,
