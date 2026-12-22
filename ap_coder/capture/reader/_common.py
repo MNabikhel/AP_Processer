@@ -42,10 +42,26 @@ _TAX_FIELDS = ("gst_amount", "hst_amount", "pst_amount", "qst_amount")
 
 _TAX_BASE = re.compile(r"(?i)\b(?:on|sur)\s*\$?\s*$")  # "13% on $1,000.00", "5 % sur 1 000,00 $"
 
+# The headings of a supplier's order columns: what was shipped (billed), what was ordered, what is still to come ("QTY
+# SHP", "Shipped", "Qté expédiée"; "QTY ORD", "Ordered"; "B/O", "Back Ord."). Not a label: "Shipped via", "Ordered by".
+_QTY_WORD = r"(?:qty|quantity|qte|quantite)\.?\s*"
+_NOT_A_LABEL = r"(?![a-z0-9])\.?(?!\s*(?:via|to|from|by|on|date|per|a|par|le)\b|\s*[:#])"
+_SHIPPED_HEAD = re.compile(
+    rf"^(?:{_QTY_WORD}(?:shipped|shpd|shp|ship|delivered|del|invoiced|inv|billed|livree?|expediee?|facturee?)"
+    rf"|(?:shipped|ship|shp|delivered|invoiced|billed)\s*(?:qty|quantity)|shipped|shpd|expediee?s?|livree?s?){_NOT_A_LABEL}"
+)
+_ORDERED_HEAD = re.compile(
+    rf"^(?:{_QTY_WORD}(?:ordered|ord|order|commandee?|cmdee?)|(?:ordered|ord|order)\s*(?:qty|quantity)|ordered"
+    rf"|commandee?s?|cmdee?s?){_NOT_A_LABEL}"
+)
+_BACK_ORDER_HEAD = re.compile(
+    rf"^(?:{_QTY_WORD})?(?:b\s*/\s*o|back\s*-?\s*ord(?:ered|ers?)?|bko|en\s*souffrance)(?:\s*(?:qty|quantity))?{_NOT_A_LABEL}"
+)
+
 _HEAD = {
-    "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars)"),
-    "quantity": re.compile(r"^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures)\b"),
-    "unit_price": re.compile(r"^(unit\s*price|price|rate|unit\s*cost|net\s*price|prix(\s*unit(?:aire|\.)?)?|taux|p\.?u\.?|cost)(?![a-z0-9])"),
+    "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars|(?:product|material)(?:\s*desc(?:ription|\.)?)?(?=\s*(?:$|/|\(|code|no\b|number|#|name|u\s*/\s*m|uom|um\b|qty|unit|price)))"),
+    "quantity": re.compile(rf"{_SHIPPED_HEAD.pattern}|{_ORDERED_HEAD.pattern}|^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures|pcs|pieces)\b"),
+    "unit_price": re.compile(r"^(unit\s*price|price|rate|unit\s*cost|net\s*price|(?:your|net\s*unit)\s*price|prix(\s*unit(?:aire|\.)?)?|taux|p\.?u\.?|cost)(?![a-z0-9])"),
     "amount": re.compile(r"^(amount|total(?:\s*price)?|montant|line\s*total|ext(?:ended)?\.?\s*(?:price|amount)?|extension|net\s*(?:worth|amount|value)|value|valeur|prix\s*total|fees|honoraires|frais)\b"),
 }  # fmt: skip
 
