@@ -24,8 +24,12 @@ from ..types import (
     union_all,
 )
 from ._common import (
+    _AS_PRINTED,
+    _BACK_ORDER_HEAD,
     _HEAD,
+    _ORDERED_HEAD,
     _PRETAX_HEAD,
+    _SHIPPED_HEAD,
     _TAXED_HEAD,
     plain,
 )
@@ -573,6 +577,27 @@ def _row_description(segs: list[Line], flags: list[Line], amt_seg: Line | None, 
                          or ("description" in cols and abs(s.box.x0 - cols["description"].x0) < 0.05)))  # fmt: skip
 
 
+# A heading of a column that is none of the four the reader needs, whole: what is still to come ("B/O"), the discount,
+# the list price before it, "Net" after it, the unit of measure, the weight, the row's number. Set close beside another
+# heading, it ends that one.
+_OTHER_HEAD = re.compile(
+    rf"{_BACK_ORDER_HEAD.pattern}"
+    r"|^(?:(?:disc(?:ount|\.)?|rabais|remise|escompte)(?:\s*(?:%|\$|amt\.?|amount|montant|price|total|rate))?"
+    r"|list(?:\s*price)?|net(?!\s*(?:price|amount|worth|value|total|unit|cost|sales|of))|u\s*/\s*m|uom|um"
+    r"|ln|line(?:\s*(?:no\.?|#))?(?!\s*(?:total|amount|price|items?|cost|desc))|(?:weight|wt|poids)\.?(?:\s*\(\s*(?:lbs?|kgs?)\.?\s*\))?)(?![a-z0-9])"
+)
+_WEIGHT_HEAD = re.compile(r"^(?:weight|wt|poids)\b")  # beside a rate: often one per hundred pounds
+
+_CHARGES_HEAD = re.compile(r"^charges?(?:\s*\(?\s*(?:\$|cad|usd)\s*\)?)?$")  # a freight bill's amount, headed alone
+
+# How a unit is named in a price's heading or beside a line's price: per hundred ("C", "/C", "CWT", a hundred pounds)
+# or per thousand ("M", "/M", "MBF", a thousand board feet).
+_PER_UNIT = {
+    100: re.compile(r"^/?\s*(?:c|hu|hun|cwt|100|hundred|cent)$"),
+    1000: re.compile(r"^/?\s*(?:m|th|thou|mbf|mfbm|msf|mlf|mpcs|1000|1,000|thousand|mille)$"),
+}
+
+
 def _heading_name(text: str) -> str | None:
     """The column a heading names, by the longest heading it starts with ("Unit Cost" is the unit price, not a
     quantity in "Unit"; "Prix total" the amount, not a price); a heading printed in two languages ("Product /
@@ -580,6 +605,8 @@ def _heading_name(text: str) -> str | None:
     it ("No. Description", "# Item"). None when it names none, or two."""
     text = _ROW_NUMBER_HEAD.sub("", text)
     longest = {name: m.end() for name, rx in _HEAD.items() if (m := rx.match(text))}
+    if _CHARGES_HEAD.match(text.strip(" :")):
+        longest = {"amount": len(text)}
     if _PRETAX_HEAD.match(text) and "unit_price" not in longest:  # "Net", "Excl. tax", "Montant HT": the amount
         longest = {"amount": len(text)}
     if longest:
@@ -621,6 +648,7 @@ def _heading_cells(line: Line, taken: dict[str, Box]) -> list[tuple[str, Box]]:
     cells: list[tuple[str, int, int]] = []  # (heading, first token, last token + 1); "" another column's heading
     extra = 0  # words of the last heading that are no heading themselves, not counting its other language's
     taxed = False  # a tax's column set close beside a heading ("Amount VAT")
+    others = False  # a column the reader does not need, set close beside a heading ("Disc. % Your Price")
     noise = 0  # such words, and headings naming a column already named, in the whole segment
     i = 0
     while i < len(words):
@@ -633,6 +661,14 @@ def _heading_cells(line: Line, taken: dict[str, Box]) -> list[tuple[str, Box]]:
             m = rx.match(rest)
             if m and m.end() in ends and (best is None or m.end() > best[1]):
                 best = (heading, m.end())  # the longest heading here: "Unit Price", not "Unit"
+        other = _OTHER_HEAD.match(rest) if not joined else None
+        if other and other.end() in ends and (best is None or other.end() >= best[1]):
+            n = ends.index(other.end()) + 1
+            cells.append(("", i, i + n))  # a column of its own, without a name: "B/O", "Disc. %", "U/M"
+            others = True
+            extra = 0
+            i += n
+            continue
         if best is None and cells and not joined and _TAX_HEAD.match(words[i]):
             cells.append(("", i, i + 1))  # a tax's column ("Net worth VAT[%]"): another column, without a name
             taxed = True
@@ -655,11 +691,19 @@ def _heading_cells(line: Line, taken: dict[str, Box]) -> list[tuple[str, Box]]:
         if joined and (cells[-1][0] == best[0] or (cells[-1][0] == "" and seen)):  # the other language
             cells[-1] = (cells[-1][0], cells[-1][1], i + n)
         else:  # (after a "/", another column: OCR runs "Qty/Qté Price Each/Taux" together)
-            cells.append(("" if seen else best[0], i, i + n))
-            noise += seen
+            k = next((k for k, c in enumerate(cells) if c[0] == "quantity"), None)
+            better = best[0] == "quantity" and k is not None and _billed(rest) > _billed(" ".join(words[cells[k][1] :]))
+            if better:  # "Qty Ord Qty Shp": the quantity shipped is the one billed
+                cells[k] = ("", *cells[k][1:])
+            cells.append(("" if seen and not better else best[0], i, i + n))
+            if seen and (_SHIPPED_HEAD.match(rest) or _ORDERED_HEAD.match(rest)):
+                others = True
+            else:
+                noise += seen
         i += n
     columns = sum(1 for c in cells if c[0])
-    if (columns < 2 and not (columns and taxed)) or noise > columns:  # (more words that are no heading: a sentence)
+    # (more words that are no heading: a sentence)
+    if (columns < 2 and not (columns and (taxed or others))) or noise > columns:
         return whole
     out = []
     for heading, a, b in cells:
@@ -667,6 +711,14 @@ def _heading_cells(line: Line, taken: dict[str, Box]) -> list[tuple[str, Box]]:
         if heading and heading not in taken and box is not None:
             out.append((heading, box))
     return out
+
+
+def _billed(text: str) -> int:
+    """How a heading of a quantity (at the start of ``text``) ranks as the quantity billed: the one shipped, then one
+    that says neither, then "Unit" (often the unit of measure), then the one ordered."""
+    if _SHIPPED_HEAD.match(text):
+        return 3
+    return 0 if _ORDERED_HEAD.match(text) else 1 if text.startswith("unit") else 2
 
 
 # The heading of a column that prints each line's tax as an amount: one tax ("GST", "PST", "TVQ"), or the tax
@@ -686,11 +738,16 @@ _NO_TAX_CELL = re.compile(
 )  # a tax cell that prints "no tax" without a figure
 
 
+def _words_under(line: Line, box: Box) -> str:
+    """The words of a heading's segment printed in ``box``."""
+    return plain(" ".join(w.text for w in line.words if box.x0 - 0.002 <= w.box.cx <= box.x1 + 0.002)).strip()
+
+
 def _heading_says(line: Line, box: Box) -> str:
     """What a heading that names the amount says of the tax: "before" ("Net", "Excl. tax", "Montant HT",
     "Subtotal"), "with" ("Total incl. tax", "Montant TTC"), or "" ("Amount", "Total")."""
-    words = plain(" ".join(w.text for w in line.words if box.x0 - 0.002 <= w.box.cx <= box.x1 + 0.002)).strip()
-    for said in (plain(line.text).strip(), words):  # (the segment whole: "Total incl. tax" is no "Total" and a tax)
+    # (the segment whole first: "Total incl. tax" is no "Total" and a tax)
+    for said in (plain(line.text).strip(), _words_under(line, box)):
         if _PRETAX_HEAD.match(said) or _TAXED_HEAD.match(said):
             return "before" if _PRETAX_HEAD.match(said) else "with"
     return ""
@@ -722,6 +779,23 @@ def _amount_heading(row: list[Line], named: list[tuple[Line, Box]]) -> Box:
     return named[max(pool, key=lambda k: (rank[says[k]], -k))][1]
 
 
+_DATE_WORD = re.compile(
+    r"^(?:\d{1,4}([/.-])\d{1,2}\1\d{1,4}|(?:jan|feb|mar|apr|may|jun|june|jul|july|aug|sep|sept|oct|nov|dec"
+    r"|janv|fevr?|mars|avr|avril|mai|juin|juil|juillet|aout)\.?)$"
+)
+
+COUNTS_LOOKED_AT = 8  # the words under a "Shipped" or "Ordered" heading that say what its column holds
+
+
+def _counts_under(page: PageLayout, box: Box) -> bool:
+    """The column under a "Shipped" or "Ordered" heading (``box``) holds numbers: not the day each line was shipped,
+    not "Yes"."""
+    under = sorted((w for w in page.words if w.box.y0 >= box.y1 - 0.002 and abs(w.box.cx - box.cx) < 0.05),
+                   key=lambda w: w.box.cy)[:COUNTS_LOOKED_AT]  # fmt: skip
+    return (any(_NUMBER_CELL.match(w.text) for w in under)
+            and not any(_DATE_WORD.match(plain(w.text).strip(" ,")) for w in under))  # fmt: skip
+
+
 def heading_row(page: PageLayout) -> tuple[Line, list[Line], dict[str, Box]] | None:
     """The line table's column headings on the page: (the first line of their row, the row's lines, {column: heading
     box}). A row of headings names the amount and the description or the quantity; of several, the one naming the
@@ -733,9 +807,17 @@ def heading_row(page: PageLayout) -> tuple[Line, list[Line], dict[str, Box]] | N
         row = [other for other in page.lines if abs(other.box.cy - line.box.cy) < 0.006]
         cols: dict[str, Box] = {}
         amounts: list[tuple[Line, Box]] = []  # every heading of the row that could name the amount
+        billed = -1  # how the quantity's heading ranks: "Shipped" over "Ordered", wherever each is
         for other in row:
             if id(other) in named:
-                for name, box in _heading_cells(other, {k: v for k, v in cols.items() if k != "amount"}):
+                for name, box in _heading_cells(other, {k: v for k, v in cols.items()
+                                                        if k not in ("amount", "quantity")}):  # fmt: skip
+                    if name == "quantity":
+                        head = _words_under(other, box)
+                        rank = _billed(head)
+                        if rank <= billed or (rank in (0, 3) and not _counts_under(page, box)):
+                            continue
+                        billed = rank
                     cols[name] = box
                     amounts += [(other, box)] if name == "amount" else []
         if "amount" in cols and len(cols) >= 2 and ("description" in cols or "quantity" in cols):
@@ -1012,34 +1094,53 @@ def spaced_whole(text: str) -> float | None:
     return float(m.group(1) + m.group(2)) if m else None
 
 
+def _priced_per(segs: list[Line], amt_seg: Line | None, heads: list[str]) -> set[int]:
+    """How many units the price of a row is for, when the row or a heading (``heads``) says hundreds or thousands: the
+    unit of measure in a cell of its own ("C", "/M", "CWT"), after a number ("3,800 M"), or last in the description's
+    cell; "Rate/CWT", "Price per C" in a heading, or a weight's column. A claim only: the row's own amount proves it."""
+    said = ["cwt" for head in heads if _WEIGHT_HEAD.match(head)]
+    said += [w for head in heads if (m := re.search(r"(?:/|\bper\b)\s*(\S+)$", head)) for w in [m.group(1)]]
+    for s in segs:
+        words = plain(s.text).split()
+        if s is not amt_seg and words:
+            said += words if len(words) == 1 else words[-1:]
+    return {n for n, rx in _PER_UNIT.items() if any(rx.match(w) for w in said)}
+
+
 def _qty_times_price(segs: list[Line], nums: list[tuple[Line, list[tuple[float, int, int]]]], amt_seg: Line | None,
-                     amount: float) -> tuple[float, float] | None:  # fmt: skip
+                     amount: float, per: set[int] | None = None) -> tuple[float, float] | None:  # fmt: skip
     """The quantity and unit price of a row whose columns did not give two that make its amount: two numbers
     left of the amount, in order, whose product is the amount. A number printed "1.459" may be a price to three
     decimals as well as 1459, and "3 250,00" a quantity and a price set close together; among readings that fit,
-    those that read each separator as the amount's own decimal mark (or not) the way the amount does win."""
+    those that read each separator as the amount's own decimal mark (or not) the way the amount does win. ``per``: the
+    price may be for this many units (``_priced_per``): "3,800 | 366.54 | C" is 3,800 at 3.6654; the unit price
+    given is for one."""
     amt_text = (amt_seg.text if amt_seg else "").strip()
     decimal = "," if re.search(r",\d{2}(?!\d)", amt_text) and not re.search(r"\.\d{2}(?!\d)", amt_text) else "."
     # (position, value, how unnatural the reading is)
     options: list[tuple[float, float, int]] = []
+    whole_thousands: set[float] = set()  # positions of a "3,800" read as 3.8 though the PDF's own text says 3,800
     k = 0
     for s in sorted(segs, key=lambda seg: seg.box.x0):
         found = next((f for seg, f in nums if seg is s), [])
         if s is amt_seg:
             found = found[:-1]  # the amount itself
+        worded = s is not amt_seg and not _NUMBER_CELL.match(s.text)  # a number among words ("PLATE 12MM"): last
         whole = spaced_whole(s.text) if s is not amt_seg and len(found) == 2 else None
         if whole is not None:
             options.append((k + 1, whole, 0))  # "2 500" kept whole, in the place of its first part
         for value, a, b in found:
             token = s.text[a:b].strip()
             k += 1
-            options.append((k, value, 0))
+            options.append((k, value, worded))
             three = _THREE_PLACES.fullmatch(token)
             if three:
                 as_decimal = round(value / 1000, 4)
                 natural = three.group(1) == decimal
-                options[-1] = (k, value, 1 if natural else 0)
-                options.append((k, as_decimal, 0 if natural else 1))
+                options[-1] = (k, value, worded + natural)
+                options.append((k, as_decimal, worded + (not natural)))
+                if not natural and all(w.source in _AS_PRINTED for w in s.words):  # (OCR reads "1.250" as "1,250")
+                    whole_thousands.add(k)
             pair = _SPACED_PAIR.fullmatch(token)
             if pair:
                 second = re.sub(r"[.,]", ".", pair.group(2))
@@ -1053,10 +1154,14 @@ def _qty_times_price(segs: list[Line], nums: list[tuple[Line, list[tuple[float, 
         for k2, p, cost2 in options:
             signed = credit and q < 0 < p  # (a "-2" in "6205-2RS" is no quantity: a reading without one first)
             price = p if signed else -abs(p) if credit else p
-            if k2 <= k1 or (q <= 0 and not signed) or abs(q * price - amount) > 0.011:
+            if k2 <= k1 or (q <= 0 and not signed):
                 continue
-            if best is None or cost1 + cost2 + signed < best[0]:
-                best = (cost1 + cost2 + signed, q, price)
+            n = next((n for n in (1, *sorted(per or ())) if abs(q * price / n - amount) <= 0.011), None)
+            cost = cost1 + cost2 + signed + (n != 1) / 2
+            if n is not None and (best is None or cost < best[0]):
+                best = (cost, q, price if n == 1 else round(price / n, 6))
+                if k1 in whole_thousands and (k1, q * 1000, cost1 - 1) in options:  # 3,800 at 366.54 a thousand
+                    best = (cost, q * 1000, round(price / 1000, 6))
     return (best[1], best[2]) if best else None
 
 
@@ -1156,6 +1261,8 @@ def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
     picked, taxes = read.picked, read.taxes
     tax_column = tax_code_column(head_row, cols)
     number_column = row_number_column(head_row, cols)
+    heads = [plain(line.text).strip() for line in head_row]
+    shipped = "quantity" in cols and any(_SHIPPED_HEAD.match(_words_under(line, cols["quantity"])) for line in head_row)
     items: list[LineReading] = []
     money: list[bool] = []
     last: tuple[LineReading, float] | None = None  # the line item last read on this page, and its bottom
@@ -1195,8 +1302,9 @@ def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
         qty = price = None
         price_seg: Line | None = None
         if "quantity" in cols:
-            q = next((f for s, f in nums if f and abs(s.box.cx - cols["quantity"].cx) < 0.05), None)
-            qty = q[0][0] if q else None
+            q = min(((off, f) for s, f in nums if f and (off := abs(s.box.cx - cols["quantity"].cx)) < 0.05),
+                    key=lambda o: o[0], default=None)  # fmt: skip
+            qty = q[1][0][0] if q else None
         if "unit_price" in cols:
             u = next(
                 ((s, f) for s, f in nums if f and s is not amt_seg and abs(s.box.cx - cols["unit_price"].cx) < 0.07),
@@ -1210,8 +1318,12 @@ def _lines_under(head_row: list[Line], cols: dict[str, Box], ordered: list[list[
         if {"quantity", "unit_price"} & cols.keys() and not (
             qty is not None and price is not None and abs(qty * price - amount) <= 0.011
         ):
-            fit = _qty_times_price(segs, nums, amt_seg, amount)
-            if fit:
+            per = _priced_per(segs, amt_seg, heads)
+            n = next((n for n in per if qty and price and abs(qty * price / n - amount) <= 0.011), None)
+            fit = (qty, round(price / n, 6)) if n else _qty_times_price(segs, nums, amt_seg, amount, per)
+            # (more billed than was shipped: the quantity stays the one shipped, and quantity x price fails)
+            billed_more = shipped and qty is not None and fit is not None and fit[1] == price and fit[0] != qty
+            if fit and not billed_more:
                 qty, price = fit
         if hanging:
             desc = " ".join([*(s.text for s in hanging), desc.strip()])
@@ -1457,6 +1569,119 @@ def _totals_row(line: Line, lines: list[Line]) -> bool:
                    for amount in figures[j + 1 :])  # fmt: skip
 
 
+_MEASURED = re.compile(r"^-?\d[\d.,]*\s*m[23²³]$", re.I)  # "23.50 M3": a quantity with a unit that has a digit in it
+
+
+def _priced_rows(page: PageLayout, head_row: list[Line], cols: dict[str, Box], top: float) -> list[float]:
+    """Where (their middle) the rows under ``top`` stand that are lines beyond doubt: words, and a quantity times a unit
+    price that make the amount in the amount's column. A total, or a tax with its rate and base, never does."""
+    heads = [plain(line.text).strip() for line in head_row]
+    out = []
+    for line in page.lines:
+        if line.box.y0 <= top or not _in_amount_column(line, cols):
+            continue
+        found = _amounts_in(line.text)
+        segs = [o for o in page.lines if abs(o.box.cy - line.box.cy) < 0.006 and o.box.x0 <= line.box.x0]
+        cells = [o for o in segs if o is line or _NUMBER_CELL.match(o.text) or _MEASURED.match(o.text.strip())]
+        nums = [(o, _amounts_in(o.text)[: 1 if _MEASURED.match(o.text.strip()) else None]) for o in cells]
+        if (found[-1][0] and len(segs) > len(cells) and not _totals_row(min(segs, key=lambda o: o.box.x0), page.lines)
+                and _qty_times_price(cells, nums, line, found[-1][0], _priced_per(segs, line, heads))):  # fmt: skip
+            out.append(line.box.cy)
+    return out
+
+
+_PAGE_TOTAL = re.compile(  # "Total this page", "Subtotal for page 2", "Sous-total de la page": the table goes on
+    r"^(?:page\s*)?(?:sub\s*-?\s*|sous\s*-?\s*)?total\s*(?:(?:for|of|on|de|du|this|the|la|cette)\s*)*page\b"
+)
+
+
+# A row of the invoice's own totals: a tax, or what is to be paid. Nothing under it is a line of the table.
+_CLOSING = re.compile(
+    r"^(?:(?:gst|hst|pst|qst|tps|tvh|tvp|tvq|rst)\b|(?:sales\s*)?tax(?:es)?\b|(?:grand|invoice)\s*total\b"
+    r"|(?:total|amount|balance|montant|solde)\s*(?:amount\s*)?(?:due|payable|du|a\s*payer)\b|total\s*general\b)"
+)
+
+
+def _closed_at(page: PageLayout, cols: dict[str, Box], ends: list[Line]) -> float:
+    """Where the invoice's own totals start for certain (their middle): the first tax, or total to pay, with its amount
+    in the amount's column, at or under the first total of the table (``ends``). 1.0: none."""
+    first = min((line.box.cy for line in ends), default=1.0) - 0.006
+    return min((line.box.cy for line in page.lines if line.box.cy > first and _CLOSING.match(plain(line.text).strip())
+                and any(abs(o.box.cy - line.box.cy) < 0.006 and _in_amount_column(o, cols) for o in page.lines)),
+               default=1.0)  # fmt: skip
+
+
+def _table_rows(page: PageLayout, head_row: list[Line], cols: dict[str, Box], y_top: float
+                ) -> tuple[list[list[Line]], Line | None]:  # fmt: skip
+    """The rows of the line table under ``y_top``, top to bottom, down to its subtotal or total, and the total's line
+    that ends it (None: the page ends first, or with the page's own total). A total with lines of the table still under
+    it is a part's ("Subtotal - Level 1"): no line, and not the end; what is priced under the invoice's tax or its
+    total to pay (the detail of a line, instalments) is not the table's."""
+    ends = [line for line in page.lines if line.box.y0 > y_top and _totals_row(line, page.lines)]
+    under = min((line.box.y1 for line in ends), default=1.0)
+    closed = _closed_at(page, cols, ends) - 0.006
+    last_line = (
+        max((cy for cy in _priced_rows(page, head_row, cols, under) if cy < closed), default=0.0) if ends else 0.0
+    )
+    inside = [line.box.cy for line in ends if line.box.cy < last_line]
+    ends = [line for line in ends if line.box.cy > last_line]
+    stop_y = min((line.box.y0 for line in ends), default=1.0)
+    stop_cy = min((line.box.cy for line in ends), default=1.0)
+    rows: dict[float, list[Line]] = {}
+    for line in page.lines:
+        # The table ends at its subtotal or total: its amount, printed a hair higher than its label, too.
+        if not (y_top < line.box.y0 < stop_y) or line.box.cy > stop_cy - 0.006:
+            continue
+        if any(abs(cy - line.box.cy) < 0.006 for cy in inside):
+            continue
+        key = next((k for k in rows if abs(k - line.box.cy) < 0.006), line.box.cy)
+        rows.setdefault(key, []).append(line)
+    ended = [line for line in ends if not _PAGE_TOTAL.match(plain(line.text).strip())]
+    return [segs for _, segs in sorted(rows.items())], min(ended, key=lambda line: line.box.cy, default=None)
+
+
+def _continued(page: PageLayout, table: tuple[list[Line], dict[str, Box]], above: list[LineReading],
+               targets: list[float] | None, left_out: list[LineReading] | None, maybe: list[LineReading] | None,
+               ) -> tuple[list[LineReading], tuple[list[Line], dict[str, Box]] | None]:  # fmt: skip
+    """The lines of a page that prints no column headings, under those of the page before (``table``: its headings, of
+    a table no total has ended), and the headings for the next page (None once a total ends the table). Only when the
+    page proves it carries that table on: at least half of its lines are a quantity times a unit price that make the
+    amount in the same column, or with the lines above (``above``) they add up to the total that ends them. Another
+    page's figures (a delivery slip, the terms of sale) are no lines."""
+    head_row, cols = table
+    priced = _priced_rows(page, head_row, cols, 0.0)
+    first = min(priced, default=1.0)
+    # From the first amount printed in the column, under the page's own letterhead and any total it repeats there.
+    tops = [line.box.y0 for line in page.lines if _in_amount_column(line, cols) and _worded_row(line, page)]
+    letterhead = [line.box.y1 for line in page.lines if line.box.cy < first and _totals_row(line, page.lines)]
+    y_top = min((y for y in tops if not priced or y > max(letterhead, default=0.0)), default=None)
+    if y_top is None:
+        return [], None
+    rows, ended = _table_rows(page, head_row, cols, y_top - 0.001)
+    found, money = _lines_under(head_row, cols, rows, targets, not above, left_out, maybe)
+    lines = [li for li, m in zip(found, money, strict=True) if m]
+    proven = bool(lines) and 2 * len(priced) >= len(lines)
+    if not proven and lines and ended is not None:
+        row = [o for o in page.lines if abs(o.box.cy - ended.box.cy) < 0.006 and o.box.x0 >= ended.box.x0]
+        printed = [v for o in row for v, a, b in _amounts_in(o.text) if _printed_as_money(o.text[a:b])]
+        total = round(sum(li.amount or 0.0 for li in [*above, *lines]), 2)
+        proven = bool(printed) and abs(printed[-1] - total) <= 0.011
+    return (lines, None if ended is not None else table) if proven else ([], None)
+
+
+def _in_amount_column(line: Line, cols: dict[str, Box]) -> bool:
+    """The line ends in an amount printed as money in the amount's column."""
+    found = _amounts_in(line.text)
+    return (bool(found) and _printed_as_money(line.text[found[-1][1] : found[-1][2]])
+            and abs(line.box.x1 - cols["amount"].x1) <= AMOUNT_COLUMN + 0.02)  # fmt: skip
+
+
+def _worded_row(line: Line, page: PageLayout) -> bool:
+    """The line has words left of it on its row."""
+    return any(abs(o.box.cy - line.box.cy) < 0.006 and o.box.x0 < line.box.x0 and not _NUMBER_CELL.match(o.text)
+               for o in page.lines)  # fmt: skip
+
+
 def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | None = None,
                      targets: list[float] | None = None, printed: set[float] | None = None,
                      whole: DocLayout | None = None, left_out: list[LineReading] | None = None,
@@ -1468,9 +1693,16 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
     money: list[bool] = []  # each line's amount is printed as money ("1,450.00", "$12"), not "5%" or "12"
     guessed: list[LineReading] = []  # rows read by their amounts, on pages whose headings can't be read
     printed_sum = None
+    table: tuple[list[Line], dict[str, Box]] | None = None  # the headings of a table no total has ended yet
     for page in layout.pages:
         found = heading_row(page)
         header = (found[0].box.y1, found[2]) if found else None
+        if header is None and table is not None:
+            more, table = _continued(page, table, items, targets, left_out, maybe)
+            if more:
+                items += more
+                money += [True] * len(more)
+                continue
         summary = _charges_summary(page) if header is None else []
         if summary:
             items += summary
@@ -1488,22 +1720,12 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
             printed_sum = at_sum if rows_read else printed_sum
             continue
         y_top, cols = header
-        rows: dict[float, list[Line]] = {}
-        stop_y = stop_cy = 1.0
-        for line in page.lines:
-            if line.box.y0 <= y_top:
-                continue
-            if _totals_row(line, page.lines):
-                stop_y, stop_cy = min(stop_y, line.box.y0), min(stop_cy, line.box.cy)
-        for line in page.lines:
-            # The table ends at its subtotal or total: its amount, printed a hair higher than its label, too.
-            if not (y_top < line.box.y0 < stop_y) or line.box.cy > stop_cy - 0.006:
-                continue
-            key = next((k for k in rows if abs(k - line.box.cy) < 0.006), line.box.cy)
-            rows.setdefault(key, []).append(line)
-        found_items, as_money = _lines_under(found[1], cols, [segs for _, segs in sorted(rows.items())], targets,
-                                             not items, left_out, maybe)  # fmt: skip
+        rows, ended = _table_rows(page, found[1], cols, y_top)
+        table = None if ended is not None else (found[1], cols)
+        found_items, as_money = _lines_under(found[1], cols, rows, targets, not items, left_out, maybe)
         items += found_items
+        if table and round(sum(li.amount or 0.0 for li in items), 2) in _totals_printed(page, y_top):
+            table = None  # (the totals printed above the table: its lines are all there)
         money += as_money
     if guessed:  # kept only when they add up
         ids = {id(li) for li in guessed}
@@ -1545,6 +1767,10 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
     items = kept
     # A row naming a total in a wording the totals' labels don't know ("Montant HT", "Summe netto") that prints the sum
     # of the lines above it is the subtotal: the lines end above it. A row with no words and nothing to pay is no line.
+    kept = _without_part_totals(items)
+    if len(kept) < len(items):  # (a line that happens to print the amount above it: "Property tax recovery")
+        total = round(sum(li.amount or 0.0 for li in items), 2)
+        items = items if any(total in _totals_printed(page) for page in layout.pages) else kept
     for k, li in enumerate(items):
         lines = [x for x in items[:k] if x.amount]
         if (len(lines) >= 2 and li.quantity is None and li.amount is not None and _TAX_ROW.search(plain(li.description))
@@ -1559,6 +1785,38 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
         for li, m in zip(items, numbered, strict=True):
             li.description = li.description[m.end() :]
     return items
+
+
+def _totals_printed(page: PageLayout, above: float = 1.0) -> set[float]:
+    """The amounts printed on the rows of the page's totals (not the page's own), above ``above``."""
+    rows = [line for line in page.lines if line.box.y1 <= above and _totals_row(line, page.lines)
+            and not _PAGE_TOTAL.match(plain(line.text).strip())]  # fmt: skip
+    return {round(v, 2) for line in rows for o in page.lines if abs(o.box.cy - line.box.cy) < 0.006
+            for v, a, b in _amounts_in(o.text) if _printed_as_money(o.text[a:b])}  # fmt: skip
+
+
+_SUBTOTAL_WORD = re.compile(r"\b(?:sub|sous)\s*-?\s*total")
+
+
+def _without_part_totals(items: list[LineReading]) -> list[LineReading]:
+    """``items`` without the totals of the table's parts ("Section total", "Total Level 1", "Equipment Subtotal"): a
+    row naming a total, with no quantity, that prints the sum of the lines just above it, however many, and that has
+    lines still under it (a quantity times a unit price that make the amount), or had one like it above."""
+    priced = [k for k, li in enumerate(items) if li.quantity and li.unit_price and li.amount
+              and abs(li.quantity * li.unit_price - li.amount) <= max(0.011, abs(li.amount) * 0.001)]  # fmt: skip
+    kept: list[LineReading] = []
+    parts = False
+    for k, li in enumerate(items):
+        words = plain(li.description)
+        if (li.quantity is None and li.amount and (_TAX_ROW.search(words) or _SUBTOTAL_WORD.search(words))
+                and (parts or (priced and priced[-1] > k))):  # fmt: skip
+            above = 0.0
+            sums = [above := round(above + (x.amount or 0.0), 2) for x in reversed(kept)]
+            if any(abs(total - li.amount) <= 0.011 for total in sums):
+                parts = True
+                continue
+        kept.append(li)
+    return kept
 
 
 _SUMMARY_SUBTOTAL = re.compile(r"^(?:sub\s*-?\s*total|sous\s*-?\s*total)$")
