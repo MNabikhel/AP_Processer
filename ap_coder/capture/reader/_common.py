@@ -40,11 +40,12 @@ _LABEL_SHAPE = re.compile(
 
 _TAX_FIELDS = ("gst_amount", "hst_amount", "pst_amount", "qst_amount")
 
-_TAX_BASE = re.compile(r"(?i)\b(?:on|sur)\s*\$?\s*$")  # "13% on $1,000.00", "5 % sur 1 000,00 $"
+# "13% on $1,000.00", "5 % sur 1 000,00 $", "13% of 1,000.00" (never the "of" of "includes HST of 130.00")
+_TAX_BASE = re.compile(r"(?i)(?:\b(?:on|sur)|%\s*of)\s*\$?\s*$")
 
 _HEAD = {
     "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars)"),
-    "quantity": re.compile(r"^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures)\b"),
+    "quantity": re.compile(r"^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures|lit(?:re|er)s)\b"),
     "unit_price": re.compile(r"^(unit\s*price|price|rate|unit\s*cost|net\s*price|prix(\s*unit(?:aire|\.)?)?|taux|p\.?u\.?|cost)(?![a-z0-9])"),
     "amount": re.compile(r"^(amount|total(?:\s*price)?|montant|line\s*total|ext(?:ended)?\.?\s*(?:price|amount)?|extension|net\s*(?:worth|amount|value)|value|valeur|prix\s*total|fees|honoraires|frais)\b"),
 }  # fmt: skip

@@ -20,6 +20,15 @@ def _A(letters: str) -> str:
 
 _NO = r"(?:no\b\.?|nos?\.|n\s?°|nº|n o\b|#|number|num\b\.?|numero)"
 
+# A bill's charges of the period it is for, and those said to be before the tax ("Total charges this period", "New
+# charges before taxes").
+_THIS_PERIOD = r"(?:(?:for|in)\s*)?this\s*(?:billing\s*)?(?:period|month|bill)\b"
+_BEFORE_TAX = r"\s*\(?\s*(?:before|excl(?:uding|\.)?)\s*(?:sales\s*)?tax(?:es)?"
+_PERIOD_CHARGES = re.compile(
+    rf"(?:total\s*(?:of\s*)?)?(?:charges\s*{_THIS_PERIOD}|this\s*(?:billing\s*)?(?:period|month)\s*['’]?s?\s*charges)"
+)
+
+
 LABELS: dict[str, list[tuple[str, float]]] = {
     "invoice_number": [
         (rf"invoice\s*{_NO}", 1.0), (r"invoice\s*id\b", 0.95), (rf"inv\.?\s*{_NO}", 0.95),
@@ -46,7 +55,7 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (r"invoice\s*date", 1.0), (r"date\s*(?:of\s*)?(?:issue|invoice)", 1.0), (r"issue\s*date", 0.95),
         (r"billing\s*date", 0.95), (r"bill\s*date", 0.9), (r"date\s*de\s*(?:la\s*)?factur(?:e|ation)", 1.0),
         (r"date\s*d'?\s*emission", 0.95), (r"statement\s*date", 0.8), (r"date\s*de\s*la\s*note", 0.8),
-        (r"inv\.?\s*date", 0.95), (r"date\s*(?:issued|of\s*issue)", 0.95), (r"issued(?:\s*on)?\b", 0.85), (r"issue\s*date", 0.95),
+        (r"inv\.?\s*date", 0.95), (r"date\s*(?:issued|of\s*issue)", 0.95), (r"(?:(?:bill|invoice)\s*)?issued(?:\s*on)?\b", 0.85), (r"issue\s*date", 0.95),
         (r"credit\s*(?:note|memo)\s*date", 0.95), (r"document\s*date", 0.85), (r"credit\s*date", 0.95), (r"date\s*du\s*credit", 0.9), (r"(?:facture|emis)e?\s*le\b", 0.85), (r"dated?\b(?!\s*(?:due|d'?echeance|de\s*commande|d'?expedition|de\s*livraison|du\s*service))", 0.55),
     ],
     "due_date": [
@@ -63,7 +72,9 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (r"taxable\s*(?:amount|total)", 0.7),  # below a subtotal on a mixed invoice: the weaker label (B-1539)
         (r"net\s*total", 0.85), (r"total\s*ht\b", 0.9), (r"total\s*(?:avant|sans)\s*taxes?", 0.95),
         (r"total\s*partiel", 0.9), (r"merchandise\s*total", 0.8), (r"line\s*-?\s*items?\s*total", 0.85), (r"total\s*services", 0.5), (r"total\s*sales?\b(?!\s*tax)(?!\s*\(?\s*incl)", 0.8),
-        (r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b", 0.65),
+        (rf"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b(?!\s*{_THIS_PERIOD}(?!{_BEFORE_TAX}))", 0.65),
+        # A bill's charges of this period, said to be before the tax: "Current charges before taxes" (its total: below).
+        (rf"(?:(?:current|new)\s*charges|charges\s*{_THIS_PERIOD}){_BEFORE_TAX}", 0.95),
     ],
     "hst_amount": [(rf"(?:total\s*)?(?:[a-z]{{2}}\s*)?(?:{_A('gst')}\s*/\s*)?{_A('hst')}", 1.0), (rf"(?:{_A('tps')}\s*/\s*)?{_A('tvh')}", 1.0), (r"harmoni[sz]ed\s*sales\s*tax", 1.0), (r"taxe\s*de\s*vente\s*harmonisee", 1.0)],
     "gst_amount": [(rf"(?:total\s*)?(?:federal\s+)?{_A('gst')}(?!\s*/\s*{_A('hst')})", 1.0), (rf"{_A('tps')}(?!\s*/\s*{_A('tvh')})", 1.0), (r"goods\s*and\s*services\s*tax", 1.0),
@@ -107,7 +118,10 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         # A bill's or a statement's charges of this period: the invoice's total, not the account's balance due with an
         # earlier one in it ("Previous balance 215.00 | New charges 882.00 | Total amount due 1,097.00"). The solver
         # still takes the total that adds up: "Current charges" before the tax is a subtotal.
-        (r"(?:total\s*)?(?:current|new)\s*charges|total\s*des\s*frais\s*courants|nouveaux\s*frais", 0.95),
+        (rf"(?:total\s*)?(?:current|new)\s*charges(?!{_BEFORE_TAX})|total\s*des\s*frais\s*courants|nouveaux\s*frais", 0.95),
+        # The same in other words: "Total charges this period", "Charges for this month", "This month's charges".
+        (rf"(?:total\s*)?charges\s*{_THIS_PERIOD}(?!{_BEFORE_TAX})", 0.95),
+        (rf"(?:total\s*(?:of\s*)?)?this\s*(?:billing\s*)?(?:period|month)\s*['’]?s?\s*charges(?!{_BEFORE_TAX})", 0.95),
         (r"total\s*this\s*invoice", 1.0), (r"net\s*(?:amount|balance)\s*(?:due|payable)", 1.0),
         (r"credit\s*total", 0.9), (r"amount\s*credited", 1.0), (r"total\s*credited", 1.0), (r"montant\s*credite", 1.0), (r"total\s*(?:du\s*)?credit", 0.9), (r"total\b", 0.75),
     ],
@@ -121,6 +135,7 @@ LABELS: dict[str, list[tuple[str, float]]] = {
 # Labels whose value is NOT the field: a reading next to one of these loses the field's label match.
 DISTRACTORS: dict[str, list[str]] = {
     "invoice_date": [r"order\s*date", r"p(?:\.|\s?/)?\s?o\.?\s*date", r"purchase\s*order\s*date", r"date\s*(?:shipped|ordered|delivered|received|paid|printed)",
+                     r"date\s*(?:out|in|rented|returned)\b", r"last\s*payment\s*date",  # a rental's, a bill's
                      r"date\s*of\s*(?:order|shipment|delivery|service|supply)", r"invoice\s*period", r"billing\s*period", r"ship(?:ping|ment)?\s*date", r"due\s*date", r"date\s*due", r"delivery\s*date",
                      r"date\s*de\s*commande", r"date\s*d'?\s*exigibilite", r"date\s*d'?\s*expedition", r"date\s*de\s*livraison", r"echeance",
                      r"service\s*(?:date|period)", r"period", r"periode", r"date\s*limite", r"payment\s*due",
@@ -144,7 +159,8 @@ DISTRACTORS: dict[str, list[str]] = {
                     r"(?:total\s*)?balance\s*(?:forward|brought\s*forward)", r"(?:total\s*)?(?:overdue|past\s*due)\s*(?:balance|amount)",
                     r"total\s*(?:des\s*)?(?:qty|quantity|quantite|items|articles|hours|heures|weight|poids)", r"discount",
                     r"escompte", r"remise", r"credit\s*applied", r"total\s*ht\b", r"total\s*(?:before|avant|hors|excl)",
-                    r"net\s*total", r"total\s*partiel", r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b"],
+                    r"net\s*total", r"total\s*partiel",
+                    rf"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b(?!\s*{_THIS_PERIOD}(?!{_BEFORE_TAX}))"],
     "subtotal": [],
     "tax_total": [r"tax\s*(?:id|reg|registration|no|number|#)", r"taxable", r"taxe?s?\s*incl", r"before\s*tax",
                   r"avant\s*taxes", r"hors\s*taxes", r"excl", r"exempt"],

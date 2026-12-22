@@ -404,7 +404,7 @@ _TITLE_WORDS = re.compile(
 
 _PLACEHOLDER = re.compile(
     r"^(?:(?:registered\s+)?(?:company|business|vendor|supplier|legal)\s+name|address(?:\s*line\s*\d*)?|"
-    r"postal\s+code|city|province|phone|logo|your\s+(?:company|logo|name))\b"
+    r"postal\s+code|(?:city|province)(?!\s+of\s+[a-z])|phone|logo|your\s+(?:company|logo|name))\b"
 )
 
 _STAFF = re.compile(
@@ -648,6 +648,45 @@ def _trade_name_first(names: list[Reading]) -> None:
                     r.score = min(r.score, 0.95 * o.score)
 
 
+def _own_address(lines: list[Line], line: Line) -> bool:
+    """The very next line under ``line``, starting where it starts, is a street address or a PO box."""
+    under = [o for o in lines if o.box.cy > line.box.cy and o is not line and abs(o.box.x0 - line.box.x0) < 0.02]
+    nxt = min(under, key=lambda o: o.box.y0, default=None)
+    return (nxt is not None and nxt.box.y0 - line.box.y1 < 1.5 * max(nxt.box.height, 0.008)
+            and bool(_STREET_START.match(plain(nxt.text).strip())))  # fmt: skip
+
+
+_TAX_NUMBER = re.compile(r"\b(?:gst|hst|tps|tvh|bn|business\s+n\w*)\b.*\d{3}\s?\d{3}\s?\d{3}|\d{9}\s?rt\s?\d{4}")
+_REACHED_AT = re.compile(r"@|\bwww\.|\(?\b\d{3}\)?[-. ]\s?\d{3}[-. ]\d{4}\b")  # an e-mail, a web page, a phone number
+
+
+def _seller_signs(lines: list[Line], name: Reading) -> int:
+    """What the block under ``name`` prints of a supplier's own: 2, its tax number; 1, how to reach it; 0, neither."""
+    box = name.boxes[0]
+    block = [plain(o.text) for o in lines if 0 < o.box.cy - box.cy < 0.1 and abs(o.box.x0 - box.x0) < 0.02]
+    return 2 if any(map(_TAX_NUMBER.search, block)) else int(any(map(_REACHED_AT.search, block)))
+
+
+def _customers_below(lines: list[Line], names: list[Reading]) -> list[Reading]:
+    """Of the names at the top of the page, the customer's in a block with no "Bill to" over it, under the supplier's
+    larger name and address: each name is over an address of its own, and the smaller one below is the customer's ("Big
+    Spruce Rentals" over "Fernhill Ltd."). Each is scored down. Not a block that says more of itself as a supplier's
+    does than the one above: a customer printed large at the top, the supplier's tax number under its own address."""
+    blocks = [r for r in names if r.method == "top-of-page" and r.boxes and any(
+        ln.box.cy == r.boxes[0].cy and _own_address(lines, ln) for ln in lines)]  # fmt: skip
+    customers = [r for r in blocks if any(o.boxes[0].y1 < r.boxes[0].y0
+                 and o.boxes[0].height >= LETTERHEAD_LARGER * r.boxes[0].height
+                 and _seller_signs(lines, o) >= _seller_signs(lines, r) for o in blocks)]  # fmt: skip
+    if any(r is max(names, key=lambda n: n.score) for r in customers):
+        # The larger name above it wins by its size alone when its block prints nothing of a supplier's own: a guess.
+        for r in names:
+            if r.method == "top-of-page" and r not in customers and r.boxes and not _seller_signs(lines, r):
+                r.method += UNMEASURED
+    for r in customers:
+        r.score *= 0.3
+    return customers
+
+
 def _under_remit_label(page: PageLayout, label: Line) -> tuple[str, Box, float] | None:
     """The name on the first line under a remit-to label on its own ("PLEASE REMIT TO:" over "TEKSYSTEMS CANADA
     CORP"), its left edge lined up with the label's (or indented a little)."""
@@ -763,6 +802,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
             b = r.boxes[0] if r.boxes else None
             if r.method == "top-of-page" and b and b.page == sb.page and 0 < b.y0 - sb.y1 < 0.12 and b.x0 < sb.x1:
                 r.score *= 0.5
+    customers = _customers_below(page.lines, out)
     for pg in layout.pages[1:2]:
         # "... cheque or money order payable to Canada Post Corporation;" in the payment notes on the back: a
         # company's name only (notes say "payable to your bank" too).
@@ -793,12 +833,15 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
         out[0].method += UNMEASURED
     # A rival: another name at the top of the page (a letterhead's brand and the operator's legal name).
     rivals = [r for r in out[1:] if not _same_name(r.value, out[0].value) and r.method == "top-of-page"]
-    if out and out[0].method == "top-of-page" and rivals and rivals[0].score >= RIVAL_SHARE * out[0].score:
+    if out and out[0].method == "top-of-page" and rivals and (
+            customers or rivals[0].score >= RIVAL_SHARE * out[0].score):  # fmt: skip
         # "CANADIAN TIRE 235" over "Gestions Daniel Picard Inc": a store's brand and its operator's legal name, or a
         # name and another line of the letterhead. Which one is the supplier the page does not say.
         out[0].method += RIVAL_NAME
     return out
 
+
+LETTERHEAD_LARGER = 1.25  # a letterhead's name is printed at least this much larger than the customer's below it
 
 RIVAL_SHARE = 0.6  # a second name scored this close to the first one is its rival
 

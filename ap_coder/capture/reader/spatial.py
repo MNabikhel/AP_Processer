@@ -69,7 +69,31 @@ def _below(lines: list[Line], line: Line, label_box: Box) -> list[Line]:
         aligned = abs(other.box.x0 - label_box.x0) < 0.03 or abs(other.box.cx - label_box.cx) < 0.04
         if overlap > 0 or aligned:
             out.append(other)
-    return sorted(out, key=lambda ln: ln.box.y0)
+    out.sort(key=lambda ln: ln.box.y0)
+
+    def off(ln: Line) -> float:  # how far from standing under the label
+        b = ln.box
+        return min(abs(b.x0 - label_box.x0), abs(b.cx - label_box.cx), abs(b.x1 - label_box.x1))
+
+    # Of the values of one row, the one that stands under the label first: a wide one beside it ("Jul 03 - Aug 02, 2026"
+    # under "Billing period") may reach under the label too.
+    rows: list[list[Line]] = []
+    for ln in out:
+        if rows and abs(ln.box.cy - rows[-1][0].box.cy) < 0.006:
+            rows[-1].append(ln)
+        else:
+            rows.append([ln])
+    return [ln for row in rows for ln in sorted(row, key=off)]
+
+
+def _from_under(line: Line, label_box: Box) -> Line:
+    """The part of a header grid's row of values that starts where the label does, when the row was read as one line
+    ("2026-04-30 - 2026-05-30 03-Jun-2026" under "Service period | Date issued"); else the whole line."""
+    if line.box.x0 > label_box.x0 - 0.05:
+        return line
+    k = next((k for k, w in enumerate(line.words) if abs(w.box.x0 - label_box.x0) < 0.006), 0)
+    words = line.words[k:]
+    return Line(words, union_all([w.box for w in words]) or line.box, " ".join(w.text for w in words)) if k else line
 
 
 def _aligned(a: Box, b: Box) -> bool:
@@ -632,7 +656,7 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
                     break  # the value of the label printed under it, not this one's
                 if _beside_a_label(lines, other, shaped=True):
                     break  # "Customer No: | C-10022" under the title: that label's value, not this one's (B-2623)
-                got = _value_reading(field, other, 0, 0.85 * hit.strength, "label-below")
+                got = _value_reading(field, _from_under(other, lb), 0, 0.85 * hit.strength, "label-below")
                 if got and _after_another_label(other, got):
                     got = None
                     break  # "Due Date: Upon Receipt" over "Delivery Date: Sep 20, 2026": not the due date
