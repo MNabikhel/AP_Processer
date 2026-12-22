@@ -9,6 +9,7 @@ import re
 from collections import Counter
 
 from ..normalize import (
+    _codes_in_order,
     currency_evidence,
     find_currency,
     find_gst_numbers,
@@ -902,7 +903,8 @@ def _solved_totals(
     """``_solve_totals``, then every total held to check (``TAKEN_OFF``) when a deposit, a prepayment or a holdback is
     printed, before or after a printed total: the totals may add up without it, and it is dropped, but whether the
     total before or after it is posted is still AP's call (D-47). Not a line item's own words ("Holdback release -
-    Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). Last, the taxes beside the supplier's number that these
+    Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). So is a total over a smaller amount to pay, whatever
+    the words between them (``_less_to_pay``). Last, the taxes beside the supplier's number that these
     totals prove (``_taxes_proven``)."""
     rows = [b for item in items for b in item.boxes]
     taken_off = any(
@@ -912,12 +914,37 @@ def _solved_totals(
         for r in cands.get("other_charges", [])
     )
     cands = _solve_totals(cands, line_sum)
-    if taken_off or any(TAKEN_OFF in r.method for r in cands.get("other_charges", [])):
+    if taken_off or _less_to_pay(cands, hits) or any(TAKEN_OFF in r.method for r in cands.get("other_charges", [])):
         for r in cands.get("grand_total", []):
             if TAKEN_OFF not in r.method:
                 r.method += TAKEN_OFF
     _taxes_proven(cands, hits, list(layout.lines()), -1 if credit_printed_positive(layout) else 1)
     return cands
+
+
+_TO_PAY = re.compile(
+    r"(?:invoice\s*)?(?:(?:total|net)\s*)?(?:(?:amount|balance)\s*)?(?:due|payable|owing)|please\s*(?:pay|remit)|"
+    r"(?:solde|montant|total)\s*(?:du|a\s*payer)"
+)
+
+# "Amount due if paid by 15 December 257.25": the terms' price, not what is left to pay.
+_ON_TERMS = re.compile(r"\s*[(,]?\s*(?:if|by|before|within|after|si|avant|apres)(?![a-z])")
+
+
+def _less_to_pay(cands: dict[str, list[Reading]], hits: dict[str, list[_LabelHit]]) -> bool:
+    """The page asks for less than the total read: "Total 262.50 | Advance paid 62.50 | Amount Payable 200.00", whatever
+    the words of what was taken off. Paid at the total, it is paid twice. ("Total payable in USD" on a Canadian invoice
+    is the total converted: ``currency_check``.)"""
+    total, *others = cands.get("grand_total") or [None]
+    if total is None:
+        return False
+    said = [r.value for r in cands.get("currency", [])[:1]]
+    asked = [h.line.box for h in hits.get("grand_total", [])
+             if _TO_PAY.match(plain(h.label_text)) and not _ON_TERMS.match(plain(h.line.text[h.end :]))
+             and _codes_in_order(h.line.text.upper()) in ([], said)]  # fmt: skip
+    return any(0.005 <= r.value <= total.value - 0.005 and r.boxes and any(
+        b.page == r.boxes[0].page and b.y0 <= r.boxes[0].cy <= b.y1 and b.x0 < r.boxes[0].x1 for b in asked)
+        for r in others)  # fmt: skip
 
 
 # Terms printed as a sentence with no label (plain text): "15 days from date of invoice.", "15 jours suivant la date de

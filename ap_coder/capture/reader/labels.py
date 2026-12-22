@@ -140,6 +140,7 @@ DISTRACTORS: dict[str, list[str]] = {
                     r"(?:total\s*)?balance\s*(?:forward|brought\s*forward)", r"(?:total\s*)?(?:overdue|past\s*due)\s*(?:balance|amount)",
                     r"total\s*(?:qty|quantity|quantite|items|articles|hours|heures|weight|poids)", r"discount",
                     r"escompte", r"remise", r"credit\s*applied", r"total\s*ht\b", r"total\s*(?:before|avant|hors|excl)",
+                    r"total\s*(?:exclusive\b|\(\s*(?:excl\b|excluding|before))",
                     r"net\s*total", r"total\s*partiel", r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b"],
     "subtotal": [],
     "tax_total": [r"tax\s*(?:id|reg|registration|no|number|#)", r"taxable", r"taxe?s?\s*incl", r"before\s*tax",
@@ -255,7 +256,7 @@ for _field, _weak in WEAK_LABELS.items():
 # benchmark (``UNMEASURED_LABELS``).
 CREDIT_ONLY_LABELS: dict[str, list[str]] = {"invoice_number": [rf"memo\s*{_NO}"]}
 
-# Labels for the terms, the PO and the due date seen on real invoices (sweep 4) that the benchmark never prints: a
+# Labels for the terms, the PO, the due date and the totals seen on real invoices that the benchmark never prints: a
 # value read by one is marked ``UNMEASURED`` (a person checks it). Tried after all the labels above.
 UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
     "invoice_number": [(rx, 0.9) for rx in CREDIT_ONLY_LABELS["invoice_number"]],
@@ -274,6 +275,11 @@ UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
         (r"(?:total\s*)?(?:amount|balance)\s*due\s*(?:on|by)\b(?![^|]*(?:deliver|account|as\s*of|discount|after|livraison))", 0.85), (r"vervaldag", 0.95), (r"falligkeitstag", 0.9),
         (r"zahlungsziel", 0.8),
     ],
+    # An accounting package's "Total Exclusive" over its "Total GST", and "Total (excl. tax)" (B-3909).
+    "subtotal": [(r"total\s*(?:exclusive\b|\(\s*(?:excl\b\.?|excluding|before)\s*(?:sales\s*)?tax(?:es)?\s*\))", 0.95)],
+    # "Amount Payable", "Balance owing", "Solde à payer": below a bare "Total", which is the invoice's before a deposit
+    # (B-3908).
+    "grand_total": [(r"(?:amount|balance)\s*(?:payable|owing)|solde\s*(?:a\s*payer|du\b(?!\s*[a-z]))", 0.7)],
 }  # fmt: skip
 
 for _field, _pats in UNMEASURED_LABELS.items():
