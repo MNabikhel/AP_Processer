@@ -717,6 +717,16 @@ def _name_like(name: str) -> bool:
     )
 
 
+def _in_envelope_window(names: list[Reading]) -> None:
+    """The address block under a sender's line is the customer's, shown through the envelope's window: scored down."""
+    for sender in [r for r in names if r.method == "sender-line" and r.boxes]:
+        sb = sender.boxes[0]
+        for r in names:
+            b = r.boxes[0] if r.boxes else None
+            if r.method == "top-of-page" and b and b.page == sb.page and 0 < b.y0 - sb.y1 < 0.12 and b.x0 < sb.x1:
+                r.score *= 0.5
+
+
 def _vendor_names(layout: DocLayout) -> list[Reading]:
     if not layout.pages:
         return []
@@ -795,13 +805,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
         out.append(Reading("vendor_name", text, text, [union_all([w.box for w in words])] if words else [line.box],
                            min(score, 0.95) * _min_conf(line.words), "top-of-page"))  # fmt: skip
     _trade_name_first(out)
-    for sender in [r for r in out if r.method == "sender-line" and r.boxes]:
-        # The address block under the sender's line is the customer's, shown through the envelope's window.
-        sb = sender.boxes[0]
-        for r in out:
-            b = r.boxes[0] if r.boxes else None
-            if r.method == "top-of-page" and b and b.page == sb.page and 0 < b.y0 - sb.y1 < 0.12 and b.x0 < sb.x1:
-                r.score *= 0.5
+    _in_envelope_window(out)
     customers = _customers_below(page.lines, out)
     for pg in layout.pages[1:2]:
         # "... cheque or money order payable to Canada Post Corporation;" in the payment notes on the back: a
