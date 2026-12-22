@@ -91,7 +91,8 @@ def test_a_vendors_usual_account_that_is_also_its_default_codes_a_new_line(refer
     assert "all 4 different lines AP coded for this vendor went to it" in line.reasoning_justification
     fewer = code_from_capture(dock, reference, feedback[:3], store).coding.line_items[0]
     assert fewer.predicted_gl_code == UNASSIGNED
-    meal = code_from_capture(_capture("Acme", "Lunch with the drivers"), reference, feedback, store).coding.line_items[0]
+    lunch = _capture("Acme", "Lunch with the drivers")
+    meal = code_from_capture(lunch, reference, feedback, store).coding.line_items[0]
     assert meal.predicted_gl_code == UNASSIGNED  # (another kind of thing: a person's, as without the default)
 
 
