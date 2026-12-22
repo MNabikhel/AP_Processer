@@ -942,6 +942,36 @@ def test_another_amount_in_the_invoices_own_currency_is_not_questioned(tmp_path,
     assert (currency, amount, said) == ("CAD", 1130.0, [])
 
 
+@pytest.mark.parametrize("total, notes, words", [
+    *[("Total", [(150, 320, note)], "824.82") for note in (
+        "Amount in USD, approx. equivalent: 824.82", "AMOUNT IN USD, APPROX. EQUIVALENT: 824.82",
+        "Amount in US dollars incl. tax: 824.82", "Montant en USD (taxes incl. et frais) : 824,82")],
+    *[("Total", [(150, 320, "Amount in USD: 824.82"), (150, 336, note)], "824.82") for note in (
+        "Amounts in USD are for reference only.", "The amount in USD is given for information",
+        "All amounts in USD are for reference only", "Amounts in USD converted at 1.3700")],
+    ("Total", [(150, 320, "Amount in USD (for reference only)"), (500, 320, "US$824.82")], "824.82"),
+    ("Total", [(150, 320, "Amount in USD (for reference only): 1,316.45")], "1,316.45"),  # a euro invoice's
+    ("Please pay CAD", [(50, 128, "All amounts in USD")], "marked CAD"),
+    ("Net à payer (CAD)", [(150, 320, "Montant en USD à titre indicatif : 824,82")], "marked CAD"),
+    ("Net payable CAD", [(50, 128, "Currency: USD")], "marked CAD"),
+])  # fmt: skip
+def test_a_contradiction_said_in_other_words_still_goes_to_a_person(tmp_path, total, notes, words):
+    """B-3897: the amount after an abbreviation's full stop ("approx. equivalent: 824.82") was not found, a second
+    sentence on that same US amount counted as the invoice's own currency, and a total's label the check did not know
+    ("Please pay CAD") was no label: 1,130.00 Canadian dollars were read as US dollars and nobody was told."""
+    currency, amount, said = _currency_to_confirm(tmp_path, total, *notes)
+    assert (currency, amount) == ("USD", 1130.0) and [severity for severity, _ in said] == ["warning"], said
+    assert words in said[0][1], said
+
+
+@pytest.mark.parametrize("stated", ["Currency: USD   Terms: Net 30", "All prices in US dollars, freight extra",
+                                    "Prices in USD"])  # fmt: skip
+def test_a_currency_the_page_states_is_not_questioned_for_another_amount_in_it(tmp_path, stated):
+    notes = [(50, 128, stated), (50, 330, "Contract price in US dollars: 1,300.00"),
+             (50, 346, "Deposit in US dollars: 700.00")]  # fmt: skip
+    assert _currency_to_confirm(tmp_path, "Total", *notes, tax=False) == ("USD", 1000.0, [])
+
+
 @pytest.mark.parametrize("note", ["USD cheques: PO Box 14", "Wire USD: 004-10202"])
 def test_a_note_beside_the_total_is_not_its_currency(tmp_path, note):
     """B-3885: the total's label and amount in one run of text, and a note on its row in the left column naming the
