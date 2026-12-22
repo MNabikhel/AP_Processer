@@ -6,7 +6,7 @@ the ``Assumptions`` on it, each with its source or called an assumption (``SOURC
 estimate is a range: from the typing alone, at published speeds (``typing``), to all of it (D-443). With AP
 Coder: the seconds it took to read the invoice (its ``timings_seconds`` and the page reader's), plus the seconds the
 invoice was open on the review screen (``add_open_time``, from static/js/time_open.js), which only a demo records. An
-invoice without both is left out of the totals, never filled in.
+invoice without both, or approved from the queue, is left out of the totals, never filled in.
 
 Entry points: ``compute``, ``add_open_time``.
 """
@@ -23,7 +23,7 @@ from ..core.store import APPROVED, Store
 
 ASSUMPTIONS_SETTING = "demo_time_assumptions"
 OPEN_SETTING = "demo_open_seconds"  # {invoice id: {visit: seconds}}, written in a demo only
-IDLE_SECONDS = 60  # with no key, click, scroll or mouse move for this long, the time stops counting (time_open.js)
+IDLE_SECONDS = 300  # with no key, click, scroll or mouse move for this long, the time stops counting (time_open.js)
 TEXT_KEYS = 30  # a name, the terms or a description is typed up to this many characters
 DATE_KEYS = 8  # a date typed without its dashes
 _adding = threading.Lock()  # two tabs' times are added one after the other
@@ -103,11 +103,10 @@ def _read_seconds(meta: dict[str, Any]) -> float | None:
     return sum(timings.values()) + float((meta.get("page_reader") or {}).get("seconds") or 0)
 
 
-def _changed(store: Store, invoice_id: int, doc: dict[str, Any]) -> dict[str, int]:
+def _changed(approval: dict[str, Any], doc: dict[str, Any]) -> dict[str, int]:
     """What the person changed before approving, of all there was: the accounts, and the other values (the invoice's
     details, each line's description, amount and tax code, and the sales tax)."""
-    event = next(iter(store.events(invoice_id, ["approved"], limit=1)), {})
-    what = [str(c.get("what") or "") for c in (event.get("detail") or {}).get("changes") or []]
+    what = [str(c.get("what") or "") for c in approval.get("changes") or []]
     accounts = sum(w.startswith("line ") and w.endswith(" GL") for w in what)
     lines = len(doc.get("line_items") or [])
     others = sum(doc.get(f) not in (None, "") for f in HEADER_LABELS) + 3 * lines + bool(doc.get("tax_lines"))
@@ -123,7 +122,8 @@ def compute(store: Store, a: Assumptions) -> dict[str, Any]:
         if light["status"] != APPROVED:
             continue
         read, visits = _read_seconds(light["meta"]), times.get(str(light["id"]))
-        if read is None or not visits:
+        approval = next(iter(store.events(light["id"], ["approved"], limit=1)), {}).get("detail") or {}
+        if read is None or not visits or approval.get("bulk"):  # (from the queue, whose time is not measured)
             untimed += 1
             continue
         doc = (store.get_invoice(light["id"]) or {}).get("final_output") or {}
@@ -132,7 +132,7 @@ def compute(store: Store, a: Assumptions) -> dict[str, Any]:
             "id": light["id"], "vendor": doc.get("vendor_name"), "number": doc.get("invoice_number"), **count,
             "low": typing(count, a), "hand": by_hand(count, a),
             "read": read, "open": on_screen, "app": read + on_screen,
-            "changed": _changed(store, light["id"], doc),
+            "changed": _changed(approval, doc),
         })  # fmt: skip
     return {"rows": rows, "untimed": untimed, "low": sum(r["low"] for r in rows),
             "hand": sum(r["hand"] for r in rows), "app": sum(r["app"] for r in rows)}  # fmt: skip

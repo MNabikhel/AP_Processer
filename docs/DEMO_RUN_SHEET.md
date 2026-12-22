@@ -25,8 +25,8 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 
 **If asked what is real:** the reading, the checks and the learning are the app's own, done live. The companies, the
 amounts and the 33 lines of past coding it starts from are made up, and the dates are moved to this week. The PDFs
-are clean ones, and you know them: the time measured is a demonstration, not a forecast. A poor scan takes longer and
-needs more checking.
+are clean ones, and you know them: the time measured is a demonstration, not a forecast. It runs while you talk with an
+invoice open. A poor scan takes longer and needs more checking.
 
 ## If someone says "try this one"
 

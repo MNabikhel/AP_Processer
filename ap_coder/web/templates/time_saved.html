@@ -11,7 +11,7 @@
 {% block content %}
 {% if not s.rows %}
 <section class="card">{{ ui.empty_state("Nothing to compare yet", "Open an invoice under To review, check it and approve it: its times show here.") }}
-  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
+  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because it was approved from the queue, nobody opened it on the review screen in this demo, or it was loaded already read.</p>{% endif %}
 </section>
 {% else %}
 <section class="card">
@@ -42,9 +42,10 @@
       {% endfor %}
     </tbody>
   </table></div>
-  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
-  <p class="muted">On screen: from opening the invoice until it is approved, all visits together. The time stops when you go
-    to another tab, and {{ idle }} seconds after the last key, click, scroll or mouse move, so breaks are not counted.
+  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because it was approved from the queue, nobody opened it on the review screen in this demo, or it was loaded already read.</p>{% endif %}
+  <p class="muted">On screen: from opening the invoice until it is approved, all visits together. A look at another
+    tab counts once you come back. The time stops {{ spell(idle) }} after the last key, click, scroll or mouse move: a
+    longer break is not counted, nor a longer look with no hand on the mouse.
     Adding the files, moving between invoices and exporting are not timed, and are not in either column.</p>
 </section>
 {% endif %}
