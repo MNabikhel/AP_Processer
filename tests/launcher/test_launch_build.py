@@ -571,7 +571,9 @@ def test_the_lock_file_names_the_data_folder_once_a_first_start_has_settled_it(l
         assert launch.lock_holders_data() == str(tmp_path / "APCoder")
         # Added after what the holder wrote, never in its place: this is another process than the lock's holder, and on
         # Windows it can't write the locked first byte, so a file emptied first would stay empty (B-4325).
-        lines = launch.LOCK.read_text(encoding="utf-8").split("\n")
+        with open(launch.LOCK, "rb", buffering=0) as f:
+            f.seek(1)  # (past the locked byte, an empty line's end: Windows lets no one else read it)
+            lines = f.readall().decode("utf-8").splitlines()
         assert [line for line in lines if line] == [str(launch.ROOT / "private"), str(tmp_path / "APCoder")]
         size = launch.LOCK.stat().st_size
         launch.note_settled_data()

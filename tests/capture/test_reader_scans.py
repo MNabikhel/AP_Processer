@@ -648,3 +648,12 @@ def test_a_credit_memos_amount_read_positive_is_never_verified_or_likely(tmp_pat
     for name in ("subtotal", "hst_amount", "tax_total", "grand_total"):
         value, status = fields[name].value, fields[name].status
         assert value is None or value < 0 or status == "check", (name, value, status)
+
+
+def test_an_and_sign_ocr_ran_into_two_words_of_a_name_gets_its_spaces_back():
+    """B-4405: Windows' OCR read "Larkspur & Vane Sign Works Ltd." off a photo without the two spaces, and the name was
+    shown as likely right. Initials joined by the sign are printed that way."""
+    assert _ocr_name_fix("Larkspur&Vane Sign Works Ltd.") == "Larkspur & Vane Sign Works Ltd."
+    assert _ocr_name_fix("Larkspur& Vane Sign Works Ltd.") == "Larkspur & Vane Sign Works Ltd."
+    for name in ("Larkspur & Vane Sign Works Ltd.", "A&W Food Services", "AT&T Canada", "B&B Paving Ltd.", "R&D Labs"):
+        assert _ocr_name_fix(name) == name

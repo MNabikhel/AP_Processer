@@ -403,6 +403,7 @@ def _ocr_name_fix(name: str) -> str:
     name = re.sub(r"(?<=[a-z])(?=(?:LP|LLP|LLC|Inc|Ltd|Corp)\b)", " ", name)
     name = re.sub(r"\.{2,}$", ".", name)  # a speck after the suffix: "Ltd.."  # "ServicesLP" -> "Services LP"
     name = re.sub(r"(?<!\bMc)(?<!\bMac)(?<=[a-z])(?=[A-Z][a-z])", " ", name)  # "TrueNorth" -> "True North"
+    name = re.sub(r"(?<=[a-z]{3}) ?& ?(?=[A-Z][a-z]{2})", " & ", name)  # "Larkspur&Vane"; "A&W" stays (B-4405)
     for word in name.split():
         key = word.lower()
         if key in _OCR_NAME_WORDS:  # a known word (spelled right or as OCR slips): never "repaired" below
