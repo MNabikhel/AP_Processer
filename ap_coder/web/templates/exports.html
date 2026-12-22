@@ -417,7 +417,7 @@
   {{ erp_tools }}
   {{ audit_tool }}
 </details>
-{% else %}{{ audit_tool }}{% endif %}
+{% elif not live_demo %}{{ audit_tool }}{% endif %}
 {% endblock %}
 {% block scripts %}<script type="module" src="{{ static_url('/static/js/exports.js') }}"></script>
 <script type="module" src="{{ static_url('/static/js/imports.js') }}"></script>{% endblock %}

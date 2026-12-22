@@ -16,7 +16,6 @@ import os
 import re
 from pathlib import Path
 
-from ..ai import history
 from ..core.paths import PROJECT_DIR
 from ..core.store import APPROVED, Store, load_sample_setup, load_sample_vendor_master
 
@@ -58,6 +57,8 @@ _DATED_LINE = re.compile(r"(?i)^(?:invoice date|date|due date|échéance|date de
 def begin(store: Store) -> None:
     """A new data folder made the live demo's: the sample GL accounts, tax setup and vendor list, the sample history
     learned from, the short menu; then a backup of it, which ``start_again`` puts back."""
+    from ..ai import history  # (not as every page's module loads: it brings the reports with it)
+
     load_sample_setup(store, cost_centers=False, actor=ACTOR)
     load_sample_vendor_master(store)
     with HISTORY_FILE.open(encoding="utf-8", newline="") as fh:

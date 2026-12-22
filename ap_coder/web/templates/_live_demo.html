@@ -18,7 +18,7 @@
   </form>
   {% else %}
   <p>Every sample invoice is added. Approve what is left, or export what you approved to Excel.</p>
-  <div class="row"><a class="btn primary" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>Go to Exports</a></div>
+  <div class="row"><a class="btn primary" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>Go to {{ page_title("exports") }}</a></div>
   {% endif %}
   <p class="muted small">The companies and amounts are made up, and the invoices are dated in the last few days. The suggested
     accounts come from a sample history of 33 past invoice lines, loaded as a company would load its own.</p>
