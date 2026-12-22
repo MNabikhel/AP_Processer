@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import statistics
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -27,12 +27,14 @@ from ._common import (
     _HEAD,
     _PRETAX_HEAD,
     _TAXED_HEAD,
+    WORK_THIS_PERIOD,
     plain,
 )
 from .labels import (
     _DISTRACT,
     _LABELS,
 )
+from .schedule import schedule_lines
 from .values import (
     _amounts_in,
     _span_words,
@@ -627,8 +629,16 @@ def heading_row(page: PageLayout) -> tuple[Line, list[Line], dict[str, Box]] | N
     box}). A row of headings names the amount and the description or the quantity; of several, the one naming the
     most columns (an address's "Unit 9" set level with "Amount Due" at the top of a bill names two). Of several
     headings that could name the amount, the one ``_amount_heading`` ranks first. None when there is none."""
-    named = {id(line) for line in page.lines if _heading_cells(line, {})}  # the lines that hold a heading at all
     best = None
+    for row in _heading_rows(page):
+        if best is None or len(row[2]) > len(best[2]):
+            best = row
+    return best
+
+
+def _heading_rows(page: PageLayout) -> Iterator[tuple[Line, list[Line], dict[str, Box]]]:
+    """Every line whose row names the amount and the description or the quantity, as ``heading_row`` gives one."""
+    named = {id(line) for line in page.lines if _heading_cells(line, {})}  # the lines that hold a heading at all
     for line in page.lines:
         row = [other for other in page.lines if abs(other.box.cy - line.box.cy) < 0.006]
         cols: dict[str, Box] = {}
@@ -639,9 +649,7 @@ def heading_row(page: PageLayout) -> tuple[Line, list[Line], dict[str, Box]] | N
                     cols[name] = box
                     amounts += [(other, box)] if name == "amount" else []
         if "amount" in cols and len(cols) >= 2 and ("description" in cols or "quantity" in cols):
-            if best is None or len(cols) > len(best[2]):
-                best = (line, row, {**cols, "amount": _amount_heading(row, amounts)})
-    return best
+            yield line, row, {**cols, "amount": _amount_heading(row, amounts)}
 
 
 COLUMN_ALIGNED = 0.012  # cells of one column: their left edges, middles or right edges this close (of the page width)
@@ -1326,6 +1334,8 @@ def read_line_items(layout: DocLayout, tables: dict[int, list[Box]] | None = Non
     whole = straightened(layout) if tables else None
     items = _read_line_items(straightened(inside_tables(layout, tables) if tables else layout), one_table, targets,
                              printed, whole, left_out, maybe)  # fmt: skip
+    straight, items = straightened(layout), _to_work_row(items)
+    items = _or_sections(_or_schedule(items, schedule_lines(straight)), straight)
     for li in items if skews else []:
         li.boxes = [_on_tilted_page(b, skews[b.page]) if b.page in skews else b for b in li.boxes]
     if items and credit_printed_positive(layout):
@@ -1336,6 +1346,82 @@ def read_line_items(layout: DocLayout, tables: dict[int, list[Box]] | None = Non
     return items
 
 
+def _or_schedule(items: list[LineReading], schedule: list[LineReading]) -> list[LineReading]:
+    """``items``, or the lines of a progress claim's schedule of values when one is read (``schedule``): not one behind
+    an invoice whose own lines, on the pages before it, bill the same ("Progress claim 4 as per attached schedule")."""
+    if not schedule:
+        return items
+    page = min(b.page for li in schedule for b in li.boxes)
+    before = [li for li in items if li.amount and li.boxes and li.boxes[0].page < page]
+    billed = round(sum(li.amount or 0.0 for li in schedule), 2)
+    if before and abs(round(sum(li.amount or 0.0 for li in before), 2) - billed) < 0.011:
+        return before
+    return schedule
+
+
+_WORK_ROW = re.compile(WORK_THIS_PERIOD)
+
+
+def _to_work_row(items: list[LineReading]) -> list[LineReading]:
+    """``items`` above the row "Work completed this period" that prints their sum: the claim's subtotal, with its
+    holdback and its tax under it."""
+    for k, li in enumerate(items):
+        above = round(sum(x.amount or 0.0 for x in items[:k]), 2)
+        if k and li.amount and _WORK_ROW.match(plain(li.description)) and abs(above - li.amount) < 0.011:
+            return items[:k]
+    return items
+
+
+_SECTION_SUM = re.compile(r"\b(?:sub\s*-?\s*)?totals?\b|\bsous\s*-?\s*total\b|\btotaux\b")
+
+
+def _or_sections(items: list[LineReading], layout: DocLayout) -> list[LineReading]:
+    """``items``, or the lines of a time-and-material invoice, whose labour, equipment and materials are tables of their
+    own, each under headings of its own and with a total of its own, and a markup in none of them: read section by
+    section, and only when they add up to the subtotal printed under the last one."""
+    tables: list[tuple[PageLayout, Line, list[Line], dict[str, Box]]] = []
+    for page in layout.pages:
+        for line, row, cols in sorted(_heading_rows(page), key=lambda r: r[0].box.cy):
+            if not tables or tables[-1][0] is not page or line.box.cy - tables[-1][1].box.cy > 0.006:
+                tables.append((page, line, row, cols))
+    if len(tables) < 2:
+        return items
+    lines: list[LineReading] = []
+    sections = 0
+    for k, (page, head, row, cols) in enumerate(tables):
+        end = tables[k + 1][1].box.y0 if k + 1 < len(tables) and tables[k + 1][0] is page else 1.0
+        rows: dict[float, list[Line]] = {}
+        for line in page.lines:
+            if head.box.y1 < line.box.y0 and line.box.cy < end:
+                rows.setdefault(next((c for c in rows if abs(c - line.box.cy) < 0.006), line.box.cy), []).append(line)
+        ordered = [segs for _, segs in sorted(rows.items())]
+        if end < 1.0 and len(ordered) > 1:  # the next table's title ("MATERIALS"), nearer its headings than this one
+            title, over = ordered[-1][0].box, ordered[-2][0].box
+            if len(ordered[-1]) == 1 and end - title.y1 < title.y0 - over.y1:
+                ordered.pop()
+        stop = next((i for i, segs in enumerate(ordered) if _section_sum(segs, page)), len(ordered))
+        read, _ = _lines_under(row, cols, ordered[:stop], None, not lines)
+        sections += bool(read)
+        lines += read
+        for segs in ordered[stop:]:
+            amounts = [v for s in segs for v, a, b in _amounts_in(s.text) if _printed_as_money(s.text[a:b])]
+            billed = round(sum(li.amount or 0.0 for li in lines), 2)
+            if k + 1 == len(tables) and sections > 1 and amounts and abs(amounts[-1] - billed) < 0.011:
+                same = abs(round(sum(li.amount or 0.0 for li in items), 2) - billed) < 0.011
+                account = len(without_account_rows(lines)) < len(lines)  # (an earlier balance is no line)
+                return items if same or account else lines
+            if len(amounts) == 1 and not _section_sum(segs, page):  # a markup under the sections' totals
+                box = union_all([s.box for s in segs])
+                said = " ".join(s.text for s in sorted(segs, key=lambda s: s.box.x0)[:-1])
+                lines.append(LineReading(said, None, None, amounts[0], [box] if box else [], 0.8))
+    return items
+
+
+def _section_sum(segs: list[Line], page: PageLayout) -> bool:
+    """A row that prints a sum: a section's ("Total labour", "Labour subtotal") or the invoice's."""
+    return any(_SECTION_SUM.search(plain(s.text)) or _totals_row(s, page.lines) for s in segs)
+
+
 def _totals_row(line: Line, lines: list[Line]) -> bool:
     """``line`` starts with a subtotal's, a total's or the tax's label: the line table ends at it. Not an item named
     with one's word, priced as the lines are ("Total Station survey rental | 2 | 250.00 | 500.00", B-2538): words
@@ -1343,7 +1429,7 @@ def _totals_row(line: Line, lines: list[Line]) -> bool:
     200.00" and "Total Current Charges | 200.00 | 10.00 | 210.00" are totals)."""
     p = plain(line.text)
     ends = [(m.end(), f) for f in _TOTAL_LABELS for rx, _ in _LABELS[f] if (m := rx.match(p))]
-    if not ends:
+    if not ends or _WORK_ROW.match(p):  # (or a line's own words: ``_to_work_row``)
         return False
     end, field = max(ends)
     rest = p[end:].lstrip()
