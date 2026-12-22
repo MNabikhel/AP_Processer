@@ -20,6 +20,7 @@ from ap_coder.core.store import APPROVED, REVIEW
 from ap_coder.ops import live_demo
 from ap_coder.web.app import create_app
 from ap_coder.web.core import first_run
+from tests.browser import browser_on, settle
 from tests.conftest import ROOT
 from tests.web.test_web_invoice import form_of
 from tests.webclient import PAGE
@@ -143,6 +144,73 @@ def test_the_demos_pages_show_no_figure_from_three_lines_and_no_setup_of_the_ent
     assert 0 < exports.index("See the time saved") < exports.index('id="ready"')  # on the first screen, not below it
 
 
+def test_the_demo_is_said_in_the_words_of_somebody_seeing_it_for_the_first_time(demo):
+    """B-3970, B-3971 and D-443, seen on a projector: "1 need attention", a supplier's name without the accent its
+    invoice prints, an export called a batch; the accounts and the tax check a long scroll down the review screen."""
+    app, client, store = demo
+    _add(app, client)
+    names = {i["vendor_name"] for i in store.list_invoices()}
+    assert "Agence Créative Mont-Royal" in names and "2 need attention" in client.get("/review").text
+    pacific, _ = _codes(store, "PO-77120")
+    page = client.get(f"/review/{pacific}").text
+    assert "data-folded-first" in page  # (the menu as icons, on this screen only)
+    order = ['data-live="checks"', 'data-grid="lines"', 'data-live="taxcheck"', 'data-field="vendor_name"',
+             'data-grid="taxes"']  # fmt: skip
+    assert [page.count(part) for part in order] == [1] * 5
+    assert sorted(order, key=page.index) == order  # every part still there, the lines and the tax check first
+
+    def coded(rows):
+        rows[1]["predicted_gl_code"] = "6010"
+        return rows
+
+    assert client.post(f"/review/{pacific}/approve", data=form_of(store, pacific, coded), headers=PAGE).json()["ok"]
+    queue = client.get("/review").text
+    assert "1 needs attention" in queue and "data-folded-first" not in queue
+    made = client.post("/exports/create", data={"fmt": "xlsx", "ids": [str(pacific)]}, headers=PAGE).json()
+    exports = re.sub(r"(?s)<!--.*?-->|<[^>]+>", " ", client.get(made["redirect"]).text)
+    assert "Past exports" in exports and "Undo this export" in exports and "Export 1 is ready" in exports
+    assert not re.search(r"(?i)\bbatch(es)?\b|\bZIP\b", exports)
+
+
+@pytest.mark.slow
+def test_in_a_browser_the_lines_and_the_tax_check_are_on_a_projectors_screen(demo, chromium):
+    """D-443: at 1280 and 1366 the corrected invoice's lines show without scrolling, one click then shows its Tax
+    check with them, and no sample invoice has a description, an amount or a price cut off. B-3972: the upload button
+    stands clear of the box above it."""
+    app, client, store = demo
+    _add(app, client)
+    pacific, _ = _codes(store, "PO-77120")
+    top_and_foot = "(e) => {const r = e.getBoundingClientRect(); return [r.top, r.bottom];}"
+    cut = """() => [...document.querySelectorAll(".inv-lines td:not(.c-gl) input, .inv-lines textarea")].filter((e) =>
+        e.getClientRects().length && e.scrollWidth > e.clientWidth + 1).map((e) => [e.name, e.value])"""
+    with browser_on(chromium, app) as (browser, base):
+        for width, height in ((1280, 720), (1366, 768)):
+            page = browser.new_page(viewport={"width": width, "height": height})
+            for invoice in store.list_invoices():
+                page.goto(f"{base}/review/{invoice['id']}")
+                settle(page)
+                assert page.evaluate(cut) == [], (width, invoice["invoice_number"])
+                assert page.evaluate("document.documentElement.scrollWidth - innerWidth") <= 0
+            page.goto(f"{base}/review/{pacific}")
+            settle(page)
+            _, foot = page.locator("[data-grid=lines]").evaluate(top_and_foot)
+            assert foot <= page.locator(".inv-actionbar").evaluate(top_and_foot)[0]
+            page.get_by_text("Line 2: no GL account yet").first.click()
+            page.wait_for_timeout(600)  # the page scrolls to the line, smoothly
+            top, _ = page.locator("[data-grid=lines]").evaluate(top_and_foot)
+            _, foot = page.locator("[data-live=taxcheck] tbody tr").nth(1).evaluate(top_and_foot)  # GST, then PST
+            assert top >= 0 and foot <= page.locator(".inv-actionbar").evaluate(top_and_foot)[0]
+            page.goto(f"{base}/review")
+            settle(page)
+            clear = """() => [...document.querySelectorAll(".c-status:has(.why) > :first-child")].map((e) =>
+                e.getBoundingClientRect().top - e.closest(".rq-row").getBoundingClientRect().top)"""
+            assert len(page.evaluate(clear)) == 2 and min(page.evaluate(clear)) >= 4  # B-3973
+            page.goto(f"{base}/process")
+            settle(page)
+            _, box = page.locator("#dropzone").evaluate(top_and_foot)
+            assert page.locator("#upload-go").evaluate(top_and_foot)[0] >= box + 8
+
+
 def test_the_sample_dates_move_to_this_week_and_nothing_else_changes():
     import pymupdf
 
@@ -175,9 +243,11 @@ def test_an_ordinary_new_folder_has_nothing_of_the_demo(folder, monkeypatch):
     store = first_run(folder, server=False)
     client = TestClient(create_app(store=store, start_reader=False), base_url="http://localhost")
     page = client.get("/process").text
+    assert "data-folded-first" not in page
     assert "live-demo" not in page and "Start the demo again" not in page and "JD Edwards files" in _menu(page)
     assert not store.list_accounts("gl_accounts") and not store.history_count()
-    assert "to the ERP in batches" in client.get("/exports").text
+    exports = client.get("/exports").text
+    assert "to the ERP in batches" in exports and "Past batches" in exports
     for address in ("/demo/samples", "/demo/restart"):
         assert client.post(address, headers=PAGE).json().get("ok") is not True
     assert not store.list_invoices(APPROVED) and not store.has_invoices()

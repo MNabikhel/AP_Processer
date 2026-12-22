@@ -66,6 +66,7 @@ from ap_coder.web.core import (
     done,
     flash_message,
     get_store,
+    in_live_demo,
     jde_shown,
     jobs,
     message,
@@ -158,6 +159,11 @@ def downloads_at_once(store: Store, fmt: str) -> bool:
     """Whether Export downloads the new batch's file in the same click: in the Simple screens, any file but the JD
     Edwards ZIP (downloaded by its own button, which records it: D-134)."""
     return simple_screens(store) and fmt != jde_settings.FORMAT
+
+
+def _batch_word(store: Store) -> str:
+    """What a message calls a batch: an export in the live demo, as its page does (``exports.html``)."""
+    return "Export" if in_live_demo(store) else "Batch"
 
 
 BLANK_LAYOUT_ROWS = 3  # empty rows under the layout's columns, to add more
@@ -606,7 +612,7 @@ def _create_batch(request: Request, form: Any) -> JSONResponse:
         )
     count = len(store.batch_invoice_ids(batch))
     at_once = downloads_at_once(store, fmt)
-    said = f"Batch {batch} created with {ui.plural(count, 'invoice')}. " + (
+    said = f"{_batch_word(store)} {batch} created with {ui.plural(count, 'invoice')}. " + (
         "Its file is downloading." if at_once else "Download it below."
     )
     if fmt in JDE_FORMATS and ticked > len(chosen):  # ticked on a page drawn before one stopped being ready
@@ -701,7 +707,11 @@ def undo_batch(request: Request, batch: int) -> JSONResponse:
     return done(
         request,
         "/exports",
-        flash_message(f"Batch {batch} undone: {ui.plural(count, 'invoice')} ready to export again.", "ok", icon="undo"),
+        flash_message(
+            f"{_batch_word(store)} {batch} undone: {ui.plural(count, 'invoice')} ready to export again.",
+            "ok",
+            icon="undo",
+        ),
     )
 
 

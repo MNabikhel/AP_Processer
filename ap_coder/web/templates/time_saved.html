@@ -15,9 +15,18 @@
 </section>
 {% else %}
 <section class="card">
-  <p class="an-say">{{ s.rows | length | plural("invoice") }} took <b>{{ spell(s.app) }}</b> with AP Coder. Keying {{ "it" if s.rows | length == 1 else "them" }} by hand would take about <b>{{ spell(s.hand, True) }}</b>, by our estimate.</p>
-  <p class="muted">{% if s.hand > s.app %}About {{ spell(s.hand - s.app, True) }} less, as an estimate.{% else %}No time saved on {{ "this one" if s.rows | length == 1 else "these" }}, by that estimate.{% endif %}
+  <p class="an-say">{{ s.rows | length | plural("invoice") }} took <b>{{ spell(s.app) }}</b> with AP Coder. Keying {{ "it" if s.rows | length == 1 else "them" }} by hand would take about <b>{{ spell_range(s.low, s.hand) }}</b>, by our estimate.</p>
+  {% set longest = [s.hand, s.app, 1] | max %}{# the same two times drawn, for a room: the words above say them #}
+  <ul class="an-bars an-times" aria-hidden="true">
+    <li><div class="an-bar-head"><span>With AP Coder, measured</span><b>{{ spell(s.app) }}</b></div>
+      <div class="an-time"><i style="width: {{ (100 * s.app / longest) | round(1) }}%"></i></div></li>
+    <li><div class="an-bar-head"><span>By hand, estimated</span><b>{{ spell_range(s.low, s.hand) }}</b></div>
+      <div class="an-time"><i class="hand" style="width: {{ (100 * s.low / longest) | round(1) }}%"></i><i class="maybe" style="width: {{ (100 * (s.hand - s.low) / longest) | round(1) }}%"></i></div></li>
+  </ul>
+  <p>{% if s.low > s.app %}About {{ spell_range(s.low - s.app, s.hand - s.app) }} less, as an estimate.{% elif s.hand > s.app %}Between no time saved and about {{ spell(s.hand - s.app, True) }} less, as an estimate.{% else %}No time saved on {{ "this one" if s.rows | length == 1 else "these" }}, by that estimate.{% endif %}
     The time with AP Coder was measured here. Nobody was timed keying by hand.</p>
+  <p class="muted">The low end is finding and typing alone, at published speeds. The high end adds looking up the accounts and
+    checking the taxes and the total, for which the seconds are our own assumption.</p>
   <p class="muted">A few clean, made-up invoices, approved by somebody who knows them: a demonstration, not a forecast for other invoices.</p>
 </section>
 <section class="card">
@@ -27,7 +36,7 @@
     <tbody>
       {% for r in s.rows %}
       <tr><td class="w"><a href="/review/{{ r.id }}">{{ r.vendor }}</a><div class="muted small">{{ r.number }}</div></td>
-        <td class="w" data-label="By hand (estimated)"><b>about {{ spell(r.hand, True) }}</b><div class="muted small">{{ r["values"] | plural("value") }}, {{ r["keys"] }} keys, {{ r.lines | plural("line") }}, {{ r.accounts | plural("account") }} to look up</div></td>
+        <td class="w" data-label="By hand (estimated)"><b>about {{ spell_range(r.low, r.hand) }}</b><div class="muted small">{{ r["values"] | plural("value") }}, {{ r["keys"] }} keys, {{ r.lines | plural("line") }}, {{ r.accounts | plural("account") }} to look up</div></td>
         <td class="w" data-label="With AP Coder (measured)"><b>{{ spell(r.app) }}</b><div class="muted small">read in {{ "%.1f" | format(r.read) }} s, on screen {{ spell(r.open) }}</div></td>
         <td class="w" data-label="Filled in or changed by you">{{ r.changed.accounts }} of {{ r.changed.of_accounts | plural("account") }}<div class="muted small">{{ r.changed.others }} of {{ r.changed.of_others }} other values</div></td></tr>
       {% endfor %}
@@ -43,7 +52,9 @@
   <h4>What the estimate by hand assumes</h4>
   <p class="muted">For each invoice, what a clerk would key is counted: supplier, number, date, terms, subtotal, taxes and total,
     then each line's description, account and amount (text up to {{ text_keys }} characters, and one key to go to the next box).
-    The counts are multiplied by these seconds. Change any of them.</p>
+    The counts are multiplied by these seconds: the first two make the low end of the estimate, all four the high end. Change any of them.</p>
+  <p class="muted">We found no published measurement of keying alone to use instead. The figures sellers of invoice software
+    give, often 4 to 15 minutes an invoice, cover more work or don't say how they were timed: they are not used here.</p>
   <form method="post" action="/time-saved/assumptions" data-busy="Saving…">
     <div class="an-form-grid">
       {% for b in boxes %}

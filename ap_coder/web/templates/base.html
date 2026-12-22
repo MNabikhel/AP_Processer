@@ -26,7 +26,7 @@
           <img src="{{ static_url('/assets/logo.svg') }}" alt="AP Coder" height="24">
         </a>
         {# folds the menu to its icons and back, remembered by this browser (D8); before the page is drawn #}
-        <button type="button" class="rail-fold" data-rail-fold aria-label="Fold the menu to its icons" title="Fold the menu to its icons"><span class="ms" aria-hidden="true">left_panel_close</span></button>
+        <button type="button" class="rail-fold" data-rail-fold{% if live_demo and mode == "review" %} data-folded-first{% endif %} aria-label="Fold the menu to its icons" title="Fold the menu to its icons"><span class="ms" aria-hidden="true">left_panel_close</span></button>
         <script src="{{ static_url('/static/js/rail_fold.js') }}"></script>
       </div>
       {% macro nav_link(item) %}

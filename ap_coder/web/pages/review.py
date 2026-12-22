@@ -419,8 +419,9 @@ def kpis(store: Store, pending: list[dict[str, Any]], flagged: list[dict[str, An
         if (i.get("reviewer") or "").strip().casefold() == me and (i.get("reviewed_at") or "") >= today
     )
     waits = f" · {mine_waiting:,} wait{'s' if mine_waiting == 1 else ''} for a second approval" if mine_waiting else ""
+    need = "needs" if len(flagged) == 1 else "need"
     return [
-        {"label": "Waiting", "value": f"{len(pending):,}", "sub": f"{len(flagged)} need attention"},
+        {"label": "Waiting", "value": f"{len(pending):,}", "sub": f"{len(flagged)} {need} attention"},
         {"label": "Approved today", "value": f"{done_today:,}",
          "sub": f"{max(done_today - mine_waiting, 0):,} fully approved{waits} · {len(pending):,} still to review",
          "bar": done_today / total_today if total_today else 0.0, "wrap": True},
