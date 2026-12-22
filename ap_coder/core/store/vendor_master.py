@@ -770,11 +770,14 @@ class VendorMasterMixin:
     def vendor_ids(self, snapshot: bool = False) -> dict[str, str]:
         """{vendor_key: ERP vendor ID} from the vendor master, plus {"gst:<number>": ERP vendor ID} so an
         invoice whose vendor name differs but whose GST/HST number matches still gets its ID. Kept in each process
-        until the vendor list changes (``changes/vendors``, D-159): each check asks it twice. Shared: read it, don't
-        change it. ``snapshot``: asked inside a read of one moment (``summary_memo``, B-4250)."""
-        return self.summary_memo("vendor_ids", self._vendor_ids, topic="", changes="vendors", snapshot=snapshot)
+        until the vendor list changes (``changes/vendors``, D-159), or the words that mark a retired supplier, a setting
+        apart from it (B-4256): each check asks it twice. Shared: read it, don't change it. ``snapshot``: asked inside a
+        read of one moment (``summary_memo``, B-4250)."""
+        words = self.supplier_markers()
+        return self.summary_memo("vendor_ids", lambda: self._vendor_ids(words), topic="", changes="vendors",
+                                 asked=tuple(words), snapshot=snapshot)  # fmt: skip
 
-    def _vendor_ids(self) -> dict[str, str]:
+    def _vendor_ids(self, words: list[str] | None = None) -> dict[str, str]:
         with self._conn() as conn:
             vendors = fetch_rows(conn, "SELECT vendor_key, display_name, erp_id, expected_gst, notes, erp_hold "
                                        "FROM vendors")  # fmt: skip
@@ -798,7 +801,7 @@ class VendorMasterMixin:
         for key, group in named.items():
             if len(group) > 1 and sharing(group):
                 ids.pop(key, None)
-        return VendorIds(ids, vendors, self.supplier_markers())
+        return VendorIds(ids, vendors, self.supplier_markers() if words is None else words)
 
     def vendors_sharing(self, name: str | None) -> list[dict[str, Any]]:
         """The vendors in use that share the name an invoice prints, each under a supplier number of its own, by

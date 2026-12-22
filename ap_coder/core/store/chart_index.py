@@ -334,8 +334,12 @@ class IndexedPairs:
     def bus_of(self, code: Any) -> tuple[str, ...]:
         """The business units a GL code is offered on, in order (``chart_accounts_code``; what may be posted to and is
         not closed told by SQLite, the units held back for their name and the accounts never offered here). The codes
-        asked lately are kept, as the accounts are (``_found``; B-4254)."""
+        asked lately are kept, as the accounts are (``_found``; B-4254); inside a write under way they are read afresh
+        and not kept: it may yet be undone (B-4257)."""
         code = _gl(code)
+        held = _held_connections().get(str(self._store.path))
+        if held is not None and held.conn.in_transaction:
+            return self._bus_of(code)
         with self._lock:
             if code in self._on:
                 self._on.move_to_end(code)
