@@ -518,6 +518,38 @@ def test_the_day_a_supplier_says_it_invoiced_is_the_date_not_the_day_of_the_orde
     assert alone["invoice_date"].value is None  # no invoice date is printed: a person types it
 
 
+@pytest.mark.parametrize("label", ["Our Invoice No.", "Notre facture", "Rental Invoice #", "Freight Invoice #"])
+def test_the_invoice_a_credit_credits_is_not_the_credits_own_number(tmp_path, label):
+    """B-3933: the supplier's words for its own invoice name, on a credit, the invoice it credits."""
+    for own in ("Credit Memo No.", "No.", "Memo No.", "Reference"):
+        rows = [(label, "48213"), (own, "77120"), ("Date", "2026-10-05")]
+        items = [(x, 90 + 14 * i, row[j]) for i, row in enumerate(rows) for j, x in enumerate((350, 480))]
+        got = _maple(tmp_path, [(380, 50, "CREDIT MEMO", 14), *items])["invoice_number"]
+        assert got.value in ("77120", None), (own, got)
+        assert own == "No." or got.value == "77120", (own, got)
+
+
+def test_a_number_or_a_date_under_words_the_benchmark_never_prints_is_checked_by_a_person(tmp_path):
+    """B-3933: "Doc. No." or "Invoiced On" alone made a value likely, and another company's invoice passed on
+    ("Freight Invoice #") won over the supplier's own "Inv #"."""
+    for label in ("Doc. No.", "Our Invoice No.", "Rental Invoice #", "Notre facture"):
+        got = _maple(tmp_path, [(350, 60, label), (480, 60, "48213"), (350, 80, "Date"), (480, 80, "2026-10-05")])
+        assert (got["invoice_number"].value, got["invoice_number"].status) == ("48213", "check"), label
+    got = _maple(tmp_path, [(350, 60, "Freight Invoice #"), (480, 60, "77120"), (350, 80, "Inv #"),
+                            (480, 80, "48213"), (350, 100, "Date"), (480, 100, "2026-10-05")])  # fmt: skip
+    assert got["invoice_number"].value == "48213"
+    got = _maple(tmp_path, [(400, 60, "Invoice # 20417"), (350, 80, "Invoiced On"), (480, 80, "2026-10-05")])
+    assert (got["invoice_date"].value, got["invoice_date"].status) == ("2026-10-05", "check")
+
+
+def test_the_end_of_the_period_invoiced_is_not_the_invoice_date(tmp_path):
+    for label in ("Invoiced Through", "Invoiced Up To", "Invoiced thru", "Date Last Invoiced"):
+        end = [(400, 60, "Invoice # 20417"), (350, 80, label), (480, 80, "2026-08-31")]
+        assert _maple(tmp_path, end)["invoice_date"].value is None, label
+        got = _maple(tmp_path, [*end, (350, 100, "Date"), (480, 100, "2026-10-05")])["invoice_date"]
+        assert (got.value, got.status) == ("2026-10-05", "likely"), label
+
+
 def test_a_date_of_eight_digits_after_its_label_is_read_for_a_person_to_check(tmp_path):
     f = _maple(tmp_path, [(350, 60, "Invoice No."), (460, 60, "20261003"), (350, 76, "Invoice Date"),
                           (460, 76, "20261005"), (350, 92, "Due Date: 20261104")])  # fmt: skip

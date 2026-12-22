@@ -92,6 +92,8 @@ def test_a_pro_forma_a_proposal_or_an_order_is_told_by_its_title(tmp_path):
     for box in ("Work Order", "Bill of Lading", "Pro forma invoice 5521"):
         rows = [*body, (400, 60, "INVOICE"), (400, 104, box)]
         assert _finding(text_pdf(tmp_path, rows, name="reference.pdf")) == [], box
+    rental = [*body, (400, 60, "FACTURE DE LOCATION"), (400, 104, "Pro forma 5521")]
+    assert _finding(text_pdf(tmp_path, rental, name="reference.pdf")) == []
     said = [*body, (50, 700, "THIS IS NOT AN INVOICE - an invoice will follow")]
     assert _finding(text_pdf(tmp_path, said, name="said.pdf")) == [
         ("warning", SAID.format(why="it says it is not an invoice"))]  # fmt: skip

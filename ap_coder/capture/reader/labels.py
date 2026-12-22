@@ -36,13 +36,6 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         # A Quebec credit note's number: "No de note", "No. de la note", "Avoir no", "N° d'avoir" (B-1541).
         (r"(?:no|n\s?°|nº|numero)\.?\s*(?:de\s*)?(?:la\s*)?note\b(?!\s*(?:de\s*(?:livraison|frais|service)))", 0.85),
         (rf"avoir\s*{_NO}", 0.95), (r"(?:no|n\s?°|nº|numero)\.?\s*(?:de\s*)?(?:d\s*['’]?\s*)?avoir\b", 0.95),
-        # The supplier's own words for it: "Our Invoice No.", "Notre facture", "Rental Invoice # 4471", "Doc. No.",
-        # "No. document".
-        (rf"our\s*inv(?:oice|\.)?\s*(?:{_NO})?", 0.9), (rf"notre\s*(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?facture\s*(?:{_NO})?", 0.9),
-        (rf"(?:rental|service|progress|freight|credit|repair|parts|final)\s*invoice\s*{_NO}", 0.95),
-        # The title with its number and no "No.": "RENTAL INVOICE 75122-04" (four characters or more, not "Progress Invoice 12").
-        (r"(?:rental|service|progress|freight|repair|parts)\s*invoice(?=\s*:?\s*[a-z]{0,4}-?\d[\w/-]{3})", 0.6),
-        (rf"doc\.?\s*{_NO}", 0.85), (r"(?:no\b\.?|n\s?°|nº|numero)\s*(?:de\s*|du\s*)?document\b", 0.85),
     ],
     "po_number": [
         (r"p(?:\.|\s?/)?\s?o\.?(?![-\d])\s*(?!box\b|b\.?\s?p)(?:no\b\.?|#|number|n\s?°)?", 0.9), (r"purchase\s*order(?:\s*" + _NO + ")?", 1.0),
@@ -55,7 +48,7 @@ LABELS: dict[str, list[tuple[str, float]]] = {
         (r"billing\s*date", 0.95), (r"bill\s*date", 0.9), (r"date\s*de\s*(?:la\s*)?factur(?:e|ation)", 1.0),
         (r"date\s*d'?\s*emission", 0.95), (r"statement\s*date", 0.8), (r"date\s*de\s*la\s*note", 0.8),
         (r"inv\.?\s*date", 0.95), (r"date\s*(?:issued|of\s*issue)", 0.95), (r"issued(?:\s*on)?\b", 0.85), (r"issue\s*date", 0.95),
-        (r"credit\s*(?:note|memo)\s*date", 0.95), (r"document\s*date", 0.85), (r"credit\s*date", 0.95), (r"date\s*du\s*credit", 0.9), (r"doc\.?\s*date", 0.85), (r"invoiced(?:\s*on)?\b(?!\s*(?:to|by|amount|total|for)\b)", 0.85), (r"(?:facturee?|emise?)\s*le\b", 0.9),
+        (r"credit\s*(?:note|memo)\s*date", 0.95), (r"document\s*date", 0.85), (r"credit\s*date", 0.95), (r"date\s*du\s*credit", 0.9),
         (r"date\s*(?:de\s*)?facture\b", 1.0), (r"dated?\b(?!\s*(?:due|d'?echeance|de\s*commande|d'?expedition|de\s*livraison|du\s*service))", 0.55),
     ],
     "due_date": [
@@ -134,7 +127,7 @@ DISTRACTORS: dict[str, list[str]] = {
                      # The French "date printed / received / of service / paid", a period's start or end (B-2536).
                      r"date\s*(?:de\s*|d\s*['’]?\s*)(?:impression|reception|service|paiement|debut|fin|effet)\b",
                      # The day of the order, the delivery, the work or the rental ("Date Out", "Date Entered", "Date du bon").
-                     r"date\s*(?:out|in|off|on\s*rent|entered|needed|requested|promised|wanted|booked|opened|closed|completed|started|returned|quoted|scheduled|of\s*(?:work|job|rental|return))\b",
+                     r"date\s*(?:last|out|in|off|on\s*rent|entered|needed|requested|promised|wanted|booked|opened|closed|completed|started|returned|quoted|scheduled|of\s*(?:work|job|rental|return))\b",
                      r"date\s*(?:de\s*|du\s*|des\s*|d\s*['’]?\s*)?(?:bon|commande|travaux|location|retour|livraison|expedition|entree|sortie|requise|promise|soumission|ramassage|chantier|contrat)\b",
                      r"date\s*recue?s?\b", r"date\s*(?:required|of\s*(?:last\s*payment|birth|loss))\b"],
     "invoice_number": [r"inv\s?-\s?\d",  # "INV -4471": OCR's space in the number "INV-4471", not a label
@@ -273,10 +266,36 @@ CREDIT_ONLY_LABELS: dict[str, list[str]] = {
     "invoice_number": [rf"memo\s*{_NO}", r"(?:no|n\s?°|nº|numero)\.?\s*(?:de\s*|du\s*)?credit\b"]
 }
 
+# The supplier's words for its own invoice. On a credit note they name the invoice it credits ("Our Invoice No. 48213"
+# beside "No. 77120"), never the credit's own number: not read there.
+OWN_INVOICE_LABELS = [
+    rf"our\s*inv(?:oice|\.)?\s*(?:{_NO})?",
+    rf"notre\s*(?:(?:no\b\.?|n\s?°|numero)\s*(?:de\s*)?)?facture\s*(?:{_NO})?",
+    rf"(?:rental|service|progress|freight|repair|parts|final)\s*invoice\s*{_NO}",
+]
+NOT_ON_A_CREDIT = re.compile(
+    r"(?:our\s*inv|notre\s.*facture|(?:rental|service|progress|freight|repair|parts|final)\s*invoice|"
+    r"facture\s*de\s*(?:location|service|transport))"
+)
+
 # Labels for the terms, the PO and the due date seen on real invoices (sweep 4) that the benchmark never prints: a
 # value read by one is marked ``UNMEASURED`` (a person checks it). Tried after all the labels above.
 UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
-    "invoice_number": [*((rx, 0.9) for rx in CREDIT_ONLY_LABELS["invoice_number"]), (rf"c\.?\s?m\.?\s*{_NO}", 0.9)],
+    # The supplier's own words for it: "Our Invoice No.", "Notre facture", "Rental Invoice # 4471", "Doc. No.",
+    # "No. document". A kind of invoice that may also be another company's, passed on ("Freight Invoice #"), gives way
+    # to "Invoice No.".
+    "invoice_number": [
+        *((rx, 0.9) for rx in CREDIT_ONLY_LABELS["invoice_number"]), (rf"c\.?\s?m\.?\s*{_NO}", 0.9),
+        *((rx, 0.9) for rx in OWN_INVOICE_LABELS[:2]), (OWN_INVOICE_LABELS[2], 0.44), (rf"credit\s*invoice\s*{_NO}", 0.95),
+        # The title with its number and no "No.": "RENTAL INVOICE 75122-04" (four characters or more, not "Progress Invoice 12").
+        (r"(?:rental|service|progress|freight|repair|parts)\s*invoice(?=\s*:?\s*[a-z]{0,4}-?\d[\w/-]{3})", 0.44),
+        (rf"doc\.?\s*{_NO}", 0.6), (r"(?:no\b\.?|n\s?°|nº|numero)\s*(?:de\s*|du\s*)?document\b", 0.6),
+    ],
+    # "Invoiced On", "Doc. Date", "Facturé le", "Émise le"; not "Invoiced Through" (the end of the period billed).
+    "invoice_date": [
+        (r"doc\.?\s*date", 0.85), (r"(?:facturee?|emise?)\s*le\b", 0.9),
+        (r"invoiced(?:\s*on)?\b(?!\s*(?:to|by|amount|total|for|through|thru|up|until|till|since|from)\b)", 0.85),
+    ],
     "payment_terms": [
         (r"condicion(?:es)?\s*de\s*pago", 0.9), (r"(?:termini|condizioni)\s*(?:di\s*)?pagamento", 0.9),
         (r"zahlungs\s*-?\s*(?:bedingungen|konditionen|ziel)", 0.85), (r"betalings\s*-?\s*(?:voorwaarden|termijn|conditie)s?", 0.85),

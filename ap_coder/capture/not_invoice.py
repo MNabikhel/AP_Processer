@@ -52,7 +52,8 @@ WEAK_TITLES = {
 # its number; not on a page titled "Invoice" too, which may name the pro forma it bills.
 _PRO_FORMA = re.compile(r"(?:(?:invoice|facture)\s*)?pro\s*-?\s*forma(?:\s*(?:invoice|facture))?"
                         r"(?:\s*(?:no\b\.?|n°|#|number)?[\s:#.]*[a-z]{0,4}-?\d[\w/-]*)?")  # fmt: skip
-_INVOICE_TITLE = re.compile(r"(?:(?:tax|sales|commercial|service|rental|final)\s+)?(?:invoice|facture)")
+_INVOICE_TITLE = re.compile(r"(?:(?:tax|sales|commercial|service|rental|final)\s+)?(?:invoice|facture)"
+                            r"(?:\s+de\s+(?:location|service|vente|transport))?")  # fmt: skip
 # "Bill To" and "Invoice To" are the customer's label, "Bill of lading" a carrier's paper: none says invoice.
 _NO_BILL = re.compile(r"\b(?:(?:bill|invoice)(?:ed)?[ -]to|bill of lading)\b")
 # What such a paper prints on itself ("THIS IS NOT AN INVOICE", "Ceci n'est pas une facture").

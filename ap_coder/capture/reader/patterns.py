@@ -683,7 +683,9 @@ def _in_a_form_s_box(lines: list[Line], line: Line, p: str) -> bool:
     if _FORM_BOX.match(p.strip()):
         return True  # the label itself, printed alone
     b, h = line.box, max(line.box.height, 0.008)
-    boxed = any(_FORM_BOX.match(q := plain(o.text).strip()) or _LABEL_SHAPE.search(q) or _label_hits(o)
+    # (a label as large as the line: a letterhead's larger name on the row of "Invoice #:" is no box's label)
+    boxed = any(b.height <= 1.15 * o.box.height
+                and (_FORM_BOX.match(q := plain(o.text).strip()) or _LABEL_SHAPE.search(q) or _label_hits(o))
                 for o in lines if o is not line and o.box.page == b.page and abs(o.box.cy - b.cy) < 0.3 * h)  # fmt: skip
     for o in lines:
         if o is line or o.box.page != b.page:
@@ -714,11 +716,11 @@ def _in_a_form_s_box(lines: list[Line], line: Line, p: str) -> bool:
 
 def _under_its_company(lines: list[Line], line: Line, p: str) -> bool:
     """``line`` says whose company the name printed larger just over it is, or which part of it: "A Wolverine company",
-    "Waste Services Division"."""
+    "Waste Services Division"; not under a title ("INVOICE" over "A & B Paving Company")."""
     h = max(line.box.height, 0.008)
     return bool(_A_COMPANY_OF.search(p)) and any(
         o.box.page == line.box.page and o.box.height > 1.05 * line.box.height and 0 < line.box.cy - o.box.cy < 3 * h
-        and (abs(o.box.x0 - line.box.x0) < 0.02 or abs(o.box.cx - line.box.cx) < 0.03)
+        and (abs(o.box.x0 - line.box.x0) < 0.02 or abs(o.box.cx - line.box.cx) < 0.03) and _name_like(o.text.strip())
         for o in lines if o is not line)  # fmt: skip
 
 

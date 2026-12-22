@@ -558,6 +558,16 @@ def test_a_name_with_no_company_s_word_over_a_date_or_a_number_is_still_the_supp
         assert got.value == "Kestrel Paving", (under, got)
 
 
+def test_a_company_under_the_title_or_beside_the_number_s_label_is_still_the_supplier(tmp_path):
+    """B-3933: "A & B Paving Company" under "INVOICE" was taken for a line saying whose company it is, and a larger name
+    over the date, on the row of "Invoice #:", for a form's box: the supplier was lost."""
+    title = [(50, 40, "INVOICE", 18), (50, 64, "A & B Paving Company", 11), (50, 80, "1420 Industrial Road")]
+    row = [(50, 50, "Kestrel Paving", 12), (50, 64, "October 5, 2026"), (350, 50, "Invoice #:"), (480, 50, "48213")]
+    for rows, name in ((title, "A & B Paving Company"), (row, "Kestrel Paving")):
+        customer = [(50, 170, "Bill To"), (50, 183, "Clearview Contractors LP"), (50, 196, "88 Rexdale Blvd")]
+        assert _read(_pdf(tmp_path, [*rows, *customer, *_AMOUNTS]))["vendor_name"].value == name
+
+
 def test_a_supplier_named_only_at_the_foot_is_read_for_a_person_to_check(tmp_path):
     for foot in ("Polar Fasteners Corp.  1420 Industrial Road, Calgary AB T2C 4X5",
                  "Polar Fasteners Corp. GST/HST Registration No. 81234 5672 RT0001"):  # fmt: skip
