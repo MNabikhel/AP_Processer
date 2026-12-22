@@ -152,6 +152,35 @@ _CREDIT_LIKE = re.compile(
     r"^(?:(?:return|returns|price|tax|sales|customer)\s+)?credit"
     r"(?:\s+(?:adjustments?|notice|advice|slip|voucher|request|document))?\W*$"
 )
+# More of them (B-3900): "VENDOR CREDIT", "CREDIT-NOTE", "BON DE CRÉDIT", "REFUND", "D'AVOIR" (under "FACTURE"). A row
+# with an amount is no title: an invoice's own line "Refund" at -50.00.
+_CREDIT_MAYBE = re.compile(
+    r"^(?:(?:(?:vendor|supplier|invoice|facture|note|bon)\s*-?\s*)?(?:de\s+)?credit"
+    r"(?:\s*-?\s*(?:note|memo|statement|bill|receipt|client))?|refund(?:\s+(?:note|notice|receipt|invoice))?|"
+    r"(?:note\s+de\s+)?remboursement|d\s*['’]?\s*avoir)[^\w:]*$"
+)
+
+# A line ending in a credit's title: "Kestrel Industrial Ltd. CREDIT NOTE" (a name and a title in one large type, read as
+# one line), "ORIGINAL CREDIT NOTE", "*** CREDIT MEMO ***". Set large it is a title, for a person to confirm (B-3900); in
+# the page's ordinary type it may be words about a credit ("Refer to credit memo").
+_CREDIT_TITLE_ENDS = re.compile(r"(?:^|\s)\W*(?:" + "|".join(CREDIT_TITLES) + r")\W*$")
+_LARGE = 1.4  # a title's line is at least this many times as high as the page's ordinary one
+
+
+def _title_words(page: PageLayout, ln: Line) -> str:
+    """The line as titles are compared (``plain``); one set with its letters wide apart ("C R E D I T   N O T E", its
+    words often in cells of their own) with its letters, and those of the cells after it on its row, put together."""
+
+    def letters(line: Line) -> list[str]:
+        parts = plain(line.text).split()
+        return parts if all(len(x) == 1 and not x.isdigit() for x in parts) else []
+
+    first = letters(ln)
+    if len(first) < 4:
+        return plain(ln.text).strip()
+    beside = sorted((o for o in page.lines if o is not ln and abs(o.box.cy - ln.box.cy) < 0.006
+                     and o.box.x0 >= ln.box.x1), key=lambda o: o.box.x0)  # fmt: skip
+    return "".join(first + [x for o in beside for x in letters(o)])
 
 
 @dataclass
@@ -161,7 +190,7 @@ class _Titles:
     credit: list[str]  # a credit's title: "CREDIT MEMO", "TAX CREDIT NOTE", "Note de crédit 051527-CR"
     numbered: list[str]  # a credit's number field with a number in it: "Credit Memo No: CM-2045"
     invoice: list[str]  # an invoice's title: "INVOICE", "TAX INVOICE"
-    unknown: list[str]  # a credit-like title AP Coder does not read a credit by: "CREDIT ADJUSTMENT"
+    unknown: list[str]  # a title that may say credit, not one a credit is read by: "CREDIT ADJUSTMENT", "REFUND"
     blank: list[str]  # a credit's number field with nothing on its row: "CREDIT MEMO:", its number on the line below
 
 
@@ -170,10 +199,11 @@ def _top_titles(layout: DocLayout) -> _Titles:
     if not layout.pages:
         return found
     page = layout.pages[0]
+    large = _LARGE * statistics.median([ln.box.height for ln in page.lines] or [0.0])
     for ln in page.lines:
         if ln.box.cy >= 0.35:
             continue
-        p, said = plain(ln.text).strip(), ln.text.strip()
+        p, said = _title_words(page, ln), ln.text.strip()
         m = _CREDIT_TITLE.match(p)
         if m:
             rest = p[m.end() :]
@@ -200,8 +230,11 @@ def _top_titles(layout: DocLayout) -> _Titles:
                 found.invoice.append(said)  # "INVOICE CREDIT NOTE": both on one line
         elif _INVOICE_TITLE.match(p) and not _beside(page, ln, _COLUMN_HEADING) and not _numbered(page, ln):
             found.invoice.append(said)
-        elif (_CREDIT_LIKE.match(p) and not _a_fields_value(page, ln) and not _beside(page, ln, _NO_TITLE_BESIDE)
+        elif ((_CREDIT_LIKE.match(p) or (_CREDIT_MAYBE.match(p) and not _amount_beside(page, ln)))
+              and not _a_fields_value(page, ln) and not _beside(page, ln, _NO_TITLE_BESIDE)
               and not _in_a_table(page, ln)):  # fmt: skip
+            found.unknown.append(said)
+        elif ln.box.height >= large and _CREDIT_TITLE_ENDS.search(p):
             found.unknown.append(said)
     return found
 
@@ -253,6 +286,10 @@ def _beside(page: PageLayout, ln: Line, words: re.Pattern[str]) -> bool:
     """Another cell on the line's row is ``words`` alone: "Date" beside "Invoice", "CASH" beside "CREDIT"."""
     return any(o is not ln and abs(o.box.cy - ln.box.cy) < 0.006 and words.match(plain(o.text).strip())
                for o in page.lines)  # fmt: skip
+
+
+def _amount_beside(page: PageLayout, ln: Line) -> bool:
+    return any(o is not ln and abs(o.box.cy - ln.box.cy) < 0.006 and _printed_as_money(o.text) for o in page.lines)
 
 
 # A cell of words alone, no field's label nor value ("Unit Price", "Paid by"; not "Date:", "Page 1").
