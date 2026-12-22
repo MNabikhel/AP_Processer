@@ -627,15 +627,14 @@ def test_130_lines_are_worked_out_in_well_under_50_ms_without_reading_anything(m
             tl("PST", "BC", 0.07, base, round(base * 0.07, 2)),
         ]
         coding = InvoiceCoding.model_validate(doc(lines, taxes, prov="BC"))
-        took = []
         with monkeypatch.context() as patched:
             patched.setattr("builtins.open", no_reading)
             patched.setattr("sqlite3.connect", no_reading)
+            start = time.process_time()  # (the time worked, not the clock's, five times over: B-4433)
             for _ in range(5):
-                start = time.perf_counter()
                 found = invoice_taxes(coding, setup)
-                took.append(time.perf_counter() - start)
-        assert len(found.lines) == 130 and min(took) < 0.025, f"{min(took) * 1000:.1f} ms"
+            took = (time.process_time() - start) / 5
+        assert len(found.lines) == 130 and took < 0.025, f"{took * 1000:.1f} ms"
 
 
 def test_a_tax_on_a_stay_is_named_as_the_checks_name_it_not_a_foreign_tax():

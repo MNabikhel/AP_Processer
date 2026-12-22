@@ -637,7 +637,10 @@ def test_this_processs_memory_and_the_computers_are_known():
 
 def test_a_worker_of_the_server_is_started_afresh_and_no_request_or_login_is_lost(tmp_path):
     """The real server, two workers, each ended after a few requests: the supervisor starts others in their place,
-    every request is answered, and the login made before still works after."""
+    every request is answered, and the login made before still works after. Each replacement has the time the server
+    itself gives one to serve (``WARMING_SECONDS``): 120 s for the start and all three together was the machine's
+    speed, not the server's, and the test's own requests, sent without a pause, took the processor the replacement
+    was starting on (B-4432)."""
     from ap_coder.core import authenticator
 
     data, port = tmp_path / "data", free_port()
@@ -648,7 +651,7 @@ def test_a_worker_of_the_server_is_started_afresh_and_no_request_or_login_is_los
     secret = enrol(store, uid)
     (tmp_path / "empty.env").write_text("", encoding="utf-8")
     env = {**os.environ, "AP_PRIVATE_DIR": str(data), "BROWSER": "none", "AP_ALLOWED_HOSTS": "127.0.0.1",
-           server.REQUESTS_ENV: "6"}  # fmt: skip
+           server.REQUESTS_ENV: "6", server.CAPTURE_ENV: "1"}  # fmt: skip
     command = [sys.executable, "-m", "ap_coder", "--env-file", str(tmp_path / "empty.env"), "--db",
                str(data / "ap_coder.db"), "serve", "--server", "--insecure-http", "--host", "127.0.0.1", "--port",
                str(port), "--workers", "2"]  # fmt: skip
@@ -690,9 +693,13 @@ def test_a_worker_of_the_server_is_started_afresh_and_no_request_or_login_is_los
             t0 = time.monotonic()
             status, text = ask("/healthz")
             answers.append(status)
-            workers.add(json.loads(text)["pid"])
+            if (pid := json.loads(text)["pid"]) not in workers:
+                workers.add(pid)
+                deadline = time.monotonic() + server.WARMING_SECONDS
             answers.append(ask("/settings")[0])  # still logged in, whichever worker answers
             slowest = max(slowest, time.monotonic() - t0)
+            if (data / server.WARMING_NOTE).exists():  # (a replacement starting: the one that serves is asked gently)
+                time.sleep(0.25)
         assert len(workers) >= 5 and set(answers) == {200}, answers
         # Never the 30 s the supervisor waited for an "alive?" the ending worker could no longer answer; at most the
         # few seconds both workers of two take to start afresh one after the other.
