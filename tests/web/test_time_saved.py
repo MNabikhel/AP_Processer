@@ -8,7 +8,7 @@ from ap_coder.core.store import Store
 from ap_coder.erp import time_saved
 from ap_coder.erp.time_saved import Assumptions, by_hand, keyed
 from ap_coder.web.pages.time_saved import spell
-from tests.browser import browser_on, settle
+from tests.browser import browser_on, settle, wait_until
 from tests.conftest import SAMPLES
 from tests.webclient import client_for, follow, gt, post
 
@@ -123,6 +123,10 @@ def test_in_a_browser_a_long_pause_is_not_counted(demo, chromium):
         page.mouse.move(300, 300)
         page.clock.run_for(10_000)
         page.goto(f"{base}/exports")
-        settle(page)
-    visits = demo.get_json(time_saved.OPEN_SETTING, {})[str(invoice)]
-    assert 78 <= sum(visits.values()) <= 90, visits
+
+        def counted() -> float:
+            return sum(demo.get_json(time_saved.OPEN_SETTING, {}).get(str(invoice), {}).values())
+
+        # (not settle: the page left sends its last time as it goes; Chromium never tells Playwright it was answered)
+        wait_until(page, lambda: counted() >= 78)
+    assert 78 <= counted() <= 90
