@@ -311,6 +311,18 @@ def test_a_credit_title_only_the_page_reader_reads_sends_the_sign_to_a_person(tm
         assert not _sign(analyze(pdf, ocr=False, today=TODAY, page_text=_written(untitled, *titles)))
 
 
+@pytest.mark.parametrize("words", ["Please apply this credit note to your account.", "Keep our CREDIT NOTE on file",
+                                   "A credit note cannot be paid out in cash"])  # fmt: skip
+def test_a_credits_picture_title_is_told_though_a_sentence_speaks_of_a_credit_note(words, tmp_path):
+    """A credit whose title is a picture often says "credit note" in a sentence lower down. Those words are not the
+    title: the one only the page reader reads still sends the sign to a person (B-3923)."""
+    cells = [*(c for c in _titled("") if c[2]), (60, 700, words)]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY, page_text=_written(cells, "CREDIT NOTE"))
+    (said,) = _sign(capture)
+    assert "CREDIT NOTE" in said and not capture.credit_note
+    assert not _sign(analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY, page_text=_written(cells)))
+
+
 def test_a_credit_the_page_reader_titles_an_invoice_sends_the_sign_to_a_person(tmp_path):
     """The other way: read as a credit by the page's words, its amounts negative, titled INVOICE by the page reader. A
     transcription titled a credit too, or with no title, leaves the credit as it was."""
