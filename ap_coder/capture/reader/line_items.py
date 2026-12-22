@@ -56,7 +56,8 @@ _CARRIED = re.compile(r"^(a\s*reporter|report\b|reporte|carried\s*forward|brough
 # tell the two apart: such a row is a line only when the invoice's own total says so (``capture._carried_lines``).
 _ITEM_TOO = re.compile(r"^(?:report|suite|continued)")
 # Said in such a row: what an earlier invoice owes, carried into this one ("Report du solde précédent"). Its subtotal
-# holds it, so it proves nothing: the row stays out, the lines short, and a person settles it.
+# holds it, so it proves nothing: beside other lines the row stays out, the lines short, and a person settles it
+# (``without_balances``).
 _EARLIER = re.compile(r"\b(?:soldes?|balances?|precedente?s?|anterieure?s?|previous|prior|impayee?s?|arrears|arrerages|"
                       r"owing|owed|outstanding|overdue|unpaid|factures?|invoices?)\b")  # fmt: skip
 
@@ -92,6 +93,12 @@ def without_account_rows(items: list[LineReading], left_out: list[LineReading] |
         else:
             kept.append(li)
     return kept if len(kept) < len(items) else items
+
+
+def without_balances(items: list[LineReading], rows: set[tuple[str, float | None]]) -> list[LineReading]:
+    """``items`` without those of ``rows`` (the description and amount of each row that may carry a sum) naming an
+    earlier balance (``_EARLIER``)."""
+    return [li for li in items if (li.description, li.amount) not in rows or not _EARLIER.search(plain(li.description))]
 
 
 def _printed_as_money(token: str) -> bool:
@@ -978,11 +985,9 @@ def _no_line(segs: list[Line]) -> bool:
 
 def _maybe_line(segs: list[Line], cols: dict[str, Box], amount: float, amt_seg: Line) -> bool:
     """A row set aside as a sum carried over that may be a line: it starts with a word an item starts with too
-    (``_ITEM_TOO``), names no earlier balance (``_EARLIER``), and its own quantity and unit price, in a table with a
-    column for each, make its amount."""
+    (``_ITEM_TOO``), and its own quantity and unit price, in a table with a column for each, make its amount."""
     words = [plain(s.text).strip() for s in segs]
-    if any(_ACCOUNT_ROW.match(p) or _EARLIER.search(p) or (_CARRIED.match(p) and not _ITEM_TOO.match(p))
-           for p in words):  # fmt: skip
+    if any(_ACCOUNT_ROW.match(p) or (_CARRIED.match(p) and not _ITEM_TOO.match(p)) for p in words):
         return False
     cells = [s for s in segs if s is amt_seg or _NUMBER_CELL.match(s.text)]  # (not "Suite 210"'s own number)
     return {"quantity", "unit_price"} <= cols.keys() and _qty_times_price(

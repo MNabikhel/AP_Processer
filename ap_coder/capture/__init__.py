@@ -49,6 +49,7 @@ from .reader import (
     read_line_items,
     sign_to_confirm,
     without_account_rows,
+    without_balances,
 )
 from .reader.progress import layout_rows, read_progress
 from .types import (
@@ -707,9 +708,10 @@ def _carried_lines(layout: DocLayout, page_text: list[str], fields: dict[str, Fi
     as they were (``read``). Never when those add up to the subtotal (or the total less the taxes). The proof:
     each row's own quantity and price make its amount, with them the lines add up, and none can be a sum of the lines
     above it (``_may_carry``: 1 x any sum makes that sum, and a sum carried from lines not read adds up too).
-    With no line read at all, the lines adding up is enough: the invoice would be one line for its whole subtotal,
-    and nothing would say so. With them a warning that names the rows, always, and how the page reader's reading
-    compares (``agreement_check``)."""
+    A row naming an earlier balance is left out first (``without_balances``). With no line read at all, the lines
+    adding up is enough, such a row with them: the invoice would be one line for its whole subtotal, and nothing would
+    say so. With them a warning that names the rows, always, and how the page reader's reading compares
+    (``agreement_check``)."""
     from .line_items import agree, agreement_check, mark_agreed
     from .transcript import layout_from_transcript
 
@@ -720,8 +722,12 @@ def _carried_lines(layout: DocLayout, page_text: list[str], fields: dict[str, Fi
     lines = _labelled(read_line_items(layout, maybe=on_page), "words")
     seen: list[LineReading] = []
     vlm = _labelled(read_line_items(layout_from_transcript(page_text), maybe=seen), "vlm") if page_text else []
-    chosen = _choose_lines(layout, fields, lines, vlm)
     rows = {(li.description, li.amount) for li in [*on_page, *seen]}  # (a scan's lines in the page reader's words)
+    chosen = _choose_lines(layout, fields, without_balances(lines, rows), without_balances(vlm, rows))
+    if read or _adds_up(chosen, targets):
+        lines, vlm = without_balances(lines, rows), without_balances(vlm, rows)
+    else:
+        chosen = _choose_lines(layout, fields, lines, vlm)
     at = [k for k, li in enumerate(chosen) if (li.description, li.amount) in rows]
     if not at or not _adds_up(chosen, targets) or (read and any(_may_carry(chosen, k) for k in at)):
         return [], [], None
