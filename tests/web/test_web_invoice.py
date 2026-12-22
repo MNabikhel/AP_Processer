@@ -1284,12 +1284,18 @@ def test_a_kept_draft_with_a_date_typed_another_way_opens_with_it_as_its_check_p
     assert client.app.state.invoice_drafts[invoice_id]["header"]["invoice_date"] == "Oct 5, 2026"
 
 
-def test_opening_an_invoice_never_waits_for_another_writer_and_leaves_its_bookkeeping_to_the_next(client, store):
+def test_opening_an_invoice_never_waits_for_another_writer_and_leaves_its_bookkeeping_to_the_next(
+    client, store, monkeypatch
+):
     """What the opening keeps (the queue's confidence, a draft's blocker) waited behind another writer (an import, a
-    restore) up to 30 s, then failed the page. It waits a moment at most, and the next open or check keeps it."""
+    restore) up to 30 s, then failed the page. It waits a moment at most, and the next open or check keeps it. The
+    other writer holds on until both pages have come, and what they may wait for it is added up: the clock counted
+    the page's own work too, 3.7 s beside other programs (B-4436)."""
     import sqlite3
-    import threading
     import time
+
+    from ap_coder.core.store import dialect
+    from ap_coder.core.store._base import BRIEF_WAIT_MS
 
     first, second = [inv["id"] for inv in store.list_invoices(REVIEW)][:2]
     check(client, first)
@@ -1306,19 +1312,24 @@ def test_opening_an_invoice_never_waits_for_another_writer_and_leaves_its_bookke
         stored = [d for i, _, d in store.invoice_drafts() if i == second][0]["check"]
         return store.get_invoice(first)["adjusted_confidence"], stored, client.app.state.invoice_drafts[second]["check"]
 
-    other = sqlite3.connect(store.path, timeout=30, check_same_thread=False)
+    briefs, real = [], dialect.set_busy_timeout
+
+    def counted(conn: Any, ms: int) -> None:
+        if ms == BRIEF_WAIT_MS:
+            briefs.append(ms)
+        real(conn, ms)
+
+    monkeypatch.setattr(dialect, "set_busy_timeout", counted)
+    other = sqlite3.connect(store.path, timeout=30)
     other.execute("BEGIN IMMEDIATE")  # another writer holds the database
-    threading.Timer(5, other.rollback).start()  # (without the fix the first page waits for it)
-    took = []
     for invoice_id in (first, second):
+        briefs.clear()
         t0 = time.monotonic()
         assert client.get(f"/review/{invoice_id}").status_code == 200
-        took.append(time.monotonic() - t0)
+        assert 0 < sum(briefs) < 3000, briefs  # milliseconds, each page
+        assert time.monotonic() - t0 < 25  # (one write that is not brief waits the store's own 30 s)
     held = kept()
-    while other.in_transaction:
-        time.sleep(0.1)
     other.close()
-    assert max(took) < 3, took
     assert held == (0.123, {"why": "what it said before"}, {"why": "what it said before"})  # left for the next
     assert client.get(f"/review/{first}").status_code == client.get(f"/review/{second}").status_code == 200
     assert kept() == (worked_out, blocker, blocker)
