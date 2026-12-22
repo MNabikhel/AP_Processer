@@ -141,12 +141,14 @@ def test_steel_and_freight_are_priced_per_hundred_pounds(tmp_path):
     assert _lines(pdf) == [(1200, 1.7346, 2081.52), (4612, 0.2028, 935.31)]
 
 
-@pytest.mark.parametrize("label", ["Section total", "Subtotal", "Total Level 1", "Sub-total Parkade"])
-def test_the_total_of_a_part_of_the_table_is_no_line_and_not_its_end(tmp_path, label):
+@pytest.mark.parametrize("label, second", [("Section total", "Section total"), ("Subtotal", "Subtotal"),
+                                           ("Total Level 1", "Total Level 2"), ("Sub-total Parkade", "Sub-total Roof"),
+                                           ("Total Labour", "Equipment Subtotal")])  # fmt: skip
+def test_the_total_of_a_part_of_the_table_is_no_line_and_not_its_end(tmp_path, label, second):
     """The lines after the first section's total were lost."""
     row = ("2", "2", "0", "HARD HAT TYPE 2", "EA", "25.00", "50.00")
     other = ("3", "3", "0", "CUT RESISTANT GLOVE", "PR", "10.00", "30.00")
-    pdf = _supplier_pdf(tmp_path, ORDERED, [row, other, (label, "80.00"), other, row, row, (label, "130.00")],
+    pdf = _supplier_pdf(tmp_path, ORDERED, [row, other, (label, "80.00"), other, (second, "30.00"), row, row],
                         totals=(("Subtotal", "210.00"), ("GST 5%", "10.50"), ("Total Due", "220.50")))  # fmt: skip
     assert [amount for _, _, amount in _lines(pdf)] == [50.0, 30.0, 30.0, 50.0, 50.0]
 

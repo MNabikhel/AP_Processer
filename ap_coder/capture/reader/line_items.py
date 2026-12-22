@@ -1643,21 +1643,26 @@ def _read_line_items(layout: DocLayout, one_table: dict[int, list[DocLayout]] | 
     return items
 
 
+_SUBTOTAL_WORD = re.compile(r"\b(?:sub|sous)\s*-?\s*total")
+
+
 def _without_part_totals(items: list[LineReading]) -> list[LineReading]:
-    """``items`` without the totals of the table's parts ("Section total", "Total Level 1"): a row naming a total, with
-    no quantity, that prints the sum of the lines since the one before it (or since the first line), and that has
+    """``items`` without the totals of the table's parts ("Section total", "Total Level 1", "Equipment Subtotal"): a
+    row naming a total, with no quantity, that prints the sum of the lines just above it, however many, and that has
     lines still under it (a quantity times a unit price that make the amount), or had one like it above."""
     priced = [k for k, li in enumerate(items) if li.quantity and li.unit_price and li.amount
               and abs(li.quantity * li.unit_price - li.amount) <= max(0.011, abs(li.amount) * 0.001)]  # fmt: skip
     kept: list[LineReading] = []
-    part = 0.0
-    parts = lines = 0
+    parts = False
     for k, li in enumerate(items):
-        if (lines and li.quantity is None and li.amount is not None and _TAX_ROW.search(plain(li.description))
-                and abs(round(part, 2) - li.amount) <= 0.011 and (parts or (priced and priced[-1] > k))):  # fmt: skip
-            part, lines, parts = 0.0, 0, parts + 1
-            continue
-        part, lines = part + (li.amount or 0.0), lines + 1
+        words = plain(li.description)
+        if (li.quantity is None and li.amount and (_TAX_ROW.search(words) or _SUBTOTAL_WORD.search(words))
+                and (parts or (priced and priced[-1] > k))):  # fmt: skip
+            above = 0.0
+            sums = [above := round(above + (x.amount or 0.0), 2) for x in reversed(kept)]
+            if any(abs(total - li.amount) <= 0.011 for total in sums):
+                parts = True
+                continue
         kept.append(li)
     return kept
 
