@@ -8,7 +8,7 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 1. Close any AP Coder window. Double-click **`scripts\demo.bat`** (Mac or Linux: `scripts/demo.command`). The first
    start on a computer needs the internet and takes a few minutes. Ignore any word about LM Studio: no model is asked.
 2. The browser opens on **Add invoices**. Give the demo once yourself, then press **Start the demo again** (at the foot
-   of the menu): it is back at its beginning in seconds.
+   of the menu) and **OK**: it is back at its beginning in seconds. Read [the ten hard questions](DEMO_QUESTIONS.md).
 3. On the day: plugged in, notifications off, **Start the demo again** once more, so the invoices carry this week's dates.
 
 ## The demo
@@ -17,10 +17,10 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 |---|---|---|
 | 1 | **Add the sample invoices** | "Eight PDF invoices from made-up suppliers, from Vancouver to Halifax. It is reading them now, on this laptop." |
 | 2 | **Go to the review queue** | "Six are ready. Two need a person, and it says why: a line with no account." |
-| 3 | Open **Pacific Office Supply**, PO-77120: its lines are on the screen, the tax check just below | "The invoice on the left, what was read on the right. Every tax is worked out again: *All adds up*. Toner and paper have an account, from how this supplier's past invoices were coded. The monitor is new, so it asks instead of guessing." |
-| 4 | Click **Line 2: no GL account yet**, type **6010**, press Enter, then **Approve & teach** | "I pick the account. My approval teaches it." (The next invoice in line opens by itself: leave it.) |
-| 5 | **Queue** (top left) → **Add invoices** → **Add its next invoice** → **Go to the review queue** → open **PO-77311** (the last row) | "The same supplier's next invoice. The monitor already has 6010, learned a minute ago." Then **Approve & teach**. |
-| 6 | **Exports** → **Export 2 invoices** → open the file | "Approved invoices, their accounts and a summary, in Excel. Nothing is exported without a person's approval." |
+| 3 | Open **Pacific Office Supply**, PO-77120: its lines are on the screen; scroll a little to the tax check | "The invoice on the left, what was read on the right. Every tax is worked out again: *All adds up*. Toner and paper have an account, from how this supplier's past invoices were coded. The monitor is new, so it asks instead of guessing." |
+| 4 | Click **Line 2: no GL account yet**, type **6010**, press Enter, wait for **Approve & teach** to turn blue, click it once | "I pick the account. My approval teaches it." (The next invoice in line opens by itself: leave it.) |
+| 5 | **Queue** (top left) → **Add invoices** → **Add its next invoice** → once read, **Go to the review queue** → scroll down, open **PO-77311** (the last row) | "The same supplier's next invoice. The monitor already has 6010, learned a minute ago." Then **Approve & teach**. |
+| 6 | **Queue** (top left) → **Exports** → **Export 2 invoices** → open the file | "Approved invoices, their accounts and a summary, in Excel. Here nothing is exported until a person approves it." |
 | 7 | Back in the browser: **See the time saved** | "The time with AP Coder was measured just now: the reading, and each invoice on the screen. The time by hand is an estimate, from low to high; nobody was timed. The low end is typing alone, at published speeds; every assumption is below, and you can change it." |
 
 **If asked what is real:** the reading, the checks and the learning are the app's own, done live. The companies, the
@@ -40,7 +40,8 @@ needs more checking.
 
 ## If something fails
 
-- **Anything looks wrong:** **Start the demo again** and go on from step 1.
+- **Approved with the wrong account:** **Undo** (top right), type 6010, approve again.
+- **Anything looks wrong:** **Queue** (it brings the menu back), **Start the demo again**, **OK**, and go on from step 1.
 - **The page doesn't open:** go to http://127.0.0.1:8501. Still nothing: close the black window, double-click `demo.bat` again.
 - **It opens with other invoices, or a longer menu:** an earlier demo's folder. Close the window, delete `APCoder-demo` in your
   user folder, and start it again.
