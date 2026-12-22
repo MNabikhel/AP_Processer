@@ -291,6 +291,22 @@ def test_ci_runs_the_prototype_guides_first_day_on_windows_through_the_launcher(
     assert "scripts\\ci\\first_day.py" in text and "--start launcher" in text
 
 
+@needs_ci
+def test_ci_gives_the_demo_on_windows_as_its_run_sheet_says():
+    """D-442: a job starts scripts/demo.bat there as a presenter does, never set up before and with no AP Coder setting
+    to help it, and clicks through docs/DEMO_RUN_SHEET.md; every button and page scripts/ci/demo_walk.py clicks is named
+    in the run sheet, so the two can't part ways."""
+    job = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["windows-demo"]
+    assert job["runs-on"].startswith("windows") and 0 < int(job["timeout-minutes"]) <= 20
+    assert not any(name.startswith("AP_") or name == "BROWSER" for _where, env in _env_blocks(job) for name in env)
+    text = "\n".join(str(step.get("run") or "") for step in job["steps"])
+    assert "scripts\\ci\\demo_walk.py" in text and "APProcessor.bat" not in text
+    walk = (CI.parents[2] / "scripts" / "ci" / "demo_walk.py").read_text(encoding="utf-8")
+    sheet = (CI.parents[2] / "docs" / "DEMO_RUN_SHEET.md").read_text(encoding="utf-8")
+    clicked = re.findall(r'self\.(?:press|menu|add)\("([^"]+)"', walk)
+    assert len(clicked) == 9 and [name for name in clicked if name not in sheet] == []
+
+
 def test_the_update_check_finds_the_schema_the_new_version_writes():
     """old_versions.py reads the new version's SCHEMA_VERSION from its source: the store became a package (D-69) and
     the check read a file that is no longer there (B-831)."""

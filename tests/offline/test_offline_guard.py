@@ -152,6 +152,8 @@ TOUCHPOINTS = {
     "scripts/build_offline_bundle.py": "the bundle builder (online by design: it sets AP_ALLOW_INTERNET=1 itself)",
     "scripts/ci/old_versions.py": "the CI and developer test of updating from older versions: installs each OLD "
     "version online (pip, git archive); never run by the launcher, and the new version under test updates offline",
+    "scripts/ci/demo_walk.py": "CI's run of the demo: urllib to the AP Coder it started, only at the 127.0.0.1 address "
+    "it checked (no proxy); never run by the launcher",
     "scripts/ci/fake_lm_studio.py": "CI's stand-in for LM Studio: listens on 127.0.0.1 and asks AP Coder's own page "
     "there (no proxy); never run by the launcher",
     "scripts/ci/release_key.py": "git show of a commit in this checkout, for the Release workflow's key (no network); "

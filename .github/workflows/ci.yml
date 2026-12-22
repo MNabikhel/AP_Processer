@@ -978,6 +978,51 @@ jobs:
           .venv\Scripts\python.exe scripts\ci\first_day.py --work "$env:RUNNER_TEMP\first-day" --start launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  windows-demo:
+    # D-442: the live demo as a presenter gives it, docs/DEMO_RUN_SHEET.md: GitHub's ZIP unzipped into a folder with a
+    # space and an accent, scripts\demo.bat started on an empty user folder (it sets AP Coder up and opens the
+    # browser), closed; then started again with the internet cut off, and the run sheet clicked in Chromium twice, with
+    # "Start the demo again" between. The logic is in scripts/ci/demo_walk.py (it runs on Linux too); its pictures, the
+    # workbooks and what the windows said are kept as the run's artifact "windows-demo".
+    name: the demo on Windows (docs/DEMO_RUN_SHEET.md, scripts\demo.bat, in Chromium)
+    runs-on: windows-latest
+    timeout-minutes: 20  # MINUTES
+    env:
+      PYTHONUTF8: "1"  # this job's own Python: AP Coder must not need it
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"  # what a new laptop gets from python.org
+      - name: GitHub's ZIP of this version, unzipped
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git archive --format=zip --prefix=AP_Processer-main/ -o "$env:RUNNER_TEMP\demo.zip" HEAD
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\demo.zip" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\demo.zip" -DestinationPath (Join-Path $env:RUNNER_TEMP 'Demo Ré')
+      - name: Chromium, for this job alone (AP Coder's own setup is the next step's)
+        run: |
+          python -m pip install playwright openpyxl
+          python -m playwright install chromium
+      - name: The demo, as docs/DEMO_RUN_SHEET.md says it, twice
+        shell: pwsh
+        run: |
+          python scripts\ci\demo_walk.py --app (Join-Path $env:RUNNER_TEMP 'Demo Ré\AP_Processer-main') --work "$env:RUNNER_TEMP\demo"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Keep the pictures, the workbooks and what the windows said
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-demo
+          path: |
+            ${{ runner.temp }}/demo/pictures
+            ${{ runner.temp }}/demo/*.xlsx
+            ${{ runner.temp }}/demo/window-*.txt
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
   macos-offline-bundle:
     # The tester's Mac: Python 3.14 and nothing else, no internet. Build the offline bundle for it (online),
     # unzip it to a fresh folder, hide every other Python, double-click APProcessor.command with the internet
