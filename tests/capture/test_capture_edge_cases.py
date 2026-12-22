@@ -298,7 +298,8 @@ def _written(cells: list[tuple[float, float, str]], *top: str) -> list[str]:
 
 def test_a_credit_title_only_the_page_reader_reads_sends_the_sign_to_a_person(tmp_path):
     """A credit whose title is drawn as a picture (or lost by OCR) reads as an invoice to pay. The page reader's
-    transcription holds the title: the sign goes to a person with the reason; no amount is turned round on it (B-3905)."""
+    transcription holds the title: the sign goes to a person with the reason, and no amount is turned round on it
+    (B-3905)."""
     untitled = [c for c in _titled("") if c[2]]
     pdf = _pdf(tmp_path, untitled)
     assert not _sign(analyze(pdf, ocr=False, today=TODAY))
