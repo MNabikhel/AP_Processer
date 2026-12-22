@@ -34,6 +34,9 @@ if not exist "bundle_manifest.json" if not exist "wheelhouse\" if not exist "mod
 for %%V in (0 false no off) do if /i "%AP_ALLOW_INTERNET%"=="%%V" set "AP_ONLINE="
 for %%A in (%*) do if /i "%%~A"=="--yes" set "AP_YES=1"
 
+rem What to double-click again, in a message: the demo's own launcher in a demo.
+set "AGAIN=APProcessor.bat"
+if "%AP_DEMO%"=="1" set "AGAIN=scripts\demo.bat"
 set "PY="
 set "OLDPY="
 set "OLDV="
@@ -117,11 +120,11 @@ echo.
 if defined OLDPY echo Python %OLDPY% is installed, but AP Coder needs Python 3.11 or newer (3.12 is best).
 if not defined OLDPY echo AP Coder needs Python 3.11 or newer (3.12 is best), and it is not installed.
 if defined AP_ONLINE echo What to do: install Python 3.12 - the installer from https://www.python.org/downloads/
-if defined AP_ONLINE echo with "Add python.exe to PATH" ticked - then double-click APProcessor.bat again.
+if defined AP_ONLINE echo with "Add python.exe to PATH" ticked - then double-click %AGAIN% again.
 if defined AP_ONLINE goto :fail
 echo What to do: this is an offline build, so it does not download Python. Ask IT to install Python 3.12 -
 echo the installer from https://www.python.org/downloads/ with "Add python.exe to PATH" ticked - then
-echo double-click APProcessor.bat again.
+echo double-click %AGAIN% again.
 goto :fail
 
 :nofolder

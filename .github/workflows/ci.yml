@@ -993,7 +993,9 @@ jobs:
     # D-444: the live demo as a presenter gives it, docs/DEMO_RUN_SHEET.md: GitHub's ZIP unzipped into a folder with a
     # space and an accent, scripts\demo.bat started on an empty user folder (it sets AP Coder up and opens the
     # browser), closed; then started again with the internet cut off, and the run sheet clicked in Chromium twice, with
-    # "Start the demo again" between. The logic is in scripts/ci/demo_walk.py (it runs on Linux too); its pictures, the
+    # "Start the demo again" between. Before and after, what goes wrong for real people (D-446): started inside the ZIP,
+    # with no internet, in too long a folder, closed halfway, twice, its port taken: a plain message, or it works.
+    # The logic is in scripts/ci/demo_walk.py (it runs on Linux too); its pictures, the
     # workbooks and what the windows said are kept as the run's artifact "windows-demo".
     name: the demo on Windows (docs/DEMO_RUN_SHEET.md, scripts\demo.bat, in Chromium)
     runs-on: windows-latest
@@ -1028,6 +1030,8 @@ jobs:
       - name: The demo, as docs/DEMO_RUN_SHEET.md says it, twice
         shell: pwsh
         run: |
+          # As on a new laptop: Windows' long paths off (the runner's image has them on).
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0
           python scripts\ci\demo_walk.py --app (Join-Path $env:RUNNER_TEMP 'Demo Ré\AP_Processer-main') --work "$env:RUNNER_TEMP\demo"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Keep the pictures, the workbooks and what the windows said

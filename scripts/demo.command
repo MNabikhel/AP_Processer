@@ -15,4 +15,12 @@ fi
 export AP_USER_SETTINGS="$notes/demo_settings.json"
 # Whose name the approvals carry, when none was ever saved in Settings on this computer.
 export AP_REVIEWER="${AP_REVIEWER:-Demo reviewer}"
+app="$(dirname "$0")/.."
+if [ ! -e "$app/APProcessor.command" ]; then  # copied out of its folder: said, not bash's own error (B-4320)
+  echo "The demo can't find AP Coder's files: demo.command was copied out of its folder."
+  echo "What to do: unzip AP Coder, then open scripts/demo.command in the unzipped folder."
+  [ -n "${AP_NO_PAUSE:-}" ] || read -r -p "Press Enter to close. " _
+  exit 1
+fi
+echo "AP Coder demo, on made-up invoices. One moment..."
 exec "$(dirname "$0")/../APProcessor.command" "$@"

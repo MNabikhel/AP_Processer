@@ -196,6 +196,22 @@ def test_the_demo_launcher_runs_ap_coder_on_a_data_folder_of_its_own():
     assert 'call "%~dp0..\\APProcessor.bat" %*' in text
 
 
+def test_a_demo_launcher_without_its_folder_says_so(tmp_path):
+    """B-4320: double-clicked inside the ZIP, Windows unpacks demo.bat alone, and its window closed at once on cmd's own
+    error. (demo.bat itself is run so on Windows by scripts/ci/demo_walk.py.)"""
+    bat = (ROOT / "scripts" / "demo.bat").read_text(encoding="ascii")
+    assert bat.index('if not exist "%~dp0..\\APProcessor.bat" goto :notunzipped') < bat.index("call ")
+    assert "choose Extract All" in bat and "if not defined AP_NO_PAUSE pause" in bat
+    if os.name == "nt":
+        return
+    alone = tmp_path / "scripts" / "demo.command"
+    alone.parent.mkdir()
+    shutil.copy2(ROOT / "scripts" / "demo.command", alone)
+    env = os.environ | {"HOME": str(tmp_path), "AP_NO_PAUSE": "1"}
+    done = subprocess.run([str(alone)], env=env, capture_output=True, text=True)
+    assert done.returncode == 1 and "What to do: unzip AP Coder" in done.stdout and not done.stderr
+
+
 def test_the_demo_keeps_its_own_copy_of_the_per_user_settings():
     """B-1505: the reviewer name saved in Settings during a demo went into ~/.ap_coder/settings.json and renamed the
     pilot tester's own AP Coder. The demo now starts from a copy of that file, kept beside it, and writes only the copy;

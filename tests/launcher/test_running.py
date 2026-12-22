@@ -130,6 +130,30 @@ def test_an_ap_coder_open_on_another_data_folder_is_never_opened_for_this_one(ru
     assert running.take_over(tmp_path / "B", "0.2.0", [], data, say=said.append)[1] == port
 
 
+def test_a_demo_leaves_the_persons_own_ap_coder_running(running, server, tmp_path, monkeypatch):
+    """B-4322: the demo unzipped into a folder of its own stopped the person's own AP Coder, open on their own data from
+    its own folder, though its run sheet says it is never touched. One on the demo's own data is still stopped: never
+    two on one database; and an ordinary start still takes over."""
+    state, port, data = server
+    state["health"] = {"data": str(tmp_path / "their own data")}
+    monkeypatch.setenv("AP_DEMO", "1")
+    said: list[str] = []
+    assert running.take_over(tmp_path / "demo", "0.2.1", [port], data, say=said.append) == ("clear", None)
+    assert state["shutdowns"] == [] and running.listening(port)
+    assert len(said) == 1 and "left as it is" in said[0]
+    state["health"] = {"data": str(data)}
+    assert running.take_over(tmp_path / "demo", "0.2.1", [port], data, say=said.append) == ("clear", None)
+    assert state["shutdowns"] == [True] and not running.listening(port)
+
+
+def test_an_ordinary_start_still_takes_over_from_one_on_other_data(running, server, tmp_path, monkeypatch):
+    state, port, data = server
+    state["health"] = {"data": str(tmp_path / "other data")}
+    monkeypatch.delenv("AP_DEMO", raising=False)
+    assert running.take_over(tmp_path / "new", "0.2.1", [port], data, say=lambda m: None) == ("clear", None)
+    assert state["shutdowns"] == [True]
+
+
 def test_nothing_running_is_clear(running, tmp_path):
     assert running.take_over(tmp_path, "0.2.0", [9], tmp_path, say=lambda m: None) == ("clear", None)
 
