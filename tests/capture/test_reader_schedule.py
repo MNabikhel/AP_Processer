@@ -79,6 +79,85 @@ def test_a_schedule_whose_figures_do_not_add_up_is_not_read_as_one(tmp_path):
     assert schedule_lines(build_layout(text_pdf(tmp_path, [*HEAD, *items], size=9))) == []
 
 
+CLAIM = [
+    (("Contract",), "contract"),
+    (("Previous",), "previous"),
+    (("This period",), "this"),
+    (("To date",), "to_date"),
+]
+
+
+def _rows(rows, top, page=1):
+    """A schedule's rows under its headings, from ``top``: ((description, contract, before, this period), ...)."""
+    items = [(50, top, "Description", 9, page)]
+    items += [(_against(300 + 90 * k, h[0]), top, h[0], 9, page) for k, (h, _) in enumerate(CLAIM)]
+    for n, (description, *cells) in enumerate(rows, 1):
+        items.append((50, top + 16 * n, description, 9, page))
+        for k, value in enumerate([*cells, cells[1] + cells[2]] if cells else []):
+            items.append((_against(300 + 90 * k, _money(value)), top + 16 * n, _money(value), 9, page))
+    return items
+
+
+def _totals(work, top, page=1):
+    held, tax = round(work * 0.1, 2), round(work * 0.05, 2)
+    rows = [("Subtotal", work), ("GST 5%", tax), ("Total", work + tax), ("Less holdback 10%", -held),
+            ("Amount due", work + tax - held)]  # fmt: skip
+    return [item for n, (label, amount) in enumerate(rows) for item in
+            ((320, top + 16 * n, label, 9, page), (500, top + 16 * n, _money(amount), 9, page))]  # fmt: skip
+
+
+DIVISIONS = [("Division A",), ("Forming", 9000.0, 1000.0, 2000.0), ("Rebar", 8000.0, 500.0, 1500.0),
+             ("Subtotal", 17000.0, 1500.0, 3500.0), ("Division B",), ("Excavation", 7000.0, 0.0, 4000.0),
+             ("Backfill", 6000.0, 0.0, 700.0), ("Subtotal", 13000.0, 0.0, 4700.0)]  # fmt: skip
+WORK = [("Forming", 2000.0), ("Rebar", 1500.0), ("Excavation", 4000.0), ("Backfill", 700.0)]
+
+
+@pytest.mark.parametrize("grand", [True, False])
+def test_a_schedule_with_a_subtotal_for_each_division_is_read_whole(tmp_path, grand):
+    """B-3934: the first division's subtotal was taken for the table's total: its rows alone were the lines."""
+    rows = [*DIVISIONS, *([("Total", 30000.0, 1500.0, 8200.0)] if grand else [])]
+    lines = read_line_items(build_layout(text_pdf(tmp_path, [*HEAD, *_rows(rows, 180), *_totals(8200.0, 400)])))
+    assert [(li.description, li.amount) for li in lines] == WORK
+
+
+@pytest.mark.parametrize("page_total", [True, False])
+def test_a_schedule_over_two_pages_is_read_whole(tmp_path, page_total):
+    """B-3934: the first page's rows alone were the lines, proven by the page's total or by their own work to date."""
+    first, second = [DIVISIONS[1], DIVISIONS[2]], [DIVISIONS[5], DIVISIONS[6]]
+    if page_total:
+        first, second = (
+            [*first, ("Page total", 17000.0, 1500.0, 3500.0)],
+            [*second, ("Page total", 13000.0, 0.0, 4700.0)],
+        )
+    items = [
+        *HEAD,
+        *_rows(first, 180),
+        *_rows([*second, ("Total", 30000.0, 1500.0, 8200.0)], 60, 2),
+        *_totals(8200.0, 400, 2),
+    ]
+    lines = read_line_items(build_layout(text_pdf(tmp_path, items, pages=2)))
+    assert [(li.description, li.amount) for li in lines] == WORK
+
+
+def test_a_schedule_that_is_not_all_the_invoice_bills_is_not_its_lines(tmp_path):
+    """B-3934: extras billed under the table: its own total proves its rows, not that they are all of the lines."""
+    from ap_coder.capture.reader.schedule import schedule_lines
+
+    rows = [DIVISIONS[1], DIVISIONS[2], ("Total", 17000.0, 1500.0, 3500.0)]
+    items = [*HEAD, *_rows(rows, 180), (50, 300, "Extra: winter heat"), (500, 300, "800.00"), *_totals(4300.0, 400)]
+    assert schedule_lines(build_layout(text_pdf(tmp_path, items, size=9))) == []
+
+
+def test_a_contracts_status_under_the_invoices_lines_does_not_replace_them(tmp_path):
+    """B-3934: the contract's one row, billing what the three lines above it bill, took their place."""
+    items = [*HEAD, (50, 150, "Description"), (500, 150, "Amount")]
+    for n, (description, amount) in enumerate(WORK, 1):
+        items += [(50, 150 + 16 * n, description), (500, 150 + 16 * n, _money(amount))]
+    items += [*_totals(8200.0, 240), *_rows([("Base contract", 30000.0, 1500.0, 8200.0)], 400)]
+    lines = read_line_items(build_layout(text_pdf(tmp_path, items, size=9)))
+    assert [(li.description, li.amount) for li in lines] == WORK
+
+
 def test_the_schedule_behind_a_one_line_invoice_does_not_bill_it_twice(tmp_path):
     """Page 1 bills "Progress claim 4 as per attached schedule"; page 2 is the schedule: the invoice's own line."""
     front = [*HEAD, (50, 200, "Description"), (500, 200, "Amount"),

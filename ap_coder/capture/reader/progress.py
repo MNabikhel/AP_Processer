@@ -172,8 +172,8 @@ def read_progress(rows_text: list[str]) -> dict[str, Any] | None:
 def _to_date_less_paid(read: dict[str, list[float]], taxes: dict[str, float]) -> tuple[float, float] | None:
     """(the net billed, the amount due) of a G702-style application worked out from the start of the work: the work to
     date less the holdback on all of it is what is earned, and that less the certificates before (net of theirs) is the
-    net billed ("Total earned less holdback | Less previous certificates | Net amount this claim"). The work this period
-    is printed nowhere: what the page's work to date less those certificates leaves is no work. None for any other."""
+    net billed ("Total earned less holdback | Less previous certificates | Net amount this claim"), whatever its row is
+    called, proven by the amount due it makes with the taxes. The work this period is printed nowhere: what the page's work to date less those certificates leaves is no work. None for any other."""
     before = [*read.get("previous", []), *read.get("paid", [])]
     held = [*read.get("held", []), *read.get("holdback", [])]
     if not (before and before[-1] and read.get("to_date") and held):  # (nothing before: all the work is this period's)
@@ -183,8 +183,7 @@ def _to_date_less_paid(read: dict[str, list[float]], taxes: dict[str, float]) ->
         return None
     net = round(earned - abs(before[-1]), 2)
     due = round(net + sum(taxes.values()), 2)
-    printed = [*read.get("net", []), *read.get("subtotal", [])], [*read.get("amount_due", []), *read.get("total", [])]
-    if all(any(abs(v - said) < 0.005 for v in amounts) for amounts, said in zip(printed, (net, due), strict=True)):
+    if any(abs(v - due) < 0.005 for v in [*read.get("amount_due", []), *read.get("total", [])]):
         return net, due
     return None
 
@@ -199,6 +198,12 @@ def billed_totals(layout: DocLayout) -> dict[str, Any] | None:
     work, taxes = billing["this_period"], billing["taxes"]
     if billing["adds_up"]:
         return {"subtotal": work, "taxes": taxes, "grand_total": round(work + sum(taxes.values()), 2)}
+    return to_date_totals(layout)
+
+
+def to_date_totals(layout: DocLayout) -> dict[str, Any] | None:
+    """``billed_totals`` of an application worked out to date, None for any other: its work this period is printed
+    nowhere outside its schedule of values."""
     for page in layout.pages:
         read, said, _rows = _lines_read(layout_rows(DocLayout([page], layout.source)))
         found = _to_date_less_paid(read, said["taxes"])

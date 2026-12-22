@@ -4,11 +4,12 @@ prints its contract amount, what was billed before, this period, to date and wha
 own, in any order; only this period's column is what the invoice bills ("Description | Contract value | % complete |
 Previously billed | This period | Balance").
 
-``schedule_lines`` reads the rows billing something this period, each at that column's amount, and only when the page
-proves the column: its amounts add up to an amount printed outside its rows (the table's total row, the claim's
-subtotal), or every row's work before and this period is its work to date. Else [] (the table is read as any other).
+``schedule_lines`` reads the rows billing something this period, each at that column's amount, and only when the
+document proves they are all of them: they add up to an amount printed outside the table (the claim's subtotal), or,
+when the document prints no such amount (an application worked out to date), to the table's own total. A division's or a
+page's total proves only its rows. Else [] (the table is read as any other).
 
-It uses ``_common`` and ``values`` only.
+It uses ``_common``, ``progress`` and ``values`` only.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ from dataclasses import dataclass, field
 from ..normalize import looks_like_money
 from ..types import Box, DocLayout, Line, LineReading, PageLayout, Word, union_all
 from ._common import plain
+from .progress import to_date_totals
 from .values import _amounts_in, _span_words
 
 # A column's heading (plain text, its lines joined), by what it holds. "this": this billing's own.
@@ -57,9 +59,8 @@ class _Row:
 @dataclass
 class _Schedule:
     rows: list[_Row]
-    total: float | None  # this period's amount on the table's total row
-    page: int
-    outside: set[float]  # the amounts printed on the page outside the rows
+    totals: list[float]  # this period's amount on each total row of the table (a division's, the page's, its own)
+    outside: set[float]  # the amounts printed on the page outside the table
 
 
 def _heading(text: str) -> str:
@@ -171,13 +172,14 @@ def _schedule(page: PageLayout) -> _Schedule | None:
         return None
     start, columns = headed
     read: list[_Row] = []
-    total, end = None, len(rows)
+    totals: list[float] = []
+    end = len(rows)
     for at, lines in enumerate(rows[start:], start):
         if not _money_row(lines):
             if read and read[-1].box.y1 + 0.6 * read[-1].box.height > lines[0].box.y0 and len(lines) == 1:
                 read[-1].description += f" {lines[0].text}"  # the rest of the description above
                 continue
-            if any(re.search(r"\d", ln.text) for ln in lines) or not read:
+            if any(re.search(r"\d", ln.text) for ln in lines) or not read or _division(rows, at, columns):
                 continue
             end = at
             break
@@ -186,9 +188,11 @@ def _schedule(page: PageLayout) -> _Schedule | None:
             end = at
             break
         if _TOTAL.match(plain(row.description or lines[0].text)):
-            end = at  # (one amount alone: the claim's own totals start here)
-            total = row.amounts.get("this", 0.0) if len(row.amounts) >= 2 else None
-            break
+            if len(row.amounts) < 2:
+                end = at  # one amount alone: the claim's own totals start here
+                break
+            totals.append(row.amounts.get("this", 0.0))
+            continue
         if len(row.amounts) == 1 and "contract" not in row.amounts:
             end = at  # one amount on its own: the claim's totals
             break
@@ -197,35 +201,37 @@ def _schedule(page: PageLayout) -> _Schedule | None:
         for r in read:
             r.description = r.description.split(None, 1)[1]
     outside = {round(abs(v), 2) for r in rows[:start] + rows[end:] for ln in r for v, a, b in _amounts_in(ln.text)}
-    return _Schedule(read, total, page.number, outside) if read else None
+    return _Schedule(read, totals, outside) if read else None
 
 
-def _proven(rows: list[_Row], total: float | None, outside: set[float]) -> bool:
-    billed = round(sum(r.amounts.get("this", 0.0) for r in rows), 2)
-    if not billed:
-        return False
-    if total is not None:
-        return abs(total - billed) < 0.011
-    if round(abs(billed), 2) in outside:
-        return True
-    return len(rows) >= 2 and all({"to_date"} <= r.amounts.keys() or not r.amounts.get("this") for r in rows) and all(
-        abs(r.amounts.get("previous", 0.0) + r.amounts.get("this", 0.0) - r.amounts.get("to_date", 0.0)) < 0.011
-        for r in rows)  # fmt: skip
+def _division(rows: list[list[Line]], at: int, columns: list[_Column]) -> bool:
+    """The row at ``at`` is a division's title inside the table: the next one is a row of it."""
+    row = _read(rows[at + 1], columns) if len(rows[at]) == 1 and at + 1 < len(rows) else None
+    return row is not None and len(row.amounts) >= 2
+
+
+def _billed(found: list[_Schedule]) -> float:
+    return round(sum(r.amounts.get("this", 0.0) for s in found for r in s.rows), 2)
 
 
 def schedule_lines(layout: DocLayout) -> list[LineReading]:
-    """This period's lines of the document's first schedule of values that proves them, [] when none does. One going on
-    over several pages is read whole."""
-    rows: list[_Row] = []
+    """This period's lines of the document's schedule of values, [] when nothing proves it. One going on over several
+    pages is read whole; of two (another application behind this one), the first, when its sum is printed."""
+    found: list[_Schedule] = []
     outside: set[float] = set()
     for page in layout.pages:
-        found = _schedule(page)
-        if found is None:
+        schedule = _schedule(page)
+        if schedule is not None:
+            found.append(schedule)
+            outside |= schedule.outside
+        else:
             outside |= {round(abs(v), 2) for ln in page.lines for v, _a, _b in _amounts_in(ln.text)}
-            continue
-        rows += found.rows
-        outside |= found.outside
-        if _proven(rows, found.total, outside):
-            return [LineReading(r.description, None, None, round(r.amounts["this"], 2), [r.box], 0.8)
-                    for r in rows if r.amounts.get("this")]  # fmt: skip
-    return []
+    if not found:
+        return []
+    proven = next((found[:n] for n in range(len(found), 0, -1) if round(abs(_billed(found[:n])), 2) in outside), None)
+    if proven is None and found[-1].totals and abs(found[-1].totals[-1] - _billed(found)) < 0.011:
+        proven = found if to_date_totals(layout) else None
+    if proven is None or not _billed(proven):
+        return []
+    return [LineReading(r.description, None, None, round(r.amounts["this"], 2), [r.box], 0.8)
+            for s in proven for r in s.rows if r.amounts.get("this")]  # fmt: skip

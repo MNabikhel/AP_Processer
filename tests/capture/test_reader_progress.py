@@ -5,7 +5,7 @@ release; and an invoice that is none."""
 import pytest
 
 from ap_coder.capture import build_layout
-from ap_coder.capture.reader.progress import layout_rows, read_progress
+from ap_coder.capture.reader.progress import billed_totals, layout_rows, read_progress
 from tests.pdfs import text_pdf
 
 HEAD = [(50, 60, "Westmeadow Building Services Inc."), (400, 60, "INVOICE"), (400, 76, "Invoice No: WBS-P-0102"),
@@ -78,7 +78,7 @@ def test_the_gst_on_the_work_less_the_holdback_adds_up_too():
 @pytest.mark.parametrize(
     "holdback",
     ["Lien Holdback 10%", "Less: 10% Statutory Holdback", "Builders Lien Holdback (10%)", "Current Holdback (10%)",
-     "Holdback This Period 10%", "Holdback Retained 10%"],
+     "Holdback This Period 10%", "Holdback Retained 10%", "Deficiency Holdback 10%", "Less 10% HB"],
 )  # fmt: skip
 @pytest.mark.parametrize("work", ["Total This Period", "Gross Billing", "Total Current Billing", "Current Work"])
 def test_a_billing_is_read_whatever_its_work_and_its_holdback_are_called(tmp_path, work, holdback):
@@ -142,6 +142,37 @@ def test_the_contract_and_the_work_to_date_are_never_the_total(tmp_path):
         items += [(330, 300 + 16 * n, label), (480, 300 + 16 * n, amount)]
     fields = analyze(text_pdf(tmp_path, items), tables=False).fields
     assert (fields["subtotal"].value, fields["grand_total"].value) == (82750.0, 86887.5)
+
+
+@pytest.mark.parametrize("words", ["Total due to date", "Total amount this month", "Total earned", "Total this period",
+                                   "Total contract price"])  # fmt: skip
+@pytest.mark.parametrize("subtotal", [True, False])
+def test_a_billings_words_are_the_total_where_the_page_prints_no_other(tmp_path, words, subtotal):
+    """B-3935: an ordinary invoice whose only total, under its tax, is called as a claim's work or its contract is: read
+    as its total, never as its subtotal, and not lost."""
+    from ap_coder.capture import analyze
+
+    rows = [("Subtotal", "1,000.00")] if subtotal else []
+    items = list(HEAD)
+    for n, (label, amount) in enumerate([*rows, ("GST 5%", "50.00"), (words, "1,050.00")]):
+        items += [(330, 300 + 16 * n, label), (480, 300 + 16 * n, amount)]
+    fields = analyze(text_pdf(tmp_path, items), tables=False).fields
+    assert fields["grand_total"].value == 1050.0
+    assert "subtotal" not in fields or fields["subtotal"].value in (None, 1000.0)
+
+
+def test_an_application_worked_out_to_date_is_read_whatever_its_net_is_called(tmp_path):
+    """B-3935: "Amount this certificate" is no label of the net: the work less the certificates and the amount due it
+    makes with the tax prove it, and nothing is coded at 0.00."""
+    rows = [("Total completed and stored to date", "200,000.00"), ("Less holdback 10%", "20,000.00"),
+            ("Total earned less holdback", "180,000.00"), ("Less previous certificates", "90,000.00"),
+            ("Amount this certificate", "90,000.00"), ("GST 5%", "4,500.00"),
+            ("Current payment due", "94,500.00")]  # fmt: skip
+    items = list(HEAD)
+    for n, (label, amount) in enumerate(rows):
+        items += [(50, 200 + 16 * n, label), (480, 200 + 16 * n, amount)]
+    billing = billed_totals(build_layout(text_pdf(tmp_path, items)))
+    assert billing == {"subtotal": 90000.0, "taxes": {"GST": 4500.0}, "grand_total": 94500.0}
 
 
 def test_a_billing_whose_amounts_do_not_add_up_is_read_but_said_so():

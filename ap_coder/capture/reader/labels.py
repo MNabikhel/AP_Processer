@@ -255,6 +255,8 @@ BILLING_LABELS: dict[str, list[tuple[str, float]]] = {
 for _field, _pats in BILLING_LABELS.items():
     LABELS[_field] = [*LABELS[_field], *_pats]
 
+BILLED_WORK = re.compile("|".join(f"(?:{rx})" for rx, _s in BILLING_LABELS["subtotal"]))
+
 # Weak labels (sweep 4): words that name the invoice's number or date on some documents and something else on others.
 # A value read after one is its own evidence pattern ("weak-label-..."): never verified or likely on a real label's
 # measured record. A fallback one (``True``) is read only when no other label for the field is on the document: on a
@@ -309,12 +311,14 @@ DISTRACTORS["tax_total"] += [r"btw\s*[a-z]{2}\s*\d", r"btw\s*prijs", r"u\.?\s?st
 
 DISTRACTORS["grand_total"] += [r"totaal\s*excl", r"totale\s*imponibile"]
 
-# The contract's, the work's to date or the work's before the tax, on a progress billing: never what it bills ("Total
+# The contract's, the work's to date or the work's before the tax, on a progress billing: not what it bills ("Total
 # contract value", "Total completed and stored to date", "Total earned less retainage", "Gross amount this claim").
-DISTRACTORS["grand_total"] += [
-    r"total\s*(?:(?:original|revised|adjusted|current)\s*)?(?:sub\s*-?\s*)?contract", r"total\s*(?:[a-z&]+\s+){0,4}to\s*date",
-    r"total\s*(?:earned|previous)", rf"(?:gross|total)\s*(?:amount|value|work|progress)\s*{THIS_PERIOD}", rf"gross\s*{THIS_PERIOD}",
-]  # fmt: skip
+# Dropped where another total is printed, not where it is the only one, under the tax ("GST | Total due to date":
+# ``entry._claim_totals``).
+NOT_BILLED = re.compile(
+    rf"total\s*(?:(?:original|revised|adjusted|current)\s*)?(?:sub\s*-?\s*)?contract|total\s*(?:[a-z&]+\s+){{0,4}}to\s*date"
+    rf"|total\s*(?:earned|previous)|(?:gross|total)\s*(?:amount|value|work|progress)\s*{THIS_PERIOD}|gross\s*{THIS_PERIOD}"
+)
 
 # "TOTAL HST INCL." is the total with the tax in it, not the tax.
 for _field in ("hst_amount", "gst_amount"):

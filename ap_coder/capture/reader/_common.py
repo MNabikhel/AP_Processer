@@ -94,11 +94,12 @@ PREPAID = TAKEN_OFF  # a payment made before the invoice, taken off its total
 PCT = r"\(?\s*\d{1,2}(?:[.,]\d{1,2})?\s*%\s*\)?"
 HOLDBACK = r"(?:holdback|hold\s*back|retainage|retention|retenue(?:\s*de\s*garantie)?)"
 # Held back until the work is done: "Less 10% holdback", "Lien holdback 10%", "Less: 10% Statutory Holdback", "Retenue
-# 10 %". Not what is held so far ("Holdback retained to date"), nor one paid out ("Holdback release").
-HELD_BACK = (rf"(?:(?:less|moins|minus|deduct)\s*:?\s*)?(?:{PCT}\s*)?(?:(?:current|new|statutory|legal|"
+# 10 %", "Less 10% HB". Not what is held so far ("Holdback retained to date"), nor one paid out ("Holdback release").
+HELD_BACK = (rf"(?:(?:(?:less|moins|minus|deduct)\s*:?\s*)?(?:{PCT}\s*)?(?:(?:current|new|statutory|legal|deficiency|maintenance|warranty|"
              r"(?:(?:builder|construction|mechanic)s?\s*['’]?\s*s?\s*)?lien|construction|contract)\s*)*"
              rf"(?:{PCT}\s*)?{HOLDBACK}(?!\s*(?:(?:retained|withheld|held)\s*)?(?:to\s*date|releas|invoice|payable|"
-             r"receivable|balance|a\s*ce\s*jour))(?:\s*(?:retained|withheld|deducted|held))?")  # fmt: skip
+             r"receivable|balance|a\s*ce\s*jour))(?:\s*(?:retained|withheld|deducted|held))?"
+             rf"|(?:less\s*:?\s*)?{PCT}\s*h\s*/?\s*b(?![a-z]))")  # fmt: skip
 # This billing's own, not the contract's nor the work's to date: "this period", "current billing".
 THIS_PERIOD = r"(?:this|current)\s*(?:period|claim|billing|application|draw|month|estimate|certificate)"
 # "Work completed this period" with nothing but its amount after it: a claim's subtotal, or a line's own words.

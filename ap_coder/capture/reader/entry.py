@@ -47,6 +47,8 @@ from .labels import (
     _QST_OR_PST,
     _QST_REG,
     _UNMEASURED_LABEL,
+    BILLED_WORK,
+    NOT_BILLED,
     _LabelHit,
 )
 from .line_items import (
@@ -284,14 +286,14 @@ def _date_fit(cands: dict[str, list[Reading]]) -> int:
 
 
 _PREPAYMENT = re.compile(
-    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|hold\s*back|retainage|retention|retenue|depot|acompte|"
+    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|hold\s*back|%\s*\)?\s*h\s*/?\s*b\b|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
 
 _DISCOUNT = re.compile(
     r".*(discount|escompte|rabais|remise|abschlag|rabatt|abzgl|abzuglich|nachlass|pre\s*-?\s*payment|deposit|"
-    r"payments?\s*(?:applied|received)|hold\s*back|retainage|retention|retenue|depot|acompte|"
+    r"payments?\s*(?:applied|received)|hold\s*back|%\s*\)?\s*h\s*/?\s*b\b|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
@@ -505,6 +507,28 @@ _GROSS = re.compile(r"^(?:total\s*)?gross(?![a-z])")
 _NET = re.compile(r"^(?:total\s*)?net(?![a-z])(?!\s*\d)")  # "Net Total", "Net Amount Due"; not "Net 30"
 
 
+def _claim_totals(hits: dict[str, list[_LabelHit]], taxes: list[Line]) -> None:
+    """The words that are a subtotal over the taxes and the total under them ("HST 71.50 | Total Sale 621.50", "GST
+    5.00 | Total this period 105.00"): a subtotal only with a tax under it, or no tax on its page. And the contract's
+    amount, or the work's to date (``NOT_BILLED``), is no total where another is printed, or no tax is over it."""
+
+    def over(hit: _LabelHit) -> bool:
+        return any(t.box.page == hit.line.box.page and t.box.y0 > hit.line.box.y1 - 0.002 for t in taxes)
+
+    def billed(hit: _LabelHit) -> bool:
+        return not NOT_BILLED.match(plain(hit.label_text + hit.line.text[hit.end :]))
+
+    pages = {t.box.page for t in taxes}
+    hits["subtotal"] = [
+        h for h in hits.get("subtotal", [])
+        if over(h) or not (_TOTAL_SALE.match(plain(h.label_text))
+                           or (h.line.box.page in pages and BILLED_WORK.match(plain(h.label_text))))
+    ]  # fmt: skip
+    totals = hits.get("grand_total", [])
+    others = any(billed(h) for h in totals)
+    hits["grand_total"] = [h for h in totals if billed(h) or not (others or over(h) or h.line.box.page not in pages)]
+
+
 def _net_of_commission(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]) -> None:
     """On a page that takes an agency's commission off the gross ("Gross Total / Commission / Net Total"), the gross
     (on that page or another: "Gross Total" at the foot of the schedule, the commission on the next page) is neither
@@ -659,12 +683,7 @@ def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
         hits["invoice_number"] = [h for h in hits["invoice_number"] if not h.credit_only]  # "Memo No" on an invoice
     _net_of_commission(hits, by_page)
     taxes_at = [h.line for f in (*_TAX_FIELDS, "tax_total") for h in hits.get(f, [])]
-    hits["subtotal"] = [
-        h
-        for h in hits.get("subtotal", [])
-        if not _TOTAL_SALE.match(plain(h.label_text))
-        or any(t.box.page == h.line.box.page and t.box.y0 > h.line.box.y1 - 0.002 for t in taxes_at)
-    ]  # "Total Sale" is the subtotal only over the taxes; under them ("HST 71.50 | Total Sale 621.50") it is the total
+    _claim_totals(hits, taxes_at)
     for field in _TAX_FIELDS:
         # A tax's code in a column of the line items ("HST ON" on every row, the line's amount beside it): a tax is
         # printed once, or once a rate, not on three rows and more with the same words.

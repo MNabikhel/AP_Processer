@@ -1347,15 +1347,23 @@ def read_line_items(layout: DocLayout, tables: dict[int, list[Box]] | None = Non
 
 
 def _or_schedule(items: list[LineReading], schedule: list[LineReading]) -> list[LineReading]:
-    """``items``, or the lines of a progress claim's schedule of values when one is read (``schedule``): not one behind
-    an invoice whose own lines, on the pages before it, bill the same ("Progress claim 4 as per attached schedule")."""
+    """``items``, or the lines of a progress claim's schedule of values when one is read (``schedule``): not one beside
+    an invoice whose own lines, on another page or above or below it, bill the same ("Progress claim 4 as per attached
+    schedule"; a contract's status under the invoice's lines)."""
     if not schedule:
         return items
-    page = min(b.page for li in schedule for b in li.boxes)
-    before = [li for li in items if li.amount and li.boxes and li.boxes[0].page < page]
+    span: dict[int, tuple[float, float]] = {}  # the schedule's rows on each page, top and bottom
+    for box in (b for li in schedule for b in li.boxes):
+        top, bottom = span.get(box.page, (1.0, 0.0))
+        span[box.page] = min(top, box.y0), max(bottom, box.y1)
     billed = round(sum(li.amount or 0.0 for li in schedule), 2)
-    if before and abs(round(sum(li.amount or 0.0 for li in before), 2) - billed) < 0.011:
-        return before
+    mine = [li for li in items if li.amount and li.boxes]
+    before = [li for li in mine if li.boxes[0].page < min(span)]
+    beside = [li for li in mine
+              if not any(b.page in span and b.y1 > span[b.page][0] and b.y0 < span[b.page][1] for b in li.boxes)]  # fmt: skip
+    for own in (before, beside):
+        if own and abs(round(sum(li.amount or 0.0 for li in own), 2) - billed) < 0.011:
+            return own
     return schedule
 
 
