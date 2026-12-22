@@ -119,8 +119,8 @@ def test_the_run_sheet_from_the_sample_invoices_to_excel_and_back_to_the_beginni
 
 
 def test_the_demos_pages_show_no_figure_from_three_lines_and_no_setup_of_the_enterprise_parts(demo):
-    """B-3936, seen giving the demo: "Coding accuracy 100.0%" right after a line had to be filled in, "about 10 minutes of
-    review" (a rule of thumb) beside a measured time, a Reading tools button about LM Studio, exports for "the ERP"."""
+    """B-3936, seen giving the demo: "Coding accuracy 100.0%" right after a line had to be filled in, "about 10 minutes
+    of review" (a rule of thumb) beside a measured time, a Reading tools button about LM Studio, exports for "the ERP"."""
     app, client, store = demo
     _add(app, client)
     pacific, _ = _codes(store, "PO-77120")
