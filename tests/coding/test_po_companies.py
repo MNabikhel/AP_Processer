@@ -13,6 +13,7 @@ from ap_coder.core.keys import order_key
 from ap_coder.core.schema import InvoiceCoding
 from ap_coder.core.store import Store
 from ap_coder.core.store.learning import one_snapshot
+from ap_coder.core.store.vendors import SKIP_WORDS_SETTING
 
 
 def _line(number, company, supplier, description, price, order_type="OP", line=1, quantity=10):
@@ -117,7 +118,7 @@ def test_the_vendor_list_is_not_read_again_for_each_invoice_of_a_number_two_orde
     store.import_vendor_master(rows)
     store.add_invoice(tmp_path / "a.pdf", _invoice("Lakeside Steel Ltd", "4512", 14.0, "200", invoice="INV-9"), {})
     read, whole = [], Store._vendor_ids
-    monkeypatch.setattr(Store, "_vendor_ids", lambda self: read.append(1) or whole(self))
+    monkeypatch.setattr(Store, "_vendor_ids", lambda self, *words: read.append(1) or whole(self, *words))
     coding = InvoiceCoding.model_validate(_invoice("Lakeside Steel Ltd", "4512", 14.0, "200"))
 
     def check() -> int:
@@ -147,6 +148,21 @@ def test_the_supplier_numbers_kept_answer_a_read_of_one_moment_only_while_the_ve
             assert store.vendor_ids(snapshot=True)["lakeside steel"] == "20001"
         with one_snapshot(conn):
             assert store.vendor_ids(snapshot=True)["lakeside steel"] == "20002"
+
+
+def test_a_word_that_marks_a_retired_supplier_saved_is_seen_by_the_supplier_numbers_kept(store):
+    """B-4256: the supplier numbers find a name by the words that mark a retired supplier too, a setting apart from the
+    vendor list: saved, the numbers kept still went by the words from before, and a read of one moment, which worked
+    them out afresh, took them too (B-4250)."""
+    store.import_vendor_master([{"vendor_name": "Lakeside Steel Ltd", "erp_id": "20001"}])
+    number = {}
+    for words in ("", "OLDNAME", ""):
+        store.set_setting(SKIP_WORDS_SETTING, words)
+        with store.session(), store._conn() as conn, one_snapshot(conn):
+            inside = store.vendor_ids(snapshot=True).number_of("OLDNAME Lakeside Steel Ltd")
+        number[words] = store.vendor_ids().number_of("OLDNAME Lakeside Steel Ltd")
+        assert inside == number[words] == store._vendor_ids().number_of("OLDNAME Lakeside Steel Ltd")
+    assert number == {"": "", "OLDNAME": "20001"}
 
 
 def test_pick_order_never_guesses():

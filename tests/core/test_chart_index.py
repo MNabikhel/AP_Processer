@@ -92,6 +92,20 @@ def test_the_business_units_of_a_code_are_read_once_until_the_chart_changes(tmp_
     assert on[1] not in store.account_pairs().bus_of("5410")
 
 
+def test_the_business_units_of_a_code_read_inside_a_write_are_its_own_and_never_kept(loaded):
+    """B-4257: inside a write under way, a code's business units are read as that write leaves them, and what it reads
+    is never kept: undone, the shared chart would go on answering what was never saved."""
+    pairs = loaded.account_pairs()
+    first, second = sorted(code for code in pairs.offered_codes() if pairs.bus_of(code))[:2]
+    pairs = IndexedPairs(loaded, pairs.settings)
+    on = {first: pairs.bus_of(first)}  # (kept before the write; the second is first asked inside it)
+    with pytest.raises(ZeroDivisionError), loaded.session(), loaded._conn() as conn:
+        conn.execute("DELETE FROM chart_accounts WHERE object != ''")
+        assert pairs.bus_of(first) == pairs.bus_of(second) == ()
+        raise ZeroDivisionError
+    assert pairs.bus_of(first) == on[first] and pairs.bus_of(second) == IndexedPairs(loaded).bus_of(second) != ()
+
+
 def test_the_business_units_of_codes_kept_stay_within_their_bound(loaded, monkeypatch):
     pairs = IndexedPairs(loaded)
     codes = sorted(pairs.offered_codes())
