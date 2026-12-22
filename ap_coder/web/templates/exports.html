@@ -103,6 +103,11 @@
 </section>
 {% endif %}
 
+{% if time_saved and live %}{# a demo only (pages/time_saved.py) #}
+<section class="card"><div class="row"><span>How long did these invoices take, and how long by hand?</span>
+  <a class="btn" href="/time-saved"><span class="ms" aria-hidden="true">schedule</span>See the time saved</a></div></section>
+{% endif %}
+
 {# The custom layout and the ERP's invoice list, then the duplicate audit: in the Simple screens folded under "Other
    formats and tools", after the past batches #}
 {% set register_what %}Not a batch to key: the invoices {{ register_erp }} already holds, loaded so that each invoice in AP Coder is checked against them and none is paid twice.{% endset %}

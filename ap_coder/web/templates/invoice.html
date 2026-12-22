@@ -690,4 +690,5 @@
 
 {% block scripts %}
 <script type="module" src="{{ static_url('/static/js/invoice.js') }}"></script>
+{% if time_open %}<script type="module" src="{{ static_url('/static/js/time_open.js') }}" id="time-open" data-invoice="{{ inv.id }}" data-idle="{{ time_open }}"></script>{% endif %}{# a demo only #}
 {% endblock %}

@@ -29,6 +29,8 @@ PANEL = {"/admin", "/admin/sign-in", "/admin/users/{user_id:int}", "/admin/users
          "/admin/roles/{key}/delete"}  # fmt: skip  # the Admin panel's own routes, made since (D-249, D-250)
 # Add invoices' View uploads (D-426): allowed to whoever opens Add invoices.
 UPLOADS = {"/process/uploads"}
+# The demo's Time saved page (D-440): 404 on a server; an Admin's by its rule.
+DEMO = {"/time-saved", "/time-saved/assumptions", "/time-saved/open/{invoice_id:int}"}
 # Excel twins of a CSV of before, a workbook to read (B-2633): each allowed to whoever the CSV is.
 TWINS = {"/month-end/accruals.xlsx", "/statements/reconciliation.xlsx", "/jde-files/loaded/{what}.xlsx"}
 # A vendor's own page, once a card under the list: allowed to whoever the list is.
@@ -78,7 +80,7 @@ def test_the_routes_made_since_are_the_admin_panels_and_an_admins_only(server):
     app, _, _ = server
     added = {f"{m} {p}" for m, p in app_routes(app)} - set(BEFORE["routes"])
     assert {route.partition(" ")[2] for route in added} == (PANEL | TWINS | SUPPLIER | LOADS | SETTINGS | ORDERS |
-                                                            OFFERS | UPLOADS)  # fmt: skip
+                                                            OFFERS | UPLOADS | DEMO)  # fmt: skip
     for route in added:
         need = roles.RULES[tuple(route.split(" ", 1))]
         twin = route.removesuffix(".xlsx") + ".csv" if route.partition(" ")[2] in TWINS else ""

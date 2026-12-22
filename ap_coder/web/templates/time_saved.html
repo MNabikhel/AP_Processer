@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{# The demo's before and after (pages/time_saved.py): by hand, estimated; with AP Coder, measured. #}
+{% block head %}<link rel="stylesheet" href="{{ static_url('/static/analytics.css') }}">{% endblock %}
+{% block header %}
+<header class="apc-head apc-anim"><div>
+  {{ ui.breadcrumbs(["AP Coder"]) }}
+  <h1 class="apc-title">Time saved</h1>
+  <div class="apc-sub">The invoices you approved: keyed by hand, estimated, and with AP Coder, measured.</div>
+</div></header>
+{% endblock %}
+{% block content %}
+{% if not s.rows %}
+<section class="card">{{ ui.empty_state("Nothing to compare yet", "Open an invoice under To review, check it and approve it: its times show here.") }}
+  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
+</section>
+{% else %}
+<section class="card">
+  <p class="an-say">{{ s.rows | length | plural("invoice") }} took <b>{{ spell(s.app) }}</b> with AP Coder. Keying {{ "it" if s.rows | length == 1 else "them" }} by hand would take about <b>{{ spell(s.hand, True) }}</b>, by our estimate.</p>
+  <p class="muted">{% if s.hand > s.app %}About {{ spell(s.hand - s.app, True) }} less, as an estimate.{% else %}No time saved on {{ "this one" if s.rows | length == 1 else "these" }}, by that estimate.{% endif %}
+    The time with AP Coder was measured here. Nobody was timed keying by hand.</p>
+</section>
+<section class="card">
+  <h4>Invoice by invoice</h4>
+  <div class="table-wrap"><table class="apc-table an-stack">
+    <thead><tr><th>Invoice</th><th>By hand (estimated)</th><th>With AP Coder (measured)</th><th>Filled in or changed by you</th></tr></thead>
+    <tbody>
+      {% for r in s.rows %}
+      <tr><td class="w"><a href="/review/{{ r.id }}">{{ r.vendor }}</a><div class="muted small">{{ r.number }}</div></td>
+        <td class="w" data-label="By hand (estimated)"><b>about {{ spell(r.hand, True) }}</b><div class="muted small">{{ r["values"] | plural("value") }}, {{ r["keys"] }} keys, {{ r.lines | plural("line") }}, {{ r.accounts | plural("account") }} to look up</div></td>
+        <td class="w" data-label="With AP Coder (measured)"><b>{{ spell(r.app) }}</b><div class="muted small">read in {{ "%.1f" | format(r.read) }} s, on screen {{ spell(r.open) }}</div></td>
+        <td class="w" data-label="Filled in or changed by you">{{ r.changed.accounts }} of {{ r.changed.of_accounts | plural("account") }}<div class="muted small">{{ r.changed.others }} of {{ r.changed.of_others }} other values</div></td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% if s.untimed %}<p class="muted">{{ s.untimed | plural("approved invoice") }} left out: not timed, because nobody opened it on the review screen in this demo or it was loaded already read.</p>{% endif %}
+  <p class="muted">On screen: from opening the invoice until it is approved, all visits together. The time stops when you go
+    to another tab, and {{ idle }} seconds after the last key, click, scroll or mouse move, so breaks are not counted.
+    Adding the files and exporting them are not timed, and are not in either column.</p>
+</section>
+{% endif %}
+<section class="card" id="assumptions">
+  <h4>What the estimate by hand assumes</h4>
+  <p class="muted">For each invoice, what a clerk would key is counted: supplier, number, date, terms, subtotal, taxes and total,
+    then each line's description, account and amount (text up to {{ text_keys }} characters, and one key to go to the next box).
+    The counts are multiplied by these seconds. Change any of them.</p>
+  <form method="post" action="/time-saved/assumptions" data-busy="Saving…">
+    <div class="an-form-grid">
+      {% for b in boxes %}
+      <label class="field">{{ b.label }} (seconds)
+        <input type="number" name="{{ b.name }}" value="{{ '%g' | format(b.value) }}" min="0" max="3600" step="any" required>
+        <span class="muted small">Starts at {{ b.source }}</span></label>
+      {% endfor %}
+    </div>
+    <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">save</span>Save assumptions</button>
+  </form>
+</section>
+{% endblock %}
