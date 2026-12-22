@@ -382,5 +382,7 @@ def test_the_mac_and_linux_launcher_starts_ap_coder_on_the_demos_own_folder(tmp_
     done = subprocess.run(
         [str(app / "scripts" / "demo.command"), "--no-start"], env=env, capture_output=True, text=True
     )
-    assert done.stdout.strip() == f"1|{home}/APCoder-demo|Demo reviewer|--no-start", done.stderr
+    hello, given = done.stdout.splitlines()
+    assert hello == "AP Coder demo, on made-up invoices. One moment..."
+    assert given == f"1|{home}/APCoder-demo|Demo reviewer|--no-start", done.stderr
     assert (home / ".ap_coder" / "demo_settings.json").read_text(encoding="utf-8") == '{"reviewer": "Sam"}'

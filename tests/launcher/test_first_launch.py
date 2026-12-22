@@ -192,6 +192,84 @@ def test_the_readiness_summary_has_no_developer_words_and_one_lm_studio_line_wit
     assert "Page reader: OvisOCR2 isn't running" in texts
 
 
+def test_the_demos_window_says_only_what_matters_to_a_demo(launch, monkeypatch, capsys):
+    """D-446: demo.bat's window warned that LM Studio isn't running and that no GL accounts were imported: the demo asks
+    no model and brings its own accounts. Those lines stay in an ordinary start's window, and the release check's."""
+    asked: list[int] = []
+    status = SimpleNamespace(reachable=False, active=False, server="LM Studio")
+    monkeypatch.setattr(launch, "chat_status", lambda: asked.append(1) or status)
+    monkeypatch.delenv("AP_REFERENCE_DIR", raising=False)
+    monkeypatch.delenv("AP_DEMO_MODELS", raising=False)
+    monkeypatch.setenv("AP_DEMO", "1")
+    lines = [*launch.readiness(("ok", "Packages: all 15 in place"), {}), ("warn", "Scans: one engine"),
+             ("ok", "Self-check OK: 10 of 10 sample invoices read right")]  # fmt: skip
+    launch.print_summary(lines)
+    said = capsys.readouterr().out
+    assert not asked and not any(word in said for word in ("LM Studio", "OvisOCR2", "GL accounts", "JD Edwards"))
+    assert "Packages" not in said and "Scans: one engine" in said and "Self-check OK" in said
+    assert "Packages: all 15 in place" in launch.log_path().read_text(encoding="utf-8")  # kept for IT
+
+    monkeypatch.setenv("AP_DEMO_MODELS", "1")
+    assert any("LM Studio" in text for _level, text in launch.readiness(("ok", "Packages"), None))
+    monkeypatch.delenv("AP_DEMO")
+    ordinary = launch.readiness(("ok", "Packages"), None)
+    assert any("LM Studio" in text for _level, text in ordinary) and ("info", launch.NO_GL_YET) in ordinary
+
+
+def test_the_demos_first_start_says_what_happens_how_long_and_what_to_do(launch, monkeypatch, capsys):
+    """D-446: said once, by the process that opened the window; not again once it is set up."""
+    monkeypatch.setenv("AP_DEMO", "1")
+    monkeypatch.setattr(launch, "team_server_instead", lambda rest, set_up=False: None)
+    monkeypatch.setattr(launch, "installed_already", lambda args, rest: None)
+    monkeypatch.setattr(launch, "offer_update", lambda args, argv: None)
+    monkeypatch.setattr(launch, "bootstrap", lambda argv: 0)
+    monkeypatch.setattr(launch, "LOCK", launch.ROOT / ".lock")
+    monkeypatch.setattr(launch, "pip_source", lambda: [])
+    monkeypatch.setenv(launch.LOCK_HELD_ENV, "")  # (put back after the test: main sets it)
+    try:
+        assert launch.main([]) == 0
+        said = capsys.readouterr().out
+        assert "about 230 MB" in said and "2 to 10 minutes" in said
+        assert "Leave this window open" in said and "scripts/demo.command again" in said
+        assert launch.main([]) == 0  # (LOCK_HELD_ENV is this process's own: still the window's)
+        monkeypatch.setenv(launch.LOCK_HELD_ENV, "1")  # the second phase
+        capsys.readouterr()
+        assert launch.main([]) == 0 and "First start" not in capsys.readouterr().out
+        launch.save_state({"setup_done": True})
+        monkeypatch.setenv(launch.LOCK_HELD_ENV, "")
+        assert launch.main([]) == 0 and "First start" not in capsys.readouterr().out
+    finally:
+        launch.release_lock()
+
+
+@pytest.mark.parametrize("windows, name", [(True, "scripts\\demo.bat"), (False, "scripts/demo.command")])
+def test_a_demo_that_stops_names_the_demos_own_file_to_start_again(launch, monkeypatch, capsys, windows, name):
+    """B-4321: the demo's messages said "double-click APProcessor.bat again", which opens the person's own AP Coder on
+    their own data, not the demo."""
+    monkeypatch.setattr(launch, "WINDOWS", windows)
+    monkeypatch.setenv("AP_DEMO", "1")
+    hints = [launch.network_advice(), launch.file_in_use_error().hint, launch.path_too_long_error().hint]
+    assert all(name in hint and "APProcessor" not in hint for hint in hints), hints
+    launch.failed(launch.disk_full_error())
+    assert f"and double-click {name} again" in capsys.readouterr().out
+    monkeypatch.delenv("AP_DEMO")
+    hints = [launch.network_advice(), launch.file_in_use_error().hint, launch.path_too_long_error().hint]
+    assert all("APProcessor" in hint and name not in hint for hint in hints), hints
+
+
+def test_a_disk_too_full_for_the_venv_is_said_as_that(launch, monkeypatch):
+    """B-4323: with no room for .venv the start said "Reinstall Python 3.12"."""
+    monkeypatch.setattr(launch, "venv_works", lambda: False)
+    monkeypatch.setattr(launch.subprocess, "run", lambda *a, **k: SimpleNamespace(returncode=1))
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda folder: SimpleNamespace(free=2_000_000))
+    with pytest.raises(launch.SetupError, match="the disk is full") as stopped:
+        launch.ensure_venv()
+    assert "Free up space" in stopped.value.hint and "Python 3.12" not in stopped.value.hint
+    monkeypatch.setattr(launch.shutil, "disk_usage", lambda folder: SimpleNamespace(free=2_000_000_000))
+    with pytest.raises(launch.SetupError, match="Could not create the .venv folder"):
+        launch.ensure_venv()
+
+
 def test_a_later_start_names_no_command_line_option(launch, monkeypatch, capsys):
     """It said "Self-check OK at setup (2026-10-20 03:29); --check runs it again": an option only a command line
     can give."""

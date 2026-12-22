@@ -557,6 +557,22 @@ def test_an_ordinary_start_labels_the_notes_folder_the_server_and_a_demo_do_not(
     assert isinstance(_settle(launch, tmp_path, monkeypatch), list) and asked == ["labelled"]
 
 
+def test_the_lock_file_names_the_data_folder_once_a_first_start_has_settled_it(launch, tmp_path, monkeypatch):
+    """B-4324: a person's very first start took the lock before any data folder was on record, so the lock file named
+    the code folder's own "private". With that window open, the demo double-clicked in the same folder found an AP Coder
+    on other data that was not the lock's holder, and waited half an hour instead of saying to close it."""
+    monkeypatch.setattr(launch, "LOCK", tmp_path / ".ap_coder_launch.lock")
+    monkeypatch.setattr(launch.paths, "private_dir", lambda: launch.ROOT / "private")
+    assert launch.take_lock()
+    try:
+        assert launch.lock_holders_data() == str(launch.ROOT / "private")
+        monkeypatch.setattr(launch.paths, "private_dir", lambda: tmp_path / "APCoder")
+        assert isinstance(_settle(launch, tmp_path, monkeypatch), list)
+        assert launch.lock_holders_data() == str(tmp_path / "APCoder")
+    finally:
+        launch.release_lock()
+
+
 def test_a_label_that_fails_never_stops_the_start(launch, tmp_path, monkeypatch):
     """Hiding the folder is a courtesy: whatever goes wrong in it is logged, and the start goes on as before, with
     nothing said in the window."""

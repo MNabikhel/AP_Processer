@@ -5,8 +5,9 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 
 ## Before (once, then a minute on the day)
 
-1. Close any AP Coder window. Double-click **`scripts\demo.bat`** (Mac or Linux: `scripts/demo.command`). The first
-   start on a computer needs the internet and takes a few minutes. Ignore any word about LM Studio: no model is asked.
+1. Unzip AP Coder (right-click the ZIP, **Extract All**) into a short folder outside OneDrive, such as `C:\APCoder`. Close
+   any AP Coder window, then double-click **`scripts\demo.bat`** (Mac or Linux: `scripts/demo.command`). The first start
+   needs the internet and usually takes 2 to 10 minutes: leave its window open; it says what it is doing.
 2. The browser opens on **Add invoices**. Give the demo once yourself, then press **Start the demo again** (at the foot
    of the menu): it is back at its beginning in seconds.
 3. On the day: plugged in, notifications off, **Start the demo again** once more, so the invoices carry this week's dates.
@@ -41,7 +42,7 @@ needs more checking.
 ## If something fails
 
 - **Anything looks wrong:** **Start the demo again** and go on from step 1.
-- **The page doesn't open:** go to http://127.0.0.1:8501. Still nothing: close the black window, double-click `demo.bat` again.
+- **The page doesn't open:** go to the address in the black window (usually http://127.0.0.1:8501). Still nothing: close the black window, double-click `demo.bat` again.
 - **It opens with other invoices, or a longer menu:** an earlier demo's folder. Close the window, delete `APCoder-demo` in your
   user folder, and start it again.
 
