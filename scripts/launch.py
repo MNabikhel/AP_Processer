@@ -282,10 +282,16 @@ def setup_console() -> None:
             stream.reconfigure(errors="replace", line_buffering=True)
 
 
+def own_invoices() -> bool:
+    """Started by scripts/my_invoices: the demo's way of starting, on a person's own invoices (D-452)."""
+    return os.environ.get("AP_MY_INVOICES", "").strip() == "1"
+
+
 def launcher_name() -> str:
     """The file a person double-clicks to start again: the demo's own in a demo (the other opens their own data)."""
     if demo_start():
-        return "scripts\\demo.bat" if WINDOWS else "scripts/demo.command"
+        name = "my_invoices" if own_invoices() else "demo"
+        return f"scripts\\{name}.bat" if WINDOWS else f"scripts/{name}.command"
     return "APProcessor.bat" if WINDOWS else "APProcessor.command"
 
 
@@ -2504,8 +2510,10 @@ def start_dashboard(rest: list[str], state: dict) -> int:
     save_state(state)
     running.clear_takeover()
     if demo_start():
-        say("Starting the demo: it opens in your browser. Keep this window open while you use it; close it to stop.")
-        sheet = "docs\\DEMO_RUN_SHEET.md" if WINDOWS else "docs/DEMO_RUN_SHEET.md"
+        what = "AP Coder on your own invoices" if own_invoices() else "the demo"
+        say(f"Starting {what}: it opens in your browser. Keep this window open while you use it; close it to stop.")
+        guide = "PILOT.md" if own_invoices() else "DEMO_RUN_SHEET.md"
+        sheet = f"docs\\{guide}" if WINDOWS else f"docs/{guide}"
         say(f"What to click then: {sheet}. If no browser opens, type the address below into one.")
     else:
         say("Starting AP Coder: it opens in your browser. Keep this window open while you use it; close it to stop.")

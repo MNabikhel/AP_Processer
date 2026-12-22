@@ -251,6 +251,32 @@ bundle with the internet cut off, on Windows and on a Mac that has only Python 3
    approved (Settings → JD Edwards E1 → *Supplier address numbers*, or the vendor master's ERP ID; *Add new
    vendor…* takes it too), and the export needs a *Default BU* or every account mapped, tax accounts included.
 
+## Try ten of your own invoices
+
+About 15 minutes for ten PDFs, in a folder of their own: your usual AP Coder never sees them, and nobody else does.
+
+1. Close any AP Coder window. Double-click **`scripts\my_invoices.bat`** (Mac or Linux: `scripts/my_invoices.command`).
+   It opens like the demo, in a new folder, `APCoder-my-invoices`, in your user folder. Leave its sample invoices out.
+2. **Add invoices** → **Choose files**: ten of your invoices, as mixed as they really come. A PDF made by a computer
+   takes a second or two to read, a scan or a photo often 10 to 30 seconds a page. Yours stay as they are: AP Coder reads a copy.
+3. **To review**: open each one and check **every** value against the page, not only the ones marked *Check*. Correct what
+   is wrong, pick an account for each line that has none, and approve it. A supplier it does not know takes
+   **Approve anyway** with a reason; "trying it" will do. The accounts are a sample list: pick the nearest.
+4. **Exports** → **How the reading did** opens the report. (This folder's menu has JD Edwards hidden. In your usual
+   AP Coder the report is under **Help** → **Report a problem**.)
+
+The report says, for the supplier, number, date, subtotal, taxes, total and the account of each line, how many you corrected
+though they were shown as sure (these come first), how many you corrected after they were marked for checking, how many were
+left blank, and how many you accepted as read. *Accepted* only means that nobody corrected it: that is why step 3 says every
+value. With fewer than ten invoices it gives no percentage. It also shows how long the reading took and how long the
+invoices were on your screen.
+
+**To pass it on:** the box at its foot holds counts only: no supplier, number, amount, account, date, file name, time or
+percentage. What you see in it is all there is. Nothing is sent: you copy it or save it.
+
+**To erase it all:** close AP Coder, delete the folder `APCoder-my-invoices`, and empty the Recycle Bin (the Trash on a Mac).
+Delete too any Excel file or PDF you saved from it: they are in your Downloads folder.
+
 ## How well would it have coded past invoices?
 
 Two commands answer it before anyone relies on AP Coder. Both run on this laptop only, change nothing in AP Coder

@@ -212,6 +212,19 @@ def test_a_demo_launcher_without_its_folder_says_so(tmp_path):
     assert done.returncode == 1 and "What to do: unzip AP Coder" in done.stdout and not done.stderr
 
 
+def test_ones_own_invoices_are_tried_in_a_folder_that_is_neither_the_demos_nor_the_usual_one():
+    """scripts\\my_invoices.bat (docs/PILOT.md, D-452): the demo's launcher, on APCoder-my-invoices, the folder the
+    guide says to delete."""
+    text = (ROOT / "scripts" / "demo.bat").read_text(encoding="ascii")
+    own = 'if "%AP_MY_INVOICES%"=="1" set "AP_PRIVATE_DIR=%USERPROFILE%\\APCoder-my-invoices"'
+    assert text.index('\\APCoder-demo"') < text.index(own) < text.index('call "%~dp0..\\APProcessor.bat"')
+    mine = (ROOT / "scripts" / "my_invoices.bat").read_bytes()
+    assert mine.count(b"\n") == mine.count(b"\r\n") and b"setlocal\r\n" in mine
+    assert mine.index(b'set "AP_MY_INVOICES=1"') < mine.index(b'call "%~dp0demo.bat" %*')
+    guide = (ROOT / "docs" / "PILOT.md").read_text(encoding="utf-8")
+    assert "scripts\\my_invoices.bat" in guide and "delete the folder `APCoder-my-invoices`" in guide
+
+
 def test_the_demo_keeps_its_own_copy_of_the_per_user_settings():
     """B-1505: the reviewer name saved in Settings during a demo went into ~/.ap_coder/settings.json and renamed the
     pilot tester's own AP Coder. The demo now starts from a copy of that file, kept beside it, and writes only the copy;

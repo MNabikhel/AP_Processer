@@ -26,17 +26,16 @@ it runs on this computer alone: no internet, no LM Studio, no sign-in, nothing t
 
 **If asked what is real:** the reading, the checks and the learning are the app's own, done live. The companies, the
 amounts and the 33 lines of past coding it starts from are made up, and the dates are moved to this week. The PDFs
-are clean ones, and you know them: the time measured is a demonstration, not a forecast. The clock runs while you talk
-with an invoice open, so talk from the queue.
+are clean and you know them: the time is a demonstration, not a forecast. It runs while you talk with an invoice open.
 
 ## If someone says "try this one"
 
 **Add invoices** → **Choose files**: a PDF, a scan, a phone photo or a saved email. A Word file: save it as a PDF first.
 
 - **The wait:** a second or two for a PDF made by a computer, often 10 to 30 seconds a page for a scan or a photo.
-- **No paper at hand?** After step 5, **Add invoices** → **Add two harder ones: a scan and a photo**: about half a minute,
-  then the page says how many values it is sure of and which to check.
+- **No paper at hand?** After step 5, **Add invoices** → **Add two harder ones: a scan and a photo** (half a minute).
 - **It will need a person:** a new supplier has no past coding, and approving it takes **Approve anyway** with a reason.
+- **Several of their own:** in a folder of their own, with a report ([PILOT.md](PILOT.md#try-ten-of-your-own-invoices)).
 - **A statement, a quote, a locked or damaged file, the same invoice twice:** the page says so.
 - **Their file stays on this computer**, even after **Start the demo again**. If it is a real invoice, close AP Coder and
   delete the `APCoder-demo` folder after the meeting.
@@ -46,7 +45,6 @@ with an invoice open, so talk from the queue.
 - **Approved with the wrong account:** **Undo** (top right), click the wrong account on its line, type 6010, press Enter, approve again.
 - **Anything looks wrong:** **Start the demo again**, **OK**, and go on from step 1. (On an invoice, **Queue** brings the menu back.)
 - **The page doesn't open:** go to the address in the black window (usually http://127.0.0.1:8501). Still nothing: close the black window, double-click `demo.bat` again.
-- **It opens with other invoices, or a longer menu:** an earlier demo's folder. Close the window, delete `APCoder-demo` in your
-  user folder, and start it again.
+- **It opens with other invoices, or a longer menu:** close the window, delete `APCoder-demo` in your user folder, start again.
 
 Your own AP Coder and its data are never touched: the demo keeps to its `APCoder-demo` folder.

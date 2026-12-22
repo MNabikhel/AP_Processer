@@ -165,5 +165,5 @@ def start_again(store: Store, actor: str) -> None:
     first = sorted(store.backup_dir().glob(f"ap_coder-*-{START}.db"))
     if not first:
         raise ValueError("the demo's starting point is not in its backups folder: close AP Coder, delete the "
-                         "APCoder-demo folder and start the demo again")  # fmt: skip
+                         f"{store.path.parent.name} folder and start the demo again")  # fmt: skip
     store.restore_state(first[0], keep_accounts=True, actor=actor)

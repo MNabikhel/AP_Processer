@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{# How the reading did (pages/reading_report.py): the whole report, then the counts alone, to pass on. #}
+{% block head %}<link rel="stylesheet" href="{{ static_url('/static/analytics.css') }}">
+<link rel="stylesheet" href="{{ static_url('/static/settings.css') }}">{% endblock %}
+{% block header %}
+<header class="apc-head apc-anim"><div>
+  {{ ui.breadcrumbs(["AP Coder"]) }}
+  <h1 class="apc-title">How the reading did</h1>
+  <div class="apc-sub">What AP Coder read on your invoices, against what you approved. Worked out on this computer; nothing is sent.</div>
+</div></header>
+{% endblock %}
+{% block content %}
+{% macro left_out() %}{% if r.left_out.samples or r.left_out.unopened %}
+<p class="muted">Not counted:
+  {%- if r.left_out.samples %} {{ r.left_out.samples | plural("made-up sample invoice") }}{% endif %}
+  {%- if r.left_out.samples and r.left_out.unopened %}, and{% endif %}
+  {%- if r.left_out.unopened %} {{ r.left_out.unopened | plural("invoice") }} approved without anybody opening {{ "it" if r.left_out.unopened == 1 else "them" }}{% endif %}.</p>
+{% endif %}{% endmacro %}
+{% if not r.invoices %}
+<section class="card">{{ ui.empty_state("No invoices of your own yet", "Add some of your invoices, check each one against the page and approve it: the report shows here.") }}
+  {{ left_out() }}</section>
+{% else %}
+<section class="card">
+  <p class="an-say">{{ r.invoices | plural("approved invoice") }}: <b>{{ silent | plural("value") }}</b> corrected though shown as sure.</p>
+  <p class="muted">Shown as sure: its mark was Verified or Likely, or nothing asked you to look at it.</p>
+  <div class="table-wrap"><table class="apc-table an-stack">
+    <thead><tr><th>Value</th>{% for words in outcomes.values() %}<th>{{ words }}</th>{% endfor %}</tr></thead>
+    <tbody>
+      {% for name, count in r.fields.items() %}
+      <tr><td class="w"><b>{{ labels[name] }}</b></td>
+        {% for key, words in outcomes.items() %}<td data-label="{{ words }}">{{ count[key] }}{% if key == "accepted" and share(count, r.invoices) %} <span class="muted small">{{ share(count, r.invoices) }}</span>{% endif %}</td>{% endfor %}</tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <p><b>Accepted is not proven right.</b> It means that nobody corrected the value: a mistake you did not notice is counted there too.</p>
+  {% if r.invoices < fewest %}<p class="muted">Fewer than {{ fewest }} invoices: too few for a percentage.</p>{% endif %}
+  <p class="muted">A name or number written
+    another way (capitals, spaces, Ltd.) is not a correction. Lines: {{ r.lines.added }} added by you, {{ r.lines.removed }} removed,
+    {{ r.lines.amounts }} with another amount.</p>
+  <p class="muted">Reading: {% if r.read[1] %}{{ "%.1f" | format(r.read[0]) }} seconds in all for {{ r.read[1] | plural("invoice") }}{% else %}not timed{% endif %}.
+    On the review screen: {% if r.screen[1] %}{{ spell(r.screen[0]) }} in all for {{ r.screen[1] | plural("invoice") }}{% else %}not timed (only the demo and the folder for your own invoices time it){% endif %}.</p>
+  {{ left_out() }}
+</section>
+{% if r.corrections %}
+<section class="card" id="corrections">
+  <h4>What was corrected</h4>
+  <p class="muted">The ones shown as sure come first. This list stays here: it is not in the counts below.</p>
+  <div class="table-wrap"><table class="apc-table an-stack">
+    <thead><tr><th>Invoice</th><th>Value</th><th>Read</th><th>Approved</th><th></th></tr></thead>
+    <tbody>
+      {% for c in r.corrections %}
+      <tr data-outcome="{{ c.outcome }}"><td class="w"><a href="/review/{{ c.id }}">{{ c.vendor }}</a><div class="muted small">{{ c.number }}</div></td>
+        <td data-label="Value">{{ c.label }}{% if c.line is not none %} {{ c.line }}{% endif %}</td>
+        <td class="w" data-label="Read">{{ c.read or "blank" }}</td><td class="w" data-label="Approved">{{ c.approved or "blank" }}</td>
+        <td class="w">{{ ui.pill(outcomes[c.outcome], tones[c.outcome]) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+<section class="card" id="pass-on">
+  <div class="card-head"><div>
+    <h4>The counts, to pass on</h4>
+    <p class="muted">This is all of it, counts only: no supplier, invoice number, amount, account, date, file name or time.
+      AP Coder sends it nowhere: copy it or save it, and pass it on yourself if you want to.</p></div>
+    <div class="row"><button type="button" class="btn" data-copy-from="reading-counts"><span class="ms" aria-hidden="true">content_copy</span>Copy</button>
+      <a class="btn" href="/reading-report/counts.txt"><span class="ms" aria-hidden="true">download</span>Save as a file</a></div>
+  </div>
+  <textarea id="reading-counts" class="hp-report" rows="{{ text.splitlines() | length + 1 }}" readonly aria-label="The counts, to pass on">{{ text }}</textarea>
+</section>
+{% endif %}
+{% endblock %}
+{% block scripts %}<script type="module" src="{{ static_url('/static/js/help.js') }}"></script>{% endblock %}

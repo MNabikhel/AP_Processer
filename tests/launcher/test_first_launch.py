@@ -242,6 +242,15 @@ def test_the_demos_first_start_says_what_happens_how_long_and_what_to_do(launch,
         launch.release_lock()
 
 
+@pytest.mark.parametrize("windows, name", [(True, "scripts\\my_invoices.bat"), (False, "scripts/my_invoices.command")])
+def test_ones_own_invoices_are_started_again_from_their_own_file(launch, monkeypatch, windows, name):
+    """B-4451: started by scripts/my_invoices, every message named the demo's file, which opens the made-up invoices."""
+    monkeypatch.setattr(launch, "WINDOWS", windows)
+    monkeypatch.setenv("AP_DEMO", "1")
+    monkeypatch.setenv("AP_MY_INVOICES", "1")
+    assert launch.launcher_name() == name and name in launch.network_advice()
+
+
 @pytest.mark.parametrize("windows, name", [(True, "scripts\\demo.bat"), (False, "scripts/demo.command")])
 def test_a_demo_that_stops_names_the_demos_own_file_to_start_again(launch, monkeypatch, capsys, windows, name):
     """B-4321: the demo's messages said "double-click APProcessor.bat again", which opens the person's own AP Coder on
