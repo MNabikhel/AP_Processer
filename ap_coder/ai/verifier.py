@@ -72,8 +72,13 @@ NO_THINKING_CODE = "VERIFIER_NO_THINKING"  # it agreed, asked to answer at once:
 WAITING_FOR_REVIEWER = f"waiting for the {NAME}: approved once it agrees"
 WARNING, INFO = "warning", "info"
 
+# What the document is, by the sign of its total: no field of the coding, asked all the same. A credit entered as an
+# invoice to pay has every digit right and its sign wrong.
+DOCUMENT, CREDIT_NOTE, INVOICE = "document", "credit note", "invoice"
+
 # What it checks, with the names a clerk knows them by.
 FIELDS: dict[str, str] = {
+    DOCUMENT: "document type",
     "vendor_name": "vendor", "invoice_number": "invoice number", "invoice_date": "invoice date",
     "due_date": "due date", "po_number": "PO number", "currency": "currency",
     "gst_hst_registration_number": "GST/HST number", "qst_registration_number": "QST number",
@@ -91,6 +96,11 @@ SYSTEM = (
     "disagree, write in on_page the value as the invoice shows it; when the field is not on the pages, agree only if "
     "the value entered is empty. vendor is the company that issued the invoice, never the customer it is billed or "
     "shipped to.\n"
+    "document is what the pages are, whatever sign the amounts carry: an invoice (the vendor asks to be paid) or a "
+    "credit note (the vendor gives money back: titled credit note, credit memo, note de crédit or avoir, or its own "
+    "total is negative). Decide it from the title and the words on the pages, before you look at what was entered; an "
+    "invoice that takes an earlier credit off is still an invoice. When you disagree, write invoice or credit note in "
+    "on_page.\n"
     "For each line you are asked about: say whether its description and amount are on the pages as entered, and "
     "whether its GL account plausibly fits what was bought (agree false if not, with the reason).\n"
     "Check the arithmetic and Canadian sales tax: the lines add up to the subtotal; each tax is its rate on the lines "
@@ -128,6 +138,13 @@ PAGES_GIVEN = (
     "cannot find on the pages you have may be on a page you were not given: it is not shown, not wrong. For such an "
     "item set not_shown true (its agree is then ignored) and say so in the reason; it does not count against "
     "confident. Set agree false only when the pages you have show something else than was entered."
+)
+
+
+# Said of the fields two readings of the page differ on (``look_first``): where to look, never what either one read.
+LOOK_FIRST = (
+    "Two readings of the pages differ on these, so look at them first, where they are printed, and read each one "
+    "character by character before you compare it with what was entered: {places}."
 )
 
 
@@ -311,11 +328,19 @@ def _shown(value: Any) -> Any:
     return value if value not in (None, "") else ""
 
 
+def entered(output: dict[str, Any], name: str) -> Any:
+    """What was entered for one of ``FIELDS``: what the document is, by its total's sign, else the field's value."""
+    if name != DOCUMENT:
+        return output.get(name)
+    total = output.get("grand_total")
+    return CREDIT_NOTE if isinstance(total, (int, float)) and total < 0 else INVOICE
+
+
 def proposal(output: dict[str, Any], vendor: dict[str, Any] | None, gl_names: dict[str, str] | None = None
              ) -> dict[str, Any]:  # fmt: skip
     """Everything AP Coder proposes for the invoice, as the reviewer is shown it."""
     gl_names = gl_names or {}
-    out: dict[str, Any] = {"fields": {name: _shown(output.get(name)) for name in FIELDS}}
+    out: dict[str, Any] = {"fields": {name: _shown(entered(output, name)) for name in FIELDS}}
     out["lines"] = [
         {"line_number": li.get("line_number"), "description": str(li.get("description") or "")[:DESCRIPTION_CHARS],
          "quantity": li.get("quantity"), "unit_price": li.get("unit_price"), "amount": _shown(li.get("amount")),
@@ -349,7 +374,8 @@ def proposal(output: dict[str, Any], vendor: dict[str, Any] | None, gl_names: di
 
 def digest(output: dict[str, Any]) -> str:
     """Which proposal a review was of: a new reading (the page reader's) that changed it is reviewed again."""
-    keep = {k: output.get(k) for k in (*FIELDS, "line_items", "tax_lines", "ship_to_province")}
+    fields = [name for name in FIELDS if name != DOCUMENT]  # (what the document is follows from its total)
+    keep = {k: output.get(k) for k in (*fields, "line_items", "tax_lines", "ship_to_province")}
     return hashlib.sha256(json.dumps(keep, sort_keys=True, default=str).encode()).hexdigest()[:16]
 
 
@@ -363,10 +389,12 @@ def question(shown: dict[str, Any], fields: list[str], lines: list[int], earlier
     """The user message's text: what to check (all of it, or what it disputed), and its own earlier answers."""
     ask = {"fields": {f: shown["fields"].get(f, "") for f in fields},
            "lines": [li for li in shown["lines"] if li.get("line_number") in lines]}  # fmt: skip
-    context = {k: v for k, v in shown.items() if k not in ("fields", "lines", "pages")}
+    context = {k: v for k, v in shown.items() if k not in ("fields", "lines", "pages", "look_first")}
     given = shown.get("pages")  # {"given": [1, 4, 9], "count": 9} when it is not shown every page
+    look = [f"{FIELDS[f]}{where}" for f, where in (shown.get("look_first") or {}).items() if f in fields]
     text = ["Check this invoice against its pages (the images below).",
             *([PAGES_GIVEN.format(given=said_numbers(given["given"]), count=given["count"])] if given else []),
+            *([LOOK_FIRST.format(places="; ".join(look))] if look else []),
             "What was entered, to check:", json.dumps(ask, ensure_ascii=False, indent=1),
             "For reference (the taxes, the vendor list's record of the vendor, the math worked out again, and AP's "
             "lessons for this vendor):",
@@ -613,7 +641,7 @@ def issues(result: dict[str, Any] | None, output: dict[str, Any] | None = None) 
         from ..capture.normalize import normalize_value
 
         fields = {f: v for f, v in fields.items()
-                  if normalize_value(f, output.get(f)) == normalize_value(f, v.get("value"))}  # fmt: skip
+                  if normalize_value(f, entered(output, f)) == normalize_value(f, v.get("value"))}  # fmt: skip
     lines = result.get("lines") or {}
     seen = result.get("lines_seen") or {}
     if output is not None and seen:  # a disputed line the clerk has changed since is no longer reported (B-1527)
@@ -639,17 +667,19 @@ def issues(result: dict[str, Any] | None, output: dict[str, Any] | None = None) 
 
 
 def mark_capture(capture: Any, result: dict[str, Any]) -> list[str]:
-    """The fields it disputed are Check in the capture, with what it read as a reader of its own. Returns them."""
+    """The fields it disputed are Check in the capture, with what it read as a reader of its own (what the document is:
+    the total, whose sign says it). Returns them."""
     from ..capture.types import CHECK
 
     marked = []
     for name, v in (result.get("fields") or {}).items():
-        field = (getattr(capture, "fields", None) or {}).get(name)
+        field = (getattr(capture, "fields", None) or {}).get("grand_total" if name == DOCUMENT else name)
         if field is None:
             continue
         field.status = CHECK
         seen = str(v.get("on_page") or "")
-        field.sources = {**(field.sources or {}), (f"other:{seen}" if seen else READER): READER}
+        if name != DOCUMENT:  # ("credit note" is no reading of the total)
+            field.sources = {**(field.sources or {}), (f"other:{seen}" if seen else READER): READER}
         note = f"{NAME} reads {seen or 'it differently'}" + (f": {v['reason']}" if v.get("reason") else "")
         field.reasons = [*(field.reasons or []), note[:200]]
         marked.append(name)
@@ -782,16 +812,50 @@ def _taken_over(iid: int) -> Outcome:
     return Outcome(iid, "skipped", message)
 
 
-def busiest_page(capture: Any) -> int | None:
-    """The page with the most line items in an invoice's reading (the first of them when several have as many);
-    None when no line was read on a page."""
+def _as_read(capture: Any) -> Any:
+    """An invoice's stored reading as a ``CaptureResult``; None with none, or one an older build kept."""
     from ..capture.types import CaptureResult
 
     if not capture:
         return None
     try:
-        read = capture if isinstance(capture, CaptureResult) else CaptureResult.from_dict(capture)
-    except Exception:  # noqa: BLE001 - an older capture: the first and last pages are enough
+        return capture if isinstance(capture, CaptureResult) else CaptureResult.from_dict(capture)
+    except Exception:  # noqa: BLE001 - an older capture
+        return None
+
+
+def look_first(capture: Any, pages: list[int]) -> dict[str, str]:
+    """{field: where it is printed, " (page 1, bottom right)"} of the fields two readers of an invoice's ``pages`` read
+    differently, and of what the document is when its sign is in doubt: where the reviewer looks first. Not what was
+    read nor by whom: it is to read the spot itself, not to choose between the two."""
+    from ..capture import SIGN_CHECK
+    from ..capture.types import CHECK
+
+    read = _as_read(capture)
+    if read is None:
+        return {}
+    out: dict[str, str] = {}
+    if any(c.get("code") == SIGN_CHECK for c in read.checks) and 1 in pages:
+        out[DOCUMENT] = " (its title, page 1)"
+    for name in FIELDS:
+        field = read.fields.get(name)
+        if field is None or field.status != CHECK or not field.boxes or field.boxes[0].page not in pages:
+            continue
+        others = {who for key, readers in field.sources.items() if key.startswith("other:")
+                  for who in str(readers).split(", ")}  # fmt: skip
+        if others - set(field.sources):  # a reader that did not read the value chosen read another
+            box = field.boxes[0]
+            down = "top" if box.cy < 1 / 3 else "middle" if box.cy < 2 / 3 else "bottom"
+            across = "left" if box.cx < 1 / 3 else "centre" if box.cx < 2 / 3 else "right"
+            out[name] = f" (page {box.page}, {down} {across})"
+    return out
+
+
+def busiest_page(capture: Any) -> int | None:
+    """The page with the most line items in an invoice's reading (the first of them when several have as many);
+    None when no line was read on a page."""
+    read = _as_read(capture)
+    if read is None:
         return None
     pages = Counter(item.boxes[0].page for item in read.line_items if item.boxes)
     return min(pages, key=lambda page: (-pages[page], page)) if pages else None
@@ -876,6 +940,8 @@ def _verify(settings: Any, store: Any, row: dict[str, Any], cfg: ReviewerSetting
         shown["lessons"] = learned
     if count > len(images):  # a long invoice: it is told which pages it has
         shown["pages"] = {"given": [image.page_number for image in images], "count": count}
+    if look := look_first(store.get_capture(iid), [image.page_number for image in images]):
+        shown["look_first"] = look  # where two readers differ: it looks there first, not told what they read
     ask = ask_model(coder, images, seconds_left=lambda: budget - (clock() - started), not_shown="pages" in shown,
                     thinking=cfg.thinking)  # fmt: skip
     from . import local_llm

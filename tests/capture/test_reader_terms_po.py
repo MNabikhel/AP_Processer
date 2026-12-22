@@ -178,6 +178,10 @@ def test_days_in_a_note_that_is_not_the_terms_are_not_read_as_terms(tmp_path, no
             ],
             "B123456789",
         ),
+        # A construction supplier's words for the customer's order.
+        ([(60, 140, "Customer Ref."), (200, 140, "24435-090")], "24435-090"),
+        ([(60, 140, "Réf. client"), (200, 140, "PO-32271")], "PO-32271"),
+        ([(60, 140, "V/Réf. : 4500437916")], "4500437916"),
         # The label in the middle of a line, after the customer's name or in a sentence.
         ([(60, 140, "York University Purchase Order Number: PO12345")], "PO12345"),
         ([(60, 140, "Rechnung gemäß Bestellung Nr. 2026-471331 vom 01.09.2026.")], "2026-471331"),
@@ -201,6 +205,12 @@ def test_the_customers_order_number_under_other_labels_is_read_for_a_person_to_c
 )
 def test_no_order_number_is_made_up_from_a_label_without_one(tmp_path, lines):
     assert _read(_pdf(tmp_path, _HEAD + lines + _TABLE))["po_number"].value is None
+
+
+@pytest.mark.parametrize("label", ["Buyer's Order No.", "Votre no de commande", "V/Commande", "N° de commande client"])
+def test_the_buyers_order_number_is_the_po(tmp_path, label):
+    lines = [(60, 140, label), (200, 140, "A81241"), (60, 155, "Job No."), (200, 155, "26154")]
+    assert _read(_pdf(tmp_path, _HEAD + lines + _TABLE))["po_number"].value == "A81241"
 
 
 def test_a_po_label_wins_over_your_reference(tmp_path):

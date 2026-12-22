@@ -979,7 +979,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-demo:
-    # D-442: the live demo as a presenter gives it, docs/DEMO_RUN_SHEET.md: GitHub's ZIP unzipped into a folder with a
+    # D-444: the live demo as a presenter gives it, docs/DEMO_RUN_SHEET.md: GitHub's ZIP unzipped into a folder with a
     # space and an accent, scripts\demo.bat started on an empty user folder (it sets AP Coder up and opens the
     # browser), closed; then started again with the internet cut off, and the run sheet clicked in Chromium twice, with
     # "Start the demo again" between. The logic is in scripts/ci/demo_walk.py (it runs on Linux too); its pictures, the

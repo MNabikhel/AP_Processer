@@ -293,7 +293,7 @@ def test_ci_runs_the_prototype_guides_first_day_on_windows_through_the_launcher(
 
 @needs_ci
 def test_ci_gives_the_demo_on_windows_as_its_run_sheet_says():
-    """D-442: a job starts scripts/demo.bat there as a presenter does, never set up before and with no AP Coder setting
+    """D-444: a job starts scripts/demo.bat there as a presenter does, never set up before and with no AP Coder setting
     to help it, and clicks through docs/DEMO_RUN_SHEET.md; every button and page scripts/ci/demo_walk.py clicks is named
     in the run sheet, so the two can't part ways."""
     job = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["windows-demo"]

@@ -78,6 +78,7 @@ _CURRENCY_WORDS = re.compile(r"\b(CAD|USD|EUR|GBP|CDN|CA\$|US\$|C\$)\b", re.I)
 # with four ("1234.5678" and "12,345.6789" too: four decimals are never thousands). A credit's "CR" may follow a
 # stray point on a scan ("392.99.CR"). Cents may be printed without the leading zero ("$.65", "-.50"), never after a
 # word or another number ("No.12", "1.234.56").
+# (a minus after the amount: "151.71-", and with the line's tax code after it, "151.71- G")
 _AMOUNT = re.compile(
     r"""(?P<neg1>\((?=\s*(?:[$€£]\s*)?\.?\d)|(?<![-−–])[-−–](?=(?:[$€£]\s*)?\.?\d))?
         \s*(?:[$€£]\s*)?
@@ -90,7 +91,7 @@ _AMOUNT = re.compile(
           |0[.,]\d{1,4}
           |(?<![\w.,])\.\d{2}(?![\d.,])
           |\d+(?:[.,]\d{1,2})?)
-        \s*(?:[$€£])?\s*(?P<neg2>\)|-(?!\s*\w)|\.?(?i:cr)\b)?""",
+        \s*(?:[$€£])?\s*(?P<neg2>\)|-(?!\s*\w)|(?<=[.,]\d\d)-(?=\s*[EGHPQTXZ]{1,3}\s*$)|\.?(?i:cr)\b)?""",
     re.X,
 )
 # One space group ("1 050.00", "1 234"): 1,050.00, or a quantity 1 set close to a price 50.00.

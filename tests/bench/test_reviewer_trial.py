@@ -96,11 +96,11 @@ def test_the_set_is_the_same_for_a_seed_and_each_kind_is_planted(tmp_path, cases
         assert shown["math"], case.id  # the app's own math rows are in every prompt
         wrong = [r for r in shown["math"] if r.startswith("WRONG")]
         if planted is None:  # clean: entered as printed, and it all adds up
-            assert {f: entered.get(f) for f in on_page} == on_page and not wrong, case.id
+            assert {f: verifier.entered(entered, f) for f in on_page} == on_page and not wrong, case.id
         elif planted["printed"]:  # the invoice itself is wrong, entered as printed
-            assert {f: entered.get(f) for f in on_page} == on_page, case.id
+            assert {f: verifier.entered(entered, f) for f in on_page} == on_page, case.id
         else:  # entered unlike the page
-            assert {f: entered.get(f) for f in on_page} != on_page or planted["line"], case.id
+            assert {f: verifier.entered(entered, f) for f in on_page} != on_page or planted["line"], case.id
     by_kind = {c.truth["planted"]["kind"]: c.truth for c in cases if c.truth.get("planted")}
     assert any(r.startswith("WRONG") for r in verifier.proposal(by_kind["total"]["entered"], None)["math"])
     line = by_kind["line_math"]["entered"]["line_items"][by_kind["line_math"]["planted"]["line"] - 1]

@@ -47,11 +47,12 @@ from .reader import (
     listed_items,
     read_fields,
     read_line_items,
+    sign_read_differently,
     sign_to_confirm,
     without_account_rows,
     without_balances,
 )
-from .reader.progress import layout_rows, read_progress
+from .reader.progress import progress_billing
 from .types import (
     AMOUNT_FIELDS,
     BESIDE_ANOTHER_LABEL,
@@ -582,6 +583,9 @@ def account_balance_check(layout: DocLayout, fields: dict[str, FieldResult]) -> 
                       "no charge of this invoice; check that the total is this invoice's alone"}  # fmt: skip
 
 
+_ASKED_TO_PAY = re.compile(
+    r"(?:TOTAL|AMOUNT|BALANCE)[^\d]{0,20}\s(?:DUE|PAYABLE)\b|(?:TOTAL|MONTANT|SOLDE)\s+(?:[AÀ]\s+PAYER|D[UÛ])\b"
+)
 CURRENCY_CHECK = "CURRENCY_OF_TOTAL"  # the page's amounts say another currency than the one read (``currency_check``)
 
 
@@ -633,8 +637,9 @@ def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[st
     printed with another currency's code ("Total CAD 1,130.00"), or all that says the currency read is an amount the
     total may convert to ("Amount in USD (for reference only): 824.82", its total 1,130.00; ``CONVERTED_FROM_CAD``).
     Where the page says that currency of the invoice too ("All amounts in USD", ``_states_currency``; "Total USD"), an
-    amount in it is one more amount: a balance after a deposit, a contract's price. The currency stays as read: no
-    words tell which is right (a warning, ``bridge.review_issues``). None when nothing contradicts it."""
+    amount in it is one more amount: a balance after a deposit, a contract's price. Or the page asks for an amount in
+    another currency than the total read ("Total USD 250.00 | Total amount payable CAD 345.30"). The currency stays as
+    read: no words tell which is right (a warning, ``bridge.review_issues``). None when nothing contradicts it."""
     read, total = fields.get("currency"), fields.get("grand_total")
     if read is None or total is None or not read.value or not isinstance(total.value, (int, float)) or not total.value:
         return None
@@ -664,6 +669,13 @@ def currency_check(layout: DocLayout, fields: dict[str, FieldResult]) -> dict[st
                 return {**check, "detail": f"the currency read is {said}, but the total of {due:,.2f} is marked "
                                            f"{codes[0]}: check which currency the invoice is billed in"}  # fmt: skip
             confirmed = confirmed or codes == [said]
+        # "TOTAL INVOICE AMOUNT PAYABLE | CAD | 345.30" under a total of US$ 250.00: what the page asks for.
+        asked = " ".join([text, *(o.text.upper() for o in beside(page, line)[1])])
+        if _ASKED_TO_PAY.search(text) and not (_FOR_REFERENCE.search(asked) or _EXCHANGE.search(asked)):
+            codes, amounts = _codes_in_order(asked), _amounts(asked)
+            if len(codes) == 1 and codes[0] != said and len(amounts) == 1 and abs(amounts[0] - due) >= 0.005:
+                return {**check, "detail": f"the page asks for {amounts[0]:,.2f} {codes[0]}, but the total read is "
+                                           f"{due:,.2f} {said}: check which of the two to pay"}  # fmt: skip
         for code, end in currency_statements(text):
             if code != said:
                 continue
@@ -963,7 +975,7 @@ def _held_back_total(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
     before the holdback, the work this period and its taxes, which the coding takes (D-274), printed or not. Whether it
     or the amount due after the holdback is posted is AP's call, so a person checks it, as a total printed above a
     holdback is (D-47, B-2492, B-2946). One read as that keeps its reading."""
-    progress = read_progress(layout_rows(layout))
+    progress = progress_billing(layout)
     if not progress or not progress["adds_up"] or progress["release"] or not (progress["holdback"] or 0) > 0:
         return
     total = round(progress["this_period"] + sum(progress["taxes"].values()), 2)
@@ -973,6 +985,15 @@ def _held_back_total(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
     if TAKEN_OFF_REASON not in fr.reasons:
         fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
         fr.reasons.append(TAKEN_OFF_REASON)
+
+
+def _sign_in_doubt(layout: DocLayout, page_text: list[str] | None) -> str:
+    """Why a person confirms whether the document is a credit ("" when nothing says so): the page's own titles, or the
+    page reader's transcription titled otherwise than the page's words were read."""
+    from .transcript import layout_from_transcript
+
+    said = sign_to_confirm(layout)
+    return said or (sign_read_differently(layout, layout_from_transcript(page_text)) if page_text else "")
 
 
 def _coarse_scan(layout: DocLayout, fields: dict[str, FieldResult]) -> None:
@@ -1087,8 +1108,8 @@ def analyze(path: str | Path, *, di_raw: dict[str, Any] | None = None, ai_values
             if positive and fr.status not in (CHECK, MISSING):
                 fr.status, fr.confidence = CHECK, min(fr.confidence, 0.6)
                 fr.reasons.append("read as a positive amount on a credit note: check its sign on the page")
-    sign = "" if credit else sign_to_confirm(layout)
-    if sign:  # titled both invoice and credit, or by a credit-like title not known: read as printed, for a person
+    sign = _sign_in_doubt(layout, page_text if "vlm" in sources else None)
+    if sign:  # titled both invoice and credit, by a credit-like title not known, or read differently: for a person
         checks.append({"code": SIGN_CHECK, "ok": True, "fields": [], "severity": "warning", "detail": sign})
     _held_back_total(layout, fields)
     balance = account_balance_check(layout, fields)

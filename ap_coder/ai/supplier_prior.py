@@ -64,6 +64,7 @@ from ..core.reference_data import UNASSIGNED, ReferenceData
 from ..core.schema import decided
 from ..core.store.journal import supplier_key
 from .line_match import PREFIX, Index, keys, similarity, word_match
+from .purchase_kinds import kinds
 
 JOURNAL_WEIGHT = 1.0  # a coding line of the journal (or of imported past coding, or approved in bulk)
 AGE_HALVES = 12  # months: a journal line counts half as much for each this many it is older than the latest G/L date
@@ -77,10 +78,12 @@ SURE_LINES = 3  # ...and the supplier has this many lines at least
 W_REMARK = 3.0  # to the remarks AP wrote for the account
 W_NAME = 2.0  # to the account's own name
 W_LINE = 4.0  # to the invoice lines AP approved to the account here (the supplier's own wording)
+AMOUNTS_KEPT = 100  # different amounts of a supplier's lines in the journal kept, the latest
 NAME_CUT = 26  # characters of a supplier's name the journal prints
 REMARKS_KEPT = 3  # shapes of remark kept for an account, the commonest
 TEXTS_KEPT = 24  # different remarks (and approved lines) of an account a new line is compared with
 SAID_ALIKE = 0.2  # a likeness from which the words are named in the reason
+TITLE_SAYS = 0.5  # what a kind of purchase only the title above an account says counts for (``kinds_named``)
 DISTINCT = 3  # a word the names of more accounts (or business units) than this have says little of any one of them
 UNIT_WORD_LINES = 2  # lines of one business unit a word of the supplier's remarks is on, to tell the unit (D-226)...
 # ...and a word of the journal's remarks for this share of its GL codes, and as many as this at least (the made-up
@@ -208,6 +211,9 @@ class Prior:
     # A word of AP's remarks for the supplier that only one of its business units' lines have, on ``UNIT_WORD_LINES``
     # lines at least ("4410 Alder" on Facilities alone): what tells a unit apart when the line says it (D-226).
     unit_words: Mapping[str, str] = field(default_factory=dict)
+    # An amount of the supplier's lines in the journal, in cents -> {account: lines of it}: the rent, a phone plan and a
+    # lease are the same amount every month
+    amounts: Mapping[int, Mapping[str, int]] = field(default_factory=dict)
     # A supplier the journal does not have: the journal as a whole, what it is offered from (``from_book``, D-226).
     book: Book | None = field(default=None, compare=False, repr=False)
     # Several suppliers in use go by the name, and nothing says which it is: what was approved here under the name is
@@ -526,6 +532,7 @@ class _Counted:
         self.vouchers: dict[Any, int] = {}  # a journal voucher -> its coding lines
         self.words: dict[str, Counter[str]] = {}  # a word -> {account: lines with it}
         self.latest: tuple[int, str, str] = (0, "", "")  # the latest line a person approved: (id, account, day)
+        self.amounts: dict[int, Counter[str]] = {}  # an amount in cents -> {account: lines}, the latest used last
 
     def said(self, pair: tuple[str, str], text: Any, lines: int = 1) -> None:
         for word in keys(str(text or "")):
@@ -547,6 +554,9 @@ class _Counted:
                 use.ledgers[(clean(line["subledger"]), clean(line.get("subledger_type")))] += 1
             if line.get("units"):
                 use.units.add(float(line["units"]))
+            if cents := round(100 * float(line["amount"] or 0)):
+                same = self.amounts[cents] = self.amounts.pop(cents, None) or Counter()
+                same[join_account(*pair)] += 1
             shape = remark_shape(line["remark"])
             if shape:
                 use.shapes[shape] += 1
@@ -681,6 +691,8 @@ def _built(number: str, name: str, found_by: str, note: str, lines: list[dict[st
         word_lines={w: dict(c) for w, c in counted.words.items()},
         word_weight={w: 1.0 / len(c) for w, c in counted.words.items() if len(c) > 1},
         recent=_aged(counted.uses.values(), weight),
+        amounts={cents: dict(c) for cents, c in list(counted.amounts.items())[-AMOUNTS_KEPT:]}
+        if len(counted.uses) > 1 else {},  # (with one account an amount tells nothing apart)
     )  # fmt: skip
 
 
@@ -893,6 +905,24 @@ def names_with(reference: ReferenceData) -> Mapping[str, int]:
         return Counter(word for _, listed in _listed_names(reference).values() for word in keys(listed))
 
     return _kept(("names with", id(table)), weakref.ref(table), read)
+
+
+def kinds_named(reference: ReferenceData) -> tuple[Mapping[str, Mapping[str, float]], Mapping[str, float]]:
+    """({a kind of purchase (``purchase_kinds``): {a GL code whose name says it: 1.0, or ``TITLE_SAYS`` when only the
+    title account above it does}}, {a kind: what it counts for, 1 over the accounts whose name says it}), worked out
+    once for a list: "Courier - Domestic" is courier and parcels, and postage only by its title "Postage & Courier"."""
+    table = reference.chart_of_accounts
+
+    def read() -> tuple[Mapping[str, Mapping[str, float]], Mapping[str, float]]:
+        found: dict[str, dict[str, float]] = {}
+        for code, (name, listed) in _listed_names(reference).items():
+            own = kinds(keys(name))
+            for kind in {*own, *kinds(keys(listed))}:
+                found.setdefault(kind, {})[code] = 1.0 if kind in own else TITLE_SAYS
+        return found, {kind: 1.0 / max(1, sum(1 for says in codes.values() if says == 1.0))
+                       for kind, codes in found.items()}  # fmt: skip
+
+    return _kept(("kinds named", id(table)), weakref.ref(table), read)
 
 
 # --- A supplier the journal does not have: the journal as a whole (D-226) -----------------------------------------

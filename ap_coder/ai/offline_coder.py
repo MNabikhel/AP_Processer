@@ -25,7 +25,7 @@ from ..capture.bridge import TAX_FIELD, printed_taxes, said_pages, vendor_record
 from ..capture.confidence import apply_supplier_record, reading_confidence
 from ..capture.reader import us_address
 from ..capture.reader.patterns import OUR_NAMES
-from ..capture.reader.progress import PROGRESS_LINE, layout_rows, read_progress
+from ..capture.reader.progress import PROGRESS_LINE, progress_billing
 from ..capture.types import LIKELY, QUANTITY_NOTE, VERIFIED, CaptureResult, DocLayout, Line
 from ..capture.workflow import (
     apply_header_lessons,
@@ -253,6 +253,14 @@ REMIT_BLOCK_LINES = 4
 _ATTENTION = re.compile(r"(?i)^\W*(?:attn|attention|(?:à|a)\s+l\W?\s*attention\s+de)\b")
 
 
+# Which job an invoice is for, as its header prints it: "Job No: 21061028", "Project: Harbour Annex", "Chantier 4410".
+# A label with nothing between it and a word ("Project management fee") is none.
+_JOB = re.compile(
+    r"(?i)(?<![^\W_])(?:job|project|projet|chantier|cost\s+cent(?:re|er)|centre\s+de\s+co[uû]ts?)\s*"
+    r"(?:(?:(?:name|nom|number|num[ée]ro|no|code)\b\.?|n[°º]\.?)\s*[:#]?|[:#]|(?=\d))\s*(\S.*)"
+)
+
+
 def addressed_to(text: str) -> str:
     """The lines of the page that say who an invoice is for: the address after a "Ship to" label
     (``ADDRESS_BLOCK_LINES`` at most, up to the next label) and each "Attn:" / "Attention:" line but one in the
@@ -268,6 +276,12 @@ def addressed_to(text: str) -> str:
         elif n <= ship or (n > other and _ATTENTION.search(line)):
             out.append(line)
     return "\n".join(out)
+
+
+def jobs_of(text: str) -> str:
+    """The jobs and projects the page names (``_JOB``), a line each: kept apart from ``addressed_to``, so a job of
+    the supplier's usual business unit never hides a ship-to that names another (``suggest._unless_another_unit``)."""
+    return "\n".join(job[0] for line in text.splitlines() if (job := _JOB.search(line)))
 
 
 # A customer's block labelled in other words than _CUSTOMER_LABEL's and _SHIP_LABEL's (``customer_block``, B-2792).
@@ -654,7 +668,8 @@ def credited_invoice(text: str) -> str:
 class _Evidence:
     """What an invoice's lines are coded from: the vendor, AP's approvals and the accounts; with a journal loaded
     the supplier's coding (``prior``); with a chart of accounts the cost centers the vendor's approved lines used
-    (``units``) and the invoice's ship-to and attention lines (``addressed``: ``addressed_to``)."""
+    (``units``), the invoice's ship-to and attention lines (``addressed``: ``addressed_to``) and the jobs it names
+    (``jobs``: ``jobs_of``)."""
 
     vendor: str
     feedback: list[dict[str, Any]]
@@ -664,6 +679,7 @@ class _Evidence:
     prior: Prior | None = None
     units: tuple[str, ...] = ()
     addressed: str = ""
+    jobs: str = ""
 
 
 def supplier_evidence(store: Any, vendor: Any, key: str, reference: ReferenceData,
@@ -724,7 +740,7 @@ def _coded_line(number: int, reading: tuple[str, float, float, float], ev: _Evid
     description, quantity, unit_price, amount = reading
     reference = ev.reference
     found = candidates(description, ev.vendor, ev.feedback, reference, OFFERED, ev.default_gl, ev.key, ev.prior,
-                       ev.units, ev.addressed)  # fmt: skip
+                       ev.units, ev.addressed, amount, ev.jobs)  # fmt: skip
     top = found[0] if found else None
     # Only a strong match codes the line; a weaker one is left for AP, suggested on the review screen.
     best = top if top is not None and top.auto else None
@@ -890,7 +906,7 @@ def code_from_capture(capture: CaptureResult, reference: ReferenceData, feedback
         subtotal = round(subtotal + tip[1], 2)
     company = companies.early(store, vendor, values.get("gst_hst_registration_number"), values.get("po_number"), text)
     prior, units = supplier_evidence(store, found or vendor, key, reference, company)
-    evidence = _Evidence(vendor, feedback, reference, default_gl, key, prior, units, addressed_to(text))
+    evidence = _Evidence(vendor, feedback, reference, default_gl, key, prior, units, addressed_to(text), jobs_of(text))
     hints: dict[int, str] = {}
     offered: dict[int, list[Candidate]] = {}
     worked = [li.quantity_from for li in readings]
@@ -967,7 +983,7 @@ def _progress_values(values: dict[str, Any], layout: DocLayout | None) -> tuple[
     printed (``reader.progress``, no release): the work this period the subtotal, each tax as printed and no other
     (it adds up without one: a supplier's template reading another layout's spot, B-2949), the total the one before
     the holdback (the work and the taxes), whatever totals the reader chose (its amount due is net of the holdback)."""
-    progress = read_progress(layout_rows(layout)) if layout is not None else None
+    progress = progress_billing(layout) if layout is not None else None
     if not progress or not progress["adds_up"] or progress["release"]:
         return values, None
     taxes = progress["taxes"]
@@ -1124,7 +1140,7 @@ def local_extraction(path: str | Path, layout: DocLayout | None = None) -> Extra
     ocr_conf = [w.conf for w in words if w.source == "ocr"]
     content = f"\n\n{PAGE_BREAK}\n\n".join("\n".join(line.text for line in page.lines) for page in layout.pages)
     return ExtractionResult(
-        progress=read_progress(layout_rows(layout)),  # a progress billing's amounts (D-274)
+        progress=progress_billing(layout),  # a progress billing's amounts (D-274)
         source=str(path),
         model_id=f"local-{layout.source}",
         content=content,

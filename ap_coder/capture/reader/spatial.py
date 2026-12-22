@@ -10,9 +10,12 @@ from ..normalize import (
     find_pst_numbers,
     find_qst_numbers,
     looks_like_money,
+    parse_dates,
 )
 from ..types import (
     AMOUNT_FIELDS,
+    DATE_FIELDS,
+    UNMEASURED,
     Box,
     Line,
     Reading,
@@ -33,6 +36,7 @@ from .labels import (
     _LabelHit,
 )
 from .values import (
+    _ANY_LABEL,
     _amounts_in,
     _boxes,
     _label_hits,
@@ -69,7 +73,31 @@ def _below(lines: list[Line], line: Line, label_box: Box) -> list[Line]:
         aligned = abs(other.box.x0 - label_box.x0) < 0.03 or abs(other.box.cx - label_box.cx) < 0.04
         if overlap > 0 or aligned:
             out.append(other)
-    return sorted(out, key=lambda ln: ln.box.y0)
+    out.sort(key=lambda ln: ln.box.y0)
+
+    def off(ln: Line) -> float:  # how far from standing under the label
+        b = ln.box
+        return min(abs(b.x0 - label_box.x0), abs(b.cx - label_box.cx), abs(b.x1 - label_box.x1))
+
+    # Of the values of one row, the one that stands under the label first: a wide one beside it ("Jul 03 - Aug 02, 2026"
+    # under "Billing period") may reach under the label too.
+    rows: list[list[Line]] = []
+    for ln in out:
+        if rows and abs(ln.box.cy - rows[-1][0].box.cy) < 0.006:
+            rows[-1].append(ln)
+        else:
+            rows.append([ln])
+    return [ln for row in rows for ln in sorted(row, key=off)]
+
+
+def _from_under(line: Line, label_box: Box) -> Line:
+    """The part of a header grid's row of values that starts where the label does, when the row was read as one line
+    ("2026-04-30 - 2026-05-30 03-Jun-2026" under "Service period | Date issued"); else the whole line."""
+    if line.box.x0 > label_box.x0 - 0.05:
+        return line
+    k = next((k for k, w in enumerate(line.words) if abs(w.box.x0 - label_box.x0) < 0.006), 0)
+    words = line.words[k:]
+    return Line(words, union_all([w.box for w in words]) or line.box, " ".join(w.text for w in words)) if k else line
 
 
 def _aligned(a: Box, b: Box) -> bool:
@@ -299,6 +327,36 @@ _TOTALS_ROW_FIELDS = (*AMOUNT_FIELDS,)
 COLUMN_GAP = 0.15  # a column of amounts ends at a gap taller than this (fraction of the page)
 
 _AMOUNT_PART = re.compile(r"^[$€£]?-?[\d.,]+\$?$|^[$€£]$")
+
+
+_BARE_TITLE = re.compile(
+    r"(?:(?:sales|tax|commercial)\s*)?(?:invoice|facture)|credit\s*(?:note|memo)|(?:note|avis)\s*de\s*credit"
+)
+
+_STREET_NUMBER = re.compile(r"\d{1,6}[A-Za-z]?")
+
+# The words after a street number: not "40921 Page 1", "40921 Net 30", "40921 Final", a weekday or a month, which follow
+# an invoice's number.
+_STREET_WORD = re.compile(
+    r"\s*,?\s+(?!(?:page|original|copy|copie|duplicata?|net|rev(?:ision|ised)?|of|account|due|customer|client|final|"
+    r"paid|draft|progress|project|projet|job|attn|terms|mon|tue|tues|wed|thu|thurs|fri|sat|sun|(?:mon|tues|wednes|thurs|"
+    r"fri|satur|sun)day|jan|feb|fev|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aout|"
+    r"sept?|oct|nov|dec)(?![a-z])|january|february|fevrier|march|april|avril|june|july|juillet|august|septemb|octob|"
+    r"novemb|decemb)(?=[a-z]{2})"
+)
+
+
+def _address_by_title(hit: _LabelHit, line: Line, got: Reading) -> bool:
+    """``got``, read from ``line`` under or beside a bare title ("INVOICE"), starts the supplier's address: a street
+    number or a postal code with words after it ("25 Kerrow Mill", "1200 Bay", "80331 München") that are no label
+    ("40921 Date: ..."), not the invoice's number."""
+    number = str(got.raw)
+    at = line.text.find(number)
+    if at < 0 or not _BARE_TITLE.fullmatch(hit.label_text.strip()) or not _STREET_NUMBER.fullmatch(number):
+        return False
+    after = plain(line.text[at + len(number) :])
+    word = _STREET_WORD.match(after)
+    return word is not None and not _ANY_LABEL.match(after, word.end())
 
 
 def _totals_heading_row(lines: list[Line], line: Line) -> bool:
@@ -572,7 +630,7 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
             continue  # "VAT 0% - export of goods outside the EU": a note about the tax, no amount of it
         inline = _value_reading(field, line, hit.end, 0.95 * hit.strength, "label-inline")
         if inline:
-            out.append(inline)
+            out.append(_maybe_a_phone(hit, inline))
             continue
         if field in ("invoice_number", "po_number") and _OWN_VALUE.match(rest):
             continue  # "NO.4 &6,": the label's value is printed after it and is no number; the next line's is not its
@@ -601,6 +659,9 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
             if got and _after_another_label(other, got):
                 got = None
                 break  # "Delivery Date: Sep 20, 2026": that label's value, not this one's
+            if got and _address_by_title(hit, other, got):
+                got = None
+                break
             if got:
                 got.score *= 1.0 - min(other.box.x0 - line.box.x1, 0.4) * 0.5
                 rightmost = _rightmost_tax(field, hit, lines, other) if field in _RIGHTMOST else None
@@ -632,10 +693,14 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
                     break  # the value of the label printed under it, not this one's
                 if _beside_a_label(lines, other, shaped=True):
                     break  # "Customer No: | C-10022" under the title: that label's value, not this one's (B-2623)
-                got = _value_reading(field, other, 0, 0.85 * hit.strength, "label-below")
+                row = _from_under(other, lb)
+                got = _value_reading(field, row, _date_under(field, row, lb), 0.85 * hit.strength, "label-below")
                 if got and _after_another_label(other, got):
                     got = None
                     break  # "Due Date: Upon Receipt" over "Delivery Date: Sep 20, 2026": not the due date
+                if got and _address_by_title(hit, other, got):
+                    got = None
+                    break
                 if got:
                     break
                 if _label_hits(other) or _LABEL_SHAPE.search(plain(other.text).strip()):
@@ -643,8 +708,27 @@ def _labelled(field_hits: list[_LabelHit], lines: list[Line], under: bool = Fals
         if got is None and field in _HEADER_IDS_AND_DATES:
             got = _far_right_header(field, hit, lines)
         if got is not None:
-            out.append(got)
+            out.append(_maybe_a_phone(hit, got))
     return out
+
+
+def _maybe_a_phone(hit: _LabelHit, got: Reading) -> Reading:
+    """``got``, for a person to check when it is ten digits in groups that start as a phone number does, under or beside
+    a bare title ("INVOICE" over "905-5550-142"): only a label that says number makes such a one the invoice's."""
+    if (_BARE_TITLE.fullmatch(hit.label_text.strip()) and re.fullmatch(r"\d{3}-\d+-\d+", str(got.raw))
+            and sum(c.isdigit() for c in str(got.raw)) == 10):  # fmt: skip
+        got.method += UNMEASURED
+    return got
+
+
+def _date_under(field: str, values: Line, label_box: Box) -> int:
+    """Where in ``values`` the date under the label starts: a tight grid's row of dates may be read as one line ("Sun
+    September 20, 2026 Fri August 21, 2026" under "Due Date | Invoiced On"). 0 for any other field or a single date."""
+    dates = parse_dates(values.text) if field in DATE_FIELDS else []
+    if len(dates) < 2:
+        return 0
+    boxes = [(union_all([w.box for w in _span_words(values, a, b)]), a) for _d, a, b, _amb in dates]
+    return min(((abs(box.cx - label_box.cx), a) for box, a in boxes if box), default=(0.0, 0))[1]
 
 
 _HEADER_IDS_AND_DATES = ("invoice_number",)  # a date or PO alone across the page may be the due date, an account

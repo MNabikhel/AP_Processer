@@ -10,7 +10,7 @@ import pytest
 
 from ap_coder.ai import page_reader, page_worker, verifier
 from ap_coder.ai.pipeline import InvoicePipeline
-from ap_coder.capture.types import CHECK
+from ap_coder.capture.types import CHECK, Box, CaptureResult, FieldResult
 from ap_coder.core.store import APPROVED, REVIEW
 from tests.ai.test_local_llm import (  # imported first: the real fetch
     REAL_FETCH,
@@ -172,6 +172,49 @@ def test_the_issues_say_what_it_read_and_drop_a_field_since_corrected():
     unsure = verifier.issues({"status": verifier.UNSURE, "why": "out of time (5 min)", "fields": {}, "lines": {}})
     assert unsure[0][1] == "VERIFIER_UNSURE" and "out of time" in unsure[0][2]
     assert verifier.issues({"status": verifier.AGREED}) == []
+
+
+def test_it_is_asked_whether_the_document_is_an_invoice_or_a_credit():
+    """A credit entered as an invoice to pay: every digit right, the sign wrong. What the document is, by its total's
+    sign, is asked like any field, so an answer that leaves it out is no agreement."""
+    bill = {"grand_total": 325.5, "invoice_number": "CR-2045", "line_items": []}
+    assert verifier.proposal(bill, None)["fields"]["document"] == "invoice"
+    assert verifier.proposal({**bill, "grand_total": -325.5}, None)["fields"]["document"] == "credit note"
+    shown = verifier.proposal(bill, None)
+    left_out = _answer(numbers=(), fields=[f for f in verifier.FIELDS if f != "document"])
+    assert verifier.review(Script(left_out, left_out, left_out), shown).status == verifier.UNSURE
+    ask = Script(_answer({"document": "credit note"}, numbers=()),
+                 lambda fields: _answer({"document": "credit note"}, fields=fields, numbers=()))  # fmt: skip
+    found = verifier.review(ask, shown)
+    assert found.status == verifier.DISAGREES and '"document": "invoice"' in ask.asked[0][0]
+    result = {**found.to_dict(), "fields": {"document": {"value": "invoice", **found.fields["document"]}}}
+    ((_, code, said),) = verifier.issues(result, bill)
+    assert code == "VERIFIER_DISAGREES" and "document type: it reads credit note" in said
+    assert verifier.issues(result, {**bill, "grand_total": -325.5}) == []  # turned round: no longer reported
+    # The total, whose sign says it, is a person's to check; its value gets no rival "credit note".
+    total = FieldResult("grand_total", 325.5, 0.99, "verified", sources={"rules": "325.50"})
+    assert verifier.mark_capture(CaptureResult(fields={"grand_total": total}), result) == ["document"]
+    assert total.status == CHECK and total.sources == {"rules": "325.50"} and "credit note" in total.reasons[0]
+
+
+def test_it_is_told_where_two_readers_differ_not_what_they_read():
+    """The total two readers read differently: the reviewer is told to look there first, and where it is printed; never
+    the other value, nor who read which. A reader's own second choice, or a page it is not given, is not named."""
+    at = Box(1, 0.80, 0.86, 0.92, 0.88)
+    total = FieldResult("grand_total", 1150.0, 0.5, CHECK, [at], {"rules": "1,150.00", "other:1105.0": "vlm"})
+    own_second = FieldResult("subtotal", 1000.0, 0.5, CHECK, [at], {"rules": "1,000.00", "other:900.0": "rules"})
+    sure = FieldResult("tax_total", 150.0, 0.99, "verified", [at], {"rules": "150.00", "other:15.0": "vlm"})
+    capture = CaptureResult(fields={"grand_total": total, "subtotal": own_second, "tax_total": sure})
+    look = verifier.look_first(capture, [1])
+    assert look == {"grand_total": " (page 1, bottom right)"} == verifier.look_first(capture.to_dict(), [1])
+    assert verifier.look_first(capture, [2]) == {} == verifier.look_first(None, [1])
+    asked = verifier.question({**SHOWN, "look_first": look}, list(verifier.FIELDS), [1], None)
+    assert "total (page 1, bottom right)" in asked and "1105" not in asked
+    assert not any(who in asked for who in ("vlm", "rules", "OvisOCR2", "look_first"))
+    assert "differ" not in verifier.question({**SHOWN, "look_first": look}, ["currency"], [], None)  # not asked again
+    assert "differ" not in verifier.question(SHOWN, list(verifier.FIELDS), [1], None)
+    capture.checks.append({"code": "CREDIT_SIGN", "ok": True, "fields": [], "detail": "titled both"})
+    assert verifier.look_first(capture, [1])["document"] == " (its title, page 1)"
 
 
 def test_settings_are_kept_within_bounds(tmp_path):

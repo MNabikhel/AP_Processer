@@ -62,6 +62,8 @@ invoice (PDF, scan, photo, .eml/.msg) ─► local reader: text layer or OCR ─
 
 The chat model in LM Studio reviews every invoice before it can be approved without a person: it looks at the
 page images and the values AP Coder settled on, and an invoice it disagrees with goes to a person with its reason.
+It is also asked whether the document is an invoice or a credit note, and told where on the page two readers differ
+(the field and its place, never what either one read), so that it looks there first.
 It is on by default (*Settings → Reading*); with no chat model running, invoices wait for a person. A value it
 only disputes is never changed: a person decides. When an invoice's amounts don't add up, or its supplier is unsure,
 it is asked what is wrong; a correction it gives (a freight charge the reading missed, a tax, the total, the

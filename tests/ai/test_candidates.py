@@ -228,6 +228,122 @@ def test_a_unit_closed_since_still_codes_the_account_on_the_unit_last_years_jour
     assert (line.predicted_cost_center, line.predicted_gl_code) == (MAIN, "7420.4207")
 
 
+STATIONERY = f"{MAIN}.7410.4107"
+
+
+def _offered(store, reference, text, amount=100.0, invoice_text="", name=NAME):
+    """The accounts a line left for a person keeps, of an invoice whose page prints ``invoice_text``."""
+    read = captured(name, text)
+    read.line_items[0].amount = read.line_items[0].unit_price = amount
+    line = code_from_capture(read, reference, store.feedback_rows(), store, text=invoice_text).coding.line_items[0]
+    assert line.predicted_gl_code == UNASSIGNED and line.decided_by == {}
+    return line.candidates
+
+
+@pytest.mark.parametrize(
+    "text, first",
+    [
+        ("Ground shipment waybill 77812", COURIER),
+        ("Colis express - connaissement 4471", COURIER),
+        ("Sticky notes 3x3 yellow", STATIONERY),
+        ("Enveloppes et stylos", STATIONERY),
+        ("Conciergerie - octobre", JANITOR),
+        ("Sundry", JANITOR),  # no kind of purchase: the account used most, as before
+    ],
+)
+def test_a_line_worded_as_the_supplier_prints_it_is_offered_the_account_of_its_kind_first(store, text, first):
+    """B-3902: a supplier with several accounts: "Ground shipment waybill" shares no word with "Courier - Domestic" nor
+    with AP's remarks, so the account used most was offered first whatever the line said, in French too. The kind of
+    purchase the line reads as now orders the accounts offered, and says so; nothing is coded by it."""
+    vouchers = [*monthly(740075, "BRIGHTWAY JANITORIAL LTD.", JANITOR, "{month} building", 9),
+                *monthly(740075, "BRIGHTWAY JANITORIAL LTD.", COURIER, "{month} chg", 2),
+                *monthly(740075, "BRIGHTWAY JANITORIAL LTD.", STATIONERY, "{month} misc", 2)]  # fmt: skip
+    found = _offered(store, _books(store, vouchers), text)
+    assert found[0]["account"] == first
+    assert ("the line reads as" in found[0]["reason"]) == (text != "Sundry")
+
+
+def test_an_account_of_the_lines_kind_the_supplier_never_used_is_offered_too(store):
+    """B-3902: nothing offered the courier account for a waybill on the invoice of a supplier never coded to it."""
+    vouchers = [*monthly(740075, "BRIGHTWAY JANITORIAL LTD.", JANITOR, "{month} building", 4),
+                *monthly(740075, "BRIGHTWAY JANITORIAL LTD.", CARPET, "{month} floors", 3)]  # fmt: skip
+    found = _offered(store, _books(store, vouchers), "Ground shipment waybill 77812")
+    assert COURIER in [c["account"] for c in found[:3]]
+    offered = next(c for c in found if c["account"] == COURIER)
+    assert "the line reads as courier and parcels (“waybill”), as the account's name does" in offered["reason"]
+
+
+def test_the_same_amount_every_month_puts_the_account_it_went_to_first(store):
+    """B-3903: a landlord's lines of 4,512.30 went to one account every month and its other lines to another; the
+    line of 4,512.30 was offered the account used most. An amount the journal has for one of the supplier's accounts
+    puts it first and says so; one it does not have, or that all its lines have, says nothing."""
+    rent = f"{FACILITIES}.7340.3307"
+    vouchers = [*monthly(740075, "BRIGHTWAY JANITORIAL LTD.", JANITOR, "{month}", 9, amount=880.0),
+                *monthly(740075, "BRIGHTWAY JANITORIAL LTD.", rent, "{month}", 4, amount=4512.30)]  # fmt: skip
+    reference = _books(store, vouchers)
+    found = _offered(store, reference, "Monthly charge", 4512.30)
+    assert found[0]["account"] == rent
+    assert found[0]["reason"].startswith("4 lines of exactly this amount (4,512.30) went to it in JD Edwards; ")
+    other = _offered(store, reference, "Monthly charge", 4512.31)
+    assert other[0]["account"] == JANITOR and "exactly this amount" not in other[0]["reason"]
+
+
+@pytest.mark.parametrize(
+    "header, job",
+    [
+        (f"Invoice 100    Job No. {int(IT)}", IT),
+        ("Project: General Administration", MAIN),
+        (f"Chantier : {int(IT)}", IT),
+        (f"Ship to: Maple Ridge Holdings Ltd.\n{int(FACILITIES)} Elm Street", FACILITIES),
+    ],
+)
+def test_a_new_job_the_invoice_names_is_offered_with_the_suppliers_account(store, header, job):
+    """B-3904: a supplier's account was offered only on the business units its past lines went to: an invoice for a new
+    job (its number or name printed) never had the right account string among those offered. It is now first."""
+    phones = {f"{unit}.7510.5107": 4 for unit in (MAIN, FACILITIES, IT) if unit != job}
+    vouchers = [v for account, months in phones.items()
+                for v in monthly(740075, "BRIGHTWAY JANITORIAL LTD.", account, "{month}", months)]  # fmt: skip
+    found = _offered(store, _books(store, vouchers), "Data plan", invoice_text=header)
+    assert found[0]["account"] == f"{job}.7510.5107"
+    assert found[0]["reason"].startswith("the invoice's ship-to, attention or job names the business unit ")
+    assert {c["account"] for c in found} >= set(phones)
+
+
+def test_a_job_the_invoice_names_leaves_a_line_the_suppliers_one_account_would_have_coded(store):
+    """B-3904: a supplier sure of one account string, its invoice printing another job's number: the line was coded to
+    the usual job with no one picking. It is left for a person, the account on the job named first."""
+    reference = _books(store, monthly(740075, "BRIGHTWAY JANITORIAL LTD.", f"{MAIN}.7510.5107", "{month}", 12))
+    text = f"Invoice 100    Job Number: {int(IT)}"
+    assert _offered(store, reference, "Data plan", invoice_text=text)[0]["account"] == f"{IT}.7510.5107"
+    usual = code_from_capture(captured(NAME, "Data plan"), reference, [], store, text="Project management").coding
+    assert usual.line_items[0].predicted_cost_center == MAIN  # (no job named: coded as before)
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        "Attn: IT - Service Desk\nJob No: {main}",  # each names a unit: the usual one named does not hide the other
+        "Project: General Administration\nShip to: Maple Ridge Holdings Ltd.\nIT - Service Desk",
+        "Attn: IT - Service Desk\nWidgets   Cost centre {main}   100.00",
+        "Attn: General Administration\nJob No: {it}",
+    ],
+)
+def test_a_job_of_the_usual_unit_never_hides_a_ship_to_that_names_another(store, header):
+    """B-3930: an invoice for the attention of one business unit with a job of the supplier's usual one was held before
+    jobs were read, and coded to the usual one with nobody told once they were. Two units printed: a person picks."""
+    reference = _books(store, monthly(740075, "BRIGHTWAY JANITORIAL LTD.", f"{MAIN}.7510.5107", "{month}", 12))
+    text = header.format(main=int(MAIN), it=int(IT))
+    offered = {c["account"] for c in _offered(store, reference, "Data plan", invoice_text=text)}
+    assert offered >= {f"{MAIN}.7510.5107", f"{IT}.7510.5107"}
+
+
+@pytest.mark.parametrize("header", ["Project notes: IT - Service Desk", "Project nominal IT - Service Desk"])
+def test_a_word_that_only_starts_like_a_jobs_number_names_no_job(store, header):
+    reference = _books(store, monthly(740075, "BRIGHTWAY JANITORIAL LTD.", f"{MAIN}.7510.5107", "{month}", 12))
+    read = code_from_capture(captured(NAME, "Data plan"), reference, [], store, text=header).coding.line_items[0]
+    assert read.predicted_cost_center == MAIN
+
+
 PHONE = "7510.5107"
 
 

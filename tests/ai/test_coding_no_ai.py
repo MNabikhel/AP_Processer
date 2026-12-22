@@ -229,6 +229,22 @@ def test_a_vendors_usual_account_codes_its_new_lines(reference):
     assert few.gl_code == "6210" and not few.auto  # two lines are not enough to code with it
 
 
+def test_a_vendors_other_accounts_are_offered_for_a_line_like_none_of_its_lines(reference):
+    """B-3902, with plain lists: a line of a vendor with several accounts that is like none of its lines was offered
+    nothing, or accounts of other vendors. The vendor's own are now offered, those of the line's kind of purchase
+    first; one line approved is not enough to go by, and nothing is coded by it."""
+    lines = [("Acme", "6000", "Sticky notes"), ("Acme", "6000", "Ballpoint pens"), ("Acme", "5100", "Trucking to site")]
+    found = suggest_gl("Frais de livraison", "Acme", _history(*lines), reference)
+    assert found[0].gl_code == "5100" and "6000" in [s.gl_code for s in found] and not any(s.auto for s in found)
+    assert found[0].reasons[0] == "1 of the 3 different lines AP coded for this vendor went to it"
+    assert "the line reads as freight and delivery (“livraison”)" in found[0].reasons[-1]
+    assert [s.gl_code for s in suggest_gl("Zzz", "Acme", _history(*lines), reference)] == ["6000", "5100"]
+    assert suggest_gl("Zzz", "Acme", _history(*lines[:1]), reference) == []
+    # A meal goes to the meals account first all the same (B-932).
+    lunch = suggest_gl("Lunch with client", "Acme", _history(*lines), reference)
+    assert lunch[0].gl_code in reference.tax.meals_gl_codes
+
+
 def _capture(vendor: str, *descriptions: str) -> CaptureResult:
     fields = {"vendor_name": FieldResult("vendor_name", vendor, 0.99, VERIFIED),
               "invoice_number": FieldResult("invoice_number", "INV-1", 0.99, VERIFIED),

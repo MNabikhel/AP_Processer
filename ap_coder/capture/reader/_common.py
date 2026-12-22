@@ -40,13 +40,30 @@ _LABEL_SHAPE = re.compile(
 
 _TAX_FIELDS = ("gst_amount", "hst_amount", "pst_amount", "qst_amount")
 
-_TAX_BASE = re.compile(r"(?i)\b(?:on|sur)\s*\$?\s*$")  # "13% on $1,000.00", "5 % sur 1 000,00 $"
+# "13% on $1,000.00", "5 % sur 1 000,00 $", "13% of 1,000.00" (never the "of" of "includes HST of 130.00")
+_TAX_BASE = re.compile(r"(?i)(?:\b(?:on|sur)|%\s*of)\s*\$?\s*$")
+
+# The headings of a supplier's order columns: what was shipped (billed), what was ordered, what is still to come ("QTY
+# SHP", "Shipped", "Qté expédiée"; "QTY ORD", "Ordered"; "B/O", "Back Ord."). Not a label: "Shipped via", "Ordered by".
+_QTY_WORD = r"(?:qty|quantity|qte|quantite)\.?\s*"
+_NOT_A_LABEL = r"(?![a-z0-9])\.?(?!\s*(?:via|to|from|by|on|date|per|a|par|le)\b|\s*[:#])"
+_SHIPPED_HEAD = re.compile(
+    rf"^(?:{_QTY_WORD}(?:shipped|shpd|shp|ship|delivered|del|invoiced|inv|billed|livree?|expediee?|facturee?)"
+    rf"|(?:shipped|ship|shp|delivered|invoiced|billed)\s*(?:qty|quantity)|shipped|shpd|expediee?s?|livree?s?){_NOT_A_LABEL}"
+)
+_ORDERED_HEAD = re.compile(
+    rf"^(?:{_QTY_WORD}(?:ordered|ord|order|commandee?|cmdee?)|(?:ordered|ord|order)\s*(?:qty|quantity)|ordered"
+    rf"|commandee?s?|cmdee?s?){_NOT_A_LABEL}"
+)
+_BACK_ORDER_HEAD = re.compile(
+    rf"^(?:{_QTY_WORD})?(?:b\s*/\s*o|back\s*-?\s*ord(?:ered|ers?)?|bko|en\s*souffrance)(?:\s*(?:qty|quantity))?{_NOT_A_LABEL}"
+)
 
 _HEAD = {
-    "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars)"),
-    "quantity": re.compile(r"^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures)\b"),
-    "unit_price": re.compile(r"^(unit\s*price|price|rate|unit\s*cost|net\s*price|prix(\s*unit(?:aire|\.)?)?|taux|p\.?u\.?|cost)(?![a-z0-9])"),
-    "amount": re.compile(r"^(amount|total(?:\s*price)?|montant|line\s*total|ext(?:ended)?\.?\s*(?:price|amount)?|extension|net\s*(?:worth|amount|value)|value|valeur|prix\s*total|fees|honoraires|frais)\b"),
+    "description": re.compile(r"^(description|desc\.?|item|article|details|designation|produit|service|libelle|particulars|(?:product|material)(?:\s*desc(?:ription|\.)?)?(?=\s*(?:$|/|\(|code|no\b|number|#|name|u\s*/\s*m|uom|um\b|qty|unit|price)))"),
+    "quantity": re.compile(rf"{_SHIPPED_HEAD.pattern}|{_ORDERED_HEAD.pattern}|^(qty|quantity|qte|quantite|qte\.|units?|hrs?|hours|heures|pcs|pieces|lit(?:re|er)s)\b"),
+    "unit_price": re.compile(r"^(unit\s*price|price|rate|unit\s*cost|net\s*price|(?:your|net\s*unit)\s*price|prix(\s*unit(?:aire|\.)?)?|taux|p\.?u\.?|cost)(?![a-z0-9])"),
+    "amount": re.compile(r"^(amount|total(?!\s*(?:(?:work\s*)?(?:completed|billed|earned)|previous|contract|to\s*date))(?:\s*price)?|montant|line\s*total|ext(?:ended)?\.?\s*(?:price|amount)?|extension|net\s*(?:worth|amount|value)|value|valeur|prix\s*total|fees|honoraires|frais)\b"),
 }  # fmt: skip
 
 # A line table's amount before tax under a heading that says so ("Net", "Excl. tax", "Before tax", "Pre-tax", "Montant
@@ -88,6 +105,22 @@ def us_address(text: str) -> bool:
 
 
 PREPAID = TAKEN_OFF  # a payment made before the invoice, taken off its total
+
+# A progress billing's words (plain text), for its labels here and in ``progress`` and ``schedule``. A percent as a
+# label prints it: "10%", "(10 %)".
+PCT = r"\(?\s*\d{1,2}(?:[.,]\d{1,2})?\s*%\s*\)?"
+HOLDBACK = r"(?:holdback|hold\s*back|retainage|retention|retenue(?:\s*de\s*garantie)?)"
+# Held back until the work is done: "Less 10% holdback", "Lien holdback 10%", "Less: 10% Statutory Holdback", "Retenue
+# 10 %", "Less 10% HB". Not what is held so far ("Holdback retained to date"), nor one paid out ("Holdback release").
+HELD_BACK = (rf"(?:(?:(?:less|moins|minus|deduct)\s*:?\s*)?(?:{PCT}\s*)?(?:(?:current|new|statutory|legal|deficiency|maintenance|warranty|"
+             r"(?:(?:builder|construction|mechanic)s?\s*['’]?\s*s?\s*)?lien|construction|contract)\s*)*"
+             rf"(?:{PCT}\s*)?{HOLDBACK}(?!\s*(?:(?:retained|withheld|held)\s*)?(?:to\s*date|releas|invoice|payable|"
+             r"receivable|balance|a\s*ce\s*jour))(?:\s*(?:retained|withheld|deducted|held))?"
+             rf"|(?:less\s*:?\s*)?{PCT}\s*h\s*/?\s*b(?![a-z]))")  # fmt: skip
+# This billing's own, not the contract's nor the work's to date: "this period", "current billing".
+THIS_PERIOD = r"(?:this|current)\s*(?:period|claim|billing|application|draw|month|estimate|certificate)"
+# "Work completed this period" with nothing but its amount after it: a claim's subtotal, or a line's own words.
+WORK_THIS_PERIOD = rf"(?:value\s*of\s*)?work\s*(?:completed|performed|done)\s*{THIS_PERIOD}(?=[\s:$]*(?:[\d(]|$))"
 
 
 def _table_header_line(line: Line, page_lines: list[Line]) -> bool:

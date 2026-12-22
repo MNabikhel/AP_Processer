@@ -8,9 +8,11 @@ import datetime as dt
 import io
 from pathlib import Path
 
+import pytest
+
 from ap_coder.capture import analyze, build_layout, read_fields
 from ap_coder.capture.normalize import parse_dates
-from ap_coder.capture.types import MISSING, VERIFIED
+from ap_coder.capture.types import CHECK, LIKELY, MISSING, VERIFIED
 from tests.pdfs import text_pdf as _pdf
 
 TODAY = dt.date(2026, 10, 20)
@@ -199,6 +201,77 @@ def test_lines_that_name_no_supplier_are_not_read_as_its_name(tmp_path):
         f = _read(_pdf(tmp_path, [*lines, (420, 40, "Invoice # 1001"), *_AMOUNTS], name=f"c{i}.pdf"))
         got = f["vendor_name"]
         assert not (got.value and str(got.value).startswith(bad) and got.status in (VERIFIED, "likely")), got
+
+
+def _head(tmp_path, name: str, *more):
+    items = [*([(40, 50, name)] if name else []), (40, 64, "88, boul. Industriel"), (40, 78, "Laval (Québec) H7L 4R9"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (330, 96, "Modalités :"), (430, 96, "Net 30 jours"),
+             (330, 112, "Transporteur :"), (430, 112, "Camion"), (330, 128, "Date :"), (430, 128, "2026-09-25"),
+             *more, (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    return analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+
+
+@pytest.mark.parametrize("name", ["9417-2288 Québec inc.", "9417-2288 Quebec Inc.", "12345678 Canada Inc.",
+                                  "2876543 Ontario Limited", "1234567 Alberta Ltd."])  # fmt: skip
+def test_a_numbered_company_is_the_supplier(tmp_path, name):
+    """B-4151: "9417-2288 Québec inc." was no name, as an address or a phone with more than three digits is none: no
+    supplier was read, or the payment terms' "Net 30 jours" as it, likely."""
+    assert _head(tmp_path, name).value == name
+
+
+@pytest.mark.parametrize("y", [50, 90, 150])
+@pytest.mark.parametrize("name", ["9417-2288 Québec inc.", "2876543 Ontario Limited"])
+@pytest.mark.parametrize("account", [(), ((330, 144, "Client : 30112"),),
+                                     ((330, 144, "Client"), (430, 144, "30112")),
+                                     ((330, 144, "Customer"), (430, 144, "ACC 1182")),  # B-3997
+                                     ((330, 144, "Client : CUST-30112B"),)])  # fmt: skip
+def test_a_numbered_customer_under_a_logo_is_for_a_person_to_check(tmp_path, name, y, account):
+    """B-3991: the supplier's name in a picture only, and a numbered company as the customer with no "Bill to" over it:
+    the customer was read as the supplier, likely and nobody told. With its own tax number under it, it is one."""
+    items = [(40, y, name), (40, y + 14, "88, boul. Industriel"), (40, y + 28, "Laval (Québec) H7L 4R9"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (330, 96, "Date :"), (430, 96, "2026-09-25"), *account,
+             (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    got = _read(_pdf(tmp_path, items))["vendor_name"]
+    assert (got.value, got.status) == (name, CHECK)
+    own = _read(_pdf(tmp_path, [*items, (40, y + 42, "TPS 123456782 RT0001")], name="own.pdf"))["vendor_name"]
+    assert (own.value, own.status) == (name, LIKELY if y < 100 else CHECK)  # (low on the page: an envelope's window)
+
+
+@pytest.mark.parametrize("name", ["Net 9 Networks Inc.", "Net 30 Payroll Ltd."])
+def test_a_company_named_as_payment_terms_are_is_the_supplier(tmp_path, name):
+    """B-3996: such a name was taken for payment terms ("Net 30 jours") and passed over: a word of the line table was
+    the supplier."""
+    items = [(40, 50, name), (40, 64, "77 Millrace Road"), (40, 78, "Guelph ON N1H 3T9"), (330, 80, "Invoice No:"),
+             (430, 80, "57196"), (330, 96, "Date:"), (430, 96, "2026-09-25"), (40, 140, "Bill To"),
+             (40, 154, "Fernhill Construction Ltd."), (40, 240, "Services"), (480, 240, "Charges"),
+             (40, 256, "Monthly fee"), (480, 256, "50.00"), (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    assert _read(_pdf(tmp_path, items))["vendor_name"].value == name
+
+
+@pytest.mark.parametrize("size", [10, 15])
+def test_a_trade_name_over_its_numbered_company_is_the_supplier(tmp_path, size):
+    """B-4172: with "9288-4410 Québec inc." under the shop's own name, the numbered company was the supplier, likely."""
+    items = [(40, 50, "Menuiserie Tardivel", size), (40, 65, "9288-4410 Québec inc."), (40, 80, "88, boul. Industriel"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+    assert got.value == "Menuiserie Tardivel"
+
+
+def test_a_name_in_the_page_s_one_size_over_its_address_is_a_likely_supplier(tmp_path):
+    """B-4172: a supplier with no "Inc." or "Ltd." on a page printed in one size was no longer likely (B-4151)."""
+    items = [(40, 50, "Hollowbrook Electric"), (40, 64, "77 Millrace Road"), (40, 78, "Guelph ON N1H 3T9"),
+             (330, 80, "Invoice No:"), (430, 80, "57196"), (330, 96, "Date:"), (430, 96, "2026-09-25"),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    got = analyze(_pdf(tmp_path, items), ocr=False, today=TODAY, tables=False).fields["vendor_name"]
+    assert (got.value, got.status) == ("Hollowbrook Electric", LIKELY)
+
+
+def test_a_headers_words_are_never_a_likely_supplier_when_its_name_is_a_logo(tmp_path):
+    """B-4151: with the supplier's name in a picture only, a header's cell ("Net 30 jours", "Camion", "Représentant")
+    printed in the page's one size counted as large print, as a name is: it was the supplier, likely."""
+    got = _head(tmp_path, "", (330, 144, "Représentant"), (430, 144, "M. Roy"))
+    assert got.status not in (VERIFIED, LIKELY), got
+    assert "Net 30" not in str(got.value)
 
 
 def test_a_name_ending_in_a_province_s_letters_is_still_a_name(tmp_path):
@@ -544,6 +617,69 @@ def test_an_unlabelled_customer_block_lower_down_is_not_the_supplier(tmp_path):
             assert _read(path)["vendor_name"].value == "Northwind Supply Ltd.", (second, street)
 
 
+def test_an_unlabelled_customer_with_a_legal_form_is_not_the_supplier_without_one(tmp_path):
+    """B-3926: no "Bill To" over the customer's block, and only the customer's name ends in "Ltd.": it was the supplier,
+    likely. The name at the top, over an address of its own, is the supplier; with only a picture for a letterhead,
+    the customer's name is never more than checked."""
+    page = [(350, 180, "Customer PO"), (450, 180, "A66229"), (50, 126, "Northgate Constructors Ltd."),
+            (50, 139, "88 Rexdale Blvd"), (50, 152, "Hamilton, ON L8E 2L9"),
+            (380, 110, "Invoice #:"), (470, 110, "INV-1001"), *_AMOUNTS]  # fmt: skip
+    top = [(50, 50, "Kestrel Paving", 13), (50, 63, "1420 Industrial Road"), (50, 76, "Calgary, AB T2C 4X5")]
+    got = _read(_pdf(tmp_path, [*top, *page]))["vendor_name"]
+    assert (got.value, got.status) == ("Kestrel Paving", "check")
+    assert _read(_pdf(tmp_path, page))["vendor_name"].status == "check"
+    small = [(50, 40, "Kestrel Paving", 8), (50, 50, "1420 Industrial Road", 8), (50, 85, "Eastport Builders Inc.", 13),
+             (50, 98, "12 Commerce Way"), (380, 110, "Invoice #:"), (470, 110, "INV-1001"), *_AMOUNTS]  # fmt: skip
+    assert _read(_pdf(tmp_path, small))["vendor_name"].status == "check"
+
+
+def test_whose_company_the_supplier_is_a_title_and_a_forms_box_are_not_its_name(tmp_path):
+    name = [(50, 50, "Iron Ridge Trucking", 14)]
+    street = [(50, 78, "1420 Industrial Road"), (50, 91, "Calgary, AB T2C 4X5"), (400, 110, "Invoice # 1001")]
+    for line in ("A Beaver Creek Group of Companies company", "Part of the Beaver Creek Group of Companies",
+                 "A member of the Red Maple Group of Companies", "Waste Services Division"):  # fmt: skip
+        got = _read(_pdf(tmp_path, [*name, (50, 64, line), *street, *_AMOUNTS]))["vendor_name"]
+        assert got.value == "Iron Ridge Trucking", (line, got)
+    # The letterhead is a picture: a title, a box's label or its value is not the supplier.
+    for rows in ([(400, 50, "CREDIT ADJUSTMENT", 14)], [(400, 50, "Printed"), (480, 50, "2026-10-01")],
+                 [(50, 180, "Ordered By"), (50, 193, "Dana Whitlock")],
+                 [(50, 180, "Job:"), (150, 180, "Hwy 7 Overpass")],
+                 [(50, 180, "Charge To")], [(50, 180, "Period")], [(50, 180, "No connaissement")],
+                 [(50, 180, "Expédié à")],
+                 [(50, 180, "Branch"), (50, 193, "611-2450"),
+                                                (200, 180, "Ship Date"), (200, 193, "2026-10-01")],
+                 [(50, 180, "Vendeur :"), (150, 180, "Sam Oduya")]):  # fmt: skip
+        got = _read(_pdf(tmp_path, [*rows, (400, 110, "Invoice # 1001"), *_AMOUNTS]))["vendor_name"]
+        assert got.value is None, (rows, got)
+    # The title run onto the name on its row.
+    got = _read(_pdf(tmp_path, [(50, 50, "Polar Heating ULC CREDIT MEMO", 14), *street, *_AMOUNTS]))["vendor_name"]
+    assert got.value == "Polar Heating ULC"
+
+
+def test_a_name_with_no_company_s_word_over_a_date_or_a_number_is_still_the_supplier(tmp_path):
+    for under in ("October 5, 2026", "1-800-555-0142", "812345672RT0001"):
+        rows = [(50, 50, "Kestrel Paving", 13), (50, 63, under), (400, 110, "Invoice # 1001")]
+        got = _read(_pdf(tmp_path, [*rows, *_AMOUNTS]))["vendor_name"]
+        assert got.value == "Kestrel Paving", (under, got)
+
+
+def test_a_company_under_the_title_or_beside_the_number_s_label_is_still_the_supplier(tmp_path):
+    """B-3933: "A & B Paving Company" under "INVOICE" was taken for a line saying whose company it is, and a larger name
+    over the date, on the row of "Invoice #:", for a form's box: the supplier was lost."""
+    title = [(50, 40, "INVOICE", 18), (50, 64, "A & B Paving Company", 11), (50, 80, "1420 Industrial Road")]
+    row = [(50, 50, "Kestrel Paving", 12), (50, 64, "October 5, 2026"), (350, 50, "Invoice #:"), (480, 50, "48213")]
+    for rows, name in ((title, "A & B Paving Company"), (row, "Kestrel Paving")):
+        customer = [(50, 170, "Bill To"), (50, 183, "Clearview Contractors LP"), (50, 196, "88 Rexdale Blvd")]
+        assert _read(_pdf(tmp_path, [*rows, *customer, *_AMOUNTS]))["vendor_name"].value == name
+
+
+def test_a_supplier_named_only_at_the_foot_is_read_for_a_person_to_check(tmp_path):
+    for foot in ("Polar Fasteners Corp.  1420 Industrial Road, Calgary AB T2C 4X5",
+                 "Polar Fasteners Corp. GST/HST Registration No. 81234 5672 RT0001"):  # fmt: skip
+        got = _read(_pdf(tmp_path, [(400, 50, "INVOICE", 14), (400, 80, "Invoice # 1001"), *_AMOUNTS, (50, 740, foot)]))
+        assert (got["vendor_name"].value, got["vendor_name"].status) == ("Polar Fasteners Corp.", "check"), foot
+
+
 def test_sideways_text_in_the_margin_does_not_turn_an_upright_page(tmp_path):
     import pymupdf
 
@@ -647,6 +783,81 @@ def test_a_deposit_or_holdback_under_a_printed_total_holds_the_total_for_a_perso
     assert _totals(tmp_path, _PLAIN, name="plain.pdf")["grand_total"].status == VERIFIED
     held = _totals(tmp_path, [*_PLAIN, "Holdback of 10% is payable within 60 days of completion."], name="note.pdf")
     assert held["grand_total"].status == VERIFIED
+
+
+@pytest.mark.parametrize(
+    ("taken", "asked"),
+    [
+        ("Advance paid", "Amount Payable"),
+        ("Amount Paid", "Balance payable"),
+        ("Paid to date", "Total Due"),
+        ("Retainer on file", "Balance owing"),
+        ("Déjà versé", "Solde à payer"),
+        ("Avance", "Somme due"),  # B-3992
+        ("Less retainer", "Pay this amount"),
+        ("Paid", "Owing"),  # B-3995
+    ],
+)
+def test_a_smaller_amount_to_pay_under_the_total_holds_the_total_for_a_person_to_check(tmp_path, taken, asked):
+    """B-3908: "Total 621.50 | Advance paid (100.00) | Amount Payable 521.50" left the total verified at 621.50, more
+    than what is owed: only the words of a deposit, a holdback or "payment received" were known. Whatever was taken
+    off, a page asking for less than its total is a person's to check."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50"), (taken, "(100.00)"),
+                           (asked, "521.50")])  # fmt: skip
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, "check")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("Amount Payable", "621.50")],
+        [("Previous balance", "400.00"), ("Total amount due", "1,021.50")],
+        [("Amount due if paid by 2026-12-15", "609.07")],
+        [("Minimum order", "100.00")],
+        [("Amount Payable: $621.50", "")],
+    ],
+)
+def test_a_total_the_page_asks_for_in_full_stays_verified(tmp_path, rows):
+    """B-3908: the same total again, an older balance on top or the price for paying early is nothing taken off."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50"), *rows])
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, VERIFIED)
+
+
+def test_a_row_of_the_net_the_tax_and_the_total_asks_for_its_total(tmp_path):
+    """B-3928: "Total due | 550.00 | 71.50 | 621.50" was taken for a page asking for less than its total."""
+    row = [(230, 350, "Total due"), (340, 350, "550.00"), (420, 350, "71.50"), (500, 350, "621.50")]
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50")], extra=row)
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, VERIFIED)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Total (excluding holdback)", "Total (before discount)", "Total (excl. shipping)"],
+)
+def test_a_total_printed_as_before_something_else_than_tax_is_still_the_total(tmp_path, label):
+    """B-3928: "Total (excluding holdback) 621.50" was no total any more, only because of the words in its brackets."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), (label, "621.50")])
+    assert [f[k].value for k in ("subtotal", "hst_amount", "grand_total")] == [550.0, 71.5, 621.5]
+
+
+@pytest.mark.parametrize(
+    "label", ["Total Exclusive", "Total (excl. tax)", "Total (before tax)", "Total (excl. GST/HST)"]
+)
+def test_a_total_printed_as_exclusive_of_tax_is_the_subtotal(tmp_path, label):
+    """B-3909: "Total Exclusive 550.00 | Total HST 71.50 | Sub Total 621.50 | Total 621.50" (an accounting package's
+    usual layout) read 621.50 as the subtotal, which then did not add up."""
+    f = _totals(tmp_path, [(label, "$550.00"), ("Total HST", "$71.50"), ("Sub Total", "$621.50"), ("Total", "$621.50")])
+    got = [f[k].value for k in ("subtotal", "hst_amount", "grand_total")]
+    assert got == [550.0, 71.5, 621.5]
+    assert (f["subtotal"].status, f["grand_total"].status) == ("likely", VERIFIED)
+
+
+@pytest.mark.parametrize("label", ["Amount Payable", "Balance owing", "Solde à payer"])
+def test_an_amount_payable_is_the_total_when_no_other_is_printed(tmp_path, label):
+    """B-3908: a progress claim whose only total is "Amount Payable" had none read. Likely at most, never verified: a
+    holdback may be off it."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), (label, "621.50")])
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, "likely")
 
 
 def test_a_french_deposit_under_a_printed_total_holds_the_total_for_a_person_to_check(tmp_path):

@@ -18,6 +18,7 @@ from ..normalize import (
 from ..types import (
     AMOUNT_FIELDS,
     PART_OF_TERMS,
+    UNMEASURED,
     Box,
     Line,
     Reading,
@@ -414,17 +415,17 @@ def _ocr_name_fix(name: str) -> str:
 
 
 def _looks_like_phone_or_postal(value: str) -> bool:
-    digits = re.sub(r"\D", "", value)
-    if re.fullmatch(r"\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}", value) or (
-        len(digits) == 10 and "-" in value and value.count("-") == 2 and len(value.split("-")[0]) == 3
-    ):
-        return True
+    if re.fullmatch(r"\(?\d{3}\)?[\s.\-]?\d{3}[\s.\-]\d{4}", value):
+        return True  # (ten digits in other groups, "428-43012-46", are a branch, a number and its suffix)
     return bool(re.fullmatch(r"[A-Za-z]\d[A-Za-z]\s?\d[A-Za-z]\d", value))
 
 
 _MONTH_DAY = re.compile(
     r"^(?:jan|feb|fev|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aou|sep|oct|nov|dec)[a-z]*\.?\s*\d{1,2}\b"
 )
+
+# A date printed as eight digits, year first ("20260314"), as an accounting system writes it.
+_COMPACT_DATE = re.compile(r"[\s:.#-]*(20[1-4]\d)(0[1-9]|1[0-2])(0[1-9]|[12]\d|3[01])(?![\d-])")
 
 # The document's numeric date order while it is read (None: 03/04/2026 stays ambiguous).
 _DAY_FIRST: ContextVar[bool | None] = ContextVar("day_first", default=None)
@@ -434,8 +435,12 @@ _STREET = re.compile(
     r"^\s*,?\s*(?:[A-ZÀ-Ý0-9][\w'.-]*\s+){1,3}(?i:st|street|ave?|avenue|rd|road|blvd|boulevard|dr|drive|way|cres|"
     r"crescent|hwy|highway|pkwy|ln|lane|ct|court|pl|place)\b\.?(?:\s|,|$)|"
     # "2565 av. du Parc", "9777, boul. des Laurentides", "1234 rue Sainte-Catherine", "4099 Hwy 7": its kind first.
-    r"^\s*,?\s*(?i:rue|boul(?:evard)?|av(?:enue)?|ch(?:emin)?|route|rang|mont[ée]e|hwy|highway)\b\.?\s+\S",
+    r"^\s*,?\s*(?i:rue|boul(?:evard)?|av(?:enue)?|ch(?:emin)?|route|rang|mont[ée]e|hwy|highway)\b\.?\s+\S|"
+    # "3305 - 54 Avenue SE", "120, 3305-54 St": the unit or the house before a numbered street.
+    r"^\s*[,-]?\s*(?:\d+\s*-\s*)?\d+(?:st|nd|rd|th)?\s+(?i:st|street|ave|avenue|rd|road)\b",
 )
+
+_POSTAL_CODE_FIRST = re.compile(r"[A-Za-z]\d[A-Za-z]\s\d[A-Za-z]\d(?![^\W_])")
 
 _DIGIT_LOOKALIKES = str.maketrans("01358", "OISSB")  # OCR's digits for letters
 
@@ -460,6 +465,11 @@ _FX_RATE = re.compile(
 _GLUED_WORD = re.compile(r"/[A-Z][a-z]{3,}$")  # a capitalised word after a slash ending an ID: "/Contract"
 
 
+_FIGURES_DATE = re.compile(
+    r"(?<![\d.,/-])(?:20\d\d([-/])\d{1,2}\1\d{1,2}|\d{1,2}([-/])\d{1,2}\2(?:20)?\d\d)(?![\d.,/-]*\d)"
+)
+
+
 def _value_reading(field: str, line: Line, start: int, base: float, method: str) -> Reading | None:
     """Read ``field`` from ``line.text[start:]``."""
     text = line.text
@@ -482,8 +492,10 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
             return None  # "782311542 RT 0001", "No. 123456782 RT0001": a business number, not an invoice or a PO
         if value.isdigit() and _STREET.search(text[b:]):
             return None  # a street number ("4833 Barrington St", "9777, boul. des Laurentides"), not an ID
-        if re.fullmatch(r"(?i)(?:unit|suite|ste|bureau|apt|room|local|piece|box)\s*#?\s*\d+[a-z]?", value):
-            return None  # part of an address ("Unit 7")
+        if _POSTAL_CODE_FIRST.match(text[a:]):
+            return None  # "P3E 4S2 Sudbury": an address's postal code
+        if re.fullmatch(r"(?i)(?:unit|suite|ste|bureau|apt|room|local|piece|box|hwy|rte)\s*#?\s*\d+[a-z]?", value):
+            return None  # part of an address or a place ("Unit 7", "Hwy 7 Overpass")
         if value.translate(_DIGIT_LOOKALIKES).strip("#:.-").casefold() in _LABEL_WORDS:
             return None  # a label OCR misread ("INVO1CE"), not its value
         if re.fullmatch(r"(?i)net-?\d{1,3}(?:days?|jours?)?", value):
@@ -508,6 +520,10 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
         return Reading(field, value, value, _boxes(words), base * _min_conf(words), method)
     if field in ("invoice_date", "due_date"):
         found = parse_dates(rest, prefer_day_first=_DAY_FIRST.get())
+        if not found and (m := _COMPACT_DATE.match(rest)):
+            # "Invoice Date: 20260314": read only right after a date's label, and a person checks it.
+            found = parse_dates("-".join(m.group(1, 2, 3)))
+            found, method = [(d, m.start(1), m.end(3), amb) for d, _a, _b, amb in found], method + UNMEASURED
         if not found:
             return None
         d, a, b, ambiguous = found[0]
@@ -529,6 +545,8 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
                 r"[a-z]{3}", plain(cleaned[da:db])
             ):  # "AMOUNT DUE ON April 1, 2022": the date's year is no amount
                 cleaned = cleaned[:da] + " " * (db - da) + cleaned[db:]
+        # "Please pay by 2026-03-09 $857.90": a date in figures is no amount either.
+        cleaned = _FIGURES_DATE.sub(lambda m: " " * len(m.group(0)), cleaned)
         if field.endswith("_amount") or field == "tax_total":
             # "GST/HST Reg. No. 123456789RT0001" is a registration number, not an amount.
             if (
@@ -542,7 +560,7 @@ def _value_reading(field: str, line: Line, start: int, base: float, method: str)
         amounts = _amounts_in(cleaned)
         if field in _TAX_FIELDS or field == "tax_total":
             # "HST 13% on $1,000.00": the amount the tax is charged on, not the tax (further right, or the next column)
-            amounts = [x for x in amounts if not _TAX_BASE.search(cleaned[: x[1]])]
+            amounts = [x for x in amounts if not _TAX_BASE.search(rest[: x[1]])]
         if not amounts:
             return None
         money = [a for a in amounts if looks_like_money(cleaned[a[1] : a[2]])]
