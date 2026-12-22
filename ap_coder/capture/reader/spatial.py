@@ -308,9 +308,12 @@ _BARE_TITLE = re.compile(
 
 _STREET_NUMBER = re.compile(r"\d{1,6}[A-Za-z]?")
 
-# The words after a street number: not "40921 Page 1", "40921 Net 30" or a month, which follow an invoice's number.
+# The words after a street number: not "40921 Page 1", "40921 Net 30", "40921 Final", a weekday or a month, which follow
+# an invoice's number.
 _STREET_WORD = re.compile(
-    r"\s*,?\s+(?!(?:page|original|copy|copie|duplicata?|net|jan|feb|fev|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aout|"
+    r"\s*,?\s+(?!(?:page|original|copy|copie|duplicata?|net|rev(?:ision|ised)?|of|account|due|customer|client|final|"
+    r"paid|draft|progress|project|projet|job|attn|terms|mon|tue|tues|wed|thu|thurs|fri|sat|sun|(?:mon|tues|wednes|thurs|"
+    r"fri|satur|sun)day|jan|feb|fev|mar|apr|avr|may|mai|jun|juin|jul|juil|aug|aout|"
     r"sept?|oct|nov|dec)(?![a-z])|january|february|fevrier|march|april|avril|june|july|juillet|august|septemb|octob|"
     r"novemb|decemb)(?=[a-z]{2})"
 )

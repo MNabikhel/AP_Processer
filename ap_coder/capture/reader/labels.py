@@ -114,6 +114,10 @@ LABELS: dict[str, list[tuple[str, float]]] = {
     ],
 }  # fmt: skip
 
+# "Total Exclusive", "Total (excl. tax)", "Total (before GST/HST)": of tax, not "Total (excluding holdback)".
+_TOTAL_EXCLUSIVE = (r"total\s*(?:exclusive\b(?!\s*of\b(?!\s*(?:sales\s*)?(?:tax|[ghpqr]st\b)))|"
+                    r"\(\s*(?:excl\b\.?|excluding|before)\s*(?:sales\s*)?(?:tax(?:es)?|[ghpqr]st(?:\s*/\s*[ghpq]st)?)\s*\))")  # fmt: skip
+
 # Labels whose value is NOT the field: a reading next to one of these loses the field's label match.
 DISTRACTORS: dict[str, list[str]] = {
     "invoice_date": [r"order\s*date", r"p(?:\.|\s?/)?\s?o\.?\s*date", r"purchase\s*order\s*date", r"date\s*(?:shipped|ordered|delivered|received|paid|printed)",
@@ -140,7 +144,7 @@ DISTRACTORS: dict[str, list[str]] = {
                     r"(?:total\s*)?balance\s*(?:forward|brought\s*forward)", r"(?:total\s*)?(?:overdue|past\s*due)\s*(?:balance|amount)",
                     r"total\s*(?:qty|quantity|quantite|items|articles|hours|heures|weight|poids)", r"discount",
                     r"escompte", r"remise", r"credit\s*applied", r"total\s*ht\b", r"total\s*(?:before|avant|hors|excl)",
-                    r"total\s*(?:exclusive\b|\(\s*(?:excl\b|excluding|before))",
+                    _TOTAL_EXCLUSIVE,
                     r"net\s*total", r"total\s*partiel", r"total\s*(?:of\s*)?(?:fees|charges|services|goods|merchandise|labou?r|materials)\b"],
     "subtotal": [],
     "tax_total": [r"tax\s*(?:id|reg|registration|no|number|#)", r"taxable", r"taxe?s?\s*incl", r"before\s*tax",
@@ -276,7 +280,7 @@ UNMEASURED_LABELS: dict[str, list[tuple[str, float]]] = {
         (r"zahlungsziel", 0.8),
     ],
     # An accounting package's "Total Exclusive" over its "Total GST", and "Total (excl. tax)" (B-3909).
-    "subtotal": [(r"total\s*(?:exclusive\b|\(\s*(?:excl\b\.?|excluding|before)\s*(?:sales\s*)?tax(?:es)?\s*\))", 0.95)],
+    "subtotal": [(_TOTAL_EXCLUSIVE, 0.95)],
     # "Amount Payable", "Balance owing", "Solde à payer": below a bare "Total", which is the invoice's before a deposit
     # (B-3908).
     "grand_total": [(r"(?:amount|balance)\s*(?:payable|owing)|solde\s*(?:a\s*payer|du\b(?!\s*[a-z]))", 0.7)],

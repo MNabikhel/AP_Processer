@@ -534,8 +534,11 @@ def test_the_suppliers_address_by_the_title_is_not_the_invoice_number(tmp_path, 
 
 
 @pytest.mark.parametrize(
-    "under", ["40921", "40921 Date: 2026-10-04", "40921 Page 1 of 1", "40921 October 4, 2026", "NB-40921 Kerrow Mill"]
-)
+    "under",
+    ["40921", "40921 Date: 2026-10-04", "40921 Page 1 of 1", "40921 October 4, 2026", "NB-40921 Kerrow Mill",
+     "40921 Rev 2", "40921 Final", "40921 Customer copy", "40921 Wed Oct 4 2026", "40921 Due on receipt",
+     "40921 Project Kerrow"],
+)  # fmt: skip
 def test_the_number_under_a_bare_title_is_still_read(tmp_path, under):
     """B-3906: what is refused is a street number, not the number printed under the title "INVOICE"."""
     items = [(50, 50, "INVOICE"), (50, 66, under), (50, 110, "Northern Birch Supply"),
@@ -568,6 +571,8 @@ def test_two_blocks_run_together_on_each_line_are_read_apart(tmp_path):
         ["Credit for Original Invoice No: NB-40921", "Our Purchase Order Date: 4 October 2026"],
         ["Payment against Invoice No: NB-40921", "Goods sent, Ship Date: 4 October 2026"],
         ["Your account with Invoice No: NB-40921", "The quoted Delivery Date: 4 October 2026"],
+        ["Replaces cancelled Invoice No: NB-40921", "Contract Completion Date: 4 October 2026"],
+        ["Kerrow Mill, second Invoice No: NB-40921", "Bridge deck pour Date: 4 October 2026"],
     ],
 )
 def test_words_that_belong_to_the_label_are_not_a_block_beside_it(tmp_path, block):
@@ -578,6 +583,23 @@ def test_words_that_belong_to_the_label_are_not_a_block_beside_it(tmp_path, bloc
     f = _read(_pdf(tmp_path, items, name="labels.pdf")).fields
     assert f["invoice_date"].value != "2026-10-04"
     assert f["invoice_number"].value is None
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Contract Completion", "Equipment Rental Return", "Substantial Completion", "Holdback Release", "Lien Expiry"],
+)
+def test_another_date_under_a_block_run_together_is_not_the_invoices(tmp_path, words):
+    """B-3928: under a supplier's block that is read apart from the invoice's details, "Contract Completion Date: 1
+    September 2026" stays whole: cut before "Date:", it was the invoice's date, likely."""
+    block = ["Northern Birch Supply Invoice No: NB-40921", "25 Kerrow Mill Due: 3 November 2026",
+             f"{words} Date: 1 September 2026"]  # fmt: skip
+    items = [(50, 50, "INVOICE"), *((50, 80 + 14 * i, text) for i, text in enumerate(block)),
+             (50, 150, "Bill to:"), (50, 166, "Kestrel Ridge Builders Inc."),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    f = _read(_pdf(tmp_path, items, name="other-date.pdf")).fields
+    assert (f["invoice_number"].value, f["due_date"].value) == ("NB-40921", "2026-11-03")
+    assert f["invoice_date"].value is None
 
 
 def test_a_date_labelled_after_the_invoice_number_on_its_line_is_read(tmp_path):

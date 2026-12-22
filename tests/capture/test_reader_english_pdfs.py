@@ -645,6 +645,7 @@ def test_a_smaller_amount_to_pay_under_the_total_holds_the_total_for_a_person_to
         [("Previous balance", "400.00"), ("Total amount due", "1,021.50")],
         [("Amount due if paid by 2026-12-15", "609.07")],
         [("Minimum order", "100.00")],
+        [("Amount Payable: $621.50", "")],
     ],
 )
 def test_a_total_the_page_asks_for_in_full_stays_verified(tmp_path, rows):
@@ -653,7 +654,26 @@ def test_a_total_the_page_asks_for_in_full_stays_verified(tmp_path, rows):
     assert (f["grand_total"].value, f["grand_total"].status) == (621.5, VERIFIED)
 
 
-@pytest.mark.parametrize("label", ["Total Exclusive", "Total (excl. tax)", "Total (before tax)"])
+def test_a_row_of_the_net_the_tax_and_the_total_asks_for_its_total(tmp_path):
+    """B-3928: "Total due | 550.00 | 71.50 | 621.50" was taken for a page asking for less than its total."""
+    row = [(230, 350, "Total due"), (340, 350, "550.00"), (420, 350, "71.50"), (500, 350, "621.50")]
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), ("Total", "621.50")], extra=row)
+    assert (f["grand_total"].value, f["grand_total"].status) == (621.5, VERIFIED)
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["Total (excluding holdback)", "Total (before discount)", "Total (excl. shipping)"],
+)
+def test_a_total_printed_as_before_something_else_than_tax_is_still_the_total(tmp_path, label):
+    """B-3928: "Total (excluding holdback) 621.50" was no total any more, only because of the words in its brackets."""
+    f = _totals(tmp_path, [("Subtotal", "550.00"), ("HST 13%", "71.50"), (label, "621.50")])
+    assert [f[k].value for k in ("subtotal", "hst_amount", "grand_total")] == [550.0, 71.5, 621.5]
+
+
+@pytest.mark.parametrize(
+    "label", ["Total Exclusive", "Total (excl. tax)", "Total (before tax)", "Total (excl. GST/HST)"]
+)
 def test_a_total_printed_as_exclusive_of_tax_is_the_subtotal(tmp_path, label):
     """B-3909: "Total Exclusive 550.00 | Total HST 71.50 | Sub Total 621.50 | Total 621.50" (an accounting package's
     usual layout) read 621.50 as the subtotal, which then did not add up."""

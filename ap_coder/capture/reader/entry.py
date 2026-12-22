@@ -11,6 +11,7 @@ from collections import Counter
 from ..normalize import (
     _codes_in_order,
     currency_evidence,
+    find_amounts,
     find_currency,
     find_gst_numbers,
     find_qst_numbers,
@@ -229,15 +230,22 @@ _LABEL_GOES_ON = re.compile(
     r"(?:^|[^a-z])(?:original|originale|ref|reference|re|credit(?:ed)?|to|against|for|with|on|of|our|your|the|this|that|and|"
     r"tax|sales|commercial|cash|previous|related|customer|client|order|commande|purchase|p\.?o\.?|ship\w*|deliver\w*|"
     r"livraison|service|statement|print\w*|start\w*|end\w*|from|period\w*|quote\w*|work|job|project|invoice|facture|bill\w*|"
-    r"issue\w*|due|payment|paid|past|amount|balance|total|receipt|received|pour|de|du|la|le|sur|no|number)\W*$"
+    r"issue\w*|due|payment|paid|past|amount|balance|total|receipt|received|pour|de|du|la|le|sur|no|number|"
+    r"completion|return\w*|pick\s?up|award\w*|reading|effective|expir\w*|visit|closing|application|performed|release\w*|"
+    r"signature|signed|approv\w*|contract|claim|rental|rented|lease|inspection|revis\w*|renewal|effet|fin|debut|"
+    r"cancelled|agreement|earlier|also|under|prior|void\w*|replaces|remplace|corrected|correct\w*|next|last)\W*$"
 )
+
+# A block's address: words after a street number, or a postal code ("25 Kerrow Mill", "P3E 4S2 Sudbury", "80331 Munchen").
+_ADDRESS_PART = re.compile(r"\s*\d{1,6}[a-z]?\W+[a-z]{2}|(?:^|.*\s)[a-z]\d[a-z]\s?\d[a-z]\d(?![^\W_])")
 
 
 def blocks_apart(page: PageLayout) -> list[Line]:
     """The page's lines, two blocks run together on each line read apart: the supplier's block and the invoice's
     details side by side with one space between them ("Northern Birch Supply Invoice No: NB-40921" over "25 Kerrow Mill
     Date: 4 November 2026"). Only where the invoice number's label and, on a line right above or under it, a date's
-    each follow two words and more that are no part of the label."""
+    each follow two words and more that are no part of the label ("Contract Completion Date"), and one of those lines
+    starts with the block's address: with none, the words may be another date's or another invoice's label."""
     cuts: dict[int, int] = {}
     numbered: set[int] = set()
     for i, line in enumerate(page.lines):
@@ -254,11 +262,15 @@ def blocks_apart(page: PageLayout) -> list[Line]:
             numbered.add(i)
     together: set[int] = set()
     for i in numbered:
+        block = {i}
         for step in (-1, 1):
             at, last = i + step, page.lines[i]
             while at in cuts and _row_after(last, page.lines[at]):
-                together |= {i, at}
+                block.add(at)
                 at, last = at + step, page.lines[at]
+        if len(block) > 1 and any(_ADDRESS_PART.match(plain(" ".join(w.text for w in page.lines[n].words[: cuts[n]])))
+                                  for n in block):  # fmt: skip
+            together |= block
     out: list[Line] = []
     for i, line in enumerate(page.lines):
         if i in together:
@@ -913,8 +925,19 @@ def _solved_totals(
         and not any(r.boxes and b.page == r.boxes[0].page and b.y0 <= r.boxes[0].cy <= b.y1 for b in rows)
         for r in cands.get("other_charges", [])
     )
+    # "Amount Payable" repeating the total another label gives is that total: it is not read by the new words alone.
+    known = {r.value for r in cands.get("grand_total", []) if UNMEASURED not in r.method}
+    cands["grand_total"] = [
+        r
+        for r in cands.get("grand_total", [])
+        if UNMEASURED not in r.method or TAKEN_OFF in r.method or r.value not in known
+    ]
     cands = _solve_totals(cands, line_sum)
-    if taken_off or _less_to_pay(cands, hits) or any(TAKEN_OFF in r.method for r in cands.get("other_charges", [])):
+    if (
+        taken_off
+        or _less_to_pay(cands, hits, layout)
+        or any(TAKEN_OFF in r.method for r in cands.get("other_charges", []))
+    ):
         for r in cands.get("grand_total", []):
             if TAKEN_OFF not in r.method:
                 r.method += TAKEN_OFF
@@ -931,10 +954,11 @@ _TO_PAY = re.compile(
 _ON_TERMS = re.compile(r"\s*[(,]?\s*(?:if|by|before|within|after|si|avant|apres)(?![a-z])")
 
 
-def _less_to_pay(cands: dict[str, list[Reading]], hits: dict[str, list[_LabelHit]]) -> bool:
+def _less_to_pay(cands: dict[str, list[Reading]], hits: dict[str, list[_LabelHit]], layout: DocLayout) -> bool:
     """The page asks for less than the total read: "Total 262.50 | Advance paid 62.50 | Amount Payable 200.00", whatever
     the words of what was taken off. Paid at the total, it is paid twice. ("Total payable in USD" on a Canadian invoice
-    is the total converted: ``currency_check``.)"""
+    is the total converted: ``currency_check``. A row of the net, the tax and the total, "Total due 1,000.00 130.00
+    1,130.00", asks for its last amount.)"""
     total, *others = cands.get("grand_total") or [None]
     if total is None:
         return False
@@ -944,7 +968,16 @@ def _less_to_pay(cands: dict[str, list[Reading]], hits: dict[str, list[_LabelHit
              and _codes_in_order(h.line.text.upper()) in ([], said)]  # fmt: skip
     return any(0.005 <= r.value <= total.value - 0.005 and r.boxes and any(
         b.page == r.boxes[0].page and b.y0 <= r.boxes[0].cy <= b.y1 and b.x0 < r.boxes[0].x1 for b in asked)
-        for r in others)  # fmt: skip
+        and not _net_of_its_row(r, total.value, layout) for r in others)  # fmt: skip
+
+
+def _net_of_its_row(r: Reading, total: float, layout: DocLayout) -> bool:
+    """``r`` starts a row's amounts that add up to the ``total`` printed last on it: its net, then the taxes."""
+    box = r.boxes[0]
+    row = sorted((w for page in layout.pages if page.number == box.page for w in page.words
+                  if box.y0 <= w.box.cy <= box.y1 and w.box.x0 >= box.x0 - 0.002), key=lambda w: w.box.x0)  # fmt: skip
+    values = [v for v, _a, _b in find_amounts(" | ".join(w.text for w in row))]
+    return len(values) > 2 and abs(values[-1] - total) < 0.005 and abs(sum(values[:-1]) - total) < 0.011
 
 
 # Terms printed as a sentence with no label (plain text): "15 days from date of invoice.", "15 jours suivant la date de
