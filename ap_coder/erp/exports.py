@@ -8,7 +8,8 @@ GL names, exchange rates).
 Formats
 -------
 * ``xlsx``: a workbook with an *Invoices* sheet (one row per invoice), a *GL lines* sheet (the posting:
-  one row per expense line and per recoverable-tax account) and a *By GL account* summary.
+  one row per expense line and per recoverable-tax account) and a *By GL account* summary. The live demo's
+  (``to_read``, D-448) has the same sheets with fewer columns (``READ_COLUMNS``) and their totals.
 * ``csv``: one row per GL line, the shape most ERP AP-invoice imports accept.
 * ``custom``: a CSV with the columns of your ERP's import (``export_layout``).
 
@@ -34,7 +35,7 @@ from itertools import chain, islice
 from typing import Any
 
 from openpyxl import Workbook
-from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.styles import Alignment, Border, Font, PatternFill, Side
 from openpyxl.utils import get_column_letter
 
 from ..coding.tax import PLACE_OF_SUPPLY, TaxRateTable, TaxSetup, TaxTreatment, build_gl_distribution
@@ -72,11 +73,26 @@ LINE_COLUMNS = [
     ("non_recoverable_tax", "Non-recoverable tax"), ("amount", "Amount"), ("pay_from", "Pay from"),
     ("pay_from_gl", "Pay from GL"),
 ]  # fmt: skip
+GL_COLUMNS = [("gl_code", "GL account"), ("gl_name", "GL name"), ("currency", "Currency"), ("amount", "Amount")]
+# The live demo's workbook (``to_read``, D-448): what a person looks for first, in this order, a column with nothing in
+# it left out; each sheet's totals, a row per currency, say "Total" in its ``TOTAL_IN`` column.
+READ_COLUMNS = {
+    "Invoices": ("vendor_name", "invoice_number", "invoice_date", "due_date", "po_number", "currency", "subtotal",
+                 "tax_total", "grand_total", "reviewer", "second_reviewer", "reviewed_at",
+                 "gst_hst_registration_number", "qst_registration_number"),
+    "GL lines": ("vendor_name", "invoice_number", "line", "kind", "gl_code", "gl_name", "cost_center", "description",
+                 "tax_code", "currency", "net_amount", "non_recoverable_tax", "amount"),
+    "By GL account": ("gl_code", "gl_name", "currency", "amount"),
+}  # fmt: skip
+TOTAL_IN = {"Invoices": "vendor_name", "GL lines": "vendor_name", "By GL account": "gl_name"}
 MONEY_HEADERS = {"Subtotal", "Tax", "Total", "Net", "Non-recoverable tax", "Amount"}
 # Real dates in the workbook (Excel sorts and filters them as dates), not text (B-470); the CSV keeps YYYY-MM-DD.
 # The invoice directory's "Approved on" and "Received" (``directory.COLUMNS``) are dates and times too.
 DATE_HEADERS = {"Invoice date": "yyyy-mm-dd", "Due date": "yyyy-mm-dd", "Approved at": "yyyy-mm-dd hh:mm",
                 "Approved on": "yyyy-mm-dd hh:mm", "Received": "yyyy-mm-dd hh:mm"}  # fmt: skip
+
+
+_BOLD = Font(name="Calibri", size=11, bold=True)
 
 
 def _excel_date(value: Any) -> Any:
@@ -251,20 +267,66 @@ def build_xlsx(
     invoices: list[dict[str, Any]], gl_names: dict[str, str] | None = None, batch: int | str = "",
     vendor_ids: dict[str, str] | None = None, tax_treatments: dict[str, TaxTreatment] | None = None,
     bank_accounts: dict[str, dict[str, Any]] | None = None, joined: bool = False, supplier_first: bool = False,
+    to_read: bool = False,
 ) -> bytes:  # fmt: skip
     lines = line_rows(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts)
+    heads = invoice_rows(invoices, batch, vendor_ids, bank_accounts, supplier_first)
     wb = Workbook()
-    _sheet(wb.active, "Invoices", INVOICE_COLUMNS,
-           invoice_rows(invoices, batch, vendor_ids, bank_accounts, supplier_first))  # fmt: skip
-    _sheet(wb.create_sheet(), "GL lines", LINE_COLUMNS, lines)
-    _sheet(
-        wb.create_sheet(), "By GL account",
-        [("gl_code", "GL account"), ("gl_name", "GL name"), ("currency", "Currency"), ("amount", "Amount")],
-        gl_summary(lines, joined),
-    )  # fmt: skip
+    wb.remove(wb.active)
+    for title, columns, rows in (("Invoices", INVOICE_COLUMNS, heads), ("GL lines", LINE_COLUMNS, lines),
+                                 ("By GL account", GL_COLUMNS, gl_summary(lines, joined))):  # fmt: skip
+        ws, totals = wb.create_sheet(), []
+        if to_read:
+            labels = dict(columns)
+            columns = [(k, labels[k]) for k in READ_COLUMNS[title] if any(r.get(k) not in (None, "") for r in rows)]
+            totals = _totals(columns, rows, TOTAL_IN[title])
+        _sheet(ws, title, columns, [*rows, *totals])
+        _for_people(ws, columns, len(totals))
     buf = io.BytesIO()
     wb.save(buf)
     return buf.getvalue()
+
+
+def _totals(columns: list[tuple[str, str]], rows: list[dict[str, Any]], said_in: str) -> list[dict[str, Any]]:
+    """A row of the sheet's totals for each currency in it."""
+    money = [key for key, label in columns if label in MONEY_HEADERS]
+    return [
+        {said_in: "Total", "currency": currency,
+         **{key: round(sum(float(r.get(key) or 0) for r in rows if (r.get("currency") or "") == currency), 2)
+            for key in money}}
+        for currency in sorted({r.get("currency") or "" for r in rows})
+    ]  # fmt: skip
+
+
+def _for_people(ws: Any, columns: list[tuple[str, str]], totals: int) -> None:
+    """The export's sheet as a person reads and prints it: one page wide with the headings on each page; an amount's
+    heading over its figures, everything else to the left, clear of the amount before it; the last ``totals`` rows (the
+    live demo's) bold under a line and out of the filter, a long description there on two lines, not cut off."""
+    ws.page_setup.orientation, ws.page_setup.paperSize = "landscape", ws.PAPERSIZE_LETTER
+    ws.page_setup.fitToWidth, ws.page_setup.fitToHeight = 1, 0
+    ws.sheet_properties.pageSetUpPr.fitToPage = True
+    ws.print_title_rows = "1:1"
+    ws.page_margins.left = ws.page_margins.right = 0.4
+    ws.oddFooter.center.text = "&A, page &P of &N"
+    after_money = False
+    for n, (key, label) in enumerate(columns, start=1):
+        money, head = label in MONEY_HEADERS, ws.cell(1, n)
+        head.font = _BOLD
+        head.alignment = Alignment(horizontal="right" if money else "left", vertical="center", indent=int(after_money))
+        wrapped = bool(totals) and key == "description"
+        if not money and (after_money or wrapped or key in ("batch", "invoice_id", "line") or label in DATE_HEADERS):
+            aligned = Alignment(horizontal="left", indent=int(after_money), wrap_text=wrapped)
+            for (cell,) in ws.iter_rows(min_row=2, min_col=n, max_col=n):
+                cell.alignment = aligned
+        after_money = money
+    if totals:
+        last = ws.max_row - totals
+        ws.auto_filter.ref = f"A1:{get_column_letter(len(columns))}{last}"
+        for row in ws.iter_rows(min_row=last + 1):
+            for cell in row:
+                cell.font = _BOLD
+                if cell.row == last + 1:
+                    cell.border = Border(top=Side(style="thin"))
 
 
 def _sheet(ws: Any, title: str, columns: list[tuple[str, str]], rows: list[dict[str, Any]]) -> None:
@@ -509,12 +571,13 @@ def build(
     fmt: str, invoices: list[dict[str, Any]], gl_names: dict[str, str] | None = None, batch: int | str = "",
     vendor_ids: dict[str, str] | None = None, layout: Any = None,
     tax_treatments: dict[str, TaxTreatment] | None = None, bank_accounts: dict[str, dict[str, Any]] | None = None,
-    joined: bool = False, supplier_first: bool = False,
+    joined: bool = False, supplier_first: bool = False, to_read: bool = False,
 ) -> tuple[bytes, str, str]:  # fmt: skip
     """(file bytes, file name, mime type). ``tax_treatments``: ``Store.tax_treatments()``, for the posting lines of
     an invoice approved without them stored (``distribution``); ``bank_accounts``: our bank accounts by code, for the
     Pay from columns (D-66); ``joined``: a chart of accounts is imported (the workbook's ``gl_summary``);
-    ``supplier_first``: the Due date column is the one kept at approval (``invoice_rows``)."""
+    ``supplier_first``: the Due date column is the one kept at approval (``invoice_rows``);
+    ``to_read``: the workbook is the live demo's (``READ_COLUMNS``)."""
     name = f"ap_coder_export_{batch}" if batch != "" else "ap_coder_export"
     if fmt == "jde":  # needs its settings and checks: see ap_coder.erp.jde.build_zip
         raise ValueError("JD Edwards files are built with ap_coder.erp.jde.build_zip")
@@ -536,5 +599,6 @@ def build(
             "text/csv",
         )
     mime = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-    data = build_xlsx(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts, joined, supplier_first)
+    data = build_xlsx(invoices, gl_names, batch, vendor_ids, tax_treatments, bank_accounts, joined, supplier_first,
+                      to_read)  # fmt: skip
     return data, f"{name}.xlsx", mime

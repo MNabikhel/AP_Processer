@@ -89,6 +89,22 @@ def test_export_files_balance_to_the_invoices(demo_store):
     assert {r["Batch"] for r in rows} == {"7"}
 
 
+def test_the_workbook_prints_one_page_wide_with_its_headings_over_their_figures(demo_store):
+    """B-4360: two invoices printed on ten pages, a few columns on each with no vendor beside the amounts; the headings
+    in another font than the rows, an amount's to the left of its figures."""
+    invoices = [demo_store.get_invoice(i["id"]) for i in demo_store.unexported_approved()]
+    book = load_workbook(io.BytesIO(exports.build("xlsx", invoices, batch=7)[0]))
+    assert [[c.value for c in ws[1]] for ws in book.worksheets[:2]] == [
+        [label for _, label in columns] for columns in (exports.INVOICE_COLUMNS, exports.LINE_COLUMNS)
+    ]  # the layout itself is as it was
+    for ws in book.worksheets:
+        assert ws.sheet_properties.pageSetUpPr.fitToPage and ws.page_setup.orientation == "landscape", ws.title
+        assert (ws.page_setup.fitToWidth, ws.page_setup.fitToHeight) == (1, 0) and ws.print_title_rows == "$1:$1"
+        assert ws.freeze_panes == "A2" and ws.auto_filter.ref == ws.dimensions
+        assert {c.font.name for c in ws[1]} == {ws["A2"].font.name}
+        assert {c.alignment.horizontal for c in ws[1] if c.value in exports.MONEY_HEADERS} == {"right"}
+
+
 def test_bulk_approve_only_takes_invoices_that_are_still_clean(demo_store):
     store = demo_store
     candidates = clean_candidates(store)
