@@ -237,6 +237,24 @@ def test_a_scans_tax_rows_with_the_spaces_lost_are_read(tmp_path):
     assert (read["taxes"], read["amount_due"], read["adds_up"]) == ({"HST": 10400.0}, 82400.0, True)
 
 
+@pytest.mark.parametrize("words", [("Total this claim", "Holdback - 10%", "Net amount"),
+                                   ("Subtotal", "Holdback on this claim", "Subtotal after holdback"),
+                                   ("Work this period", "Deficiency holdback", "Subtotal")])  # fmt: skip
+def test_what_is_left_after_a_holdback_is_no_sure_subtotal(tmp_path, words):
+    """B-4383: a billing whose rows are worded as no reader knows ("Holdback - 10%", "Pay this amount") was not added up
+    as a progress billing: the net after its holdback was the subtotal, verified, with only the total to check."""
+    from ap_coder.capture import analyze
+
+    work, held, net = words
+    rows = [(work, "94,968.58"), (held, "-9,496.86"), (net, "85,471.72"), ("GST 5%", "4,273.59"),
+            ("Pay this amount", "89,745.31")]  # fmt: skip
+    items = [*HEAD, *((330, 300 + 16 * n, a) for n, (a, _) in enumerate(rows)),
+             *((480, 300 + 16 * n, b) for n, (_, b) in enumerate(rows))]  # fmt: skip
+    read = analyze(text_pdf(tmp_path, items), tables=False).fields
+    assert read["subtotal"].value == 94968.58 or read["subtotal"].status == "check"
+    assert read["grand_total"].status == "check"
+
+
 def test_the_total_of_a_billing_holding_back_is_held_for_a_person_to_check(tmp_path):
     """B-2946: an application for payment prints no total before its holdback (its work this period, the holdback,
     the GST, the payment due), so the coding's total, the one before the holdback (D-274), was no value read: nothing

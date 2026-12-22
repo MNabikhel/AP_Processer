@@ -168,6 +168,9 @@ class PageLayout:
     # A scan's resolution (pixels per inch, the coarser way): from the picture filling a PDF page, else the picture's
     # size taken as a letter page's long side; 0 for a PDF's text or when unknown.
     dpi: float = 0.0
+    # The logos at the top of a PDF's first page: pictures and shapes with no text in them (``layout._logos``); [] on a
+    # scan, whose logo OCR reads as words.
+    logos: list[Box] = field(default_factory=list)
 
 
 @dataclass

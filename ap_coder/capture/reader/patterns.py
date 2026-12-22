@@ -501,6 +501,12 @@ _TITLE_ALONE = re.compile(
     r"credit|avis\s+de\s+(?:credit|debit)|pro\s*-?\s*forma|(?:packing|delivery|shipping|pick(?:ing)?)\s+(?:slip|list|ticket|order)|"
     r"(?:sales|work)\s+order|bill\s+of\s+lading|connaissement|bon\s+de\s+(?:livraison|travail)|printed(?:\s+on)?|imprime(?:\s+le)?)$"
 )
+# A column's heading or a tagline made of words that end companies' names, with no name before them ("Services" over the
+# work billed, "Professional services", "Products & Services").
+_TRADE_WORDS_ALONE = re.compile(
+    r"^(?:(?:professional|professionnels|general|other|autres|our|nos|technical|field|monthly|produits|products|parts|sales|"
+    r"supplies)\s+)?(?:(?:&|and|et)\s+)?(?:services|solutions|products|supplies|distribution)(?:\s+professionnels)?$"
+)
 _WHOSE_COMPANY = re.compile(
     r"^(?:(?:an?|une?|the)\s+)?(?:proud\s+)?(?:(?:member|part|division|subsidiary|affiliate)\s+of|(?:membre|filiale)\s+(?:de|du|des))(?![a-z])|"
     r"^une\s+division\s+(?:de|du|des)(?![a-z])"
@@ -513,7 +519,13 @@ def _not_a_name(text: str) -> bool:
     p = plain(text).strip()
     if _PLACEHOLDER.match(p) or _STAFF.match(p) or _PLACE.match(p) or _LIST_ITEM.match(p) or _CURRENCY_CODE.match(p):
         return True
-    if _RECEIPT_WORDS.search(p) or _ADDRESS_LINE.match(p) or _TITLE_ALONE.match(p) or _WHOSE_COMPANY.match(p):
+    if (
+        _TRADE_WORDS_ALONE.match(p)
+        or _RECEIPT_WORDS.search(p)
+        or _ADDRESS_LINE.match(p)
+        or _TITLE_ALONE.match(p)
+        or _WHOSE_COMPANY.match(p)
+    ):
         return True
     if any(len(w) > 14 for w in p.split()) and _GLUED_TITLE_WORDS.search(p):
         return True  # OCR's words run together: "Questionsaboutyourinvoice/account", "Renseignementsgeneraux"
@@ -794,11 +806,18 @@ def _labels_a_customer(page: PageLayout) -> bool:
     return False
 
 
+def _doubt_the_name(page: PageLayout, out: list[Reading]) -> None:
+    """The signs that the best name may not be the supplier's, so a person checks it."""
+    _unlabelled_customer(page, out)
+    _numbered_customer(page, out)
+    _under_a_refused_line(page, out)
+
+
 def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
     """The best name on a page with no bill-to label may be the customer's, over its address in an envelope's window.
     With another name higher up, over an address of its own and printed as large, that one is the supplier; with a
     smaller one, or none and the name well below the page's top (the letterhead a picture), it stays. A person checks it
-    either way."""
+    either way. So is a name at the very top that ``_may_be_the_customer`` tells of."""
     if not out or out[0].method != "top-of-page" or not out[0].boxes:
         return
     if _labels_a_customer(page):
@@ -823,8 +842,77 @@ def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
         first.score = best.score + 0.001
         first.method += UNMEASURED
         out.sort(key=lambda r: -r.score)
-    elif first or b.y0 > 0.12:
+    elif first or b.y0 > 0.12 or _may_be_the_customer(page, out, addresses):
         best.method += UNMEASURED
+
+
+# A mailbox anyone may have: its domain says nothing of whose invoice it is.
+_ANYONES_MAIL = re.compile(
+    r"^(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|icloud|me|mac|aol|bell|bellnet|sympatico|rogers|shaw|telus|"
+    r"telusplanet|videotron|cogeco|eastlink|sasktel|mts|mymts|xplornet|protonmail|proton)$"
+)
+_DOMAIN = re.compile(r"(?:@|\bwww\.|https?://)((?:[a-z0-9-]+\.)+[a-z]{2,})")
+
+
+def _its_domain(name: str, domain: str) -> bool:
+    """``domain`` ("tidewater-fuels.ca", "ap.bmrgroup.ca") may be ``name``'s: a word of four letters of the name, or its
+    first word, is in it, or it starts with the name's initials."""
+    words = re.findall(r"[a-z0-9]+", plain(name))
+    label = re.sub(r"[^a-z0-9.]", "", domain)
+    initials = "".join(w[0] for w in words if not _LEGAL_END.search(w))
+    return any(w in label for w in words if len(w) > 3 or w == words[0]) or (
+        len(initials) > 1 and any(part.startswith(initials) for part in label.split("."))
+    )
+
+
+# A tax number with its business number in two groups ("81234 5678 RT0001"), which ``_TAX_NUMBER`` leaves out.
+_SPACED_NUMBER = re.compile(r"\b\d{5}\s?\d{4}\s?rt\s?\d{4}")
+
+
+def _may_be_the_customer(page: PageLayout, names: list[Reading], addresses: list[Box]) -> bool:
+    """The best of ``names`` heads the page's only address block and nothing there is a supplier's own (a tax number, a
+    phone, an e-mail), so the block may be the customer's, its "Bill to" not printed: when a logo with no text is at
+    the top of the page, or the page's web address, cheque line or foot names somebody else. A web address or a cheque
+    line that names it settles it: it is the supplier."""
+    best, b = names[0], names[0].boxes[0]
+    if _seller_signs(page.lines, best) or any(map(_SPACED_NUMBER.search, _block_under(page.lines, best))):
+        return False
+    if any(b.y1 + 0.1 < a.cy < 0.5 for a in addresses) or any(
+        r.method.startswith("top-of-page") and r.boxes[0].y0 > b.y1 and r.score >= WEAK_NAME for r in names[1:]
+    ) or any(_ATTENTION.match(plain(ln.text).strip()) and any(_name_like(o.text.strip()) for o in page.lines
+             if _just_over(ln.box, o.box)) for ln in page.lines):  # fmt: skip
+        return False  # another party is printed under it: the customer
+    domains = {d.split(".")[-2] if d.count(".") else d: d for ln in page.lines for d in _DOMAIN.findall(plain(ln.text))}
+    others = [_its_domain(str(best.value), d) for main, d in domains.items() if not _ANYONES_MAIL.match(main)]
+    others += [_same_name(str(best.value), str(r.value)) for r in [*names[1:], *_names_at_the_foot(page)]
+               if r.method.startswith(("remit-to", "page-foot"))]  # fmt: skip
+    return not any(others) and bool(others or page.logos)
+
+
+def _under_a_refused_line(page: PageLayout, out: list[Reading]) -> None:
+    """The best name is the line just under another as large that was refused as a name ("Price Brothers" over "Quality
+    you can trust"): the refused one may be the supplier's name, and this its tagline. A person checks it."""
+    if not out or out[0].method != "top-of-page" or not out[0].boxes:
+        return
+    b = out[0].boxes[0]
+    read = [r.boxes[0] for r in out if r.boxes]
+    for line in page.lines:
+        o, p = line.box, plain(line.text).strip()
+        if (
+            o.height >= 0.95 * b.height and _just_over(o, b) and not any(o.cy == r.cy for r in read)
+            and sum(c.isalpha() for c in p) >= 5 and " " in p and ":" not in p and not p[-1:].isdigit()
+            and not _DOCUMENT.match(p) and not _SELLER_LABEL.fullmatch(p) and not _REMIT.search(p)
+        ):  # fmt: skip
+            out[0].method += UNMEASURED
+            return
+
+
+# A document's title in two words or more, over the supplier's name.
+_DOCUMENT = re.compile(
+    r"^(?:(?:sales|tax|commercial|service|rental|progress|freight|final|original|proforma|pro\s*forma|customer|vendor|"
+    r"supplier|credit|debit|note|avis|memo|de|du|facture|invoice|copie?|statement|of|account|billing|bill|page|en|"
+    r"gst|hst|tps|tvh|receipt|paid|/|-|&|and|et)(?:\s+|$))+$"
+)
 
 
 def _numbered_customer(page: PageLayout, out: list[Reading]) -> None:
@@ -865,10 +953,14 @@ _TAX_NUMBER = re.compile(r"\b(?:gst|hst|tps|tvh|bn|business\s+n\w*)\b.*\d{3}\s?\
 _REACHED_AT = re.compile(r"@|\bwww\.|\(?\b\d{3}\)?[-. ]\s?\d{3}[-. ]\d{4}\b")  # an e-mail, a web page, a phone number
 
 
+def _block_under(lines: list[Line], name: Reading) -> list[str]:
+    box = name.boxes[0]
+    return [plain(o.text) for o in lines if 0 < o.box.cy - box.cy < 0.1 and abs(o.box.x0 - box.x0) < 0.02]
+
+
 def _seller_signs(lines: list[Line], name: Reading) -> int:
     """What the block under ``name`` prints of a supplier's own: 2, its tax number; 1, how to reach it; 0, neither."""
-    box = name.boxes[0]
-    block = [plain(o.text) for o in lines if 0 < o.box.cy - box.cy < 0.1 and abs(o.box.x0 - box.x0) < 0.02]
+    block = _block_under(lines, name)
     return 2 if any(map(_TAX_NUMBER.search, block)) else int(any(map(_REACHED_AT.search, block)))
 
 
@@ -1046,8 +1138,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
                     r.score = min(r.score, 0.95 * o.score)
     out = _not_ours(out) or _not_ours(_names_at_the_foot(page))
     out.sort(key=lambda r: -r.score)
-    _unlabelled_customer(page, out)
-    _numbered_customer(page, out)
+    _doubt_the_name(page, out)
     if out and out[0].method == "top-of-page" and out[0].score < WEAK_NAME:
         # No company's form, not printed larger, low on the page ("SOMETHING JOHN" over a street address, "Previous
         # Balance" on a utility bill's summary): a guess the benchmark's names never test. A person checks it.

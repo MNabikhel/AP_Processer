@@ -38,6 +38,8 @@ from ._common import (
     _AS_PRINTED,
     _TAX_FIELDS,
     _US_ADDRESS,
+    HELD_BACK,
+    HOLDBACK,
     PREPAID,
     _table_header_line,
     plain,
@@ -76,7 +78,7 @@ from .patterns import (
     _registration_numbers,
     _vendor_names,
 )
-from .progress import billed_totals
+from .progress import billed_totals, layout_rows
 from .spatial import (
     _aligned,
     _below,
@@ -1188,9 +1190,12 @@ def _solved_totals(
         if UNMEASURED not in r.method or TAKEN_OFF in r.method or r.value not in known
     ]
     cands = _solve_totals(cands, line_sum)
-    taken_off = _progress_totals(cands, layout) or taken_off
+    progress = _progress_totals(cands, layout)
+    if not progress:
+        _net_of_holdback(cands, layout)
     if (
-        taken_off
+        progress
+        or taken_off
         or _less_to_pay(cands, hits, layout)
         or any(TAKEN_OFF in r.method for r in cands.get("other_charges", []))
     ):
@@ -1199,6 +1204,26 @@ def _solved_totals(
                 r.method += TAKEN_OFF
     _taxes_proven(cands, hits, list(layout.lines()), -1 if credit_printed_positive(layout) else 1)
     return cands
+
+
+_HOLDBACK_ROW = re.compile(rf"{HELD_BACK}|(?<![a-z]){HOLDBACK}(?![a-z])")
+
+
+def _net_of_holdback(cands: dict[str, list[Reading]], layout: DocLayout) -> None:
+    """The subtotal read is what is left after a holdback, by the page's own rows ("Total this claim 94,968.58 |
+    Holdback - 10% (9,496.86) | Net amount 85,471.72"), on a billing ``progress`` could not add up: not the work
+    billed, so a person checks it (``TAKEN_OFF``), as the total is."""
+    net = next(iter(cands.get("subtotal", [])), None)
+    if net is None or TAKEN_OFF in net.method:
+        return
+    printed, held = set(), set()
+    for row in layout_rows(layout):
+        amounts = {round(abs(value), 2) for value, _a, _b in find_amounts(row)}
+        printed |= amounts
+        if _HOLDBACK_ROW.search(plain(row)):
+            held |= amounts
+    if any(h and round(abs(net.value) + h, 2) in printed for h in held):
+        net.method += TAKEN_OFF
 
 
 _TO_PAY = re.compile(

@@ -338,13 +338,11 @@ def _line(words: list[Word], page: int) -> Line:
 
 
 def _text_turn(page: Any) -> int:
-    """The clockwise quarter turn that shows a page's text upright, when the PDF draws most of it sideways or upside
-    down on a page that is not turned itself (a landscape invoice set on a portrait page, its text running up the
-    page): 90, 180 or 270; 0 for text that runs across the page."""
+    """The clockwise quarter turn that shows a page's text upright, when the PDF shows most of it sideways or upside
+    down (a landscape invoice set on a portrait page, its text running up the page; a page turned in a viewer and
+    saved so, B-4384): 90, 180 or 270; 0 for text that runs across the page as it is shown."""
     import pymupdf
 
-    if page.rotation:
-        return 0
     chars: dict[tuple[int, int], int] = {}
     spread: dict[tuple[int, int], list[float]] = {}
     try:
@@ -364,11 +362,13 @@ def _text_turn(page: Any) -> int:
     total = sum(chars.values())
     if not total:
         return 0
-    turn = {(0, -1): 90, (0, 1): 270, (-1, 0): 180}
     best = max(chars, key=chars.get)
-    if best not in turn or chars[best] < 0.8 * total:
+    turn = ({(1, 0): 0, (0, -1): 90, (0, 1): 270, (-1, 0): 180}.get(best, 0) - page.rotation) % 360
+    if best not in ((1, 0), (0, -1), (0, 1), (-1, 0)) or not turn or chars[best] < 0.8 * total:
         return 0  # most of the text upright, or a sideways strip in the margin (form IDs, terms): read as it is
-    across = page.rect.width if best[0] == 0 else page.rect.height
+    # (the lines' boxes are the page's before its own turn)
+    size = (page.rect.width, page.rect.height) if page.rotation in (0, 180) else (page.rect.height, page.rect.width)
+    across = size[0] if best[0] == 0 else size[1]
     covered, end = 0.0, None
     for a, b in sorted(zip(spread[best][::2], spread[best][1::2], strict=True)):
         if end is not None and a <= end[1]:
@@ -377,9 +377,9 @@ def _text_turn(page: Any) -> int:
         covered += (end[1] - end[0]) if end else 0.0
         end = [a, b]
     covered += (end[1] - end[0]) if end else 0.0
-    if best != (-1, 0) and covered < 0.12 * across:
+    if turn != 180 and covered < 0.12 * across:
         return 0  # the sideways lines sit in a strip or two (a margin's terms or form number), not over the page
-    return turn[best]
+    return turn
 
 
 def _turn_box(x0: float, y0: float, x1: float, y1: float, turn: int, width: float, height: float) -> tuple[float, ...]:
@@ -416,7 +416,29 @@ def _text_layer_page(page: Any, number: int) -> PageLayout:
         words.append(Word(text, box, 1.0, "text"))
     if turn:
         words.sort(key=lambda w: (round(w.box.cy, 3), w.box.x0))
-    return PageLayout(number, shown_w, shown_h, words, group_lines(words, number), page.rotation, turn=turn)
+    logos = _logos(page, words, turn, shown_w, shown_h) if number == 1 else []
+    return PageLayout(
+        number, shown_w, shown_h, words, group_lines(words, number), page.rotation, turn=turn, logos=logos
+    )
+
+
+def _logos(page: Any, words: list[Word], turn: int, shown_w: float, shown_h: float) -> list[Box]:
+    """The pictures and drawn shapes at the top of a PDF's page with no text in them, the size of a logo: larger than
+    an icon, smaller than a letterhead's band across the page or a background. Their places only (cheap), on the page
+    as it is read (``turn``, as the words are): no picture is decoded."""
+    out = []
+    for kind, bbox in page.get_bboxlog():
+        if kind not in ("fill-image", "fill-imgmask", "fill-path", "fill-shade"):
+            continue
+        r = _rotated(page, page.rotation_matrix, *bbox)
+        x0, y0, x1, y1 = _turn_box(*r, turn, page.rect.width, page.rect.height)
+        box = Box(1, x0 / shown_w, y0 / shown_h, x1 / shown_w, y1 / shown_h)
+        if (
+            box.y0 < 0.2 and 0.05 < box.width < 0.6 and 0.015 < box.height < 0.25
+            and not any(box.x0 < w.box.cx < box.x1 and box.y0 < w.box.cy < box.y1 for w in words)
+        ):  # fmt: skip
+            out.append(box)
+    return out
 
 
 def _overlap(a: Box, b: Box) -> bool:

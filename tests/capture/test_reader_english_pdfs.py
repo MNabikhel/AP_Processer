@@ -237,6 +237,87 @@ def test_a_numbered_customer_under_a_logo_is_for_a_person_to_check(tmp_path, nam
     assert (own.value, own.status) == (name, LIKELY if y < 100 else CHECK)  # (low on the page: an envelope's window)
 
 
+def _with_logo(tmp_path, items, logo=(40, 20, 170, 40), name="logo.pdf"):
+    """``items`` on a page whose logo is a picture with no text."""
+    import pymupdf
+
+    path = _pdf(tmp_path, items, name="no-" + name)
+    with pymupdf.open(path) as doc:
+        picture = pymupdf.Pixmap(pymupdf.csRGB, pymupdf.IRect(0, 0, 60, 30))
+        picture.clear_with(120)
+        doc[0].insert_image(pymupdf.Rect(*logo), pixmap=picture)
+        doc.save(tmp_path / name)
+    return tmp_path / name
+
+
+def _top(name="Fernhill Construction Ltd.", *more):
+    return [(40, 58, name), (40, 72, "77 Millrace Road"), (40, 86, "Guelph ON N1H 3T9"), (330, 80, "Invoice No:"),
+            (430, 80, "57196"), (330, 96, "Date:"), (430, 96, "2026-09-25"), (40, 256, "Monthly fee"),
+            (480, 256, "50.00"), (350, 300, "Total"), (480, 300, "50.00"), *more]  # fmt: skip
+
+
+@pytest.mark.parametrize("foot", ["", "Questions? billing@tidewaterfuels.ca", "www.tidewaterfuels.ca",
+                                  "Please make cheques payable to Tidewater Fuels Inc."])  # fmt: skip
+def test_a_customer_alone_at_the_top_under_a_logo_is_for_a_person_to_check(tmp_path, foot):
+    """B-4380: the supplier's name in a picture only and its customer at the top of the page with no "Bill to" over it:
+    the customer was read as the supplier, likely and nobody told. A web address or a cheque line naming somebody else
+    says so without the picture."""
+    items = _top("Fernhill Construction Ltd.", *([(40, 740, foot)] if foot else []))
+    assert _read(_with_logo(tmp_path, items))["vendor_name"].status == CHECK
+    assert _read(_pdf(tmp_path, items))["vendor_name"].status == (CHECK if foot else LIKELY)
+
+
+def test_a_customer_under_the_logo_of_a_turned_page_is_for_a_person_to_check(tmp_path):
+    """B-4380 on a page turned in a viewer (B-4384): the logo is found where the page is read, not where it is drawn."""
+    import pymupdf
+
+    path = _with_logo(
+        tmp_path, _top("Fernhill Construction Ltd.", *((40, 400 + 40 * n, f"Note {n}") for n in range(6)))
+    )
+    with pymupdf.open(path) as doc:
+        doc[0].set_rotation(90)
+        doc.save(tmp_path / "turned.pdf")
+    got = _read(tmp_path / "turned.pdf")["vendor_name"]
+    assert (got.value, got.status) == ("Fernhill Construction Ltd.", CHECK)
+
+
+@pytest.mark.parametrize("more", [
+    [(40, 140, "Bill To"), (40, 154, "Westmere Builders Inc.")],  # the customer has its label
+    [(40, 140, "Westmere Builders Inc."), (40, 154, "412 Tannery Road")],  # or its own block under the supplier's
+    [(40, 140, "Attention: Accounts Payable"), (40, 154, "Westmere Builders Inc.")],
+    [(40, 100, "Tel: 416-555-0142")],  # what a supplier prints of itself
+    [(40, 740, "Questions? billing@fernhill.ca")],
+    [(40, 740, "Questions? accounts@fclgroup.ca")],  # its initials
+    [(40, 740, "Please make cheques payable to Fernhill Construction Ltd.")],
+    [(40, 100, "GST/HST No. 81234 5678 RT0001")],  # its business number printed in two groups
+])  # fmt: skip
+def test_a_supplier_under_its_logo_stays_sure(tmp_path, more):
+    """B-4380's other side: an ordinary letterhead under a logo sends nobody to look."""
+    got = _read(_with_logo(tmp_path, _top("Fernhill Construction Ltd.", *more)))["vendor_name"]
+    assert got.value == "Fernhill Construction Ltd." and got.status != CHECK
+
+
+@pytest.mark.parametrize("heading", ["Services", "Professional services", "Products & Services"])
+def test_a_heading_of_trade_words_is_never_the_supplier(tmp_path, heading):
+    """B-4381: "Services" over a column, a word that ends companies' names, was read as the supplier, likely, before
+    the supplier's own name ("Calgary Glass") printed at the top."""
+    items = _top("Calgary Glass", (40, 130, "Bill To"), (40, 144, "Westmere Builders Inc."), (40, 240, heading),
+                 (40, 700, "Thank you"))  # fmt: skip
+    assert _read(_pdf(tmp_path, items))["vendor_name"].value == "Calgary Glass"
+
+
+@pytest.mark.parametrize("name", ["Price Brothers", "Bill's Plumbing", "Date Palm Foods"])
+def test_a_tagline_under_a_name_that_was_refused_is_for_a_person_to_check(tmp_path, name):
+    """B-4382: a supplier's name that starts as a label does ("Price", "Bill", "Date") is refused as a name, and the
+    tagline under it was the supplier, likely. Under the page's title the supplier's name stays sure."""
+    rest = [(40, 130, "Bill To"), (40, 144, "Westmere Builders Inc.")]
+    got = _read(_pdf(tmp_path, _top("Quality you can trust", (40, 46, name), *rest)))["vendor_name"]
+    assert got.status == CHECK
+    for title in ("SALES INVOICE", "Invoice No. 57196"):
+        got = _read(_pdf(tmp_path, _top("Tidewater Fuels Inc.", (40, 46, title), *rest)))["vendor_name"]
+        assert (got.value, got.status != CHECK) == ("Tidewater Fuels Inc.", True)
+
+
 @pytest.mark.parametrize("name", ["Net 9 Networks Inc.", "Net 30 Payroll Ltd."])
 def test_a_company_named_as_payment_terms_are_is_the_supplier(tmp_path, name):
     """B-3996: such a name was taken for payment terms ("Net 30 jours") and passed over: a word of the line table was
@@ -491,6 +572,24 @@ def test_a_page_whose_text_runs_up_the_page_is_read_turned(tmp_path):
     assert f["invoice_date"].value == "2021-08-06"
     assert f["po_number"].value == "2B3035175"
     assert (f["subtotal"].value, f["hst_amount"].value, f["grand_total"].value) == (540600.0, 70278.0, 610878.0)
+
+
+@pytest.mark.parametrize("turn", [90, 180, 270])
+def test_a_page_turned_with_its_text_is_read_upright(tmp_path, turn):
+    """B-4384: a PDF made by a computer whose page was turned in a viewer and saved so shows its text sideways: it was
+    read across the lines ("Vancouver, Ltd." the supplier, a postal code the invoice number, likely)."""
+    import pymupdf
+
+    items = _top("Tidewater Fuels Inc.", (40, 130, "Bill To"), (40, 144, "Westmere Builders Inc."),
+                 *((40, 400 + 40 * n, f"Note {n} of this page") for n in range(6)))  # fmt: skip
+    path = _pdf(tmp_path, items)
+    said = {f: r.value for f, r in _read(path).items()}
+    with pymupdf.open(path) as doc:
+        doc[0].set_rotation(turn)
+        doc.save(tmp_path / "turned.pdf")
+    layout = build_layout(tmp_path / "turned.pdf", ocr=False)
+    assert layout.pages[0].turn == 360 - turn  # what sets it upright
+    assert {f: r.value for f, r in _read(tmp_path / "turned.pdf").items()} == said
 
 
 def test_telling_which_way_a_pages_text_runs_never_unpacks_its_pictures(tmp_path, monkeypatch):
