@@ -253,11 +253,19 @@ REMIT_BLOCK_LINES = 4
 _ATTENTION = re.compile(r"(?i)^\W*(?:attn|attention|(?:à|a)\s+l\W?\s*attention\s+de)\b")
 
 
+# Which job an invoice is for, as its header prints it: "Job No: 21061028", "Project: Harbour Annex", "Chantier 4410".
+# A label with nothing between it and a word ("Project management fee") is none.
+_JOB = re.compile(
+    r"(?i)(?<![^\W_])(?:job|project|projet|chantier|cost\s+cent(?:re|er)|centre\s+de\s+co[uû]ts?)\s*"
+    r"(?:(?:name|nom|number|num[ée]ro|no\b\.?|n[o°º]\.?|code)\s*[:#]?|[:#]|(?=\d))\s*(\S.*)"
+)
+
+
 def addressed_to(text: str) -> str:
     """The lines of the page that say who an invoice is for: the address after a "Ship to" label
-    (``ADDRESS_BLOCK_LINES`` at most, up to the next label) and each "Attn:" / "Attention:" line but one in the
-    bill-to or a remit-to (AP's own: "Attn: Accounts Payable"). What names the business unit a line left for a
-    person goes to when the line names none (``suggest.candidates``, D-226)."""
+    (``ADDRESS_BLOCK_LINES`` at most, up to the next label), each "Attn:" / "Attention:" line but one in the
+    bill-to or a remit-to (AP's own: "Attn: Accounts Payable"), and the job or project it names (``_JOB``). What names
+    the business unit a line left for a person goes to when the line names none (``suggest.candidates``, D-226)."""
     out, ship, other = [], -1, -1  # (the last line of the ship-to block, and of a bill-to or remit-to)
     for n, line in enumerate(text.splitlines()):
         if _SHIP_LABEL.search(line):
@@ -267,6 +275,8 @@ def addressed_to(text: str) -> str:
             ship, other = -1, n + ADDRESS_BLOCK_LINES
         elif n <= ship or (n > other and _ATTENTION.search(line)):
             out.append(line)
+        if (job := _JOB.search(line)) and line not in out[-1:]:
+            out.append(job[0])
     return "\n".join(out)
 
 
@@ -654,7 +664,7 @@ def credited_invoice(text: str) -> str:
 class _Evidence:
     """What an invoice's lines are coded from: the vendor, AP's approvals and the accounts; with a journal loaded
     the supplier's coding (``prior``); with a chart of accounts the cost centers the vendor's approved lines used
-    (``units``) and the invoice's ship-to and attention lines (``addressed``: ``addressed_to``)."""
+    (``units``) and the invoice's ship-to, attention and job lines (``addressed``: ``addressed_to``)."""
 
     vendor: str
     feedback: list[dict[str, Any]]
@@ -724,7 +734,7 @@ def _coded_line(number: int, reading: tuple[str, float, float, float], ev: _Evid
     description, quantity, unit_price, amount = reading
     reference = ev.reference
     found = candidates(description, ev.vendor, ev.feedback, reference, OFFERED, ev.default_gl, ev.key, ev.prior,
-                       ev.units, ev.addressed)  # fmt: skip
+                       ev.units, ev.addressed, amount)  # fmt: skip
     top = found[0] if found else None
     # Only a strong match codes the line; a weaker one is left for AP, suggested on the review screen.
     best = top if top is not None and top.auto else None

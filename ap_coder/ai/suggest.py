@@ -31,11 +31,12 @@ of the history, built once (``_memory``): a long history (years of ERP history) 
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 import threading
 from collections import Counter, defaultdict
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from itertools import chain, repeat
 from typing import Any
@@ -60,6 +61,7 @@ from ..core.memory import (
 )
 from ..core.reference_data import UNASSIGNED, ReferenceData
 from .line_match import Index, keys, similarity
+from .purchase_kinds import kinds, kinds_of
 from .supplier_prior import (
     SAID_ALIKE,
     SURE_LINES,
@@ -70,6 +72,7 @@ from .supplier_prior import (
     account_name,
     alike,
     from_book,
+    kinds_named,
     name_words,
     names_with,
     reads_like,
@@ -170,9 +173,11 @@ class _Memory:
     offset: int = 0
     lines: dict[tuple[str, str], list[tuple[int, dict[str, Any]]]] = field(default_factory=dict)
     pattern_of: dict[tuple[str, str], _Pattern] = field(default_factory=dict)
+    priors: dict[str, Prior] = field(default_factory=dict)  # vendor key -> its lines' accounts (``_vendor_prior``)
 
 
 SAID_KEPT = 1024  # lines whose suggestions each memory keeps
+PRIORS_KEPT = 64  # vendors whose lines' accounts each memory keeps (``_vendor_prior``)
 ALL_KEPT = 24  # accounts of a line kept when every one with evidence is asked for (``candidates``), the best
 UNIT_SURE_LINES = 3  # approvals of lines like one on one business unit that settle it, for an account used on several
 _SAID_LOCK = threading.Lock()
@@ -530,6 +535,12 @@ def _meals_first(
     return [meal, *(x for x in ranked if x is not meal)]
 
 
+def _reads_as_meal(description: str, code: str, reference: ReferenceData) -> bool:
+    """Whether the line reads as a meal and ``code`` is a meals account (Settings)."""
+    meals = getattr(getattr(reference, "tax", None), "meals_gl_codes", None) or ()
+    return code in meals and bool(_MEAL_WORDS.search(description))
+
+
 def suggest_gl(
     description: str,
     vendor_name: str,
@@ -540,6 +551,7 @@ def suggest_gl(
     key: str | None = None,
     prior: Prior | None = None,
     units: Iterable[str] = (),
+    amount: float | None = None,
 ) -> list[Suggestion]:
     """Up to ``limit`` GL accounts for one line, best first. ``feedback`` is ``Store.feedback_rows()`` (newest
     first); ``default_gl`` is the vendor master's default account for this vendor, if any. Never a tax account or
@@ -551,10 +563,18 @@ def suggest_gl(
     ``units``: the cost centers the vendor's approved lines used), these are the first of ``candidates``: whole
     account strings, each a pair that may be posted to (D-212)."""
     if by_pairs(reference, prior):
-        found = candidates(description, vendor_name, feedback, reference, limit, default_gl, key, prior, units)
+        found = candidates(description, vendor_name, feedback, reference, limit, default_gl, key, prior, units,
+                           amount=amount)  # fmt: skip
         return [Suggestion(c.code, c.business_unit, c.score, list(c.reasons), c.source, c.auto, c.check)
                 for c in found]  # fmt: skip
-    return _from_memory(description, vendor_name, feedback, reference, limit, default_gl, key)
+    found = _from_memory(description, vendor_name, feedback, reference, 0, default_gl, key)
+    most = found[0].score if found else 0.0
+    if found and (found[0].auto or found[0].check):
+        return [s for s in found if s.score >= 0.4 * most][:limit]
+    # Left for a person: the likeliest first, an account whose name shares a weak word with the line left out.
+    every = candidates(description, vendor_name, feedback, reference, ALL_KEPT, default_gl, key, amount=amount)
+    left = [c for c in every if not c.score or c.source != "words" or c.score >= 0.4 * most]
+    return [Suggestion(c.code, _unit(c.business_unit), c.score, list(c.reasons), c.source) for c in left[:limit]]
 
 
 def _from_memory(description: str, vendor_name: str, feedback: list[dict[str, Any]], reference: ReferenceData,
@@ -731,6 +751,16 @@ ANOTHER_ALIKE = 0.5
 KIND_ALIKE = 0.28
 KIND_NAMES = 6
 MEALS_OFFERED = 3  # meals accounts offered for a line that reads as a meal on such a supplier's invoice
+# A line left for a person (``_likeliest_first``, D-442): what an account counts for besides its source's own score.
+W_KIND = 3.0  # as far as its name or AP's words for it say the kind of purchase the line reads as
+W_AMOUNT = 3.0  # the share of the supplier's journal lines of exactly the amount that went to it (one more counted)
+W_OTHERS = 3.0  # times the score of an account of another source than the supplier's coding, on its scale
+ADDRESSED = "the invoice's ship-to, attention or job"  # what of an invoice names a business unit (``addressed``)
+NAMED_SURELY = 2  # a unit's number, or as many words of its name: named, though the supplier was never coded to it...
+ON_NEW_UNIT = 3  # ...and offered with this many accounts at most
+OTHER_KIND = 0.03  # less, for each other kind of purchase the account's name says
+W_NEW = 1.0  # less, for an account the supplier never used
+KIND_LEAST, KIND_OFFERED = 0.5, 6  # an account nothing else offers: this far of the line's kinds, this many at most
 BOOK_SCORE = 0.1  # a new supplier's account from the journal as a whole: its score (``from_book``, 0 to 6.5) times this
 
 
@@ -807,7 +837,8 @@ def _placed(reference: ReferenceData, code: str, unit: str, units: list[str], so
 
 def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]], reference: ReferenceData,
                limit: int = 20, default_gl: str = "", key: str | None = None, prior: Prior | None = None,
-               units: Iterable[str] = (), addressed: str = "") -> list[Candidate]:  # fmt: skip
+               units: Iterable[str] = (), addressed: str = "",
+               amount: float | None = None) -> list[Candidate]:  # fmt: skip
     """Up to ``limit`` account strings for one invoice line, the likeliest first, from every source: this vendor's
     approved lines like it, the supplier's coding (``prior``: ``supplier_prior.prior_for``), other vendors' lines
     like it, the vendor master's default (``default_gl``) and the words of the accounts' names. Each is a pair
@@ -818,8 +849,9 @@ def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]
     like this one went elsewhere; never a guess of the business unit. A supplier the journal does not have
     is offered, with a chart imported, the accounts the journal as a whole has for the line's words and the vendor's
     name (``supplier_prior.from_book``, D-226), as other vendors' lines: never coded by them. A line left for a
-    person has the supplier's accounts on the business unit it (or else the invoice's ship-to and attention lines,
-    ``addressed``) names first (``_named_unit_first``).
+    person has the likeliest accounts first by what kind of purchase it reads as and its ``amount``
+    (``_likeliest_first``), and those on the business unit it (or else the invoice's ship-to, attention and job
+    lines, ``addressed``) names before them (``_named_unit_first``).
 
     With no chart imported and no journal loaded these are ``suggest_gl``'s own, uncut: the GL code and the past
     line's cost center."""
@@ -828,8 +860,15 @@ def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]
         plain = [Candidate(account=chart.join_account(_unit(s.cost_center), s.gl_code),
                            business_unit=_unit(s.cost_center), code=s.gl_code, score=s.score,
                            reason="; ".join(s.reasons), source=s.source, auto=s.auto, check=s.check,
-                           reasons=list(s.reasons)) for s in found][:limit]  # fmt: skip
-        if plain and plain[0].auto and plain[0].source == "usual":  # as on the chart's path (B-2520)
+                           reasons=list(s.reasons)) for s in found]  # fmt: skip
+        if not plain or not (plain[0].auto or plain[0].check):  # left for a person
+            theirs = _vendor_prior(feedback, reference, key or vendor_key(vendor_name))
+            left = _likeliest_first(description, amount, *_with_theirs(plain, theirs), theirs, reference, [])
+            if plain and plain[0].source != "vendor" and _reads_as_meal(description, plain[0].code, reference):
+                left = [plain[0], *(c for c in left if c is not plain[0])]  # (as ``_meals_first`` put it: B-932)
+            return left[:limit]
+        plain = plain[:limit]
+        if plain[0].auto and plain[0].source == "usual":  # as on the chart's path (B-2520)
             usual = _usual_prior(plain[0], feedback, reference, key or vendor_key(vendor_name))
             plain = _unless_another_kind(description, plain, usual, reference, [], listed=True)[:limit]
         return plain
@@ -875,10 +914,77 @@ def candidates(description: str, vendor_name: str, feedback: list[dict[str, Any]
             ordered = _unless_another_kind(description, ordered, prior, reference, used)
         if ordered[0].auto:
             ordered = _unless_another_unit(description, ordered, reference, used, addressed)
-        if not ordered[0].auto and not ordered[0].check:
-            own = {c.account for tier, c in offered.values() if tier >= TIER["supplier"]}
+    if not ordered or not (ordered[0].auto or ordered[0].check):  # left for a person
+        tiers = {account: tier for account, (tier, _) in offered.items()}
+        ordered = _likeliest_first(description, amount, ordered, tiers, prior, reference, used)
+        if reference.pairs is not None:
+            own = {account for account, tier in tiers.items() if tier >= TIER["supplier"]}
             ordered = _named_unit_first(description, ordered, own, reference, prior, addressed)
     return ordered[:limit]
+
+
+def _likeliest_first(description: str, amount: float | None, ordered: list[Candidate], tiers: Mapping[str, int],
+                     prior: Prior | None, reference: ReferenceData, units: list[str]) -> list[Candidate]:  # fmt: skip
+    """``ordered``, the accounts offered for a line left for a person (``tiers``: where each one's evidence comes from,
+    ``TIER``), the likeliest first: by the kind of purchase the line reads as too (``purchase_kinds``: "waybill" and
+    "Courier - Domestic", "location excavatrice" and "Equipment Rental"), against each account's name and AP's words
+    for it, and by its ``amount``, when the journal has the supplier's lines of exactly that amount (the same rent every
+    month). An account whose name says the line's kind and that nothing offered yet is added, on a business unit as
+    any other source's (``_placed``). This vendor's own approved lines like it stay first; an account the supplier
+    never used counts for as much as the supplier's lines went to new accounts before. It only orders and adds: no
+    line is coded by it."""
+    line = kinds(keys(description))
+    named, weight = kinds_named(reference)
+    of = sum(weight.get(kind, 1.0) for kind in line)
+    uses = {u.account: u for u in prior.accounts} if prior else {}
+    same = prior.amounts.get(round(100 * amount), {}) if prior and amount else {}
+    if prior and sum(same.values()) == prior.journal_lines:  # (every line of the supplier is of it: it says nothing)
+        same = {}
+    if not line and not same:
+        return ordered
+
+    def like(code: str, account: str = "") -> tuple[float, str, bool]:
+        """(how far the account is of the line's kinds, the kind that says most, whether AP's words said it)."""
+        use = uses.get(account)
+        words = kinds_of([*use.remark_keys, *use.line_keys]) if use is not None and line else ()
+        says = {kind: 1.0 if kind in words else named.get(kind, {}).get(code, 0.0) for kind in line}
+        most = max(line, key=lambda kind: weight.get(kind, 1.0) * says[kind], default="")
+        total = sum(weight.get(kind, 1.0) * n for kind, n in says.items())
+        return (total / of, most, named.get(most, {}).get(code, 0.0) == 0.0) if total else (0.0, "", False)
+
+    there = {c.code for c in ordered}
+    codes = {code for kind in line for code in named.get(kind, ()) if code not in there}
+    codes &= frozenset(reference.line_accounts()) if codes else codes
+    more = sorted((-like(code)[0], code) for code in codes if like(code)[0] >= KIND_LEAST)[:KIND_OFFERED]
+    ordered = ordered + [c for _, code in more if (c := _placed(reference, code, "", units, "words", 0.0, []))]
+    # Of an account the supplier never used: how often its lines went to a new one, and one of several it may be.
+    new = math.log(len(prior.accounts) / (prior.lines + len(prior.accounts))) - W_NEW if prior else 0.0
+    likes = [like(c.code, c.account) for c in ordered]
+    tells = len({far for far, *_ in likes}) > 1 or not tiers  # (every account of one kind: it says nothing of any)
+    scored = []
+    for c, (far, kind, by_ap) in zip(ordered, likes, strict=True):
+        tier = tiers.get(c.account, TIER["words"])
+        # (a name that says another kind too, "Prepaid Software Licences", after one that says the line's alone)
+        far -= OTHER_KIND * sum(codes.get(c.code) == 1.0 for other, codes in named.items() if other not in line)
+        score = W_KIND * far + (c.score if tier == TIER["supplier"] else new + W_OTHERS * c.score + min(tier, 1))
+        if kind and (tells or not c.reasons):
+            said = ", ".join(f"“{word}”" for word in line[kind])
+            c.reasons.append(f"the line reads as {kind} ({said}), as "
+                             + ("AP's words for it do" if by_ap else "the account's name does"))  # fmt: skip
+        if lines := same.get(c.account, 0):
+            score += W_AMOUNT * lines / (sum(same.values()) + 1)
+            said = f"{_plural(lines, 'line')} of exactly this amount ({amount:,.2f}) went to it in JD Edwards"
+            c.reasons.insert(0, said)
+        c.reason = "; ".join(c.reasons)
+        scored.append((tier, c.score if tier == TIER["vendor"] else score, c))
+    # A code the supplier's lines went to, on a business unit they never did, comes after it on those they did.
+    own: dict[str, float] = {}
+    for tier, score, c in scored:
+        if tier == TIER["supplier"]:
+            own[c.code] = min(score, own.get(c.code, score))
+    scored = [(tier == TIER["vendor"], min(score, own.get(c.code, score)) if tier < TIER["supplier"] else score, tier,
+               c) for tier, score, c in scored]  # fmt: skip
+    return [c for *_, c in sorted(scored, key=lambda found: found[:3], reverse=True)]
 
 
 def _unit(cost_center: str) -> str:
@@ -893,9 +999,11 @@ def _named_unit_first(description: str, ordered: list[Candidate], own: set[str],
     Centre, whichever of its thirteen business units had most lines. A line names a unit by its name or its number
     (``supplier_prior.units_named``), or by a word only AP's remarks for the supplier's lines on that unit have
     ("4410 Alder", ``supplier_prior.unit_words_said``, D-226); a line that names none of the supplier's units goes by
-    what the invoice is ``addressed`` to (its ship-to and attention lines). The unit named most strongly first; the
-    rest as they were. It only orders: no line is coded by it."""
-    for text, said in ((description, "the line"), (addressed, "the invoice's ship-to or attention")):
+    what the invoice is ``addressed`` to (its ship-to, attention and job lines). The unit named most strongly first;
+    the rest as they were. A unit named for certain (``NAMED_SURELY``) that the supplier was never coded to, a new
+    job, is offered with the likeliest accounts that may be posted to on it (``_on_new_unit``). It only orders and
+    offers: no line is coded by it."""
+    for text, said in ((description, "the line"), (addressed, ADDRESSED)):
         named = {unit: (n, f"{said} names the business unit {reference.pairs.name_of(unit)}")
                  for unit, n in units_named(reference, text).items()} if text else {}  # fmt: skip
         for unit, words in unit_words_said(prior, reference, text).items() if text else ():
@@ -903,6 +1011,9 @@ def _named_unit_first(description: str, ordered: list[Candidate], own: set[str],
             named.setdefault(unit, (len(words), f"{said} says {quoted}, as AP's remarks for this supplier's lines on "
                                                 f"{reference.pairs.name_of(unit) or unit} alone did"))  # fmt: skip
         first = [c for c in ordered if c.account in own and c.business_unit in named]
+        if not first:
+            sure = [unit for unit, n in units_named(reference, text).items() if n >= NAMED_SURELY] if text else []
+            first = [c for unit in sure for c in _on_new_unit(unit, ordered, reference)]
         if first:
             break
     if not first:
@@ -912,21 +1023,37 @@ def _named_unit_first(description: str, ordered: list[Candidate], own: set[str],
         c.reasons.insert(0, c.named)
         c.reason = "; ".join(c.reasons)
     first.sort(key=lambda c: -named[c.business_unit][0])
-    return [*first, *(c for c in ordered if not any(c is f for f in first))]
+    placed = {c.account for c in first}
+    return [*first, *(c for c in ordered if c.account not in placed)]
+
+
+def _on_new_unit(unit: str, ordered: list[Candidate], reference: ReferenceData) -> list[Candidate]:
+    """The likeliest accounts of ``ordered`` on the business unit ``unit``, ``ON_NEW_UNIT`` at most: each GL code that
+    may be posted to on it, once, in their order, saying where it was offered."""
+    codes = {c.code: c for c in reversed(ordered)}  # (each code's first)
+    found = []
+    for c in sorted(codes.values(), key=ordered.index):
+        if len(found) < ON_NEW_UNIT and reference.pairs.offered(unit, c.code):
+            there = c.business_unit == unit
+            reasons = list(c.reasons) if there else [f"as on {c.business_unit}: {c.reasons[0]}", *c.reasons[1:]]
+            found.append(replace(c, account=chart.join_account(unit, c.code), business_unit=unit, reasons=reasons,
+                                 guess=False, name=account_name(reference, unit, c.code),
+                                 **({} if there else {"lines": 0, "of": 0, "share": 0.0})))  # fmt: skip
+    return found
 
 
 def _unless_another_unit(description: str, ordered: list[Candidate], reference: ReferenceData, units: list[str],
                          addressed: str = "") -> list[Candidate]:  # fmt: skip
     """``ordered``, whose first is about to code the line with no one picking: as it is, unless the line names
     another business unit than the first's that has its account (``supplier_prior.units_named``: the unit's name or
-    its number), or names none and the invoice's ship-to or attention lines (``addressed``) do (B-2371). Then the
+    its number), or names none and the invoice's ship-to, attention or job lines (``addressed``) do (B-2371). Then the
     line is left for a person, the account on the unit named most strongly first, its ``check`` saying why. A line
     that names the first's own unit is coded, whatever the invoice is addressed to; so is one that names a unit only
     with a word of another kind ("Desk to desk delivery" and IT - Service Desk, which has no courier account)."""
     top = ordered[0]
     named, said = units_named(reference, description), "the line"
     if not named and addressed:
-        named, said = units_named(reference, addressed), "the invoice's ship-to or attention"
+        named, said = units_named(reference, addressed), ADDRESSED
     if not named or top.business_unit in named:
         return ordered
     for unit in sorted(named, key=lambda u: (-named[u], u)):
@@ -989,6 +1116,48 @@ def _usual_prior(top: Candidate, feedback: list[dict[str, Any]], reference: Refe
                      vouchers=len(lines), journal_lines=0, approved=len(lines), weight=1.0, share=1.0, last_date="",
                      line_keys=lines)  # fmt: skip
     return Prior(accounts=(use,), lines=len(lines), approved=len(lines), weight=1.0)
+
+
+def _vendor_prior(feedback: list[dict[str, Any]], reference: ReferenceData, key: str) -> Prior:
+    """The accounts AP coded a vendor's different lines to, on plain lists, as a supplier's coding (kept with the
+    memory they come from): each account's share of those lines and their words."""
+    valid = frozenset(c for c in reference.line_accounts() if c != UNASSIGNED)
+    memory = _memory(feedback, valid)
+    kept = memory.priors.get(key)
+    if kept is not None:
+        return kept
+    lines: dict[str, list[_Pattern]] = {}
+    for p in memory.patterns if key in memory.usual else ():
+        if p.vendor_key == key and not p.unconfirmed:
+            lines.setdefault(p.gl_code, []).append(p)
+    n = sum(len(found) for found in lines.values())
+    uses = [AccountUse(account=code, business_unit="", code=code, lines=len(found), vouchers=len(found),
+                       journal_lines=0, approved=len(found), weight=len(found), share=len(found) / n, last_date="",
+                       line_keys=tuple(p.keys for p in found)) for code, found in lines.items()]  # fmt: skip
+    prior = Prior(accounts=tuple(sorted(uses, key=lambda u: -u.lines)), lines=n, approved=n, weight=n)
+    with _SAID_LOCK:
+        if len(memory.priors) >= PRIORS_KEPT:
+            memory.priors.clear()
+        memory.priors[key] = prior
+    return prior
+
+
+def _with_theirs(plain: list[Candidate], theirs: Prior) -> tuple[list[Candidate], dict[str, int]]:
+    """(``plain``, the accounts of the plain lists offered for a line, with those AP coded the vendor's other lines to
+    (``theirs``), each scored as the supplier's; where each one's evidence comes from: ``TIER``)."""
+    tiers = {c.account: TIER.get(c.source, 0) for c in plain}
+    found = list(plain)
+    for use in theirs.accounts if theirs.lines >= USUAL_MIN_LINES else ():
+        why = f"{use.lines} of the {theirs.lines} different lines AP coded for this vendor went to it"
+        there = next((c for c in plain if c.code == use.code), None)
+        if there is None:
+            there = Candidate(account=use.account, business_unit="", code=use.code, source="usual")
+            found.append(there)
+        elif tiers[there.account] == TIER["vendor"]:
+            continue
+        there.score, there.source, tiers[there.account] = math.log(use.share), "usual", TIER["supplier"]
+        there.reasons.insert(0, why)
+    return found, tiers
 
 
 def _unless_another_kind(description: str, ordered: list[Candidate], prior: Prior, reference: ReferenceData,

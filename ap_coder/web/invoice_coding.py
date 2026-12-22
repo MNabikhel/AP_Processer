@@ -70,7 +70,7 @@ def suggestions(store: Store, reference: ReferenceData, coding: InvoiceCoding) -
     out = []
     for pos, li in lines:
         found = suggest_gl(li.description, coding.vendor_name, feedback, reference, default_gl=default_gl, key=key,
-                           prior=prior, units=units)  # fmt: skip
+                           prior=prior, units=units, amount=li.amount)  # fmt: skip
         if found:
             out.append({
                 "position": pos, "number": li.line_number, "description": li.description,
