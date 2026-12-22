@@ -491,6 +491,59 @@ def test_a_scanned_credit_memo_with_cr_run_into_its_amounts_reads_them_negative(
     assert fields["grand_total"].value == -11433.94
 
 
+_PRINTED = [(0.08, 0.06, "Northwind Supply Ltd."), (0.62, 0.05, "INVOICE"), (0.62, 0.12, "Invoice No:"),
+            (0.80, 0.12, "NW-20881"), (0.62, 0.14, "Date:"), (0.80, 0.14, "2026-10-20"),
+            (0.08, 0.3, "Description"), (0.85, 0.3, "Amount"), (0.08, 0.33, "Steel brackets"), (0.84, 0.33, "310.00"),
+            (0.62, 0.43, "Subtotal:"), (0.84, 0.43, "310.00"), (0.62, 0.45, "GST 5%:"), (0.84, 0.45, "15.50"),
+            (0.62, 0.47, "Total:"), (0.84, 0.47, "325.50")]  # fmt: skip
+
+
+def _stamp(x: float, y: float, *rows: tuple[str, str]) -> list[tuple[float, float, str]]:
+    return [cell for i, (label, written) in enumerate(rows)
+            for cell in ((x, y + 0.02 * i, label), (x + 0.12, y + 0.02 * i, written))]  # fmt: skip
+
+
+@pytest.mark.parametrize("at", [(0.34, 0.08), (0.36, 0.43), (0.1, 0.7)])  # by the heading, by the totals, below
+def test_a_coding_stamps_date_amount_and_tax_are_not_the_invoices(tmp_path, at):
+    """B-3912: AP's own stamp, filled in by hand on the paper before it is scanned, asks for a job, a cost code, a G/L
+    account, an amount and a date: its date was read as the invoice's, its HST as a tax the invoice does not charge."""
+    stamp = _stamp(*at, ("JOB #", "49188"), ("COST CODE", "02-4410"), ("AMOUNT", "2,082.27"), ("HST", "$239.55"),
+                   ("APPROVED", "JM"), ("DATE", "2026-10-28"))  # fmt: skip
+    fields = analyze(tmp_path / "stamped.pdf", layout=_ocr_page(_PRINTED + stamp), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert fields["invoice_date"].value == "2026-10-20"
+    assert fields["hst_amount"].value is None
+    assert [fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [310.0, 15.5, 325.5]
+
+
+def test_an_approved_stamp_over_the_totals_takes_none_of_them_away(tmp_path):
+    """One word stamped just above the tax and the total, its left edge level with theirs, is no coding stamp."""
+    fields = analyze(tmp_path / "approved.pdf", layout=_ocr_page([*_PRINTED[:11], (0.62, 0.41, "APPROVED"),
+                     *_PRINTED[12:]]), tables=False, second_read=False, today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert (fields["gst_amount"].value, fields["grand_total"].value) == (15.5, 325.5)
+
+
+def test_the_invoices_own_po_and_date_come_before_the_coding_stamps(tmp_path):
+    """The stamp's PO number and date are read only where the page prints none of its own."""
+    stamp = _stamp(0.34, 0.08, ("PO #", "83130"), ("G/L", "6608"), ("DATE", "2026-10-28"))
+    own = [(0.62, 0.16, "P.O. No.:"), (0.80, 0.16, "PO-82112")]
+    for printed, po in (([*_PRINTED, *own], "PO-82112"), (_PRINTED, "83130")):
+        fields = analyze(tmp_path / "stamped.pdf", layout=_ocr_page(printed + stamp), tables=False, second_read=False,
+                         today=dt.date(2026, 11, 1)).fields  # fmt: skip
+        assert (fields["po_number"].value, fields["invoice_date"].value) == (po, "2026-10-20")
+
+
+def test_a_suppliers_own_block_naming_the_cost_code_is_no_stamp(tmp_path):
+    """A subcontractor prints the customer's job and cost code among its own fields: they are read as printed."""
+    printed = [cell for cell in _PRINTED if cell[1] not in (0.12, 0.14)]
+    block = _stamp(0.62, 0.12, ("Invoice No:", "NW-20881"), ("Job No:", "49188"), ("Cost Code:", "02-4410"),
+                   ("PO No:", "83130"), ("Date:", "2026-10-20"))  # fmt: skip
+    fields = analyze(tmp_path / "own.pdf", layout=_ocr_page(printed + block), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert [fields[f].value for f in ("invoice_number", "po_number", "invoice_date")] == [
+        "NW-20881", "83130", "2026-10-20"]  # fmt: skip
+
+
 def _with_large_title(pieces: list[tuple[float, float, float, str]]):
     """A credit printed without signs, its number under "Document No:", titled by large OCR lines: (x, y, height, text),
     each a line of its own as OCR cut it."""
