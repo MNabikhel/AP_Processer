@@ -174,6 +174,68 @@ def test_another_page_with_figures_is_no_part_of_the_table(tmp_path):
     assert [amount for _, _, amount in _lines(_supplier_pdf(tmp_path, ORDERED, [row], [other, other]))] == [50.0]
 
 
+FOUR = (("Description", 40, LEFT), ("Qty", 360, RIGHT), ("Unit Price", 460, RIGHT), ("Amount", 560, RIGHT))
+VEST = ("Safety vest", "2", "25.00", "50.00")
+GLOVE = ("Work glove", "3", "10.00", "30.00")
+
+
+@pytest.mark.parametrize("under", [("Detail of line 1: crew A", "1", "20.00", "20.00"),
+                                   ("Payment due 2026-06-01", "1", "42.00", "42.00")])  # fmt: skip
+def test_what_is_priced_under_the_tax_and_the_total_to_pay_is_no_line(tmp_path, under):
+    """The detail of a line, or instalments, under the invoice's total were read as more lines, its GST row too."""
+    totals = [("Subtotal", "80.00"), ("GST 5%", "4.00"), ("Total Due", "84.00")]
+    pdf = _supplier_pdf(tmp_path, FOUR, [VEST, GLOVE, *totals, under, under])
+    assert [amount for _, _, amount in _lines(pdf)] == [50.0, 30.0]
+
+
+def test_a_tax_row_with_its_rate_and_base_is_no_line_beside_a_weight(tmp_path):
+    """ "GST | 5.00 | 3,016.83 | 150.84" is a rate and a base: read as 5 at a price per hundred pounds."""
+    columns = (("Description", 40, LEFT), ("Weight (lb)", 330, RIGHT), ("Rate/CWT", 440, RIGHT), ("Amount", 560, RIGHT))
+    pdf = _supplier_pdf(tmp_path, columns, [
+        ("Plate 300W", "1,200", "173.46", "2,081.52"), ("Beam 350W", "4,612", "20.28", "935.31"),
+        ("Subtotal", "3,016.83"), ("GST", "5.00", "3,016.83", "150.84"), ("Total Due", "3,167.67"),
+    ])  # fmt: skip
+    assert _lines(pdf) == [(1200, 1.7346, 2081.52), (4612, 0.2028, 935.31)]
+
+
+@pytest.mark.parametrize("shipped", [("2026-04-12", "2026-04-13"), ("Apr 12", "Apr 13"), ("04/12/26", "04/13/26"),
+                                     ("Yes", "Yes")])  # fmt: skip
+def test_the_day_a_line_was_shipped_is_no_quantity(tmp_path, shipped):
+    """Under "Shipped" beside a "Qty" column, the date was read as the quantity (2,026), with nothing said."""
+    columns = (("Shipped", 40, LEFT), ("Description", 110, LEFT), ("Qty", 360, RIGHT), ("Amount", 560, RIGHT))
+    pdf = _supplier_pdf(tmp_path, columns, [(shipped[0], "Safety vest", "2", "50.00"),
+                                            (shipped[1], "Work glove", "3", "30.00")],
+                        totals=(("Subtotal", "80.00"), ("GST 5%", "4.00"), ("Total Due", "84.00")))  # fmt: skip
+    assert [(quantity, amount) for quantity, _, amount in _lines(pdf)] == [(2, 50.0), (3, 30.0)]
+
+
+def test_a_line_billed_for_what_was_ordered_is_said(tmp_path, reference):
+    """10 ordered, 4 shipped, 10 billed: read as a quantity of 10, nobody was told that 6 were never shipped."""
+    from ap_coder.ai.offline_coder import code_from_capture
+    from ap_coder.coding.validation import validate_coding
+
+    pdf = _supplier_pdf(tmp_path, ORDERED, [("10", "4", "6", "HARD HAT TYPE 2", "EA", "25.00", "250.00"),
+                                            ("3", "3", "0", "CUT RESISTANT GLOVE", "PR", "10.00", "30.00")],
+                        totals=(("Subtotal", "280.00"), ("GST 5%", "14.00"), ("Total Due", "294.00")))  # fmt: skip
+    assert _lines(pdf) == [(4, 25.0, 250.0), (3, 10.0, 30.0)]
+    coding = code_from_capture(_read(pdf), reference, [], text="").coding
+    assert [i.line_number for i in validate_coding(coding, reference).issues if i.code == "LINE_MATH"] == [1]
+
+
+def test_a_line_named_with_a_tax_that_prints_the_amount_above_it_is_kept(tmp_path):
+    """ "Property tax recovery" at the same amount as the line above it is no part's total: with it the lines make the
+    subtotal."""
+    pdf = _supplier_pdf(tmp_path, FOUR, [VEST, ("Property tax recovery", "", "", "50.00"), GLOVE],
+                        totals=(("Subtotal", "130.00"), ("GST 5%", "6.50"), ("Total Due", "136.50")))  # fmt: skip
+    assert [amount for _, _, amount in _lines(pdf)] == [50.0, 50.0, 30.0]
+
+
+def test_a_priced_page_behind_an_invoice_whose_totals_are_at_its_top_is_no_part_of_it(tmp_path):
+    items = [("Subtotal", "80.00"), ("GST 5%", "4.00"), ("Total Due", "84.00"), tuple(head for head, _, _ in FOUR)]
+    pdf = _supplier_pdf(tmp_path, FOUR, [*items, VEST, GLOVE], [GLOVE, GLOVE], headings=())
+    assert [amount for _, _, amount in _lines(pdf)] == [50.0, 30.0]
+
+
 def test_a_minus_after_the_amount_and_its_tax_code_is_a_minus(tmp_path):
     """A return printed "50.00- G" was read as 50.00 to pay."""
     columns = (*ORDERED[:-1], ("AMOUNT", 540, RIGHT), ("TX", 545, LEFT))
