@@ -2239,11 +2239,12 @@ def _listed_above(page: PageLayout, end: Line, found: list[tuple[float, float, f
         if any(abs(round(total, 2) - t) <= 0.011 for t in targets):
             lines = _listed_lines(page, list(reversed(column[:k])), {id(f[3]) for f in found}, height)
             # Amounts that name a tax, a total or a balance carried from another page ("Montant HT", "TVA",
-            # "Remise totale", "Balance brought forward") are sums, not items; one amount with no words is the
-            # subtotal printed twice.
+            # "Remise totale", "Balance brought forward") are sums, not items, as the subtotal over the total is; one
+            # amount with no words is the subtotal printed twice.
             words = [plain(li.description).strip() for li in lines]
             if any(_TAX_ROW.search(p) or _RUNNING.search(p) or _ACCOUNT_ROW.match(p) or _CHARGES_SUM.match(p)
-                   for p in words) or (len(lines) == 1 and not lines[0].description):  # fmt: skip
+                   for p in words) or (len(lines) == 1 and not lines[0].description) or any(
+                    _totals_row(row[3], page.lines) for row in column[:k]):  # fmt: skip
                 return []
             return lines
     return []

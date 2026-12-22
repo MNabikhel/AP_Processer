@@ -775,9 +775,11 @@ _NOT_BILLED = re.compile(r"ship|deliver|livr|expedi|service|attn|attention")  # 
 
 def _names_the_customer(p: str) -> bool:
     """``p`` (a line's plain text) is a bill-to label, alone or with the name after its colon; not a field's that starts
-    with the same word ("Customer PO", "Client ID")."""
+    with the same word ("Customer PO", "Client ID") nor an account number ("Client : 30112")."""
     m = _BILL_TO.match(p)
-    return bool(m) and not _NOT_BILLED.match(p) and (m.group(0).endswith(":") or p[m.end() :].strip()[:1] in ("", ":"))
+    if not m or _NOT_BILLED.match(p) or re.fullmatch(r"\S*\d", p[m.end() :].strip(" :")):
+        return False
+    return m.group(0).endswith(":") or p[m.end() :].strip()[:1] in ("", ":")
 
 
 def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
@@ -803,11 +805,24 @@ def _unlabelled_customer(page: PageLayout, out: list[Reading]) -> None:
     over = [r for r in out[1:] if r.method == "top-of-page" and r.boxes and r.boxes[0].y1 < b.y0 - 0.02
             and heads(r.boxes[0], b.y0)]  # fmt: skip
     first = min(over, key=lambda r: r.boxes[0].y0, default=None)
+    if first and _seller_signs(page.lines, best) == 2 > _seller_signs(page.lines, first):
+        return  # the supplier's tax number under the lower name: the customer's is printed over it
     if first and first.boxes[0].height >= 0.95 * b.height:
         first.score = best.score + 0.001
         first.method += UNMEASURED
         out.sort(key=lambda r: -r.score)
     elif first or b.y0 > 0.12:
+        best.method += UNMEASURED
+
+
+def _numbered_customer(page: PageLayout, out: list[Reading]) -> None:
+    """A numbered company alone at the top ("9417-2288 Québec inc.") may be the customer, the supplier's name a logo: a
+    person checks it, unless its block prints a tax number of its own or the page labels a customer beside it."""
+    best = out[0] if out else None
+    if best is None or best.method != "top-of-page" or not _NUMBERED_COMPANY.match(plain(str(best.value))):
+        return
+    labelled = any(_names_the_customer(plain(ln.text).strip()) for ln in page.lines)
+    if not labelled and (not best.boxes or _seller_signs(page.lines, best) < 2):
         best.method += UNMEASURED
 
 
@@ -1021,6 +1036,7 @@ def _vendor_names(layout: DocLayout) -> list[Reading]:
     out = _not_ours(out) or _not_ours(_names_at_the_foot(page))
     out.sort(key=lambda r: -r.score)
     _unlabelled_customer(page, out)
+    _numbered_customer(page, out)
     if out and out[0].method == "top-of-page" and out[0].score < WEAK_NAME:
         # No company's form, not printed larger, low on the page ("SOMETHING JOHN" over a street address, "Previous
         # Balance" on a utility bill's summary): a guess the benchmark's names never test. A person checks it.

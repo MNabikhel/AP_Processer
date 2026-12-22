@@ -12,7 +12,7 @@ import pytest
 
 from ap_coder.capture import analyze, build_layout, read_fields
 from ap_coder.capture.normalize import parse_dates
-from ap_coder.capture.types import LIKELY, MISSING, VERIFIED
+from ap_coder.capture.types import CHECK, LIKELY, MISSING, VERIFIED
 from tests.pdfs import text_pdf as _pdf
 
 TODAY = dt.date(2026, 10, 20)
@@ -217,6 +217,21 @@ def test_a_numbered_company_is_the_supplier(tmp_path, name):
     """B-4151: "9417-2288 Québec inc." was no name, as an address or a phone with more than three digits is none: no
     supplier was read, or the payment terms' "Net 30 jours" as it, likely."""
     assert _head(tmp_path, name).value == name
+
+
+@pytest.mark.parametrize("y", [50, 90, 150])
+@pytest.mark.parametrize("name", ["9417-2288 Québec inc.", "2876543 Ontario Limited"])
+@pytest.mark.parametrize("account", [(), ((330, 144, "Client : 30112"),)])
+def test_a_numbered_customer_under_a_logo_is_for_a_person_to_check(tmp_path, name, y, account):
+    """B-3991: the supplier's name in a picture only, and a numbered company as the customer with no "Bill to" over it:
+    the customer was read as the supplier, likely and nobody told. With its own tax number under it, it is one."""
+    items = [(40, y, name), (40, y + 14, "88, boul. Industriel"), (40, y + 28, "Laval (Québec) H7L 4R9"),
+             (330, 80, "Facture no :"), (430, 80, "57196"), (330, 96, "Date :"), (430, 96, "2026-09-25"), *account,
+             (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    got = _read(_pdf(tmp_path, items))["vendor_name"]
+    assert (got.value, got.status) == (name, CHECK)
+    own = _read(_pdf(tmp_path, [*items, (40, y + 42, "TPS 123456782 RT0001")], name="own.pdf"))["vendor_name"]
+    assert (own.value, own.status) == (name, LIKELY if y < 100 else CHECK)  # (low on the page: an envelope's window)
 
 
 @pytest.mark.parametrize("size", [10, 15])

@@ -169,6 +169,14 @@ def test_a_bills_totals_above_its_total_are_not_listed_items():
     assert listed_items(_layout(again, source="ocr"), [1200.0]) == []
 
 
+def test_a_subtotal_over_the_same_total_is_not_a_listed_item():
+    """B-3990: an invoice that bills in sentences, with no table and no tax: its "Subtotal: EUR 153,389.40" over "TOTAL:
+    EUR 153,389.40" was its one line, which "added up", and nobody was told the real lines were not read."""
+    page = _words(("Subtotal: EUR", 0.10, 0.22, 0.60), ("153,389.40", 0.23, 0.33, 0.60),
+                  ("TOTAL: EUR", 0.10, 0.20, 0.66), ("153,389.40", 0.21, 0.31, 0.66))  # fmt: skip
+    assert listed_items(_layout(page), [153389.4]) == []
+
+
 def test_net_price_and_net_worth_headings_name_the_price_and_the_amount():
     """ "Net price" is the unit price and "Net worth" the line's amount, its "VAT [%]" set close beside it another
     column, and "No. Description" the description; the "Gross worth" (with VAT) is not the line's amount: the lines
