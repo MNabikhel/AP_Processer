@@ -451,20 +451,30 @@ def test_in_a_browser_two_tabs_the_second_to_edit_turns_read_only_once_keeping_w
     assert errors_one == [] and errors_two == []
 
 
-def test_in_a_browser_typed_then_approved_at_once_from_a_tab_behind_keeps_what_was_typed(browser, store):
+def test_in_a_browser_typed_then_approved_at_once_from_a_tab_behind_keeps_what_was_typed(browser, store, monkeypatch):
     """B-1936: the approval's "changed meanwhile" was followed: the page drawn again from the other tab's draft, the
-    edit just typed (Approve at once sends no check first) gone. It turns read-only as its check would, keeping it."""
+    edit just typed (Approve at once sends no check first) gone. It turns read-only as its check would, keeping it.
+    The pages' clock stands still from the typing to the click: on a busy machine the click came after the 0.45 s an
+    edit's check waits, whose answer had put the approve bar away already (B-4431)."""
+    from ap_coder.web.pages import invoice
+
+    monkeypatch.setattr(invoice, "WATCH_SECONDS", 600)  # (nor does the screen's own look say it first)
     chromium, base = browser
     inv_id = clean_invoice(client_for(store), store)
     context = chromium.new_context(viewport={"width": 1400, "height": 1000})
+    context.clock.install()
     one, errors_one = _tab(context, base, inv_id)
     two, errors_two = _tab(context, base, inv_id)
     one.fill("[form=inv][name=po_number]", "PO-FROM-ONE")
     one.keyboard.press("Tab")
     wait_until(one, lambda: "Draft saved" in one.inner_text("[data-checking]"))
+    sent: list[str] = []
+    two.on("request", lambda r: sent.append(r.url.split("/")[-1]) if r.method == "POST" else None)
+    context.clock.pause_at(two.evaluate("Date.now()") / 1000 + 10)  # (ahead: never back)
     two.fill("[form=inv][name=invoice_number]", "TYPED-IN-TWO")
     two.click("[data-approve]")
     two.wait_for_selector("[data-stale]", timeout=10000)
+    assert sent == ["approve"]  # (no check of the edit went first)
     assert "Edited in another tab or window today at" in two.inner_text("[data-stale]")
     assert two.input_value("[form=inv][name=invoice_number]") == "TYPED-IN-TWO"  # still there, to copy
     assert two.locator("[form=inv][name=invoice_number]").evaluate("el => el.readOnly")

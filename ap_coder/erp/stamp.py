@@ -98,7 +98,7 @@ def _stamp(page: Any, inv: dict[str, Any]) -> None:
     lines = [f"By {inv.get('reviewer') or '?'}  {_when(inv.get('reviewed_at'))}"]
     if inv.get("second_reviewer"):
         lines.append(f"2nd {inv['second_reviewer']}  {_when(inv.get('second_reviewed_at'))}")
-    ref = f"AP Coder #{inv['id']}" + (f" · ERP batch {inv['export_batch']}" if inv.get("export_batch") else "")
+    ref = f"AP Coder #{inv['id']}" + (f" · export batch {inv['export_batch']}" if inv.get("export_batch") else "")
     lines.append(ref)
     box = page.rect  # as the page is seen, rotation included
     width, height = min(210, box.width - 12), 26 + 11 * len(lines)

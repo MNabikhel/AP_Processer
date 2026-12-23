@@ -1,10 +1,21 @@
 name: CI
 
+# A run by hand of the smaller set says so in the list of runs; every other run keeps GitHub's own title (empty here)
+run-name: ${{ inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main' && format('CI as a pull request runs it, {0}', github.ref_name) || '' }}
+
 on:
   push:
     branches: [main]  # a branch's commits run once, as its pull request (pushing a claude/** branch too ran it twice)
   pull_request:
   workflow_dispatch:
+    inputs:
+      scope:
+        # A working branch checked by hand: "as a pull request" runs exactly a pull request's jobs (D-451). On main it
+        # changes nothing: everything runs there, so a smaller run is never taken for main's full pass.
+        description: What to run (main always runs everything)
+        type: choice
+        options: [everything, as a pull request]
+        default: everything
   schedule:
     - cron: "17 8 * * *"  # nightly on main: everything, as after a merge (D-260)
 
@@ -26,7 +37,7 @@ env:
 jobs:
   plan:
     # Which parts of the test matrix run (D-260): a pull request the cells marked "pull_request" in
-    # .github/ci-tests.json, main (a merge, nightly, by hand) all of them.
+    # .github/ci-tests.json, and so does a run by hand "as a pull request" (not on main); any other run all of them.
     name: Which test parts run
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -39,7 +50,7 @@ jobs:
           sparse-checkout-cone-mode: false
       - id: pick
         run: |
-          if [ "${{ github.event_name }}" = pull_request ]; then
+          if [ "${{ github.event_name }}" = pull_request ] || [ "${{ inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main' }}" = true ]; then
             echo "tests=$(jq -c '[.[] | select(.pull_request)]' .github/ci-tests.json)" >> "$GITHUB_OUTPUT"
           else
             echo "tests=$(jq -c . .github/ci-tests.json)" >> "$GITHUB_OUTPUT"
@@ -54,7 +65,7 @@ jobs:
       fail-fast: false
       matrix:
         # The cells are in .github/ci-tests.json (the plan job picks them): the whole suite on every Python on Ubuntu
-        # (about 27 minutes in one job), and on Windows, several times slower, on 3.12 (the Python APProcessor.bat
+        # (about 47 minutes in one job), and on Windows, several times slower, on 3.12 (the Python APProcessor.bat
         # installs first) and on the newest (3.14: the one the pilot laptop has), both with the OCR engine, so the
         # tests that read scans run on Windows (they skip without it; its PP-OCRv4 models come inside the rapidocr
         # package: nothing is downloaded); the fast tier on the other two. Each is split into even parts run side by
@@ -240,7 +251,7 @@ jobs:
     # every pull request runs it in the tests above). On Windows it runs on main after each merge, and by hand
     # (workflow_dispatch), not in a pull request: it held the whole run back by 15 minutes (D-233).
     name: The JD Edwards sync at the company's size on Windows (Python ${{ matrix.python }}; main only)
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')
     runs-on: windows-latest
     timeout-minutes: 45  # about 21 minutes in a passing run: a hang ends here, not after 6 hours
     strategy:
@@ -457,7 +468,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     env:
       AP_NO_PAUSE: "1"
       AP_ALLOW_INTERNET: "1"  # set up online, from PyPI (no wheelhouse here); the offline bundle job runs without it
@@ -606,7 +617,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]  # 3.14: what a new laptop gets from python.org
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     timeout-minutes: 30
     env:
       AP_NO_PAUSE: "1"
@@ -920,7 +931,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]  # 3.14: what a new laptop gets from python.org
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     timeout-minutes: 20  # the install about 3 minutes, the share's run under one: a hang ends here
     env:
       AP_NO_PAUSE: "1"
@@ -956,7 +967,7 @@ jobs:
       matrix:
         python: ["3.12", "3.14"]  # 3.14: what a new laptop gets from python.org
         # a pull request: 3.14 alone, the pilot laptop's (main and nightly: both, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"python":"3.12"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"python":"3.12"}]' || '[]') }}
     timeout-minutes: 20  # the install about 3 minutes, the day a few: a hang ends here
     env:
       AP_NO_PAUSE: "1"
@@ -978,12 +989,70 @@ jobs:
           .venv\Scripts\python.exe scripts\ci\first_day.py --work "$env:RUNNER_TEMP\first-day" --start launcher
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+  windows-demo:
+    # D-444: the live demo as a presenter gives it, docs/DEMO_RUN_SHEET.md: GitHub's ZIP unzipped into a folder with a
+    # space and an accent, scripts\demo.bat started on an empty user folder (it sets AP Coder up and opens the
+    # browser), closed; then started again with the internet cut off, and the run sheet clicked in Chromium twice, with
+    # "Start the demo again" between. Before and after, what goes wrong for real people (D-446): started inside the ZIP,
+    # with no internet, in too long a folder, closed halfway, twice, its port taken: a plain message, or it works.
+    # The logic is in scripts/ci/demo_walk.py (it runs on Linux too); its pictures, the
+    # workbooks and what the windows said are kept as the run's artifact "windows-demo".
+    name: the demo on Windows (docs/DEMO_RUN_SHEET.md, scripts\demo.bat, in Chromium)
+    runs-on: windows-latest
+    timeout-minutes: 20  # about 4 minutes in a passing run: a hang ends here, not after 6 hours
+    env:
+      PYTHONUTF8: "1"  # this job's own Python: demo_walk.py does not hand it on to AP Coder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"  # what a new laptop gets from python.org
+      - name: Leave Python 3.14 as the only Python the launcher finds
+        # As in windows-pilot-launcher: APProcessor.bat asks the py launcher for 3.12 first, which the image has too.
+        shell: pwsh
+        run: |
+          foreach ($root in 'HKLM:\SOFTWARE\Python\PythonCore', 'HKCU:\SOFTWARE\Python\PythonCore', 'HKLM:\SOFTWARE\WOW6432Node\Python\PythonCore') {
+            if (-not (Test-Path $root)) { continue }
+            Get-ChildItem $root | Where-Object { $_.PSChildName -notlike '3.14*' } | Remove-Item -Recurse -Force
+          }
+          if (Get-Command py -ErrorAction SilentlyContinue) { py -0p }
+      - name: GitHub's ZIP of this version, unzipped
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          git archive --format=zip --prefix=AP_Processer-main/ -o "$env:RUNNER_TEMP\demo.zip" HEAD
+          Set-Content -LiteralPath "$env:RUNNER_TEMP\demo.zip" -Stream Zone.Identifier -Value "[ZoneTransfer]`r`nZoneId=3"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP\demo.zip" -DestinationPath (Join-Path $env:RUNNER_TEMP 'Demo Ré')
+      - name: Chromium, for this job alone (AP Coder's own setup is the next step's)
+        run: |
+          python -m pip install playwright openpyxl
+          python -m playwright install chromium
+      - name: The demo, as docs/DEMO_RUN_SHEET.md says it, twice
+        shell: pwsh
+        run: |
+          # As on a new laptop: Windows' long paths off (the runner's image has them on).
+          Set-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem' -Name LongPathsEnabled -Value 0
+          python scripts\ci\demo_walk.py --app (Join-Path $env:RUNNER_TEMP 'Demo Ré\AP_Processer-main') --work "$env:RUNNER_TEMP\demo"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Keep the pictures, the workbooks and what the windows said
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-demo
+          path: |
+            ${{ runner.temp }}/demo/pictures
+            ${{ runner.temp }}/demo/*.xlsx
+            ${{ runner.temp }}/demo/window-*.txt
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 14
+
   macos-offline-bundle:
     # The tester's Mac: Python 3.14 and nothing else, no internet. Build the offline bundle for it (online),
     # unzip it to a fresh folder, hide every other Python, double-click APProcessor.command with the internet
     # cut off (every proxy points at a closed port, as in the Windows job), then read the sample invoices.
     name: Offline bundle on macOS (no internet)
-    if: github.event_name != 'pull_request'  # GitHub's few Mac machines: main and nightly only (D-260)
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')  # GitHub's few Mac machines: main and nightly only (D-260)
     runs-on: macos-latest
     timeout-minutes: 25  # about 6 minutes in a passing run: a hang ends here, not after 6 hours
     env:
@@ -1086,7 +1155,7 @@ jobs:
     # old folder; and GitHub's ZIP of this main with the old .wheelhouse copied in again, which must stop with one
     # plain sentence naming the Mac bundle (not a list of packages).
     name: The pilot tester's Mac (Python 3.14 only) updated from PR 8
-    if: github.event_name != 'pull_request'  # GitHub's few Mac machines: main and nightly only (D-260)
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')  # GitHub's few Mac machines: main and nightly only (D-260)
     runs-on: macos-latest
     timeout-minutes: 25
     env:
@@ -1309,7 +1378,7 @@ jobs:
     # remove, and the plist is gone. scripts/ci/macos_service.py (it prints the service's logs and what launchd says
     # on a failure, and removes the test daemon).
     name: The server's service on macOS (launchd)
-    if: github.event_name != 'pull_request'  # GitHub's few Mac machines: main and nightly only (D-260)
+    if: github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')  # GitHub's few Mac machines: main and nightly only (D-260)
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -1375,7 +1444,7 @@ jobs:
           - {name: "PR 1, its data in private", sha: db95511, how: by-hand, where: new-folder}
           - {name: "PR 8, the last before the web app", sha: e1cf61a, how: launcher, where: new-folder}
         # a pull request: no Mac (GitHub's few Mac machines: main and nightly, D-260)
-        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"macos-latest"}]' || '[]') }}
+        exclude: ${{ fromJSON((github.event_name == 'pull_request' || (inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main')) && '[{"os":"macos-latest"}]' || '[]') }}
     defaults:
       run:
         shell: bash

@@ -4,7 +4,8 @@ Usage: python scripts/make_sample_pdf.py [name ...]
 Without names every sample is (re)generated. Requires PyMuPDF (pip install pymupdf).
 Writes samples/<name>.pdf and samples/<name>.md; the matching answers live in
 samples/ground_truth/<name>.json. The demo day's two invoices (DEMO_DAY, docs/DEMO_RUN_SHEET.md) go to
-samples/demo_day/, which the self-check and the tests' sample lists leave out.
+samples/demo_day/, which the self-check and the tests' sample lists leave out. The harder paper (HARDER: two scans, a
+photo and a two-page scan, D-450) goes to samples/harder/ as pictures, with its answers.json.
 
 Optional keys in an invoice spec (the defaults reproduce the original three samples):
   x / widths    column positions and widths of the line-item table
@@ -17,6 +18,8 @@ Optional keys in an invoice spec (the defaults reproduce the original three samp
 
 from __future__ import annotations
 
+import io
+import json
 import sys
 from pathlib import Path
 
@@ -304,7 +307,8 @@ def _lines(page: pymupdf.Page, x: float, y: float, lines: list[str]) -> float:
     return y
 
 
-def build(name: str, spec: dict, folder: Path = SAMPLES) -> None:
+def draw(spec: dict) -> tuple[pymupdf.Document, list[str]]:
+    """The invoice's pages, and its Markdown."""
     doc = pymupdf.open()
     md: list[str] = []
     n_pages = len(spec["pages"])
@@ -354,6 +358,11 @@ def build(name: str, spec: dict, folder: Path = SAMPLES) -> None:
         footer = spec.get("page_label", "Page {n} of {total}").format(n=index + 1, total=n_pages)
         page.insert_text((270, 760), footer, fontsize=8, fontname="helv")
         md += [f'<!-- PageFooter="{footer}" -->', ""]
+    return doc, md
+
+
+def build(name: str, spec: dict, folder: Path = SAMPLES) -> None:
+    doc, md = draw(spec)
     folder.mkdir(parents=True, exist_ok=True)
     doc.save(folder / f"{name}.pdf")
     (folder / f"{name}.md").write_text("\n".join(md), encoding="utf-8")
@@ -384,13 +393,175 @@ DEMO_DAY = {
 }
 
 
+# Harder paper for the demo (D-450): the same style of invoice from four more made-up suppliers, as a good scan, a poor
+# scan, a phone photo of a page lying at an angle, and a two-page scan. Made by this script, not by a scanner or a
+# phone. Chosen before any of them was read, and kept whatever the reading made of them.
+HARDER_DIR = SAMPLES / "harder"
+HARDER = {
+    "good_scan": {
+        "supplier": ["Juniper Lane Janitorial Supply Ltd.", "41 Kiln Street, Kingston, ON K7L 4T6",
+                     "GST/HST Reg. No: 222333445 RT0001"],
+        "number": "JLJ-20418", "date": "2026-12-14", "terms": "Net 30", "taxes": [("HST", 13)],
+        "bill_to": ["Bill To: Fabrikam Canada Ltd.", "5800 Explorer Drive, Mississauga, ON L4W 5K9"],
+        "items": [[("Floor cleaner, neutral, 4 L", 4, 3850), ("Paper towels, roll, case of 12", 12, 2725),
+                   ("Bin liners, large, box of 200", 6, 1990)]],
+        "picture": {"dpi": 200, "angle": 0.4, "blur": 0.4, "ink": 20, "paper": 247, "grain": 2, "quality": 60},
+    },
+    "poor_scan": {
+        "supplier": ["Tidewrack Electrical Services Inc.", "316 Cooper Wharf Road, Moncton, NB E1C 8R3",
+                     "GST/HST Reg. No: 333444552 RT0001"],
+        "number": "TW-6093", "date": "2026-12-11", "terms": "Net 30", "taxes": [("HST", 15)],
+        "bill_to": ["Bill To: Fabrikam Canada Ltd. - Moncton office", "77 Vaughan Harvey Blvd, Moncton, NB E1C 0K2"],
+        "items": [[("Replace lighting ballast, second floor", 3, 11800), ("Exit sign, LED, battery backup", 2, 6475),
+                   ("Electrician, service call (hours)", 5, 9200)]],
+        "picture": {"dpi": 130, "angle": -1.8, "blur": 0.8, "ink": 85, "paper": 232, "grain": 12, "quality": 40},
+    },
+    "phone_photo": {
+        "supplier": ["Larkspur & Vane Sign Works Ltd.", "2207 Quarry Lane SE, Calgary, AB T2G 3J8",
+                     "GST Registration: 444555668 RT0001"],
+        "number": "LV-3387", "date": "2026-12-16", "terms": "Net 30", "taxes": [("GST", 5)],
+        "bill_to": ["Bill To: Fabrikam Canada Ltd. - Calgary office",
+                    "855 2 Street SW, Suite 1200, Calgary, AB T2P 4J8"],
+        "items": [[("Window decals, 60 x 40 cm", 8, 2250), ("Aluminium door sign, engraved", 2, 14500),
+                   ("Installation on site", 1, 17500)]],
+        "picture": {"photo": True, "quality": 72},
+    },
+    "two_page_scan": {
+        "supplier": ["Bramblewick Hardware Ltd.", "1190 Orchard Mill Road, Kelowna, BC V1Y 6N7",
+                     "GST No. 666777883 RT0001    PST No. PST-2468-1357"],
+        "number": "BH-71526", "date": "2026-12-15", "terms": "Net 30", "taxes": [("GST", 5), ("PST", 7)],
+        "bill_to": ["Bill To: Fabrikam Canada Ltd. - Vancouver office", "1055 Dunsmuir Street, Vancouver, BC V7X 1L3"],
+        "items": [
+            [("Cordless drill, 18 V", 2, 16900), ("Drill bit set, 29 pieces", 2, 5450), ("Work gloves, pair", 24, 1175),
+             ("Safety glasses, clear", 20, 890), ("Extension cord, 15 m", 6, 3425), ("Step ladder, 6 ft", 2, 11900),
+             ("Duct tape, 48 mm", 18, 760), ("Tool box, steel", 3, 6480)],
+            [("LED work light", 4, 5925), ("Cable ties, bag of 100", 10, 640), ("Padlock, keyed alike", 12, 1385),
+             ("Shop broom, 24 in", 5, 2850)],
+        ],
+        "picture": {"dpi": 170, "angle": -0.7, "blur": 0.6, "ink": 45, "paper": 240, "grain": 5, "quality": 50},
+    },
+}  # fmt: skip
+
+
+def _money(cents: int) -> str:
+    return f"{cents / 100:,.2f}"
+
+
+def harder(made: dict) -> tuple[dict, dict]:
+    """(what ``draw`` prints, the right answers) of one of ``HARDER``: the answers come from its figures, in cents,
+    never from a reading."""
+    lines = [[(what, qty, each, qty * each) for what, qty, each in page] for page in made["items"]]
+    rows, number, running = [], 0, 0
+    for index, page in enumerate(lines):
+        table = [["", "Brought forward", "", "", _money(running)]] if index else []
+        for what, qty, each, amount in page:
+            number, running = number + 1, running + amount
+            table.append([str(number), what, str(qty), _money(each), _money(amount)])
+        if index < len(lines) - 1:
+            table.append(["", "Carried forward", "", "", _money(running)])
+        rows.append(table)
+    taxes = [(name, rate, (running * rate + 50) // 100) for name, rate in made["taxes"]]
+    total = running + sum(tax for _, _, tax in taxes)
+    spec = {
+        "supplier": made["supplier"], "title": "INVOICE", "bill_to": made["bill_to"],
+        "meta": [f"Invoice No: {made['number']}", f"Invoice Date: {made['date']}", f"Terms: {made['terms']}"],
+        "columns": ["#", "Description", "Qty", "Unit Price", "Amount"], "pages": rows, "after_table": [],
+        "totals": [("Subtotal", f"${_money(running)}"), *((f"{n} {r}%", f"${_money(t)}") for n, r, t in taxes),
+                   ("Total CAD", f"${_money(total)}")],
+        "footer": "Thank you for your business.",
+    }  # fmt: skip
+    answers = {
+        "vendor_name": made["supplier"][0], "invoice_number": made["number"], "invoice_date": made["date"],
+        "payment_terms": made["terms"], "subtotal": running / 100, "taxes": {n: t / 100 for n, _, t in taxes},
+        "grand_total": total / 100,
+        "line_items": [{"description": what, "quantity": qty, "unit_price": each / 100, "amount": amount / 100}
+                       for page in lines for what, qty, each, amount in page],
+    }  # fmt: skip
+    return spec, answers
+
+
+def _jpeg(pixels, blur: float, quality: int) -> bytes:
+    from PIL import Image, ImageFilter
+
+    out = io.BytesIO()
+    Image.fromarray(pixels.clip(0, 255).astype("uint8")).filter(ImageFilter.GaussianBlur(blur)).save(
+        out, "JPEG", quality=quality, optimize=True)  # fmt: skip
+    return out.getvalue()
+
+
+def _scanned(page: pymupdf.Page, noise, *, dpi: int, angle: float, blur: float, ink: int, paper: int,
+             quality: int, grain: int) -> bytes:  # fmt: skip
+    """A page as an office scanner gives it, in grey: ``ink`` and ``paper`` are how dark and how light it is (0-255)."""
+    import numpy as np
+    from PIL import Image
+
+    pix = page.get_pixmap(dpi=dpi, colorspace=pymupdf.csGRAY, alpha=False)
+    sheet = Image.frombytes("L", (pix.width, pix.height), pix.samples)
+    sheet = np.asarray(sheet.rotate(angle, Image.Resampling.BICUBIC, fillcolor=255), dtype=float)
+    grey = ink + sheet * (paper - ink) / 255 + noise.normal(0, grain, sheet.shape)
+    return _jpeg(grey, blur, quality)
+
+
+def _photographed(page: pymupdf.Page, noise, *, quality: int) -> bytes:
+    """A page lying at an angle on a desk, photographed from one side with a phone: its far edge shorter, the light
+    from the left, the phone's own shadow over a corner."""
+    import numpy as np
+    from PIL import Image
+
+    pix = page.get_pixmap(dpi=220, colorspace=pymupdf.csRGB, alpha=False)
+    sheet = Image.frombytes("RGB", (pix.width, pix.height), pix.samples)
+    width, height = 1800, 2400
+    corners = [(255, 190), (1590, 265), (1680, 2215), (95, 2120)]  # the sheet's, in the photo, from its top left
+    flat = [(0, 0), (pix.width, 0), (pix.width, pix.height), (0, pix.height)]
+    rows, wanted = [], []
+    for (x, y), (u, v) in zip(corners, flat, strict=True):  # from a point of the photo to the sheet's
+        rows += [[x, y, 1, 0, 0, 0, -u * x, -u * y], [0, 0, 0, x, y, 1, -v * x, -v * y]]
+        wanted += [u, v]
+    way = np.linalg.solve(np.array(rows, dtype=float), np.array(wanted, dtype=float)).tolist()
+    size, bent = (width, height), Image.Transform.PERSPECTIVE
+    paper = np.asarray(sheet.transform(size, bent, way, Image.Resampling.BICUBIC), dtype=float)
+    on = np.asarray(Image.new("L", sheet.size, 255).transform(size, bent, way), dtype=float)[..., None] / 255
+    desk = np.array([112.0, 84.0, 60.0]) + 7 * np.sin(np.arange(height) / 23)[:, None, None]
+    across, down = np.meshgrid(np.linspace(0, 1, width), np.linspace(0, 1, height))
+    light = 0.96 - 0.22 * across - 0.10 * down
+    light = light * (1 - 0.28 / (1 + np.exp(-(across + down - 1.55) * 30)))
+    picture = (paper * on * np.array([1.0, 0.98, 0.93]) + desk * (1 - on)) * light[..., None]
+    return _jpeg(picture + noise.normal(0, 4, picture.shape), 0.9, quality)
+
+
+def build_harder() -> None:
+    import numpy as np
+
+    HARDER_DIR.mkdir(parents=True, exist_ok=True)
+    answers = {}
+    for name, made in HARDER.items():
+        spec, right = harder(made)
+        doc, _ = draw(spec)
+        noise = np.random.default_rng(len(answers))  # the same picture each time
+        look = dict(made["picture"])
+        if look.pop("photo", False):
+            file = HARDER_DIR / f"{name}_{made['number']}.jpg"
+            file.write_bytes(_photographed(doc[0], noise, **look))
+        else:
+            file = HARDER_DIR / f"{name}_{made['number']}.pdf"
+            scan = pymupdf.open()
+            for page in doc:
+                scan.new_page(width=612, height=792).insert_image(page.rect, stream=_scanned(page, noise, **look))
+            file.write_bytes(scan.tobytes(garbage=3, no_new_id=True))
+        answers[file.name] = right
+        print(f"wrote samples/harder/{file.name}, {file.stat().st_size // 1024} KB")
+    (HARDER_DIR / "answers.json").write_text(json.dumps(answers, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
 if __name__ == "__main__":
-    unknown = [n for n in sys.argv[1:] if n not in INVOICES and n not in DEMO_DAY]
+    unknown = [n for n in sys.argv[1:] if n not in INVOICES and n not in DEMO_DAY and n != "harder"]
     if unknown:
-        sys.exit(f"unknown sample(s): {', '.join(unknown)}; choose from {', '.join([*INVOICES, *DEMO_DAY])}")
+        sys.exit(f"unknown sample(s): {', '.join(unknown)}; choose from {', '.join([*INVOICES, *DEMO_DAY, 'harder'])}")
     SAMPLES.mkdir(exist_ok=True)
-    for invoice_name in sys.argv[1:] or [*INVOICES, *DEMO_DAY]:
-        if invoice_name in DEMO_DAY:
+    for invoice_name in sys.argv[1:] or [*INVOICES, *DEMO_DAY, "harder"]:
+        if invoice_name == "harder":
+            build_harder()
+        elif invoice_name in DEMO_DAY:
             build(invoice_name, DEMO_DAY[invoice_name], DEMO_DAY_DIR)
         else:
             build(invoice_name, INVOICES[invoice_name])

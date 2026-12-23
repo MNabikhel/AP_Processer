@@ -163,6 +163,12 @@ def find(ports: list[int], data: Path | None) -> list[Server]:
     return found
 
 
+def demo_start() -> bool:
+    """Started by scripts/demo.bat (AP_DEMO=1): a demo, perhaps unzipped into a folder of its own, beside the pilot
+    tester's own AP Coder. It never stops or cleans up another install, nor moves the desktop shortcut (B-1510)."""
+    return os.environ.get("AP_DEMO", "").strip() == "1"
+
+
 def this_user() -> str:
     """The computer account this start runs as ("" when it can't be told)."""
     try:
@@ -487,6 +493,9 @@ def take_over(root: Path, version: str, ports: list[int], data: Path | None,
         if here_only and not same_folder(server.folder, root):
             continue
         verdict = judge(server, root, version, build, data)
+        if verdict == "older" and demo_start() and server.data and not (
+                same_folder(server.folder, root) or same_folder(server.data, data)):  # fmt: skip
+            verdict = "elsewhere"  # a demo on its own data: the person's own AP Coder keeps running (B-4322)
         if verdict == "other":
             return "other", server.port
         if verdict == "elsewhere":

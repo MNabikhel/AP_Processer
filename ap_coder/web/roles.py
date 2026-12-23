@@ -235,11 +235,12 @@ RULES: dict[tuple[str, str], str] = {
     **_rules(
         SETTINGS,
         "POST /process/open-folder", "POST /demo/load", "POST /demo/remove",
-        "POST /demo/samples", "POST /demo/restart",  # the live demo's: refused anywhere else
+        "POST /demo/samples", "POST /demo/harder", "POST /demo/restart",  # the live demo's: refused anywhere else
         "POST /exports/layout", "POST /exports/layout/preview",
         "POST /insights/assumptions",
         # A demo's only (D-440): 404 on a server, whoever asks
         "GET /time-saved", "POST /time-saved/assumptions", "POST /time-saved/open/{invoice_id:int}",
+        "GET /reading-report", "GET /reading-report/counts.txt",  # 404 on a server too (D-452)
         "GET /settings", "GET /settings/{tab}", "GET /settings/azure-check", "POST /settings/azure-check",
         "POST /settings/azure-check/test", "POST /settings/review",
         "POST /settings/data/open-folder", "POST /help/report/open-logs", "POST /settings/data/backup",

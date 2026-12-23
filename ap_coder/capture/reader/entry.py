@@ -8,8 +8,11 @@ import datetime as dt
 import re
 from collections import Counter
 
+from ..layout import group_lines
 from ..normalize import (
+    _codes_in_order,
     currency_evidence,
+    find_amounts,
     find_currency,
     find_gst_numbers,
     find_qst_numbers,
@@ -28,6 +31,8 @@ from ..types import (
     LineReading,
     PageLayout,
     Reading,
+    Word,
+    union_all,
 )
 from ._common import (
     _AS_PRINTED,
@@ -41,12 +46,16 @@ from ._common import (
 )
 from .labels import (
     _DISTRACT,
+    _PERIOD_CHARGES,
     _PROVINCE_TAX_NAMED,
     _PST_OR_QST,
     _PST_REG,
     _QST_OR_PST,
     _QST_REG,
     _UNMEASURED_LABEL,
+    BILLED_WORK,
+    NOT_BILLED,
+    NOT_ON_A_CREDIT,
     _LabelHit,
 )
 from .line_items import (
@@ -67,6 +76,7 @@ from .patterns import (
     _registration_numbers,
     _vendor_names,
 )
+from .progress import billed_totals
 from .spatial import (
     _aligned,
     _below,
@@ -84,6 +94,7 @@ from .values import (
     _DAY_FIRST,
     _DEPOSIT,
     _DISCOUNT_SENTENCE,
+    _NAMED_DATE,
     _ON_RECEIPT,
     _amounts_in,
     _boxes,
@@ -153,19 +164,139 @@ def read_fields(layout: DocLayout, received: dt.date | None = None) -> dict[str,
     right of its label sits a row lower, level with the next label's. The boxes are given on the page as scanned."""
     skews = {page.number: page.skew for page in layout.pages if abs(page.skew) >= STRAIGHTEN_FROM}
     if not skews:
-        return _read_fields_on(layout, received)
+        return _year_first(_read_fields_on(layout, received), layout, received)
     level = straightened(layout)
     level = DocLayout([dataclasses.replace(p, skew=0.0, turn=page.turn, dpi=page.dpi) for p, page in
                        zip(level.pages, layout.pages, strict=True)], layout.source, layout.pages_left_out,
                       layout.pages_unread_locally)  # fmt: skip
-    cands = _read_fields_on(level, received)
+    cands = _year_first(_read_fields_on(level, received), level, received)
     for readings in cands.values():
         for r in readings:
             r.boxes = [_on_tilted_page(b, skews[b.page]) if b.page in skews else b for b in r.boxes]
     return cands
 
 
+# What only the customer's own rubber stamp asks for, where AP codes and approves the invoice by hand.
+_CODING_LABEL = re.compile(
+    r"(?:cost\s*(?:code|type)|g\s*/\s*l|g\.?l\.?\s*(?:code|acct|account|#|no)|coded\s*by|entered\s*by|"
+    r"ok(?:ay)?\s*to\s*pay|approved|approuve\s*par|code\s*de\s*cout)(?![a-z])(?:\s*(?:for\s*payment|by)(?![a-z]))?\W*"
+)
+# Its other rows' labels, which a supplier prints too.
+_STAMP_LABEL = re.compile(
+    r"(?:job|project|projet|phase|acct|account|compte|amount|amt|montant|total|p\s*\.?\s*o|date|gst|hst|pst|qst|tps|tvq|"
+    r"vendor|voucher|batch|received|recu|entered|posted|initials?|accounts\s*payable)(?![a-z])"
+    r"\s*\.?\s*(?:(?:no|number|code|#)(?![a-z])\.?)?\W*"
+)
+# A row no such stamp has: the block is the supplier's own, the customer's cost code printed among its fields.
+_SUPPLIERS_ROW = re.compile(
+    r"(?:invoice|facture|inv|due|terms|termes|payment|bill\s*to|sold\s*to|ship|sub\s*-?\s*total|customer|purchase)(?![a-z])"
+)
+_AMOUNT_ROW = re.compile(r"(?:amount|amt|montant|total|gst|hst|pst|qst|tps|tvq)(?![a-z])")
+_STAMP_ROWS = 3  # a coding stamp has at least this many rows of labels, one under the other
+
+
+def _coding_stamp(page: PageLayout) -> set[int]:
+    """The words (by ``id``) of a coding or approval stamp on a scanned page ("JOB # / COST CODE / G/L / AMOUNT / PO # /
+    APPROVED / DATE", filled in by hand): three rows of labels or more, one under the other, one of them asked for by
+    no supplier. None of a block that holds a supplier's own row ("Invoice No.", "Terms"), whatever else it says."""
+    rows: list[tuple[Word, list[Word], bool, bool]] = []  # (first word, the row's words, coding label, supplier's row)
+    for line in page.lines:
+        size = line.box.height * page.height / max(page.width, 1.0)
+        for i, word in enumerate(line.words):
+            if i and word.box.x0 - line.words[i - 1].box.x1 < 0.6 * size:
+                continue  # inside a sentence: "Net 30 on approved credit"
+            rest = plain(" ".join(w.text for w in line.words[i : i + 4]))
+            coding, theirs = _CODING_LABEL.match(rest), _SUPPLIERS_ROW.match(rest)
+            label = coding or _STAMP_LABEL.match(rest)
+            if theirs or label:
+                words = _stamp_row(page, line, i, label.end()) if label else [word]
+                rows.append((word, words, bool(coding), bool(theirs)))
+    rows.sort(key=lambda r: r[0].box.y0)
+    for first in (r for r in rows if r[2]):
+        box = first[0].box
+        size = box.height * page.height / max(page.width, 1.0)
+        column = [r for r in rows if abs(r[0].box.x0 - box.x0) < 1.5 * size]
+        start = end = next(i for i, r in enumerate(column) if r is first)
+        while start and column[start][0].box.y0 - column[start - 1][0].box.y0 < 2.6 * box.height:
+            start -= 1
+        while end + 1 < len(column) and column[end + 1][0].box.y0 - column[end][0].box.y0 < 2.6 * box.height:
+            end += 1
+        block = column[start : end + 1]
+        # An "APPROVED" stamped over the totals stands above "GST" and "Total": two of its rows ask for no amount.
+        others = sum(not _AMOUNT_ROW.match(plain(r[0].text)) for r in block)
+        if len(block) >= _STAMP_ROWS and others >= 2 and not any(r[3] for r in block):
+            return {id(w) for r in block for w in r[1]}
+    return set()
+
+
+def _stamp_row(page: PageLayout, line: Line, at: int, label_end: int) -> list[Word]:
+    """The words of a stamp's row whose label starts at word ``at`` of ``line`` (``label_end`` letters long): the label
+    and what is written after it, up to a gap or to a label of the supplier's own print beside the stamp."""
+    size = line.box.height * page.height / max(page.width, 1.0)
+    words, taken = [line.words[at]], len(plain(line.words[at].text)) + 1
+    after = line.words[at + 1 :]
+    while after and taken < label_end:
+        words.append(after[0])
+        taken += len(plain(after[0].text)) + 1
+        after = after[1:]
+    if not after:  # what is written there may be a line of its own
+        beside = [o for o in page.lines if o is not line and 0 <= o.box.x0 - words[-1].box.x1 < 8 * size
+                  and abs(o.box.cy - line.box.cy) < 0.7 * line.box.height]  # fmt: skip
+        after = min(beside, key=lambda o: o.box.x0).words if beside else []
+    wide = 8 * size
+    for i, word in enumerate(after):
+        rest = plain(" ".join(w.text for w in after[i : i + 3]))
+        if word.box.x0 - words[-1].box.x1 > wide or any(
+            rx.match(rest) for rx in (_CODING_LABEL, _STAMP_LABEL, _SUPPLIERS_ROW)
+        ):
+            break
+        words.append(word)
+        wide = 1.2 * size
+    return words
+
+
 def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
+    """The fields as the supplier printed them: a scan's coding stamp is the customer's writing, and its date, amounts and
+    tax are none of the invoice's. The PO number and the date written there are read where the page prints none under a
+    label, as before (a person checks both). A block that holds the page's only total, or the tax that makes up its
+    total, is the supplier's own print signed off under it ("GST / Total / Approved by / Date"): read as printed."""
+    stamps = {p.number: _coding_stamp(p) for p in layout.pages if any(w.source == "ocr" for w in p.words[:1])}
+    if not any(stamps.values()):
+        return _read_as_printed(layout, received)
+    pages = []
+    for page in layout.pages:
+        if stamps.get(page.number):
+            words = [w for w in page.words if id(w) not in stamps[page.number]]
+            page = dataclasses.replace(page, words=words, lines=group_lines(words, page.number))
+        pages.append(page)
+    cands = _read_as_printed(dataclasses.replace(layout, pages=pages), received)
+    whole = _read_as_printed(layout, received)
+    if whole.get("grand_total") and not cands.get("grand_total"):
+        return whole
+    if not _adds_up(cands):
+        amounts = ("subtotal", *_TAX_FIELDS, "tax_total") if _adds_up(whole) else ()
+        if not amounts and not any(cands.get(f) for f in _TAX_FIELDS):
+            amounts = _TAX_FIELDS  # nothing tells whose tax it is: read as before, for a person to check
+        cands.update({f: whole[f] for f in amounts if whole.get(f)})
+    for f in ("po_number", "invoice_date"):
+        if whole.get(f) and not any(not _UNLABELLED.match(r.method) for r in cands.get(f, [])[:1]):
+            cands[f] = whole[f]
+    return cands
+
+
+_UNLABELLED = re.compile(r"weak-|date-time|letter-dated")  # how a value with no label of its own is read
+
+
+def _adds_up(cands: dict[str, list[Reading]]) -> bool:
+    """The subtotal and the taxes read make the total read, with one tax at least."""
+    first = {f: cands[f][0].value for f in ("subtotal", "grand_total", *_TAX_FIELDS) if cands.get(f)}
+    total, sub = first.pop("grand_total", None), first.pop("subtotal", None)
+    return bool(total and sub and first) and abs(sub + sum(first.values()) - total) < 0.005
+
+
+def _read_as_printed(layout: DocLayout, received: dt.date | None) -> dict[str, list[Reading]]:
+    pages = [dataclasses.replace(page, lines=blocks_apart(page)) for page in layout.pages]
+    layout = dataclasses.replace(layout, pages=pages)
     text = layout.text()
     order = infer_day_first(text)
     # US invoices print month first. A Canadian supplier need not, whatever its currency or a US line on its letterhead
@@ -212,11 +343,127 @@ def _read_fields_on(layout: DocLayout, received: dt.date | None) -> dict[str, li
     return cands
 
 
+# The invoice's own labels, each with its colon, after other words on the line ("... Invoice No: ", "... Date: ").
+_NUMBER_INSIDE = re.compile(r"(?<=\S)\s+(?=(?:invoice|facture)\s*(?:no\b\.?|n\s?°|#|number|numero)\s*:\s*\S*\d)")
+
+_DATE_INSIDE = re.compile(
+    r"(?<=\S)\s+(?=(?:(?:invoice|due)\s*)?date(?:\s*(?:due|d'echeance))?\s*:\s*\S|(?:due|echeance)\s*:\s*\S)"
+)
+
+# A last word before the label that belongs to it ("Original Invoice No:", "Ship Date:"), and one that makes the words
+# before it a sentence or another label's.
+_LABEL_GOES_ON = re.compile(
+    r"(?:^|[^a-z])(?:original|originale|ref|reference|re|credit(?:ed)?|to|against|for|with|on|of|our|your|the|this|that|and|"
+    r"tax|sales|commercial|cash|previous|related|customer|client|order|commande|purchase|p\.?o\.?|ship\w*|deliver\w*|"
+    r"livraison|service|statement|print\w*|start\w*|end\w*|from|period\w*|quote\w*|work|job|project|invoice|facture|bill\w*|"
+    r"issue\w*|due|payment|paid|past|amount|balance|total|receipt|received|pour|de|du|la|le|sur|no|number|"
+    r"completion|return\w*|pick\s?up|award\w*|reading|effective|expir\w*|visit|closing|application|performed|release\w*|"
+    r"signature|signed|approv\w*|contract|claim|rental|rented|lease|inspection|revis\w*|renewal|effet|fin|debut|"
+    r"cancelled|agreement|earlier|also|under|prior|void\w*|replaces|remplace|corrected|correct\w*|next|last)\W*$"
+)
+
+# A block's address: words after a street number, or a postal code ("25 Kerrow Mill", "P3E 4S2 Sudbury", "80331 Munchen").
+_ADDRESS_PART = re.compile(r"\s*\d{1,6}[a-z]?\W+[a-z]{2}|(?:^|.*\s)[a-z]\d[a-z]\s?\d[a-z]\d(?![^\W_])")
+
+
+def blocks_apart(page: PageLayout) -> list[Line]:
+    """The page's lines, two blocks run together on each line read apart: the supplier's block and the invoice's
+    details side by side with one space between them ("Northern Birch Supply Invoice No: NB-40921" over "25 Kerrow Mill
+    Date: 4 November 2026"). Only where the invoice number's label and, on a line right above or under it, a date's
+    each follow two words and more that are no part of the label ("Contract Completion Date"), and one of those lines
+    starts with the block's address: with none, the words may be another date's or another invoice's label."""
+    cuts: dict[int, int] = {}
+    numbered: set[int] = set()
+    for i, line in enumerate(page.lines):
+        text = plain(line.text)
+        number = _NUMBER_INSIDE.search(text)
+        found = number or _DATE_INSIDE.search(text)
+        before = text[: found.start()] if found else ""
+        if len(before.split()) < 2 or ":" in before or _LABEL_GOES_ON.search(before):
+            continue
+        if len(text) != len(line.text) or len(text.split()) != len(line.words):
+            continue
+        cuts[i] = len(before.split())
+        if number:
+            numbered.add(i)
+    together: set[int] = set()
+    for i in numbered:
+        block = {i}
+        for step in (-1, 1):
+            at, last = i + step, page.lines[i]
+            while at in cuts and _row_after(last, page.lines[at]):
+                block.add(at)
+                at, last = at + step, page.lines[at]
+        if len(block) > 1 and any(_ADDRESS_PART.match(plain(" ".join(w.text for w in page.lines[n].words[: cuts[n]])))
+                                  for n in block):  # fmt: skip
+            together |= block
+    out: list[Line] = []
+    for i, line in enumerate(page.lines):
+        if i in together:
+            left, right = line.words[: cuts[i]], line.words[cuts[i] :]
+            out += [Line(ws, union_all([w.box for w in ws]), " ".join(w.text for w in ws)) for ws in (left, right)]
+        else:
+            out.append(line)
+    return out
+
+
+def _row_after(a: Line, b: Line) -> bool:
+    """``a`` and ``b`` are rows of one block: at the same left edge, a line apart."""
+    return abs(a.box.x0 - b.box.x0) < 0.01 and abs(a.box.cy - b.box.cy) < 2.2 * max(a.box.height, b.box.height)
+
+
+# An invoice older than this is flagged as too old (``confidence``): no date to weigh another against.
+BELIEVABLE_YEARS = 3
+
+_SHORT_DATE = re.compile(r"(\d{2})([-/.])(\d{2})\2(\d{2})")
+
+
+def _year_first(
+    cands: dict[str, list[Reading]], layout: DocLayout, received: dt.date | None
+) -> dict[str, list[Reading]]:
+    """26-09-25 on an invoice that came in at the end of September 2026 is 25 September 2026, the year first as many
+    Quebec suppliers print it, not 26 September 2025. Read so only when the day it came in says so: the
+    invoice date the other way is months away from that day or after it. Likely (at best, as a 03/04/2026 is) only when
+    the other way is no date an invoice has: after the day it came in, or more than ``BELIEVABLE_YEARS`` before it. Last
+    year's 26 September is one, on an old invoice brought in late: a person checks it (B-4170). With another date on
+    the page that has its year last, the value stays, for a person to check too."""
+    top = (cands.get("invoice_date") or [None])[0]
+    if received is None or top is None or not (first := _year_first_date(top)):
+        return cands
+    flipped = {"invoice_date": [dataclasses.replace(top, value=first)]}
+    if _received_fit(cands, received) > 0 or _received_fit(flipped, received) <= 0:
+        return cands
+    age = (received - dt.date.fromisoformat(top.value)).days
+    believable = 0 <= age <= BELIEVABLE_YEARS * 366
+    printed = [m.groups() for m in _NUMERIC_DATE_PARTS.finditer(layout.text())]
+    # "14/05/2026", "05/14/26", "01-09-25" on an invoice of 2026: the year is printed last
+    last = any(len(y) == 4 or not 1 <= int(m) <= 12 or not 1 <= int(y) <= 31
+               or abs(2000 + int(d) - received.year) > BELIEVABLE_YEARS for d, m, y in printed)  # fmt: skip
+    for f in ("invoice_date", "due_date"):
+        for r in cands.get(f, []):
+            if first := _year_first_date(r):
+                r.method = r.method.replace("-ambiguous", "").replace("+received", "") + "+year-first"
+                r.method += "-ambiguous" if last or believable else "+received"
+                r.value = r.value if last else first
+    return cands
+
+
+def _year_first_date(r: Reading) -> str | None:
+    """The date ``r`` was read from, its two-digit year first (YYYY-MM-DD); None when it is printed another way."""
+    m = _SHORT_DATE.fullmatch(str(r.raw).strip())
+    try:
+        return dt.date(2000 + int(m[1]), int(m[3]), int(m[4])).isoformat() if m else None
+    except ValueError:
+        return None
+
+
 def _dotted_dates(text: str) -> bool:
     """The page's numeric dates (day, month and year) are printed with points: 05.03.2018."""
     seps = [m.group(0)[len(m.group(1))] for m in _NUMERIC_DATE.finditer(text)]
     return bool(seps) and seps.count(".") > len(seps) / 2
 
+
+_NUMERIC_DATE_PARTS = re.compile(r"(?<![\d.,/-])(\d{1,2})[-/.](\d{1,2})[-/.](\d{4}|\d{2})(?![\d.,/-])")
 
 _NUMERIC_DATE = re.compile(r"(?<!\d)(?<!\d[.,/-])(\d{1,2})[-/.]\d{1,2}[-/.](?:\d{4}|\d{2})(?!\d)(?![.,/-]\d)")
 
@@ -283,14 +530,14 @@ def _date_fit(cands: dict[str, list[Reading]]) -> int:
 
 
 _PREPAYMENT = re.compile(
-    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|holdback|retainage|retenue|depot|acompte|"
+    r".*(pre\s*-?\s*payment|deposit|payments?\s*(?:applied|received)|hold\s*back|%\s*\)?\s*h\s*/?\s*b\b|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
 
 _DISCOUNT = re.compile(
     r".*(discount|escompte|rabais|remise|abschlag|rabatt|abzgl|abzuglich|nachlass|pre\s*-?\s*payment|deposit|"
-    r"payments?\s*(?:applied|received)|holdback|retainage|retenue|depot|acompte|"
+    r"payments?\s*(?:applied|received)|hold\s*back|%\s*\)?\s*h\s*/?\s*b\b|retainage|retention|retenue|depot|acompte|"
     r"(?:paiements?|versements?)\s*(?:recus?|appliques?)|credits?\s*(?:memo\s*|note\s*)?(?:applied|appliques?)|"
     r"(?:less|moins)\s*:?\s*(?:la\s*|le\s*)?(?:(?:note|avis)\s*de\s*)?credit)"
 )
@@ -504,6 +751,28 @@ _GROSS = re.compile(r"^(?:total\s*)?gross(?![a-z])")
 _NET = re.compile(r"^(?:total\s*)?net(?![a-z])(?!\s*\d)")  # "Net Total", "Net Amount Due"; not "Net 30"
 
 
+def _claim_totals(hits: dict[str, list[_LabelHit]], taxes: list[Line]) -> None:
+    """The words that are a subtotal over the taxes and the total under them ("HST 71.50 | Total Sale 621.50", "GST
+    5.00 | Total this period 105.00"): a subtotal only with a tax under it, or no tax on its page. And the contract's
+    amount, or the work's to date (``NOT_BILLED``), is no total where another is printed, or no tax is over it."""
+
+    def over(hit: _LabelHit) -> bool:
+        return any(t.box.page == hit.line.box.page and t.box.y0 > hit.line.box.y1 - 0.002 for t in taxes)
+
+    def billed(hit: _LabelHit) -> bool:
+        return not NOT_BILLED.match(plain(hit.label_text + hit.line.text[hit.end :]))
+
+    pages = {t.box.page for t in taxes}
+    hits["subtotal"] = [
+        h for h in hits.get("subtotal", [])
+        if over(h) or not (_TOTAL_SALE.match(plain(h.label_text))
+                           or (h.line.box.page in pages and BILLED_WORK.match(plain(h.label_text))))
+    ]  # fmt: skip
+    totals = hits.get("grand_total", [])
+    others = any(billed(h) for h in totals)
+    hits["grand_total"] = [h for h in totals if billed(h) or not (others or over(h) or h.line.box.page not in pages)]
+
+
 def _net_of_commission(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]) -> None:
     """On a page that takes an agency's commission off the gross ("Gross Total / Commission / Net Total"), the gross
     (on that page or another: "Gross Total" at the foot of the schedule, the commission on the next page) is neither
@@ -636,34 +905,84 @@ def _row_tables(hits: dict[str, list[_LabelHit]], by_page: dict[int, list[Line]]
     return tabled
 
 
+def _of_this_kind(layout: DocLayout, hits: dict[str, list[_LabelHit]]) -> None:
+    """Leaves out the number labels that name something else on this kind of document: "Memo No" on an invoice, and on a
+    credit the invoice it credits ("Our Invoice No.", "Rental Invoice #")."""
+    named = hits.get("invoice_number", [])
+    credited = [h for h in named if NOT_ON_A_CREDIT.match(plain(h.label_text))]
+    if not credited and not any(h.credit_only for h in named):
+        return
+    if credit_titled(layout):
+        hits["invoice_number"] = [h for h in named if h not in credited]
+    else:
+        hits["invoice_number"] = [h for h in named if not h.credit_only]
+
+
+def _several_days(hit: _LabelHit, by_page: dict[int, list[Line]]) -> bool:
+    """The column under a line table's "Date" heading prints more than one day."""
+    box = hit.line.box
+    under = [ln for ln in by_page[box.page] if ln.box.y0 > box.y1 - 0.002 and abs(ln.box.x0 - box.x0) < 0.03]
+    return len({r.value for ln in under if (r := _value_reading("invoice_date", ln, 0, 1.0, "x"))}) > 1
+
+
+def _field_hits(lines: list[Line], by_page: dict[int, list[Line]]) -> dict[str, list[_LabelHit]]:
+    """Every label of each field on the pages, but those over the line table's own columns."""
+    hits: dict[str, list[_LabelHit]] = {}
+    column_dates: list[_LabelHit] = []  # the line table's own "Date" headings
+    for ln in lines:
+        in_table_head = None
+        for hit in _label_hits(ln):
+            if hit.field in AMOUNT_FIELDS or hit.field == "invoice_date":
+                if in_table_head is None:
+                    in_table_head = _table_header_line(ln, by_page.get(ln.box.page, []))
+                if in_table_head and hit.field == "invoice_date" and hit.strength < _NAMED_DATE:
+                    column_dates.append(hit)  # (not "Bill date", which names the invoice's wherever it is)
+                    continue
+                if in_table_head and hit.field in AMOUNT_FIELDS:
+                    continue  # "Total" over the line-items' amount column is not the invoice total
+            hits.setdefault(hit.field, []).append(hit)
+    if column_dates:
+        # "Date" over the line table's first column (each fuel purchase's day) is the invoice's only when no other
+        # date is, and the column prints one day. A bare "Date" under the table ("Received by ____ Date: ...") may be a
+        # signature's: beside the column's days it leaves the date for a person to check, as two dates do.
+        dated = [h for h in hits.get("invoice_date", []) if _labelled([h], by_page[h.line.box.page])]
+        table = min((h.line.box.page, h.line.box.y0) for h in column_dates)
+        if not any(h.strength >= _NAMED_DATE or (h.line.box.page, h.line.box.y0) < table for h in dated):
+            hits.setdefault("invoice_date", []).extend(
+                h for h in column_dates if dated or not _several_days(h, by_page))  # fmt: skip
+    return hits
+
+
+def _charges_before_tax(hits: dict[str, list[_LabelHit]]) -> list[_LabelHit]:
+    """ "Total charges this month | 500.00" with the tax right under it: the subtotal's label too, for the solver to
+    take the one that adds up."""
+    amounts = [h for field in AMOUNT_FIELDS for h in hits.get(field, [])]
+    out = []
+    for hit in hits.get("grand_total", []):
+        if not _PERIOD_CHARGES.match(plain(hit.label_text)):
+            continue
+        box = hit.line.box
+        under = [h for h in amounts if h.line.box.page == box.page and h.line.box.y0 > box.y1 - 0.002]
+        nxt = min(under, key=lambda h: h.line.box.y0, default=None)
+        if nxt is not None and nxt.field in (*_TAX_FIELDS, "tax_total"):
+            out.append(dataclasses.replace(hit, field="subtotal", strength=0.65))
+    return out
+
+
 def _read_fields(layout: DocLayout) -> dict[str, list[Reading]]:
     lines = list(layout.lines())
     by_page: dict[int, list[Line]] = {}
     for ln in lines:
         by_page.setdefault(ln.box.page, []).append(ln)
     under = {page for page, page_lines in by_page.items() if labels_under_values(page_lines)}
-    hits: dict[str, list[_LabelHit]] = {}
+    hits = _field_hits(lines, by_page)
     discounts: list[Reading] = []
-    for ln in lines:
-        in_table_head = None
-        for hit in _label_hits(ln):
-            if hit.field in AMOUNT_FIELDS:
-                if in_table_head is None:
-                    in_table_head = _table_header_line(ln, by_page.get(ln.box.page, []))
-                if in_table_head:
-                    continue  # "Total" over the line-items' amount column is not the invoice total
-            hits.setdefault(hit.field, []).append(hit)
     tabled = _row_tables(hits, by_page)
-    if any(h.credit_only for h in hits.get("invoice_number", [])) and not credit_titled(layout):
-        hits["invoice_number"] = [h for h in hits["invoice_number"] if not h.credit_only]  # "Memo No" on an invoice
+    _of_this_kind(layout, hits)
     _net_of_commission(hits, by_page)
     taxes_at = [h.line for f in (*_TAX_FIELDS, "tax_total") for h in hits.get(f, [])]
-    hits["subtotal"] = [
-        h
-        for h in hits.get("subtotal", [])
-        if not _TOTAL_SALE.match(plain(h.label_text))
-        or any(t.box.page == h.line.box.page and t.box.y0 > h.line.box.y1 - 0.002 for t in taxes_at)
-    ]  # "Total Sale" is the subtotal only over the taxes; under them ("HST 71.50 | Total Sale 621.50") it is the total
+    _claim_totals(hits, taxes_at)
+    hits["subtotal"] += _charges_before_tax(hits)
     for field in _TAX_FIELDS:
         # A tax's code in a column of the line items ("HST ON" on every row, the line's amount beside it): a tax is
         # printed once, or once a rate, not on three rows and more with the same words.
@@ -804,13 +1123,23 @@ def _at(r: Reading) -> tuple[float, ...]:
     return (b.page, round(b.x0, 4), round(b.y0, 4)) if b else (id(r),)
 
 
+def _us_tax_row(line: Line, lines: list[Line]) -> bool:
+    """``line`` is a US sales tax's row: its label (``_US_TAX_ROW``), an amount at its right."""
+    return bool(_US_TAX_ROW.match(plain(line.text))) and any(
+        looks_like_money(_RATE.sub(" ", ln.text)) for ln in _right_of(lines, line)
+    )
+
+
 def _us_tax_rows(cands: dict[str, list[Reading]], by_page: dict[int, list[Line]], items: list[LineReading],
                  under: set[int]) -> list[Reading]:  # fmt: skip
     """The tax total's readings of a US invoice's state, county and city sales tax rows (``_US_TAX_ROW``), for the
     solver to add up (``totals._rows_summed``): only in the totals block, under a subtotal read and on no line item's
     row, each at the left of one amount alone on its row (B-2870, B-2874); one a label read already ("WA State Sales
-    Tax") is not read twice."""
+    Tax") is not read twice. With no subtotal read, two such rows or more leave the total tax to a person (B-4153)."""
     subtotals = [r.boxes[0] for r in cands.get("subtotal", []) if r.boxes]
+    if not subtotals and sum(_us_tax_row(ln, lines) for lines in by_page.values() for ln in lines) > 1:
+        for r in cands.get("tax_total", []):  # a state's tax beside a county's, not added up: not the whole for sure
+            r.method += UNMEASURED
     rows = [b for item in items for b in item.boxes]
     read = {_at(r) for r in cands.get("tax_total", []) if r.boxes}
     out: list[Reading] = []
@@ -841,8 +1170,9 @@ def _solved_totals(
     """``_solve_totals``, then every total held to check (``TAKEN_OFF``) when a deposit, a prepayment or a holdback is
     printed, before or after a printed total: the totals may add up without it, and it is dropped, but whether the
     total before or after it is posted is still AP's call (D-47). Not a line item's own words ("Holdback release -
-    Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). Last, the taxes beside the supplier's number that these
-    totals prove (``_taxes_proven``)."""
+    Phase 1"), nor a row of nothing taken off ("Holdback 0.00"). So is a total over a smaller amount to pay, whatever
+    the words between them (``_less_to_pay``). Last, the taxes beside the supplier's number that these totals prove
+    (``_taxes_proven``). A progress billing that adds up has its own totals (``_progress_totals``)."""
     rows = [b for item in items for b in item.boxes]
     taken_off = any(
         TAKEN_OFF in r.method
@@ -850,13 +1180,92 @@ def _solved_totals(
         and not any(r.boxes and b.page == r.boxes[0].page and b.y0 <= r.boxes[0].cy <= b.y1 for b in rows)
         for r in cands.get("other_charges", [])
     )
+    # "Amount Payable" repeating the total another label gives is that total: it is not read by the new words alone.
+    known = {r.value for r in cands.get("grand_total", []) if UNMEASURED not in r.method}
+    cands["grand_total"] = [
+        r
+        for r in cands.get("grand_total", [])
+        if UNMEASURED not in r.method or TAKEN_OFF in r.method or r.value not in known
+    ]
     cands = _solve_totals(cands, line_sum)
-    if taken_off or any(TAKEN_OFF in r.method for r in cands.get("other_charges", [])):
+    taken_off = _progress_totals(cands, layout) or taken_off
+    if (
+        taken_off
+        or _less_to_pay(cands, hits, layout)
+        or any(TAKEN_OFF in r.method for r in cands.get("other_charges", []))
+    ):
         for r in cands.get("grand_total", []):
             if TAKEN_OFF not in r.method:
                 r.method += TAKEN_OFF
     _taxes_proven(cands, hits, list(layout.lines()), -1 if credit_printed_positive(layout) else 1)
     return cands
+
+
+_TO_PAY = re.compile(
+    r"(?:invoice\s*)?(?:(?:total|net)\s*)?(?:(?:amount|balance)\s*)?(?:due|payable|owing)|please\s*(?:pay|remit)|"
+    r"pay\s*this\s*amount|(?:solde|montant|total|somme)\s*(?:du|a\s*payer)"
+)
+
+# "Amount due if paid by 15 December 257.25": the terms' price, not what is left to pay.
+_ON_TERMS = re.compile(r"\s*[(,]?\s*(?:if|by|before|within|after|si|avant|apres)(?![a-z])")
+
+
+def _less_to_pay(cands: dict[str, list[Reading]], hits: dict[str, list[_LabelHit]], layout: DocLayout) -> bool:
+    """The page asks for less than the total read: "Total 262.50 | Advance paid 62.50 | Amount Payable 200.00", whatever
+    the words of what was taken off. Paid at the total, it is paid twice. ("Total payable in USD" on a Canadian invoice
+    is the total converted: ``currency_check``. A row of the net, the tax and the total, "Total due 1,000.00 130.00
+    1,130.00", asks for its last amount.)"""
+    total, *others = cands.get("grand_total") or [None]
+    if total is None:
+        return False
+    said = [r.value for r in cands.get("currency", [])[:1]]
+    asked = [h.line.box for h in hits.get("grand_total", [])
+             if _TO_PAY.match(plain(h.label_text)) and not _ON_TERMS.match(plain(h.line.text[h.end :]))
+             and _codes_in_order(h.line.text.upper()) in ([], said)]  # fmt: skip
+    return any(0.005 <= r.value <= total.value - 0.005 and r.boxes and any(
+        b.page == r.boxes[0].page and b.y0 <= r.boxes[0].cy <= b.y1 and b.x0 < r.boxes[0].x1 for b in asked)
+        and not _net_of_its_row(r, total.value, layout) for r in others)  # fmt: skip
+
+
+def _net_of_its_row(r: Reading, total: float, layout: DocLayout) -> bool:
+    """``r`` starts a row's amounts that add up to the ``total`` printed last on it: its net, then the taxes."""
+    box = r.boxes[0]
+    row = sorted((w for page in layout.pages if page.number == box.page for w in page.words
+                  if box.y0 <= w.box.cy <= box.y1 and w.box.x0 >= box.x0 - 0.002), key=lambda w: w.box.x0)  # fmt: skip
+    values = [v for v, _a, _b in find_amounts(" | ".join(w.text for w in row))]
+    return len(values) > 2 and abs(values[-1] - total) < 0.005 and abs(sum(values[:-1]) - total) < 0.011
+
+
+def _progress_totals(cands: dict[str, list[Reading]], layout: DocLayout) -> bool:
+    """The totals of a progress billing that holds part of it back and adds up as printed (``progress``), first in
+    ``cands``: the work this period the subtotal, its taxes, and the total before the holdback, as the coding takes
+    them (D-274); of one worked out to date, the net it bills and its amount due. Whatever the solver chose adds up
+    another way: the net after the holdback a subtotal, the work a total. Each where it is printed; a total printed
+    nowhere has no box. Whether it is one."""
+    billing = billed_totals(layout)
+    if billing is None or credit_printed_positive(layout):
+        return False
+    said = {"subtotal": billing["subtotal"], "grand_total": billing["grand_total"],
+            **{f"{name.lower()}_amount": tax for name, tax in billing["taxes"].items()}}  # fmt: skip
+    for field in ("subtotal", *_TAX_FIELDS, "other_charges", "grand_total"):
+        if field not in said:
+            cands[field] = []  # (it adds up without: a tax it does not print, the holdback)
+            continue
+        value, read = said[field], cands.get(field, [])
+        first = next((r for r in read if abs(r.value - value) < 0.005), None) or _printed_as(field, value, layout)
+        cands[field] = [first, *[r for r in read if r is not first]]
+    return True
+
+
+def _printed_as(field: str, value: float, layout: DocLayout) -> Reading:
+    """The reading of an amount a progress billing's rows say, where the page prints it last."""
+    for line in reversed(list(layout.lines())):
+        for amount, a, b in _amounts_in(line.text):
+            if abs(abs(amount) - abs(value)) < 0.005 and looks_like_money(line.text[a:b]):
+                words = _span_words(line, a, b)
+                return Reading(field, value, line.text[a:b].strip(), _boxes(words), 0.8 * _min_conf(words),
+                               "progress" + UNMEASURED)  # fmt: skip
+    return Reading(field, value, f"{value:,.2f}", [], 0.6, "progress" + UNMEASURED)
 
 
 # Terms printed as a sentence with no label (plain text): "15 days from date of invoice.", "15 jours suivant la date de
@@ -932,9 +1341,12 @@ _PO_MENTION = re.compile(
     r"|(?<![a-z])bon\s*de\s*commande\s*(?:n\s?[o°]|numero)(?![a-z])\.?\s*[:#]?"
 )
 
-# "Your reference" / "Votre référence": European invoices give the customer's order number so, but it may be another
-# reference of the customer's. Read only when no PO label gives one.
-_YOUR_REFERENCE = re.compile(r"(?:your|votre)\s*ref(?:erence)?(?![a-z])\.?")
+# "Your reference" / "Votre référence", "Customer Ref.", "Réf. client", "V/Réf.": the customer's order number is often
+# given so, but it may be another reference of the customer's. Read only when no PO label gives one.
+_YOUR_REFERENCE = re.compile(
+    r"(?:(?:your|votre|customer|cust\.?|client)\s*|v\s?/\s?)ref(?:erence)?(?![a-z])\.?(?:\s*(?:no\b\.?|#|number))?"
+    r"|ref(?:erence)?\.?\s*(?:du\s*)?(?:client|customer)(?![a-z])"
+)
 
 _ASKS_FOR_PO = re.compile(
     r"(?:quote|reference|indicate|include|mention|show|rappeler|indiquer)\s*(?:the\s*|your\s*|our\s*|this\s*|le\s*|votre\s*)?$"

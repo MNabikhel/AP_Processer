@@ -62,6 +62,8 @@ invoice (PDF, scan, photo, .eml/.msg) ─► local reader: text layer or OCR ─
 
 The chat model in LM Studio reviews every invoice before it can be approved without a person: it looks at the
 page images and the values AP Coder settled on, and an invoice it disagrees with goes to a person with its reason.
+It is also asked whether the document is an invoice or a credit note, and told where on the page two readers differ
+(the field and its place, never what either one read), so that it looks there first.
 It is on by default (*Settings → Reading*); with no chat model running, invoices wait for a person. A value it
 only disputes is never changed: a person decides. When an invoice's amounts don't add up, or its supplier is unsure,
 it is asked what is wrong; a correction it gives (a freight charge the reading missed, a tax, the total, the
@@ -227,6 +229,7 @@ No page sets these and a pilot needs none of them; each is read from the environ
 | `AP_DEVELOPER_TOOLS` | developers | `1` shows the developers' pages on this computer (Learning → Readers, the training data, What's new for developers), as the switch on Settings → About does; shown as on there, never saved |
 | `AP_ENV_FILE` | the dashboard, set by `--env-file` | the .env the dashboard reads again for every page; else the data folder's, then the current folder's, then the project's |
 | `AP_DEMO` | `scripts/demo.bat`, `scripts/demo.command` | `1` with `AP_PRIVATE_DIR` naming a folder of its own: the live demo (`docs/DEMO_RUN_SHEET.md`). A new folder opens ready to give, without signing in (never the laptop's own folder), and has the Time saved page (/time-saved, with the time each invoice was open on the review screen: recorded in a demo only) |
+| `AP_MY_INVOICES` | `scripts/my_invoices.bat`, `scripts/my_invoices.command` | `1` makes the demo's launcher use the folder `APCoder-my-invoices` instead of `APCoder-demo`, to try invoices of your own ([PILOT.md](PILOT.md#try-ten-of-your-own-invoices)) |
 | `AP_DEMO_MODELS` | the release check | `1`: the live demo asks LM Studio's models too; it asks none by default, so it goes the same on every laptop |
 | `AP_READ_PAGES` | the benchmark, developers | how many pages of a file are read on this computer (default 60: the first ones and the last five) |
 | `AP_OCR_ENGINE` | the benchmark | forces the OCR engine (`ppocrv4` or `ppocrv5`); default: PP-OCRv4 when its models are there |
@@ -526,8 +529,9 @@ about 11,000 tests in about 37 minutes, the browser tests skipping as they do wi
 they run too, about 13 minutes more (CI runs them in a job of their own). Both serially on a quiet 4-core machine
 (November 2026: the sums of tests/test_times.json, which CI measures every night: `python -m tests.times pull`, D-339,
 brings them in); beside other runs on the same cores, about one and a half times that. CI splits the whole suite
-across its machines: a pull request's checks take about 23 minutes, main's after a merge about 35. Lint with `ruff
-check ap_coder tests scripts && ruff format --check ap_coder tests scripts`.
+across its machines: a pull request's checks take about 23 minutes, main's after a merge about 35. A branch with no pull
+request yet: `gh workflow run ci.yml --ref BRANCH -f scope="as a pull request"` runs a pull request's jobs; without
+`-f`, all of main's (D-451). Lint with `ruff check ap_coder tests scripts && ruff format --check ap_coder tests scripts`.
 
 ## Phase 2 hooks (beyond the pilot)
 

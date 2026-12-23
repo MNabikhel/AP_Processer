@@ -158,7 +158,9 @@ elif ! find_python; then
   else  # GitHub's ZIP (the code alone)
     echo "What to do: install Python 3.12 from"
   fi
-  echo "https://www.python.org/downloads/ (or: brew install python@3.12), then open APProcessor.command again."
+  again=APProcessor.command
+  [ "${AP_DEMO:-}" = 1 ] && again=scripts/demo.command
+  echo "https://www.python.org/downloads/ (or: brew install python@3.12), then open $again again."
   stop
 fi
 

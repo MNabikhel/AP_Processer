@@ -298,7 +298,8 @@ def test_the_pdfs_own_table_reads_columns_and_wrapped_descriptions(tmp_path, rul
 def _pages(where: Path, *pages: list[tuple], subtotal: float, unread: int = 0) -> Path:
     """An Ontario invoice with Description / Qty / Rate / Amount columns on each page, each page's rows (description,
     quantity, rate, amount; None: not printed), then the subtotal, HST 13% and the total. ``unread``: a page whose
-    headings are not printed, so its rows are not read as lines."""
+    headings are not printed: its rows are read under the headings of the page before (B-3916), or on the first page
+    not at all."""
     cells = [(50, 40, "Harbourfront Property Services Inc."), (400, 40, "INVOICE"), (400, 54, "Invoice No: HP-2210"),
              (400, 68, "Invoice Date: 2026-05-04"), (50, 82, "HST Reg: 123456782 RT0001")]  # fmt: skip
     for n, rows in enumerate(pages, 1):
@@ -367,8 +368,10 @@ def test_a_row_starting_with_a_carried_word_the_figures_do_not_prove_stays_out(t
         (([VISIT, ("Suite 210 base rent", 1, 4250.0, 4250.0), LAB],), 5300.0, 0, [640.0, 310.0]),
         (([VISIT], [report, LAB]), 950.0, 1, [310.0]),
         (([report, LAB],), 950.0, 0, [310.0]),
-        (([VISIT, report], [VISIT]), 1280.0, 2, [640.0]),
-        (([LAB, VISIT, report], [VISIT]), 1590.0, 2, [310.0, 640.0]),
+        (([VISIT, report],), 1280.0, 0, [640.0]),
+        (([LAB, VISIT, report],), 1590.0, 0, [310.0, 640.0]),
+        (([VISIT, report], [VISIT]), 1280.0, 2, [640.0, 640.0]),  # (the page is there and read: every line, once)
+        (([LAB, VISIT, report], [VISIT]), 1590.0, 2, [310.0, 640.0, 640.0]),
     ):
         lines, said = _lines_said(_pages(tmp_path, *pages, subtotal=subtotal, unread=unread))
         assert ([amount for _, amount in lines], said) == (want, []), pages

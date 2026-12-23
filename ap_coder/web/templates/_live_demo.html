@@ -1,4 +1,5 @@
-{# Add invoices in the live demo (ops/live_demo.py): its next step, and what in it is made up. Needs: demo_step. #}
+{# Add invoices in the live demo (ops/live_demo.py): its next step, and what in it is made up; then, optional,
+   a scan and a photo (D-450). Needs: demo_step, demo_harder, demo_pictures. #}
 <section class="card" id="live-demo">
   <div class="card-head"><h4>{{ "Next: the same supplier's next invoice" if demo_step == "next" else "Sample invoices" }}</h4>
     {{ ui.pill("Demo · made-up data", "gray", "science") }}</div>
@@ -16,6 +17,8 @@
   <form method="post" action="/demo/samples" data-job="/process/status" class="row">
     <button class="btn primary" type="submit"><span class="ms" aria-hidden="true">play_arrow</span>Add its next invoice</button>
   </form>
+  {% elif demo_step == "check" %}
+  <p>Open PO-77311 in the review queue: its monitor shows what AP Coder learned from PO-77120. Then approve it.</p>
   {% else %}
   <p>Every sample invoice is added. Approve what is left, or export what you approved to Excel.</p>
   <div class="row"><a class="btn primary" href="/exports"><span class="ms" aria-hidden="true">ios_share</span>Go to {{ page_title("exports") }}</a></div>
@@ -23,3 +26,28 @@
   <p class="muted small">The companies and amounts are made up, and the invoices are dated in the last few days. The suggested
     accounts come from a sample history of 33 past invoice lines, loaded as a company would load its own.</p>
 </section>
+{% if demo_harder or demo_pictures %}
+<section class="card" id="live-demo-harder">
+  <div class="card-head"><h4>Optional: harder paper</h4>{{ ui.pill("Demo · made-up data", "gray", "science") }}</div>
+  {% if demo_harder %}
+  <p>A poor scan and a phone photo taken at an angle, from two suppliers AP Coder has never seen. A picture often takes 10 to
+    30 seconds to read, and more of it needs a person's check.</p>
+  <form method="post" action="/demo/harder" data-job="/process/status" class="row">
+    <button class="btn" type="submit"><span class="ms" aria-hidden="true">photo_camera</span>Add two harder ones: a scan and a photo</button>
+  </form>
+  {% else %}
+  <ul>
+    {% for p in demo_pictures %}
+    <li><a class="link" href="/review/{{ p.id }}">{{ p.vendor }}</a>, {{ p.paper }}:
+      {% if not p.check %}all {{ p.printed }} main values marked Verified or Likely.
+      {%- elif not p.sure %}not sure of any of its {{ p.printed }} main values. Every one is marked Check.
+      {%- else %}{{ p.sure }} of {{ p.printed }} main values marked Verified or Likely. To check: {{ p.check | join(", ") }}.{% endif %}</li>
+    {% endfor %}
+  </ul>
+  <p>Check the lines of a picture against the page: letters and spaces are often misread. The accounts are for a person to pick: a new
+    supplier has no past coding.</p>
+  {% endif %}
+  <p class="muted small">Pictures made by a program to look like a scan and a photo. Their dates are part of the picture (December
+    2026), so later on they read as overdue.</p>
+</section>
+{% endif %}

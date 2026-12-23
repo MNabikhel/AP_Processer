@@ -1,5 +1,6 @@
 """The CI workflow is one GitHub accepts: a file it rejects runs no job at all, so nothing is tested."""
 
+import itertools
 import json
 import os
 import re
@@ -52,6 +53,14 @@ def test_cells() -> list[dict]:
 
 
 test_cells.__test__ = False  # (a helper, not a test)
+
+
+# The smaller set of jobs is a pull request's, or a run by hand's that asks for it anywhere but on main (D-451)
+ASKED_SMALLER = "inputs.scope == 'as a pull request' && github.ref != 'refs/heads/main'"
+THE_SMALLER_SET = f"(github.event_name == 'pull_request' || ({ASKED_SMALLER}))"
+NOT_THE_SMALLER_SET = (
+    "github.event_name != 'pull_request' && (inputs.scope != 'as a pull request' || github.ref == 'refs/heads/main')"
+)
 
 
 needs_ci = pytest.mark.skipif(not CI.is_file(), reason="no .github/workflows/ci.yml here (an offline bundle)")
@@ -291,6 +300,22 @@ def test_ci_runs_the_prototype_guides_first_day_on_windows_through_the_launcher(
     assert "scripts\\ci\\first_day.py" in text and "--start launcher" in text
 
 
+@needs_ci
+def test_ci_gives_the_demo_on_windows_as_its_run_sheet_says():
+    """D-444: a job starts scripts/demo.bat there as a presenter does, never set up before and with no AP Coder setting
+    to help it, and clicks through docs/DEMO_RUN_SHEET.md; every button and page scripts/ci/demo_walk.py clicks is named
+    in the run sheet, so the two can't part ways."""
+    job = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["windows-demo"]
+    assert job["runs-on"].startswith("windows") and 0 < int(job["timeout-minutes"]) <= 20
+    assert not any(name.startswith("AP_") or name == "BROWSER" for _where, env in _env_blocks(job) for name in env)
+    text = "\n".join(str(step.get("run") or "") for step in job["steps"])
+    assert "scripts\\ci\\demo_walk.py" in text and "APProcessor.bat" not in text
+    walk = (CI.parents[2] / "scripts" / "ci" / "demo_walk.py").read_text(encoding="utf-8")
+    sheet = (CI.parents[2] / "docs" / "DEMO_RUN_SHEET.md").read_text(encoding="utf-8")
+    clicked = re.findall(r'self\.(?:press|menu|add)\("([^"]+)"', walk)
+    assert len(clicked) == 9 and [name for name in clicked if name not in sheet] == []
+
+
 def test_the_update_check_finds_the_schema_the_new_version_writes():
     """old_versions.py reads the new version's SCHEMA_VERSION from its source: the store became a package (D-69) and
     the check read a file that is no longer there (B-831)."""
@@ -346,9 +371,21 @@ def test_every_cells_parts_are_all_there_and_the_test_windows_leaves_out_runs_on
     assert "matrix.os == 'windows-latest' && format('--deselect {0}', env.SYNC_VOLUME) || ''" in run
     assert run.count("deselect") == 1 and " -k " not in run
     job = jobs["windows-sync-volume"]
-    assert job["if"] == "github.event_name != 'pull_request'" and job["runs-on"] == "windows-latest"
+    assert job["if"] == NOT_THE_SMALLER_SET and job["runs-on"] == "windows-latest"
     assert job["strategy"]["matrix"]["python"] == ["3.12", "3.14"]
     assert 'pytest -q -m "" -o faulthandler_timeout=2400 ${{ env.SYNC_VOLUME }}' in job["steps"][-1]["run"]  # B-2727
+
+
+@needs_ci
+def test_a_linux_part_on_a_slow_machine_ends_well_within_its_limit():
+    """B-4420: the suite on Ubuntu grew to about 47 minutes in two parts, and GitHub's machines differ: the same part
+    took 18 minutes on one and 27 on another. On 22 December one ran out of its 30 minutes with every test passed. A
+    part that took 1.8 times what tests/test_times.json says of it (that one did) still ends within the limit."""
+    limit = yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["tests"]["timeout-minutes"]
+    whole = sum(pair[0] for pair in committed_times().values()) / 60
+    for cell in test_cells():
+        if cell["os"] == "ubuntu-latest":
+            assert whole / int(cell["shard"].split("/")[1]) * 1.8 <= limit, cell
 
 
 FLAKY = """
@@ -882,12 +919,81 @@ def test_a_pull_request_runs_the_suite_on_ubuntu_and_the_pilot_laptops_windows_a
     assert all(c.get("tier") != "fast" for c in picked)
     for name, job in jobs.items():
         if "macos" in str(job.get("runs-on")):
-            assert job["if"] == "github.event_name != 'pull_request'", name
-    trimmed = "${{ fromJSON(github.event_name == 'pull_request' && '[{\"python\":\"3.12\"}]' || '[]') }}"
+            assert job["if"] == NOT_THE_SMALLER_SET, name
+    trimmed = f"${{{{ fromJSON({THE_SMALLER_SET} && '[{{\"python\":\"3.12\"}}]' || '[]') }}}}"
     for name in ("windows-pilot-launcher", "windows-github-zip", "windows-share", "windows-first-day"):
         assert jobs[name]["strategy"]["matrix"]["exclude"] == trimmed, name
-    no_mac = "${{ fromJSON(github.event_name == 'pull_request' && '[{\"os\":\"macos-latest\"}]' || '[]') }}"
+    no_mac = f"${{{{ fromJSON({THE_SMALLER_SET} && '[{{\"os\":\"macos-latest\"}}]' || '[]') }}}}"
     assert jobs["update-over-older-install"]["strategy"]["matrix"]["exclude"] == no_mac
+
+
+def _worked_out(expression: str, event: str, ref: str, scope: str | None):
+    """What GitHub makes of one of ci.yml's conditions in such a run (every job before it passed). ``scope`` is None in
+    a run that has no such input: GitHub then finds it equal to no text."""
+    said = expression.strip().removeprefix("${{").removesuffix("}}").strip()
+    for theirs, ours in (("!cancelled()", "True"), ("&&", " and "), ("||", " or "), ("github.event_name", "event"),
+                         ("github.ref", "ref"), ("inputs.scope", "scope"),
+                         ("needs.test-times.result", "'success'")):  # fmt: skip
+        said = said.replace(theirs, ours)
+    return eval(said, {"__builtins__": {}, "event": event, "ref": ref, "scope": scope, "fromJSON": json.loads})  # noqa: S307
+
+
+def _what_runs(event: str, ref: str, scope: str | None = None) -> set[str]:
+    """Every job of ci.yml that starts in such a run, each cell of a matrix a job of its own."""
+    found = set()
+    for name, job in yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"].items():
+        if not _worked_out(str(job.get("if", "True")), event, ref, scope):
+            continue
+        if name == "tests":  # (its cells are the plan job's, picked by the shell's own test of two conditions)
+            asked = re.search(r"^if (.*); then$", _pick(), re.MULTILINE).group(1)
+            assert " || " in asked and asked.count("[ ") == 2
+            by_event, by_scope = re.findall(r"\$\{\{ (.*?) \}\}", asked)
+            assert asked == f'[ "${{{{ {by_event} }}}}" = pull_request ] || [ "${{{{ {by_scope} }}}}" = true ]'
+            small = _worked_out(by_event, event, ref, scope) == "pull_request"
+            small = small or _worked_out(by_scope, event, ref, scope) is True
+            found |= {f"tests {cell}" for cell in test_cells() if cell.get("pull_request") or not small}
+            continue
+        matrix = dict((job.get("strategy") or {}).get("matrix") or {})
+        left_out = matrix.pop("exclude", [])
+        if isinstance(left_out, str):
+            left_out = _worked_out(left_out, event, ref, scope)
+        matrix.pop("include", None)
+        for cell in (dict(zip(matrix, values, strict=True)) for values in itertools.product(*matrix.values())):
+            if not any(all(cell.get(k) == v for k, v in out.items()) for out in left_out):
+                found.add(f"{name} {cell}")
+    return found
+
+
+def _pick() -> str:
+    return yaml.safe_load(CI.read_text(encoding="utf-8"))["jobs"]["plan"]["steps"][-1]["run"]
+
+
+@needs_ci
+def test_a_run_by_hand_as_a_pull_request_runs_its_very_jobs_and_never_counts_as_mains():
+    """D-451: a run by hand of a working branch may ask for a pull request's jobs, no more and no fewer. Everything is
+    still what it runs unless asked; a pull request, a merge and the nightly have no such choice; and on main the
+    choice changes nothing, so a smaller run is never taken for main's full pass. A build is released only from a
+    merge's own run (builds.yml), never from one by hand."""
+    main, branch, small = "refs/heads/main", "refs/heads/claude/a-branch", "as a pull request"
+    workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
+    by_hand = (workflow.get("on") or workflow.get(True))["workflow_dispatch"]["inputs"]
+    assert list(by_hand) == ["scope"] and by_hand["scope"]["type"] == "choice"
+    assert by_hand["scope"]["options"] == ["everything", small] and by_hand["scope"]["default"] == "everything"
+
+    asked = _what_runs("pull_request", "refs/pull/1/merge")
+    merged = _what_runs("push", main)
+    nightly = _what_runs("schedule", main)
+    assert asked < merged < nightly and not any("macos" in job for job in asked)
+    assert {job.split()[0] for job in nightly - merged} == {"test-map", "test-times", "test-times-branch"}
+    assert _what_runs("workflow_dispatch", branch, small) == asked
+    assert _what_runs("workflow_dispatch", branch, "everything") == merged
+    assert _what_runs("workflow_dispatch", main, "everything") == nightly
+    assert _what_runs("workflow_dispatch", main, small) == nightly
+
+    title = workflow["run-name"]  # (the smaller run says what it is in the list of runs; empty: GitHub's own title)
+    assert title.startswith(f"${{{{ {ASKED_SMALLER} && format('CI as a pull request runs it") and "|| ''" in title
+    release = yaml.safe_load((CI.parent / "builds.yml").read_text(encoding="utf-8"))["jobs"]["build"]["if"]
+    assert "workflow_run.conclusion == 'success'" in release and "workflow_run.event == 'push'" in release
 
 
 @needs_ci

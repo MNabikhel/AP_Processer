@@ -1696,7 +1696,8 @@ def test_the_tax_areas_card_of_a_table_of_5000_areas_is_worked_out_in_well_under
     again for each province asked of each area: Settings → JD Edwards E1 took some 5 s to open with 5,000 areas
     loaded. Each area is worked out once now: a made-up table of 5,000 areas of the shapes a table has (one GST
     line, a province's HST, GST and PST, a meals area with its VAT Expense line, a use tax area, rates no tax has)
-    opens in about 0.3 s, bounded at 1.5 s for a slow machine, and offers what the small table does."""
+    opens in about 0.3 s, bounded at 1.5 s for a slow machine, and offers what the small table does. The time worked,
+    not the clock's: beside other programs the page took 3 s of the clock (B-4430)."""
     import json
     import time
 
@@ -1708,10 +1709,10 @@ def test_the_tax_areas_card_of_a_table_of_5000_areas_is_worked_out_in_well_under
     store.set_setting(core.SHOW_JDE, "1")
     store.set_setting(jde_settings.TAX_AREAS_SETTING, json.dumps(f4008(*rows)))
     client.get("/settings/jde")  # (the page's templates read once)
-    started = time.perf_counter()
+    started = time.process_time()
     page = client.get("/settings/jde").text
-    took = time.perf_counter() - started
-    print(f"\nSettings → JD Edwards E1 with 5,000 tax areas loaded: {took:.2f} s")
+    took = time.process_time() - started
+    print(f"\nSettings → JD Edwards E1 with 5,000 tax areas loaded: {took:.2f} s worked")
     assert took < 1.5
     offered = re.findall(r'data-fill-into="gst-only-area" data-fill-area="([A-Z0-9]+)"', page)
     fits = [area for area, _e, _x, rates, _v in rows if rates == [5]]

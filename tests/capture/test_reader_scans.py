@@ -6,6 +6,7 @@ from __future__ import annotations
 import datetime as dt
 
 import pymupdf
+import pytest
 
 from ap_coder.capture import analyze
 from ap_coder.capture.reader import _ocr_name_fix
@@ -490,6 +491,149 @@ def test_a_scanned_credit_memo_with_cr_run_into_its_amounts_reads_them_negative(
     assert fields["grand_total"].value == -11433.94
 
 
+_PRINTED = [(0.08, 0.06, "Northwind Supply Ltd."), (0.62, 0.05, "INVOICE"), (0.62, 0.12, "Invoice No:"),
+            (0.80, 0.12, "NW-20881"), (0.62, 0.14, "Date:"), (0.80, 0.14, "2026-10-20"),
+            (0.08, 0.3, "Description"), (0.85, 0.3, "Amount"), (0.08, 0.33, "Steel brackets"), (0.84, 0.33, "310.00"),
+            (0.62, 0.43, "Subtotal:"), (0.84, 0.43, "310.00"), (0.62, 0.45, "GST 5%:"), (0.84, 0.45, "15.50"),
+            (0.62, 0.47, "Total:"), (0.84, 0.47, "325.50")]  # fmt: skip
+
+
+def _stamp(x: float, y: float, *rows: tuple[str, str]) -> list[tuple[float, float, str]]:
+    return [cell for i, (label, written) in enumerate(rows)
+            for cell in ((x, y + 0.02 * i, label), (x + 0.12, y + 0.02 * i, written))]  # fmt: skip
+
+
+@pytest.mark.parametrize("at", [(0.34, 0.08), (0.36, 0.43), (0.1, 0.7)])  # by the heading, by the totals, below
+def test_a_coding_stamps_date_amount_and_tax_are_not_the_invoices(tmp_path, at):
+    """B-3912: AP's own stamp, filled in by hand on the paper before it is scanned, asks for a job, a cost code, a G/L
+    account, an amount and a date: its date was read as the invoice's, its HST as a tax the invoice does not charge."""
+    stamp = _stamp(*at, ("JOB #", "49188"), ("COST CODE", "02-4410"), ("AMOUNT", "2,082.27"), ("HST", "$239.55"),
+                   ("APPROVED", "JM"), ("DATE", "2026-10-28"))  # fmt: skip
+    fields = analyze(tmp_path / "stamped.pdf", layout=_ocr_page(_PRINTED + stamp), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert fields["invoice_date"].value == "2026-10-20"
+    assert fields["hst_amount"].value is None
+    assert [fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [310.0, 15.5, 325.5]
+
+
+def test_an_approved_stamp_over_the_totals_takes_none_of_them_away(tmp_path):
+    """One word stamped just above the tax and the total, its left edge level with theirs, is no coding stamp."""
+    fields = analyze(tmp_path / "approved.pdf", layout=_ocr_page([*_PRINTED[:11], (0.62, 0.41, "APPROVED"),
+                     *_PRINTED[12:]]), tables=False, second_read=False, today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert (fields["gst_amount"].value, fields["grand_total"].value) == (15.5, 325.5)
+
+
+def test_the_invoices_own_po_and_date_come_before_the_coding_stamps(tmp_path):
+    """The stamp's PO number and date are read only where the page prints none of its own."""
+    stamp = _stamp(0.34, 0.08, ("PO #", "83130"), ("G/L", "6608"), ("DATE", "2026-10-28"))
+    own = [(0.62, 0.16, "P.O. No.:"), (0.80, 0.16, "PO-82112")]
+    for printed, po in (([*_PRINTED, *own], "PO-82112"), (_PRINTED, "83130")):
+        fields = analyze(tmp_path / "stamped.pdf", layout=_ocr_page(printed + stamp), tables=False, second_read=False,
+                         today=dt.date(2026, 11, 1)).fields  # fmt: skip
+        assert (fields["po_number"].value, fields["invoice_date"].value) == (po, "2026-10-20")
+
+
+@pytest.mark.parametrize("rows", [
+    [("GST 5%:", "15.50"), ("Total:", "325.50"), ("Approved by", "J Moss"), ("Date", "2026-10-22")],
+    [("TPS 5%:", "15.50"), ("Total:", "325.50"), ("Approuvé par", ""), ("Date", "")],
+])  # fmt: skip
+def test_the_suppliers_totals_signed_off_under_them_are_no_coding_stamp(tmp_path, rows):
+    """B-3929: a service form prints "Approved by" and "Date" right under its own totals: both were lost."""
+    block = [cell for cell in _stamp(0.62, 0.45, *rows) if cell[2]]
+    fields = analyze(tmp_path / "form.pdf", layout=_ocr_page(_PRINTED[:12] + block), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert [fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [310.0, 15.5, 325.5]
+
+
+def test_the_tax_that_makes_up_the_total_is_kept_though_it_stands_in_a_signed_block(tmp_path):
+    """B-3929: the total is set apart in its own box: only the tax stands in the block with the sign-off."""
+    block = _stamp(0.62, 0.45, ("GST 5%:", "15.50"), ("Approved by", "J Moss"), ("Date", "2026-10-22"))
+    page = _ocr_page([*_PRINTED[:12], *block, (0.62, 0.56, "Total:"), (0.84, 0.56, "325.50")])
+    fields = analyze(tmp_path / "form.pdf", layout=page, tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert [fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [310.0, 15.5, 325.5]
+
+
+def test_a_labelled_date_is_not_given_up_for_a_date_and_time_with_no_label(tmp_path):
+    """B-3929: a subcontractor's own job block holds the date, the invoice's number is in its title: a printing time
+    elsewhere on the page was read as the invoice's date in its place."""
+    printed = [cell for cell in _PRINTED if cell[1] not in (0.05, 0.12, 0.14)]
+    block = _stamp(0.62, 0.12, ("Date:", "2026-10-20"), ("Job No:", "49188"), ("Cost Code:", "02-4410"))
+    rows = [*printed, *block, (0.62, 0.05, "INVOICE # NW-20881"), (0.08, 0.27, "2026-10-11 13:59")]
+    fields = analyze(tmp_path / "own.pdf", layout=_ocr_page(rows), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert fields["invoice_date"].value == "2026-10-20"
+
+
+def test_a_suppliers_own_block_naming_the_cost_code_is_no_stamp(tmp_path):
+    """A subcontractor prints the customer's job and cost code among its own fields: they are read as printed."""
+    printed = [cell for cell in _PRINTED if cell[1] not in (0.12, 0.14)]
+    block = _stamp(0.62, 0.12, ("Invoice No:", "NW-20881"), ("Job No:", "49188"), ("Cost Code:", "02-4410"),
+                   ("PO No:", "83130"), ("Date:", "2026-10-20"))  # fmt: skip
+    fields = analyze(tmp_path / "own.pdf", layout=_ocr_page(printed + block), tables=False, second_read=False,
+                     today=dt.date(2026, 11, 1)).fields  # fmt: skip
+    assert [fields[f].value for f in ("invoice_number", "po_number", "invoice_date")] == [
+        "NW-20881", "83130", "2026-10-20"]  # fmt: skip
+
+
+def _with_large_title(pieces: list[tuple[float, float, float, str]]):
+    """A credit printed without signs, its number under "Document No:", titled by large OCR lines: (x, y, height, text),
+    each a line of its own as OCR cut it."""
+    from ap_coder.capture.layout import _line
+    from ap_coder.capture.types import Box, Word
+
+    layout = _ocr_page([(0.08, 0.06, "Northwind Supply Ltd."), (0.56, 0.16, "Document No: 063418"),
+                        (0.56, 0.18, "Date: 2026-10-20"), (0.08, 0.3, "Description"), (0.85, 0.3, "Line Total"),
+                        (0.08, 0.33, "Returned steel brackets"), (0.84, 0.33, "310.00"),
+                        (0.72, 0.43, "Subtotal:"), (0.84, 0.43, "310.00"), (0.72, 0.45, "GST 5%:"),
+                        (0.84, 0.45, "15.50"), (0.72, 0.47, "Total:"), (0.84, 0.47, "325.50")])  # fmt: skip
+    page = layout.pages[0]
+    for x, y, height, text in pieces:
+        word = Word(text, Box(1, x, y, x + 0.75 * height * len(text), y + height), 0.95, "ocr")
+        page.words.append(word)
+        page.lines.append(_line([word], 1))
+    return layout
+
+
+@pytest.mark.parametrize("pieces", [
+    [(0.60, 0.06, 0.026, "CREDIT"), (0.76, 0.061, 0.025, "MEMO")],  # beside each other, set wide apart
+    [(0.72, 0.05, 0.026, "CREDIT"), (0.72, 0.085, 0.026, "NOTE")],  # one above the other
+    [(0.45, 0.06, 0.026, "NOTE"), (0.57, 0.06, 0.026, "DE"), (0.65, 0.06, 0.028, "CRÉDIT")],
+    [(0.60, 0.06, 0.026, ".CREDITMEMO")],  # whole, a speck before it
+])  # fmt: skip
+def test_a_large_credit_title_ocr_cut_into_pieces_is_the_title_it_makes(tmp_path, pieces):
+    """B-3911: a scan's large heading comes from OCR in two pieces, "CREDIT" and "MEMO": the credit was read as an
+    invoice to pay, with only a warning. Two large pieces side by side, or one just under the other, make one title."""
+    capture = analyze(tmp_path / "credit.pdf", layout=_with_large_title(pieces), tables=False, second_read=False,
+                      today=dt.date(2026, 11, 1))  # fmt: skip
+    assert capture.credit_note
+    assert [capture.fields[f].value for f in ("subtotal", "gst_amount", "grand_total")] == [-310.0, -15.5, -325.5]
+
+
+@pytest.mark.parametrize("pieces", [
+    [(0.60, 0.14, 0.014, "CREDIT"), (0.70, 0.14, 0.014, "NOTE")],  # as small as the rest: a form's two cells
+    [(0.40, 0.06, 0.026, "CREDIT"), (0.80, 0.06, 0.026, "NOTE")],  # far apart
+    [(0.60, 0.06, 0.026, "CREDIT"), (0.76, 0.07, 0.014, "MEMO")],  # not the same type
+    [(0.60, 0.04, 0.026, "CREDIT"), (0.76, 0.04, 0.026, "MEMO"), (0.60, 0.09, 0.026, "INVOICE")],  # an invoice's too
+])  # fmt: skip
+def test_credit_and_memo_that_make_no_one_title_turn_no_sign(tmp_path, pieces):
+    capture = analyze(tmp_path / "invoice.pdf", layout=_with_large_title(pieces), tables=False, second_read=False,
+                      today=dt.date(2026, 11, 1))  # fmt: skip
+    assert not capture.credit_note and capture.fields["grand_total"].value == 325.5
+
+
+@pytest.mark.parametrize("words", [
+    [(0.36, 0.14, 0.014, "'Credit memo' must be asked for within 30 days")],  # a sentence's quotation mark
+    [(0.36, 0.14, 0.014, "|CREDIT MEMO")],  # one box of a form, as small as the rest
+    [(0.36, 0.05, 0.022, "CREDIT"), (0.36, 0.085, 0.022, "NOTE:")],  # a heading, and a note's label
+])  # fmt: skip
+def test_a_mark_before_credit_memo_in_ordinary_print_turns_no_sign(tmp_path, words):
+    """B-3929: an invoice with no title of its own came out as a credit, every amount negative and shown as verified."""
+    capture = analyze(tmp_path / "invoice.pdf", layout=_with_large_title(words), tables=False, second_read=False,
+                      today=dt.date(2026, 11, 1))  # fmt: skip
+    assert not capture.credit_note and capture.fields["grand_total"].value == 325.5
+
+
 def test_a_credit_memos_amount_read_positive_is_never_verified_or_likely(tmp_path):
     """B-2627: what agrees on a credit memo's amounts may be their size and not their sign. OCR read the "CREDIT MEMO"
     title but not the totals; the page reader read the totals but not the title, printed without a sign: the subtotal
@@ -504,3 +648,12 @@ def test_a_credit_memos_amount_read_positive_is_never_verified_or_likely(tmp_pat
     for name in ("subtotal", "hst_amount", "tax_total", "grand_total"):
         value, status = fields[name].value, fields[name].status
         assert value is None or value < 0 or status == "check", (name, value, status)
+
+
+def test_an_and_sign_ocr_ran_into_two_words_of_a_name_gets_its_spaces_back():
+    """B-4405: Windows' OCR read "Larkspur & Vane Sign Works Ltd." off a photo without the two spaces, and the name was
+    shown as likely right. Initials joined by the sign are printed that way."""
+    assert _ocr_name_fix("Larkspur&Vane Sign Works Ltd.") == "Larkspur & Vane Sign Works Ltd."
+    assert _ocr_name_fix("Larkspur& Vane Sign Works Ltd.") == "Larkspur & Vane Sign Works Ltd."
+    for name in ("Larkspur & Vane Sign Works Ltd.", "A&W Food Services", "AT&T Canada", "B&B Paving Ltd.", "R&D Labs"):
+        assert _ocr_name_fix(name) == name

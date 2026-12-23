@@ -1226,7 +1226,10 @@ def test_on_the_server_the_queue_opens_without_its_late_pill_while_the_recurring
 ):
     """The queue (everyone's first page) shows the recurring vendors only as a pill: while another process works
     them out with nothing kept yet, it opens at once without the pill (not even ``ANSWER_BRIEF`` waited: at a first
-    start everyone opens it, each wait a thread), never "being worked out"; once they are kept, the pill is back."""
+    start everyone opens it, each wait a thread), never "being worked out"; once they are kept, the pill is back.
+    Its waits are counted, not the page's time: beside other programs that was 2.8 s with none (B-4435)."""
+    from types import SimpleNamespace
+
     from ap_coder.core.store import load_sample_setup
 
     monkeypatch.setattr(reports, "ANSWER_WAIT_MOST", 8.0)
@@ -1239,9 +1242,12 @@ def test_on_the_server_the_queue_opens_without_its_late_pill_while_the_recurring
     _Processes(monkeypatch)("a web worker just started")
     lease = f"answer/recurring/{reports.asked_key(dt.date.today())}"
     assert store.take_lease(lease, "the background process", 600)
-    at = time.monotonic()
+    waits: list[float] = []
+    sleep = lambda seconds: waits.append(seconds) or time.sleep(seconds)  # noqa: E731
+    counted = SimpleNamespace(time=time.time, monotonic=time.monotonic, sleep=sleep)
+    monkeypatch.setattr(reports, "time", counted)
     queue = client.get("/review", headers=HTML)
-    assert time.monotonic() - at < reports.ANSWER_BRIEF - 1.5
+    assert waits == []
     assert queue.status_code == 200 and "R-2" in queue.text and "being worked out" not in queue.text
     assert not REFRESH.search(queue.text) and LATE_PILL not in queue.text
     store.drop_lease(lease, "the background process")

@@ -53,7 +53,7 @@ function take(list) {
   for (const f of list) {
     const ext = f.name.slice(f.name.lastIndexOf(".")).toLowerCase();
     if (accept.length && !accept.includes(ext)) {
-      toast({ text: `${f.name} was not added: AP Coder reads PDFs, scans, photos, saved emails (.eml, .msg) and invoices saved as text (.txt).`, tone: "warn" });
+      toast({ text: `${f.name} was not added: AP Coder reads PDFs, scans, photos, saved emails (.eml, .msg) and invoices saved as text (.txt). Save it as a PDF to have it read.`, tone: "warn" });
       continue;
     }
     if (!files.some((g) => g.name === f.name && g.size === f.size)) files.push(f);

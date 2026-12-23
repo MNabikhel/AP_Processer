@@ -44,6 +44,7 @@ from ap_coder.erp import (
     jde_tax_areas,
     jde_voucher,
     jde_zfiles,
+    reading_report,
     registers,
     stamp,
 )
@@ -66,6 +67,7 @@ from ap_coder.web.core import (
     done,
     flash_message,
     get_store,
+    in_live_demo,
     jde_shown,
     jobs,
     message,
@@ -158,6 +160,11 @@ def downloads_at_once(store: Store, fmt: str) -> bool:
     """Whether Export downloads the new batch's file in the same click: in the Simple screens, any file but the JD
     Edwards ZIP (downloaded by its own button, which records it: D-134)."""
     return simple_screens(store) and fmt != jde_settings.FORMAT
+
+
+def _batch_word(store: Store) -> str:
+    """What a message calls a batch: an export in the live demo, as its page does (``exports.html``)."""
+    return "Export" if in_live_demo(store) else "Batch"
 
 
 BLANK_LAYOUT_ROWS = 3  # empty rows under the layout's columns, to add more
@@ -294,7 +301,7 @@ def batch_file(store: Store, batch: int, fmt: str) -> tuple[bytes, str, str]:
     return exports.build(fmt, invoices, gl_names(store), batch, store.vendor_ids(), layout=layout(store),
                          tax_treatments=store.tax_treatments(), bank_accounts=bank_accounts(store),
                          joined=account_lines.in_use(reference_or_none(store)),
-                         supplier_first=store.due_from_supplier())  # fmt: skip
+                         supplier_first=store.due_from_supplier(), to_read=in_live_demo(store))  # fmt: skip
 
 
 # What the list of the invoices here the register already holds says of each bill's finding
@@ -494,6 +501,7 @@ def exports_page(
         ready_total=by_currency(ready),
         live=live,
         time_saved=time_saved.shown(request),
+        own_approved=time_saved.shown(request) and reading_report.own_approved(store),
         batches=[
             {
                 **b,
@@ -606,7 +614,7 @@ def _create_batch(request: Request, form: Any) -> JSONResponse:
         )
     count = len(store.batch_invoice_ids(batch))
     at_once = downloads_at_once(store, fmt)
-    said = f"Batch {batch} created with {ui.plural(count, 'invoice')}. " + (
+    said = f"{_batch_word(store)} {batch} created with {ui.plural(count, 'invoice')}. " + (
         "Its file is downloading." if at_once else "Download it below."
     )
     if fmt in JDE_FORMATS and ticked > len(chosen):  # ticked on a page drawn before one stopped being ready
@@ -641,7 +649,8 @@ def live_batch(store: Store, batch: int) -> dict[str, Any]:
     if known is None:
         raise HTTPException(status_code=404, detail="There is no such export batch.")
     if known["undone_at"]:
-        raise HTTPException(status_code=410, detail=f"Batch {batch} was undone: its invoices can be exported again.")
+        said = f"{_batch_word(store)} {batch} was undone: its invoices can be exported again."
+        raise HTTPException(status_code=410, detail=said)
     return known
 
 
@@ -691,17 +700,21 @@ def undo_batch(request: Request, batch: int) -> JSONResponse:
     store = get_store(request)
     known = store.export_batch(batch)
     if known is None or known["undone_at"]:
-        return refuse(f"Batch {batch} is not an export that can be undone.")
+        return refuse(f"{_batch_word(store)} {batch} is not an export that can be undone.")
     try:  # refused in the same transaction when JD Edwards has (or may have) one of its vouchers (D-104, D-105)
         count = jde_post.undo_batch(store, batch, actor=current_reviewer())
     except jde_post.Locked as exc:
         return refuse(str(exc))
     except ValueError:  # undone meanwhile (another click, another tab)
-        return refuse(f"Batch {batch} is not an export that can be undone.")
+        return refuse(f"{_batch_word(store)} {batch} is not an export that can be undone.")
     return done(
         request,
         "/exports",
-        flash_message(f"Batch {batch} undone: {ui.plural(count, 'invoice')} ready to export again.", "ok", icon="undo"),
+        flash_message(
+            f"{_batch_word(store)} {batch} undone: {ui.plural(count, 'invoice')} ready to export again.",
+            "ok",
+            icon="undo",
+        ),
     )
 
 

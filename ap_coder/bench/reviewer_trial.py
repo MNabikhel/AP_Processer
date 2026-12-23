@@ -301,7 +301,7 @@ def _case(out: Path, seed: int, index: int, kind: Kind | None) -> Case:
             line = _on_page(kind.name, inv, rng) if kind and kind.printed else None
             pdf, truth = Renderer(inv, rng).render()
             entered = _entered(inv, truth)
-            on_page = {f: entered.get(f, "") for f in verifier.FIELDS}
+            on_page = {f: verifier.entered(entered, f) or "" for f in verifier.FIELDS}
             if kind and not kind.printed:
                 line = _entered_wrong(kind.name, entered, inv, rng, truth["line_items"])
         except _Unfit:
@@ -367,7 +367,7 @@ def corrections(found: verifier.Review, entered: dict[str, Any], on_page: dict[s
     right = wrong = 0
     for name, said in found.fields.items():
         value = str(said.get("on_page") or "")
-        if not value or same_value(name, value, entered.get(name)):
+        if not value or same_value(name, value, verifier.entered(entered, name)):
             continue
         right, wrong = (right + 1, wrong) if same_value(name, value, on_page.get(name)) else (right, wrong + 1)
     return right, wrong

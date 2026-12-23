@@ -48,6 +48,17 @@ def spell(seconds: float, about: bool = False) -> str:
     return f"{minutes} min {rest} s" if rest else f"{minutes} min"
 
 
+def measured(seconds: float) -> str:
+    """A measured time in words, to the next whole second: never said as less than it was (D-447)."""
+    return spell(math.ceil(round(seconds, 3)))  # (round: the sum of the reading's parts is no whole second more)
+
+
+def spell_range(low: float, high: float) -> str:
+    """An estimate from ``low`` to ``high`` seconds in words: "1 min to 1 min 40 s"; one time when both read alike."""
+    first, last = spell(low, True), spell(high, True)
+    return first if first == last else f"{first} to {last}"
+
+
 @router.get("/time-saved", response_class=HTMLResponse)
 def time_saved_page(request: Request) -> HTMLResponse:
     _demo_only(request)
@@ -56,7 +67,8 @@ def time_saved_page(request: Request) -> HTMLResponse:
     boxes = [{"name": name, "label": label, "source": source, "value": getattr(a, name)}
              for name, (label, source) in SOURCES.items()]  # fmt: skip
     return render(request, "time_saved.html", "time_saved", title="Time saved", s=time_saved.compute(store, a),
-                  boxes=boxes, spell=spell, idle=time_saved.IDLE_SECONDS, text_keys=time_saved.TEXT_KEYS)  # fmt: skip
+                  boxes=boxes, changed=a != Assumptions(), spell=spell, spell_range=spell_range, measured=measured,
+                  idle=time_saved.IDLE_SECONDS, text_keys=time_saved.TEXT_KEYS)  # fmt: skip
 
 
 @router.post("/time-saved/assumptions")

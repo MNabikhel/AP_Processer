@@ -13,7 +13,7 @@ import pytest
 from ap_coder.capture import analyze
 from ap_coder.capture.normalize import parse_date
 from ap_coder.capture.reader import read_fields
-from ap_coder.capture.types import VERIFIED, Box, DocLayout, PageLayout, Word
+from ap_coder.capture.types import CHECK, VERIFIED, Box, DocLayout, PageLayout, Word
 from tests.pdfs import text_pdf as _pdf
 
 TODAY = dt.date(2026, 10, 20)
@@ -488,6 +488,61 @@ def test_a_french_printed_received_or_service_date_is_not_the_invoice_date_besid
             assert got == "2026-10-05", (decoy, first, got)
 
 
+def test_a_number_under_a_bare_numero_is_the_invoices_not_a_reference_in_a_note(tmp_path):
+    """B-4154: "Numéro" alone over the invoice's number, a header's cell, was no label (only "Numéro :"): a note's
+    "Réf. 48812-07" at the foot of the page was the invoice number, likely."""
+    items = [(40, 50, "Les Entreprises Boréal Rive inc."), (40, 120, "Numéro"), (200, 120, "Date de facture"),
+             (360, 120, "No de projet"), (40, 134, "69084"), (200, 134, "2026-08-15"), (360, 134, "6867"),
+             (40, 300, "Réf. 48812-07"), (350, 300, "Total"), (480, 300, "50,00 $")]  # fmt: skip
+    assert _read(_pdf(tmp_path, items)).fields["invoice_number"].value == "69084"
+
+
+def _short_dated(tmp_path, dated: str, due: str, received: dt.date, *more):
+    items = [(40, 50, "Les Entreprises Boréal Rive inc."), (40, 64, "88, boul. Industriel"),
+             (40, 78, "Laval (Québec) H7L 4R9"), (330, 80, "Facture no :"), (430, 80, "57196"),
+             (330, 96, "Date :"), (430, 96, dated), (330, 112, "Échéance :"), (430, 112, due),
+             (350, 300, "Total"), (480, 300, "50,00 $"), *more]  # fmt: skip
+    return analyze(_pdf(tmp_path, items), ocr=False, today=received, tables=False).fields
+
+
+def test_a_two_digit_year_printed_first_is_settled_by_the_day_the_invoice_came_in(tmp_path):
+    """B-4150: "26-09-25" and "26-10-25", as many Quebec suppliers print 25 September and 25 October 2026, were read day
+    first: an invoice that came in on 28 September 2026 was dated 26 September 2025, due 26 October 2025, verified."""
+    got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2026, 9, 28))
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2026-09-25", "2026-10-25")
+    assert got["invoice_date"].status != VERIFIED
+    assert any("year first or last" in r for r in got["invoice_date"].reasons)
+    # Day first stays day first: the day it came in fits it.
+    got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2025, 9, 29))
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2025-09-26", "2025-10-26")
+    got = _short_dated(tmp_path, "25/03/26", "24/04/26", dt.date(2026, 3, 30))
+    assert (got["invoice_date"].value, got["due_date"].value) == ("2026-03-25", "2026-04-24")
+
+
+def test_an_old_invoice_brought_in_late_is_never_likely_dated_this_year(tmp_path):
+    """B-4170: an invoice of 26 September 2025 ("26-09-25", day first) dropped in a year later was dated 25 September
+    2026, likely: both are dates an invoice may have, and the day it came in is no proof. A person checks it."""
+    for dated, received in (("26-09-25", dt.date(2026, 10, 2)), ("26-09-25", dt.date(2027, 1, 9)),
+                            ("26-09-24", dt.date(2026, 10, 2)), ("26.12.25", dt.date(2026, 12, 30))):  # fmt: skip
+        got = _short_dated(tmp_path, dated, "", received)["invoice_date"]
+        assert got.status == CHECK, (dated, received, got)
+    # A period's "01-09-25" has its year last: the value stays too.
+    got = _short_dated(tmp_path, "26-09-25", "", dt.date(2026, 10, 2), (40, 200, "Du 01-09-25 au 30-09-25"))
+    assert (got["invoice_date"].value, got["invoice_date"].status) == ("2025-09-26", CHECK)
+    # Where the other way is no invoice's date (2007, 2028), the day it came in settles it.
+    for dated, day, received in (("26-09-07", "2026-09-07", dt.date(2026, 9, 10)),
+                                 ("26/09/28", "2026-09-28", dt.date(2026, 10, 1)),
+                                 ("26-12-29", "2026-12-29", dt.date(2027, 1, 5))):  # fmt: skip
+        got = _short_dated(tmp_path, dated, "", received)["invoice_date"]
+        assert (got.value, got.status) == (day, "likely"), (dated, got)
+
+
+def test_a_two_digit_year_first_or_last_beside_a_date_with_its_year_last_is_checked(tmp_path):
+    """B-4150: with another date on the page that has its year last, "26-09-25" is not settled: a person checks it."""
+    got = _short_dated(tmp_path, "26-09-25", "26-10-25", dt.date(2026, 9, 28), (40, 700, "Imprimé 27/09/2026"))
+    assert got["invoice_date"].status == CHECK
+
+
 def test_an_invoice_number_with_a_date_in_it_is_the_invoice_number_not_the_next_rows(tmp_path):
     """B-2622: "Invoice No: INV-2026-10-30" (a number made of the date, a prefix or a suffix to it) was taken for a date
     and passed over: the customer's number on the next row, "C-10022", was proposed as the invoice number, likely. A
@@ -502,6 +557,106 @@ def test_an_invoice_number_with_a_date_in_it_is_the_invoice_number_not_the_next_
     assert alone is None or alone.value != "2026-10-30"
 
 
+def test_the_day_a_supplier_says_it_invoiced_is_the_date_not_the_day_of_the_order_or_the_work(tmp_path):
+    """B-3924: labels the reader did not know ("Invoiced On", "Doc. Date", "Facturé le") gave no date, and "Date Out" or
+    "Date travaux" was read as a bare "Date": the day a machine left the yard was the invoice date, likely."""
+    for label, other in (("Invoiced On", "Date Out"), ("Doc. Date", "Date Entered"), ("Invoiced", "Date In"),
+                         ("Facturé le", "Date travaux"), ("Émise le", "Date du bon"),
+                         ("Date", "Date commande")):  # fmt: skip
+        for rows in ([(label, "2026-10-05"), (other, "2026-09-21")], [(other, "2026-09-21"), (label, "2026-10-05")]):
+            beside = [(x, 110 + 16 * i, row[j]) for i, row in enumerate(rows) for j, x in enumerate((350, 460))]
+            grid = [(x, 110 + 14 * j, row[j]) for x, row in zip((60, 260), rows, strict=True) for j in (0, 1)]
+            for items in (beside, grid):
+                got = _maple(tmp_path, [(400, 60, "Invoice # 20417"), *items])["invoice_date"]
+                assert got.value == "2026-10-05", (label, other, items, got)
+    alone = _maple(tmp_path, [(400, 60, "Invoice # 20417"), (350, 110, "Date Out"), (460, 110, "2026-09-21")])
+    assert alone["invoice_date"].value is None  # no invoice date is printed: a person types it
+
+
+@pytest.mark.parametrize("label", ["Our Invoice No.", "Notre facture", "Rental Invoice #", "Freight Invoice #"])
+def test_the_invoice_a_credit_credits_is_not_the_credits_own_number(tmp_path, label):
+    """B-3933: the supplier's words for its own invoice name, on a credit, the invoice it credits."""
+    for own in ("Credit Memo No.", "No.", "Memo No.", "Reference"):
+        rows = [(label, "48213"), (own, "77120"), ("Date", "2026-10-05")]
+        items = [(x, 90 + 14 * i, row[j]) for i, row in enumerate(rows) for j, x in enumerate((350, 480))]
+        got = _maple(tmp_path, [(380, 50, "CREDIT MEMO", 14), *items])["invoice_number"]
+        assert got.value in ("77120", None), (own, got)
+        assert own == "No." or got.value == "77120", (own, got)
+
+
+def test_a_number_or_a_date_under_words_the_benchmark_never_prints_is_checked_by_a_person(tmp_path):
+    """B-3933: "Doc. No." or "Invoiced On" alone made a value likely, and another company's invoice passed on
+    ("Freight Invoice #") won over the supplier's own "Inv #"."""
+    for label in ("Doc. No.", "Our Invoice No.", "Rental Invoice #", "Notre facture"):
+        got = _maple(tmp_path, [(350, 60, label), (480, 60, "48213"), (350, 80, "Date"), (480, 80, "2026-10-05")])
+        assert (got["invoice_number"].value, got["invoice_number"].status) == ("48213", "check"), label
+    got = _maple(tmp_path, [(350, 60, "Freight Invoice #"), (480, 60, "77120"), (350, 80, "Inv #"),
+                            (480, 80, "48213"), (350, 100, "Date"), (480, 100, "2026-10-05")])  # fmt: skip
+    assert got["invoice_number"].value == "48213"
+    got = _maple(tmp_path, [(400, 60, "Invoice # 20417"), (350, 80, "Invoiced On"), (480, 80, "2026-10-05")])
+    assert (got["invoice_date"].value, got["invoice_date"].status) == ("2026-10-05", "check")
+
+
+def test_the_end_of_the_period_invoiced_is_not_the_invoice_date(tmp_path):
+    for label in ("Invoiced Through", "Invoiced Up To", "Invoiced thru", "Date Last Invoiced"):
+        end = [(400, 60, "Invoice # 20417"), (350, 80, label), (480, 80, "2026-08-31")]
+        assert _maple(tmp_path, end)["invoice_date"].value is None, label
+        got = _maple(tmp_path, [*end, (350, 100, "Date"), (480, 100, "2026-10-05")])["invoice_date"]
+        assert (got.value, got.status) == ("2026-10-05", "likely"), label
+
+
+def test_a_date_of_eight_digits_after_its_label_is_read_for_a_person_to_check(tmp_path):
+    f = _maple(tmp_path, [(350, 60, "Invoice No."), (460, 60, "20261003"), (350, 76, "Invoice Date"),
+                          (460, 76, "20261005"), (350, 92, "Due Date: 20261104")])  # fmt: skip
+    assert (f["invoice_number"].value, f["invoice_date"].value, f["due_date"].value) == (
+        "20261003", "2026-10-05", "2026-11-04")  # fmt: skip
+    assert f["invoice_date"].status == f["due_date"].status == "check"
+    assert _maple(tmp_path, [(350, 60, "Invoice Date: 20264512")])["invoice_date"].value is None
+
+
+def test_the_invoice_number_under_the_suppliers_own_words_is_read_not_another_reference(tmp_path):
+    """B-3925: the labels "Doc. No.", "Our Invoice No." and "Notre facture" were passed over, and a "Ref #" elsewhere on
+    the page was the invoice number, likely; so was the customer's own reference ("Réf. client")."""
+    for label, number, other in (("Doc. No.", "00012524", "Ref #"), ("Our Invoice No.", "9782384561", "Ref #"),
+                                 ("Notre facture", "4700872", "Réf. client"),
+                                 ("No. document", "A855456", "Réf. client"),
+                                 ("RENTAL INVOICE #", "75122-04", "Ref #"), ("CM No.", "26729-09", "Ref #"),
+                                 ("Invoice No.", "428-43012-46", "Ref #")):  # fmt: skip
+        f = _maple(tmp_path, [(350, 60, label), (480, 60, number), (350, 80, "Date"), (480, 80, "2026-10-05"),
+                              (350, 100, other), (480, 100, "WO-59749")])  # fmt: skip
+        assert f["invoice_number"].value == number, (label, f["invoice_number"])
+    for title in ("RENTAL INVOICE 75122-04", "Facture de service # 75122-04", "FACTURE DE LOCATION 75122-04"):
+        f = _maple(tmp_path, [(350, 60, title), (350, 80, "Date: 2026-10-05")])
+        assert f["invoice_number"].value == "75122-04", title
+    # A phone number under the title is still none.
+    f = _maple(tmp_path, [(350, 60, "INVOICE"), (350, 74, "416-555-0142"), (350, 90, "Date: 2026-10-05")])
+    assert f["invoice_number"].value is None
+
+
+@pytest.mark.parametrize("title", ["INVOICE", "FACTURE"])
+def test_ten_digits_in_groups_under_a_bare_title_are_for_a_person_to_check(tmp_path, title):
+    """B-3994: "905-5550-142" under "INVOICE", which may be a phone number, was the number, likely. Under a label
+    that says number it is one."""
+    for at in ((350, 74), (450, 60)):
+        f = _maple(tmp_path, [(350, 60, title), (*at, "905-5550-142"), (350, 90, "Date: 2026-10-05")])
+        assert (f["invoice_number"].value, f["invoice_number"].status) == ("905-5550-142", "check"), at
+    f = _maple(tmp_path, [(350, 60, title), (350, 74, "No: 905-5550-142"), (350, 90, "Date: 2026-10-05")])
+    assert (f["invoice_number"].value, f["invoice_number"].status) == ("905-5550-142", "likely")
+
+
+def test_a_wide_date_of_the_next_column_is_not_the_date_of_the_label_it_reaches_under(tmp_path):
+    # Centred cells: "Sun September 20, 2026" (the due date) reaches under "Invoiced On", and was its date, likely.
+    f = _maple(tmp_path, [(400, 60, "Invoice # 20417"), (200, 110, "Due Date"), (290, 110, "Invoiced On"),
+                          (165, 124, "Sun September 20, 2026"), (285, 125, "Fri August 21, 2026")])  # fmt: skip
+    assert (f["invoice_date"].value, f["due_date"].value) == ("2026-08-21", "2026-09-20")
+
+
+def test_a_street_number_or_a_highway_under_an_invoice_label_is_no_number(tmp_path):
+    for address in ("3305 - 54 Avenue SE", "Hwy 7 Overpass"):
+        f = _maple(tmp_path, [(350, 60, "Invoice No."), (350, 74, address), (350, 120, "Date: 2026-10-05")])
+        assert f["invoice_number"].value is None, (address, f["invoice_number"])
+
+
 def test_the_value_of_a_label_on_the_row_below_is_not_the_invoice_number_of_the_title_above(tmp_path):
     """B-2623: an invoice whose number was not read (none printed after "Invoice No:", or OCR lost it) showed the
     customer's number as its invoice number, likely: "C-10022", printed after "Customer No:", sits under the title
@@ -511,6 +666,95 @@ def test_the_value_of_a_label_on_the_row_below_is_not_the_invoice_number_of_the_
              (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
     got = _read(_pdf(tmp_path, items, name="no_number.pdf")).fields["invoice_number"].value
     assert got != "C-10022"
+
+
+@pytest.mark.parametrize(
+    ("block", "beside"),
+    [
+        (["Northern Birch Supply", "25 Kerrow Mill", "Sudbury ON P3E 4S2"], False),
+        (["1200 Bay", "Toronto ON M5R 2A5"], False),
+        (["Northern Birch Supply", "P3E 4S2 Sudbury"], False),
+        (["1200, Kerrow Mill", "Sudbury ON P3E 4S2"], True),
+    ],
+)
+def test_the_suppliers_address_by_the_title_is_not_the_invoice_number(tmp_path, block, beside):
+    """B-3906: the supplier's block printed under (or beside) the title "INVOICE", with no invoice number on the page
+    or its label not read: the street number or the start of the postal code was the invoice's number, likely."""
+    at = (150, 50) if beside else (50, 66)
+    items = [(50, 50, "INVOICE"), *((at[0], at[1] + 14 * i, text) for i, text in enumerate(block)),
+             (50, 150, "Bill to:"), (50, 166, "Kestrel Ridge Builders Inc."),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    got = _read(_pdf(tmp_path, items, name="address.pdf")).fields["invoice_number"].value
+    assert got is None, got
+
+
+@pytest.mark.parametrize(
+    "under",
+    ["40921", "40921 Date: 2026-10-04", "40921 Page 1 of 1", "40921 October 4, 2026", "NB-40921 Kerrow Mill",
+     "40921 Rev 2", "40921 Final", "40921 Customer copy", "40921 Wed Oct 4 2026", "40921 Due on receipt",
+     "40921 Project Kerrow"],
+)  # fmt: skip
+def test_the_number_under_a_bare_title_is_still_read(tmp_path, under):
+    """B-3906: what is refused is a street number, not the number printed under the title "INVOICE"."""
+    items = [(50, 50, "INVOICE"), (50, 66, under), (50, 110, "Northern Birch Supply"),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    got = _read(_pdf(tmp_path, items, name="under.pdf")).fields["invoice_number"].value
+    assert got == under.split()[0]
+
+
+def test_two_blocks_run_together_on_each_line_are_read_apart(tmp_path):
+    """B-3907: the supplier's block and the invoice's details set side by side with one space between them ("Northern
+    Birch Supply Invoice No: NB-40921" over "25 Kerrow Mill Date: 4 November 2026"): the supplier, the number and both
+    dates were not read."""
+    block = [
+        "Northern Birch Supply Invoice No: NB-40921",
+        "25 Kerrow Mill Date: 4 October 2026",
+        "P3E 4S2 Sudbury Due: 3 November 2026",
+        "Canada",
+    ]
+    items = [(50, 50, "INVOICE"), *((50, 80 + 14 * i, text) for i, text in enumerate(block)),
+             (50, 150, "Bill to:"), (50, 166, "Kestrel Ridge Builders Inc."),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    f = _read(_pdf(tmp_path, items, name="together.pdf")).fields
+    got = [f[k].value for k in ("vendor_name", "invoice_number", "invoice_date", "due_date")]
+    assert got == ["Northern Birch Supply", "NB-40921", "2026-10-04", "2026-11-03"]
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        ["Credit for Original Invoice No: NB-40921", "Our Purchase Order Date: 4 October 2026"],
+        ["Payment against Invoice No: NB-40921", "Goods sent, Ship Date: 4 October 2026"],
+        ["Your account with Invoice No: NB-40921", "The quoted Delivery Date: 4 October 2026"],
+        ["Replaces cancelled Invoice No: NB-40921", "Contract Completion Date: 4 October 2026"],
+        ["Kerrow Mill, second Invoice No: NB-40921", "Bridge deck pour Date: 4 October 2026"],
+    ],
+)
+def test_words_that_belong_to_the_label_are_not_a_block_beside_it(tmp_path, block):
+    """B-3907: "Original Invoice No", "Purchase Order Date" and "Ship Date" are labels of their own: the line stays
+    whole, and neither another invoice's number nor another date is read as this one's."""
+    items = [(50, 50, "Northern Birch Supply"), *((50, 80 + 14 * i, text) for i, text in enumerate(block)),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    f = _read(_pdf(tmp_path, items, name="labels.pdf")).fields
+    assert f["invoice_date"].value != "2026-10-04"
+    assert f["invoice_number"].value is None
+
+
+@pytest.mark.parametrize(
+    "words",
+    ["Contract Completion", "Equipment Rental Return", "Substantial Completion", "Holdback Release", "Lien Expiry"],
+)
+def test_another_date_under_a_block_run_together_is_not_the_invoices(tmp_path, words):
+    """B-3928: under a supplier's block that is read apart from the invoice's details, "Contract Completion Date: 1
+    September 2026" stays whole: cut before "Date:", it was the invoice's date, likely."""
+    block = ["Northern Birch Supply Invoice No: NB-40921", "25 Kerrow Mill Due: 3 November 2026",
+             f"{words} Date: 1 September 2026"]  # fmt: skip
+    items = [(50, 50, "INVOICE"), *((50, 80 + 14 * i, text) for i, text in enumerate(block)),
+             (50, 150, "Bill to:"), (50, 166, "Kestrel Ridge Builders Inc."),
+             (350, 300, "Total"), (480, 300, "50.00")]  # fmt: skip
+    f = _read(_pdf(tmp_path, items, name="other-date.pdf")).fields
+    assert (f["invoice_number"].value, f["due_date"].value) == ("NB-40921", "2026-11-03")
+    assert f["invoice_date"].value is None
 
 
 def test_a_date_labelled_after_the_invoice_number_on_its_line_is_read(tmp_path):

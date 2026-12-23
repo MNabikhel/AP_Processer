@@ -246,9 +246,9 @@ def test_a_chart_of_the_real_size_is_read_in_well_under_a_minute(tmp_path):
     with zipfile.ZipFile(path) as z:
         assert z.getinfo("xl/worksheets/sheet1.xml").file_size > 100_000_000
     assert triage.sheet_unzips_too_big(path.read_bytes())
-    started = time.monotonic()
+    started = time.process_time()  # (the time worked: beside other programs the clock counts theirs too, B-4434)
     read = chart_file.read_chart(path)
-    took = time.monotonic() - started
+    took = time.process_time() - started
     assert len(read.rows) == len(rows) == 14_740 and read.skipped == {}
     assert len({r.bu for r in read.rows}) == 134 and sum(r.is_header for r in read.rows) == 134
     assert read.rows[-1] == chart.ChartRow("0731066133", "5027", "1003", "Expense Account 107", 7, "",

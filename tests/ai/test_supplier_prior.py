@@ -661,7 +661,7 @@ def test_a_line_that_names_another_business_unit_is_not_coded_alone_to_the_suppl
     addressed, own = code_from_capture(read, reference, store.feedback_rows(), store, text=text).coding.line_items
     assert _account(addressed) == "" and addressed.candidates[0]["account"] == named
     assert addressed.reasoning_justification == (
-        f"This supplier's lines usually go to {usual}, but the invoice's ship-to or attention names the business "
+        f"This supplier's lines usually go to {usual}, but the invoice's ship-to, attention or job names the business "
         f"unit {pairs.name_of(other)}: check it.")  # fmt: skip
     assert _account(own) == usual  # (the line names the usual unit: the invoice's address is not read for it)
     assert _account(_coded(chart_company, vendor, plain).line_items[0]) == usual
@@ -798,7 +798,7 @@ def test_the_invoices_ship_to_or_attention_line_puts_the_suppliers_account_on_th
     first, second = coding.line_items
     assert (_account(first), _account(second)) == ("", "")
     assert first.candidates[0]["account"] == attention and first.candidates[0]["reason"].startswith(
-        f"the invoice's ship-to or attention names the business unit {_unit_name(chart_company, attention)}; "
+        f"the invoice's ship-to, attention or job names the business unit {_unit_name(chart_company, attention)}; "
     )
     assert second.candidates[0]["account"] == own
     assert addressed_to(text) == (f"Ship to: Maple Ridge Holdings Ltd.\nAttn: {_unit_name(chart_company, attention)}"
@@ -843,17 +843,21 @@ def test_a_new_suppliers_line_is_offered_the_accounts_the_journal_has_for_its_wo
                          (98825, "NORTHGATE COURIER LTD.", dt.date(2025, 12, 8), [(domestic, 40, "waybills")])],
                  name="couriers.csv")  # fmt: skip
     lines = _coded(chart_company, "Blue Heron Courier Inc.", "Customs courier - entry 4471",
-                   "Ground shipment waybill 77812", "SaaS seats x 3 - annual").line_items  # fmt: skip
-    assert [_account(line) for line in lines] == ["", "", ""]
+                   "Ground shipment waybill 77812", "Zeta quota x 3 - annual",
+                   "SaaS seats x 3 - annual").line_items  # fmt: skip
+    assert [_account(line) for line in lines] == ["", "", "", ""]
     assert all(line.reasoning_justification == NEW_SUPPLIER and not line.decided_by for line in lines)
-    customs, ground, saas = lines
+    customs, ground, quota, saas = lines
     assert customs.candidates[0]["account"] == cross_border and customs.candidates[0]["source"] == "others"
     assert customs.candidates[0]["reason"].startswith("AP wrote “")
     assert {c["account"] for c in ground.candidates[:2]} == {cross_border, domestic}
     assert "suppliers named “courier” had lines on it in JD Edwards" in ground.candidates[0]["reason"]
     # Near no remark and no account's name: what suppliers named alike went to, by the name alone.
-    assert {c["account"] for c in saas.candidates} == {cross_border, domestic}
-    assert all(c["reason"].startswith("1 of the 2 suppliers named “courier”") for c in saas.candidates)
+    assert {c["account"] for c in quota.candidates} == {cross_border, domestic}
+    assert all(c["reason"].startswith("1 of the 2 suppliers named “courier”") for c in quota.candidates)
+    # A line that reads as another kind of purchase: the accounts of that kind too, the likeliest first (B-3902).
+    assert saas.candidates[0]["name"] == "Software Subscriptions"
+    assert {c["account"] for c in saas.candidates} > {cross_border, domestic}
 
 
 # --- Recent lines count more (D-251) ----------------------------------------------------------------------------

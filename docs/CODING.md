@@ -30,9 +30,22 @@ GL accounts*: one click picks one. When two accounts both have strong evidence, 
 its usual account, which wins over other vendors' lines; at the same level, a person decides. Fixed coding rules
 still apply after this, as before.
 
+The accounts suggested for a line left to a person are ordered by what kind of purchase the line reads as too
+(`ap_coder/ai/purchase_kinds.py`, D-442): some hundred kinds, each with its words in English and French, so "Ground
+shipment waybill" puts *Courier - Domestic* first and "Location excavatrice" *Equipment Rental*, though they share no
+word. The vendor's other accounts are among them, and an account of the line's kind the vendor never used. With past
+invoice coding loaded, the account that had the supplier's lines of exactly the same amount (rent, a lease, a phone
+plan) comes first; with a JD Edwards chart, so does the supplier's account on the job the invoice names ("Job No:",
+"Project:", "Chantier :", its ship-to), a new job too. Each suggestion says why. None of this codes a line: it only
+orders what a person picks from. On the made-up company's year held out (`bench coding --journal`) the first account
+offered was right on 45% of lines before and 62% after; the words were written having read that benchmark's wording, so
+expect less of a real company. On this page's benchmark, whose wording was not looked at (seeds 2 and 5, 12 vendors of
+10 invoices), the first account suggested for a line left was right on 45 of 100 (29 before), one of the first three on
+56 (33 before).
+
 A weak suggestion is never put in the line on its own, whether or not the local chat model is running (B-463):
 the line stays blank, and the chat model, when it answers, is asked about it. The model's account says so
-("Suggested by the local model", and whether the account name agrees), is marked on the review screen ("A guess,
+("Suggested by the local model", and whether it is the first account offered), is marked on the review screen ("A guess,
 not learned yet: check it"), never lets its invoice be approved without a person, however trusted its supplier,
 and when the reviewer keeps it, it counts as the reviewer's own coding, not "coded as suggested": coding accuracy
 measures only what was learned from AP's approvals. A line the model gives no account stays blank.

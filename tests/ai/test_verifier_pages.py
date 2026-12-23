@@ -10,6 +10,7 @@ import pytest
 from ap_coder.ai import verifier
 from ap_coder.ai.imaging import pages_to_show, render_page_images
 from ap_coder.ai.pipeline import InvoicePipeline
+from ap_coder.capture.types import CHECK, CaptureResult
 from tests.ai.test_uniform_reading import _settings, store  # noqa: F401 - fixtures
 from tests.ai.test_verifier import SHOWN, FakeCoder, Script, _answer
 from tests.pdfs import long_invoice, text_pdf
@@ -82,6 +83,21 @@ def test_the_reviewer_is_sent_the_first_and_the_last_page(store, tmp_path, pages
     item = coder.schema["properties"]["fields"]["items"]
     assert ("not_shown" in item["properties"]) == (pages > 3) == ("not_shown" in item["required"])
     assert done.status == verifier.AGREED  # (the stand-in agrees to all it is asked)
+
+
+def test_it_is_told_to_look_first_where_two_readers_differ(store, tmp_path, monkeypatch):  # noqa: F811
+    """A total two readers read differently: the question names it and its place on the page, not the other value; what
+    the document is is asked with the rest."""
+    iid = InvoicePipeline(_settings(), store.reference_data(), store=store).process(_invoice(tmp_path, 1)).invoice_id
+    capture = CaptureResult.from_dict(store.get_capture(iid))
+    total = capture.fields["grand_total"]
+    total.status, total.sources = CHECK, {**total.sources, "other:99123.45": "vlm"}
+    monkeypatch.setattr(store, "get_capture", lambda invoice_id: capture.to_dict())
+    store.queue_verification(iid)
+    coder = Watched(_answer())
+    assert verifier.verify_one(_settings(), store, coder=coder, after_page_reader=False).status == verifier.AGREED
+    assert "look at them first" in coder.text and "total (page 1, " in coder.text and "99123" not in coder.text
+    assert '"document": "invoice"' in coder.text
 
 
 def test_room_allowing_it_is_sent_the_page_with_the_most_lines(store, tmp_path):  # noqa: F811

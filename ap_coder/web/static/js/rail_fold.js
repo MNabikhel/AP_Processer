@@ -13,8 +13,8 @@
     button.title = words;
     button.firstElementChild.textContent = folded ? "left_panel_open" : "left_panel_close";
   }
-  var folded = false;
-  try { folded = localStorage.getItem(KEY) === "folded"; } catch (e) {}
+  var folded = button.hasAttribute("data-folded-first");  // the demo's review screen, until its button is pressed
+  try { folded = (localStorage.getItem(KEY) || (folded ? "folded" : "")) === "folded"; } catch (e) {}
   show(folded);
   button.addEventListener("click", function () {
     folded = !folded;

@@ -2,10 +2,11 @@
 estimated, beside the same ones in AP Coder, measured.
 
 Nobody was timed keying them by hand: ``by_hand`` counts what a clerk would type of each invoice (``keyed``) and puts
-the ``Assumptions`` on it, each with its source or called an assumption (``SOURCES``), all of them editable. With AP
+the ``Assumptions`` on it, each with its source or called an assumption (``SOURCES``), all of them editable. The
+estimate is a range: from the typing alone, at published speeds (``typing``), to all of it (D-443). With AP
 Coder: the seconds it took to read the invoice (its ``timings_seconds`` and the page reader's), plus the seconds the
 invoice was open on the review screen (``add_open_time``, from static/js/time_open.js), which only a demo records. An
-invoice without both is left out of the totals, never filled in.
+invoice without both, or approved from the queue, is left out of the totals, never filled in.
 
 Entry points: ``compute``, ``add_open_time``.
 """
@@ -22,7 +23,7 @@ from ..core.store import APPROVED, Store
 
 ASSUMPTIONS_SETTING = "demo_time_assumptions"
 OPEN_SETTING = "demo_open_seconds"  # {invoice id: {visit: seconds}}, written in a demo only
-IDLE_SECONDS = 60  # with no key, click, scroll or mouse move for this long, the time stops counting (time_open.js)
+IDLE_SECONDS = 300  # with no key, click, scroll or mouse move for this long, the time stops counting (time_open.js)
 TEXT_KEYS = 30  # a name, the terms or a description is typed up to this many characters
 DATE_KEYS = 8  # a date typed without its dashes
 _adding = threading.Lock()  # two tabs' times are added one after the other
@@ -71,11 +72,16 @@ def keyed(doc: dict[str, Any]) -> dict[str, int]:
     return {"values": len(sizes), "keys": sum(sizes) + len(sizes), "lines": len(lines), "accounts": len(accounts)}
 
 
+def typing(count: dict[str, int], a: Assumptions) -> float:
+    """The low end of the estimate by hand: only the finding and typing of ``keyed``'s values, whose starting seconds
+    are published; no account looked up, no tax or total checked."""
+    return count["keys"] * a.key_seconds + count["values"] * a.field_seconds
+
+
 def by_hand(count: dict[str, int], a: Assumptions) -> float:
-    """The estimated seconds to key an invoice by hand (``keyed``'s counts times the assumptions). Picking it up and
+    """The high end: ``typing``, plus the accounts and the math at our own assumptions. Picking an invoice up and
     moving to the next is in neither side: with AP Coder, the queue between two invoices is not timed."""
-    return (count["keys"] * a.key_seconds + count["values"] * a.field_seconds + count["accounts"] * a.account_seconds
-            + a.math_seconds)  # fmt: skip
+    return typing(count, a) + count["accounts"] * a.account_seconds + a.math_seconds
 
 
 def add_open_time(store: Store, invoice_id: int, visit: str, seconds: float) -> None:
@@ -88,7 +94,7 @@ def add_open_time(store: Store, invoice_id: int, visit: str, seconds: float) -> 
         store.set_setting(OPEN_SETTING, json.dumps(times))
 
 
-def _read_seconds(meta: dict[str, Any]) -> float | None:
+def read_seconds(meta: dict[str, Any]) -> float | None:
     """How long AP Coder took to read an invoice, the page reader's own reading included. None: not measured (the ready
     made demo invoices of ``ops/demo.load_demo`` come with typical figures, not measured ones)."""
     timings = meta.get("timings_seconds")
@@ -97,11 +103,10 @@ def _read_seconds(meta: dict[str, Any]) -> float | None:
     return sum(timings.values()) + float((meta.get("page_reader") or {}).get("seconds") or 0)
 
 
-def _changed(store: Store, invoice_id: int, doc: dict[str, Any]) -> dict[str, int]:
+def _changed(approval: dict[str, Any], doc: dict[str, Any]) -> dict[str, int]:
     """What the person changed before approving, of all there was: the accounts, and the other values (the invoice's
     details, each line's description, amount and tax code, and the sales tax)."""
-    event = next(iter(store.events(invoice_id, ["approved"], limit=1)), {})
-    what = [str(c.get("what") or "") for c in (event.get("detail") or {}).get("changes") or []]
+    what = [str(c.get("what") or "") for c in approval.get("changes") or []]
     accounts = sum(w.startswith("line ") and w.endswith(" GL") for w in what)
     lines = len(doc.get("line_items") or [])
     others = sum(doc.get(f) not in (None, "") for f in HEADER_LABELS) + 3 * lines + bool(doc.get("tax_lines"))
@@ -116,15 +121,18 @@ def compute(store: Store, a: Assumptions) -> dict[str, Any]:
     for light in store.list_invoices_full():
         if light["status"] != APPROVED:
             continue
-        read, visits = _read_seconds(light["meta"]), times.get(str(light["id"]))
-        if read is None or not visits:
+        read, visits = read_seconds(light["meta"]), times.get(str(light["id"]))
+        approval = next(iter(store.events(light["id"], ["approved"], limit=1)), {}).get("detail") or {}
+        if read is None or not visits or approval.get("bulk"):  # (from the queue, whose time is not measured)
             untimed += 1
             continue
         doc = (store.get_invoice(light["id"]) or {}).get("final_output") or {}
         count, on_screen = keyed(doc), sum(visits.values())
         rows.append({
             "id": light["id"], "vendor": doc.get("vendor_name"), "number": doc.get("invoice_number"), **count,
-            "hand": by_hand(count, a), "read": read, "open": on_screen, "app": read + on_screen,
-            "changed": _changed(store, light["id"], doc),
+            "low": typing(count, a), "hand": by_hand(count, a),
+            "read": read, "open": on_screen, "app": read + on_screen,
+            "changed": _changed(approval, doc),
         })  # fmt: skip
-    return {"rows": rows, "untimed": untimed, "hand": sum(r["hand"] for r in rows), "app": sum(r["app"] for r in rows)}
+    return {"rows": rows, "untimed": untimed, "low": sum(r["low"] for r in rows),
+            "hand": sum(r["hand"] for r in rows), "app": sum(r["app"] for r in rows)}  # fmt: skip

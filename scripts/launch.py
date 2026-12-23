@@ -103,6 +103,7 @@ import fetch_models  # noqa: E402  (standard library only)
 import releases  # noqa: E402  (standard library only)
 import running  # noqa: E402  (standard library only)
 import upgrade  # noqa: E402  (standard library only)
+from running import demo_start  # noqa: E402
 
 from ap_coder.core import envfile, paths  # noqa: E402  (standard library only)
 from ap_coder.ops.offline import INTERNET_ENV, browser_wanted, internet_allowed, server_mode  # noqa: E402
@@ -248,6 +249,12 @@ def log(text: str) -> bool:
     return True
 
 
+def detail(message: str) -> None:
+    """What a setup's window says for IT: in the live demo only the log keeps it (D-446)."""
+    if not (demo_start() and log(message)):
+        say(message)
+
+
 def close_log() -> None:
     handle = _log["handle"]
     _log.update(path=None, handle=None)
@@ -273,6 +280,19 @@ def setup_console() -> None:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
             stream.reconfigure(errors="replace", line_buffering=True)
+
+
+def own_invoices() -> bool:
+    """Started by scripts/my_invoices: the demo's way of starting, on a person's own invoices (D-452)."""
+    return os.environ.get("AP_MY_INVOICES", "").strip() == "1"
+
+
+def launcher_name() -> str:
+    """The file a person double-clicks to start again: the demo's own in a demo (the other opens their own data)."""
+    if demo_start():
+        name = "my_invoices" if own_invoices() else "demo"
+        return f"scripts\\{name}.bat" if WINDOWS else f"scripts/{name}.command"
+    return "APProcessor.bat" if WINDOWS else "APProcessor.command"
 
 
 # --- State ------------------------------------------------------------------------------------------------------
@@ -329,6 +349,9 @@ def venv_works() -> bool:
     return probe.returncode == 0
 
 
+VENV_NEEDS = 30_000_000  # bytes: a new .venv with pip, before any package
+
+
 def ensure_venv(python: str = sys.executable, rebuild: bool = False) -> str:
     """``reused``, ``created`` or ``recreated`` (only when the existing one is broken, or ``rebuild``: made with a
     Python the offline bundle has no packages for)."""
@@ -347,6 +370,8 @@ def ensure_venv(python: str = sys.executable, rebuild: bool = False) -> str:
     say("Making AP Coder's own Python environment (the .venv folder; under a minute)...")
     result = subprocess.run([python, "-m", "venv", str(VENV)])
     if result.returncode != 0 or not venv_works():
+        if shutil.disk_usage(ROOT).free < VENV_NEEDS:
+            raise disk_full_error("Making the .venv folder")
         hint = "Reinstall Python 3.12 from https://www.python.org/downloads/, then start AP Coder again."
         if sys.platform.startswith("linux") and not ensurepip_works(python):
             # Debian, Ubuntu: the distribution's Python makes a .venv only with its separate python3.X-venv package.
@@ -572,8 +597,8 @@ def bootstrap(argv: list[str]) -> int:
                if built_for else "no packages for this kind of computer")  # fmt: skip
         say(f"Note: this offline bundle has {has}, so the setup may stop. {bundle_advice(shown)}")
     if not VENV_PY.exists():
-        say("First run: setting up AP Coder. This takes a few minutes; later starts take seconds.")
-    say(f"Python {sys.version.split()[0]} found on this computer: {sys.executable}")
+        detail("First run: setting up AP Coder. This takes a few minutes; later starts take seconds.")
+    detail(f"Python {sys.version.split()[0]} found on this computer: {sys.executable}")
     if (rebuild or not VENV_PY.exists()) and pip_source() == []:  # from PyPI: is it reached? (before .venv, B-2376)
         blocked = unreachable_index()
         if blocked is not None:
@@ -608,10 +633,19 @@ def make_way_for_venv(argv: list[str]) -> int | None:
     return None
 
 
+def start_again(hint: str) -> str:
+    """``hint``, naming in a demo the demo's own file: the other one opens the person's own AP Coder (B-4321)."""
+    if not demo_start():
+        return hint
+    for said in ("start AP Coder again", "open APProcessor.command again"):
+        hint = hint.replace(said, f"double-click {launcher_name()} again")
+    return hint
+
+
 def failed(exc: SetupError) -> int:
     say()
     line("fail", str(exc))
-    say(f"  What to do: {exc.hint}")
+    say(f"  What to do: {start_again(exc.hint)}")
     if log(""):
         say(f"  (Everything this start said is also in {log_path()}.)")
     return 1
@@ -627,11 +661,11 @@ def unexpected(exc: BaseException) -> int:
     say()
     line("fail", f"AP Coder stopped on an unexpected error ({type(exc).__name__}: {exc}).")
     if logged:
-        say(f"  What to do: start AP Coder again. If it happens again, send IT the log {log_path()} (it has the "
-            "details).")  # fmt: skip
+        say(f"  What to do: {start_again('start AP Coder again')}. If it happens again, send IT the log {log_path()} "
+            "(it has the details).")  # fmt: skip
     else:
         sys.stderr.write(details)
-        say("  What to do: start AP Coder again. If it happens again, send IT the message above.")
+        say(f"  What to do: {start_again('start AP Coder again')}. If it happens again, send IT the message above.")
     return 1
 
 
@@ -650,6 +684,11 @@ DOWNLOAD_NOTICE = (
     "dashboard) never goes online. To download nothing, use the offline bundle instead (unzip it and double-click "
     "its APProcessor), or set AP_ALLOW_INTERNET=0 (the setup then stops at what is missing)."
 )
+# The same in the live demo's window, on one line of its own words (D-446).
+DEMO_DOWNLOAD_NOTICE = (
+    "Downloading {what} from {where}, once. Nothing about your invoices is sent, and the demo itself never goes "
+    "online. (AP_ALLOW_INTERNET=0 forbids this download.)"
+)
 PACKAGE_SITE = "pypi.org (files.pythonhosted.org)"
 MODEL_SITE = "www.modelscope.cn (RapidAI's OCR models), or their mirrors huggingface.co and github.com if that fails"
 
@@ -659,7 +698,7 @@ def say_downloads(what: str, where: str) -> None:
     if internet_allowed():
         say(f"Downloading {what} from {where}: {INTERNET_ENV}=1 allows it.")
     else:
-        say(DOWNLOAD_NOTICE.format(what=what, where=where))
+        say((DEMO_DOWNLOAD_NOTICE if demo_start() else DOWNLOAD_NOTICE).format(what=what, where=where))
 
 
 def plain_download() -> bool:
@@ -761,10 +800,9 @@ def unreachable_index() -> SetupError | None:
 def network_advice() -> str:
     """What to do on a network that blocks the downloads of a first setup from GitHub's ZIP (no bundle named: there
     is none here)."""
-    again = "APProcessor.bat" if WINDOWS else "APProcessor.command"
     return (f"Connect this laptop once to another network (a phone's hotspot, or at home) for this one setup: it "
             f"downloads {FIRST_SETUP}. Or ask IT to allow pypi.org and files.pythonhosted.org (the packages) and "
-            f"{MODEL_HOSTS}. Then double-click {again} again.")  # fmt: skip
+            f"{MODEL_HOSTS}. Then double-click {launcher_name()} again.")  # fmt: skip
 
 
 # The packages with compiled code AP Coder can't run without: their wheels say which computers and Pythons the
@@ -1093,9 +1131,9 @@ def file_in_use_error() -> SetupError:
     return SetupError(
         "Installing the packages stopped: Windows refused a file in .venv because another program has it in use (an "
         "AP Coder window that is still open, or the antivirus checking a new file).",
-        "Close every AP Coder window, wait a minute for the antivirus to finish, then double-click APProcessor.bat "
-        "again: it picks up where it stopped. If it happens again, ask IT to let the antivirus allow the "
-        f"{VENV} folder.",
+        "Close every AP Coder window, wait a minute for the antivirus to finish, then double-click "
+        f"{launcher_name()} again: it picks up where it stopped. If it happens again, ask IT to let the antivirus "
+        f"allow the {VENV} folder.",
     )
 
 
@@ -1108,8 +1146,8 @@ def path_too_long_error() -> SetupError:
     return SetupError(
         f"Installing the packages stopped: the AP Coder folder's path is too long for Windows ({len(str(ROOT))} "
         f"characters: {ROOT}), so a package file's full path passes the 260 characters Windows allows.",
-        "Unzip the offline bundle to a short folder such as C:\\APCoder (or move this folder there), then "
-        "double-click APProcessor.bat in it. (Or IT turns on Windows' long paths: LongPathsEnabled.)",
+        "Move this folder to a short one such as C:\\APCoder (or unzip AP Coder again there), then "
+        f"double-click {launcher_name()} in it. (Or IT turns on Windows' long paths: LongPathsEnabled.)",
     )
 
 
@@ -1118,7 +1156,7 @@ DISK_FULL = ("No space left on device", "[Errno 28]", "[WinError 112]", "not eno
 _disk_full: list[str] = []  # pip's lines saying so, on this start
 
 
-def disk_full_error() -> SetupError:
+def disk_full_error(step: str = "Installing the packages") -> SetupError:
     """The disk is full: said as that, with the space the older installs' .venv folders take (each can go)."""
     older = [Path(e["folder"]) / ".venv" for e in paths.installs() if not paths.same_folder(e["folder"], ROOT)]
     sizes = [(venv, upgrade.size_of(venv)) for venv in older if venv.is_dir()]
@@ -1133,7 +1171,7 @@ def disk_full_error() -> SetupError:
         listed = ", ".join(f"{venv} ({upgrade.shown_size(size)})" for venv, size in sizes)
         hint += (f" The older AP Coder's .venv folder can be deleted to make room: {listed} (it holds only "
                  "packages, never your data; the older version is cleaned up once this one works).")  # fmt: skip
-    return SetupError("Installing the packages stopped: the disk is full.", hint)
+    return SetupError(f"{step} stopped: the disk is full.", hint)
 
 
 def missing_packages(extras: tuple[str, ...]) -> tuple[list[str], str]:
@@ -1312,8 +1350,8 @@ def _ensure_packages(state: dict, extras: tuple[str, ...]) -> tuple[str, str, bo
         say_downloads("the Python packages it needs (a few hundred MB)", PACKAGE_SITE)
     plain = tuple(e for e in extras if e != "ocr")
     if self_problem and missing:
-        say(f"{missing_said(missing, total)}: installing those, with the packages they need in turn. The first time "
-            "takes a few minutes.")  # fmt: skip
+        detail(f"{missing_said(missing, total)}: installing those, with the packages they need in turn. The first "
+               "time takes a few minutes.")  # fmt: skip
         tries = [editable(extras)] + ([editable(plain)] if plain != extras else [])
     elif self_problem:
         say("Registering this AP Coder folder in .venv (nothing to download).")
@@ -1903,7 +1941,7 @@ def setup_check_lines() -> list[tuple[str, str]]:
         sample = reference_source(args).startswith("BUNDLED")
     except Exception as exc:  # noqa: BLE001 - the summary never stops the start
         return [("warn", f"Setup checks: not run ({type(exc).__name__}: {exc})")]
-    lines = [("info", NO_GL_YET)] if sample else []
+    lines = [("info", NO_GL_YET)] if sample and not demo_start() else []  # (a demo loads the sample ones as it opens)
     # With no GL accounts imported, the checks of the sample's lists say nothing about this setup: not counted.
     shown = [c for c in checks if not c.area.startswith(COVERED_CHECKS) and not (sample and c.area in SAMPLE_LISTS)]
     problems = [("fail" if c.status == FAIL else "warn", f"{c.area}: {c.detail}") for c in shown
@@ -1965,6 +2003,8 @@ def readiness(packages: tuple[str, str], state: dict | None = None, force: bool 
         lines.append(("ok", f"Data folder: {data}"))
     except OSError as exc:
         lines.append(("fail", f"Data folder {data} can't be written ({exc.strerror or exc})"))
+    if demo_start() and os.environ.get("AP_DEMO_MODELS", "").strip() != "1":  # (the live demo asks no model, D-441)
+        return lines + setup_check_lines()
     chat = chat_status()  # LM Studio asked once for both chat-model lines
     lines.append(lm_studio_line(chat))
     if state is not None:
@@ -2013,9 +2053,12 @@ def self_check() -> tuple[bool, str]:
 
 def print_summary(lines: list[tuple[str, str]]) -> None:
     say()
-    say("AP Coder readiness:")
+    say("Checked before the demo opens:" if demo_start() else "AP Coder readiness:")
     for level, text in lines:
-        line(level, text)
+        if demo_start() and level == "ok" and not text.startswith("Self-check"):  # (a demo: what matters to it)
+            detail(f"  {mark(level)} {text}")
+        else:
+            line(level, text)
     say()
 
 
@@ -2092,7 +2135,8 @@ def open_elsewhere(rest: list[str], state: dict) -> SetupError | None:
                 and paths.same_folder(server.data, holder)):  # fmt: skip
             return SetupError(f"AP Coder is already open from this folder on another data folder, {server.data} "
                               f"(port {server.port}): one AP Coder at a time runs from this folder.",
-                              "Close that AP Coder window (the demo's, for example), then start AP Coder "
+                              f"Close that AP Coder window, then double-click {launcher_name()} again." if demo_start()
+                              else "Close that AP Coder window (the demo's, for example), then start AP Coder "
                               "again.")  # fmt: skip
     return None
 
@@ -2296,6 +2340,20 @@ def note_holder(handle: Any) -> None:
         pass
 
 
+def note_settled_data() -> None:
+    """The data folder said again in the lock file once it is settled: a person's very first start took the lock before
+    one was on record (B-4324). Added at the end (the newest line is the one read), never written over: the first phase
+    holds the lock, and on Windows this second one can't write its first byte (B-4325)."""
+    data = str(paths.private_dir())
+    if lock_holders_data() == data:
+        return
+    try:
+        with open(LOCK, "ab") as handle:
+            handle.write(b"\n" + data.encode("utf-8") + b"\n")
+    except (OSError, ValueError):  # (no lock file can be made here: ``take_lock``)
+        pass
+
+
 def lock_holders_data() -> str:
     """The data folder the start holding the lock serves, as it wrote it (``note_holder``): "" when not said (an
     older AP Coder's start, a lock file that can't be read)."""
@@ -2451,7 +2509,14 @@ def start_dashboard(rest: list[str], state: dict) -> int:
     state["port"] = port
     save_state(state)
     running.clear_takeover()
-    say("Starting AP Coder: it opens in your browser. Keep this window open while you use it; close it to stop.")
+    if demo_start():
+        what = "AP Coder on your own invoices" if own_invoices() else "the demo"
+        say(f"Starting {what}: it opens in your browser. Keep this window open while you use it; close it to stop.")
+        guide = "PILOT.md" if own_invoices() else "DEMO_RUN_SHEET.md"
+        sheet = f"docs\\{guide}" if WINDOWS else f"docs/{guide}"
+        say(f"What to click then: {sheet}. If no browser opens, type the address below into one.")
+    else:
+        say("Starting AP Coder: it opens in your browser. Keep this window open while you use it; close it to stop.")
     try:
         proc = subprocess.Popen(server_command(port, rest), cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                 encoding="utf-8", errors="replace", bufsize=1, env=child_env())  # fmt: skip
@@ -2488,7 +2553,8 @@ def start_dashboard(rest: list[str], state: dict) -> int:
         if proc.returncode:  # (the window closed: nothing is left to read this)
             say()
             line("fail", f"AP Coder stopped on its own (code {proc.returncode}); the lines above may say why.")
-            say("  What to do: double-click AP Coder again. If it happens again, use Help → Report a problem, and "
+            again = launcher_name() if demo_start() else "AP Coder"
+            say(f"  What to do: double-click {again} again. If it happens again, use Help → Report a problem, and "
                 f"send IT the log {log_path()}.")  # fmt: skip
         return proc.returncode
     except KeyboardInterrupt:
@@ -2536,8 +2602,9 @@ def installed_already(args: argparse.Namespace, rest: list[str]) -> int | None:
     newer = upgrade.newer_install(ROOT)
     if newer is not None:
         upgrade.remember([ROOT])  # (an older bundle unzipped again: on record, so the newest cleans it up)
-        say(f"AP Coder {paths.describe(newer)} is installed in {newer['folder']}: use its shortcut. Nothing was set "
-            "up or started here.")  # fmt: skip
+        use = f"double-click {launcher_name()} in that folder" if demo_start() else "use its shortcut"
+        say(f"AP Coder {paths.describe(newer)} is installed in {newer['folder']}: {use}. Nothing was set up or started "
+            "here.")  # fmt: skip
         port = running_dashboard(rest, load_state(), verdict="newer")
         if port is not None:
             return open_running(port)
@@ -2613,12 +2680,6 @@ def legacy_folders() -> list[str]:
     return [str(f) for f in [old_shortcut_folder(), *running.stopped, *upgrade.nearby_installs(ROOT)] if f]
 
 
-def demo_start() -> bool:
-    """Started by scripts/demo.bat (AP_DEMO=1): a demo, perhaps unzipped into a folder of its own, beside the pilot
-    tester's own AP Coder. It never cleans up another install or moves the desktop shortcut (B-1510)."""
-    return os.environ.get("AP_DEMO", "").strip() == "1"
-
-
 def older_installs(ident: dict, legacy: list[str]) -> list[Path]:
     """Every other install this one replaces (on record, or AP Coder 0.1's): only one certainly older than this one, or
     another copy of this very build; never one that is newer or whose build can't be ordered with this one (B-551).
@@ -2663,6 +2724,7 @@ def settle_and_check(
     except upgrade.DataMoveError as exc:  # never started on half the data: the next start finishes the move
         save_state(state)
         return failed(SetupError(str(exc), exc.hint))
+    note_settled_data()
     notes = settle_settings(data, ident["version"])
     # an update by hand backs up too; never server-update's set-up (it makes its own backup)
     by_hand = previous is not None and not (server_mode() or (args.no_start and not args.shared))
@@ -2676,7 +2738,7 @@ def settle_and_check(
     upgrade.write_marker(ROOT, ident)
     hid = not (server_mode() or demo_start()) and label_notes()
     shortcut = ensure_shortcut()
-    step.now = "checking LM Studio and the setup"
+    step.now = "checking the setup" if demo_start() else "checking LM Studio and the setup"
     lines = readiness((level, summary), state, force=args.check) + notes + sync_notes(data)
     if hid and (previous or not first):  # (not on a new computer's first start: that folder was never seen)
         lines.append(("info", "AP Coder's own notes and logs are now in a hidden folder, so your user folder no longer "
@@ -2738,7 +2800,7 @@ def run(args: argparse.Namespace, rest: list[str]) -> int:
     ident = identity()
     first = args.venv in ("created", "recreated") or not state.get("setup_done")
     if args.venv in (None, "reused") and (first or state.get("fingerprint") != ident["fingerprint"]):
-        say(f"Python {sys.version.split()[0]} found: using AP Coder's setup in this folder")  # (a later start: quiet)
+        detail(f"Python {sys.version.split()[0]} found: using AP Coder's setup in this folder")
     unblock_launchers()
     blocker = cannot_set_up()  # before anything running is stopped: a copy that can't start leaves it alone (B-242)
     if blocker is not None:
@@ -2764,7 +2826,7 @@ def run(args: argparse.Namespace, rest: list[str]) -> int:
     previous = previous_install(state, ident, legacy)
     upgrade.remember(upgrade.legacy_installs(ROOT, legacy))  # (what found them changes below: kept on record)
     if previous:
-        say(update_line(previous, ident))
+        detail(update_line(previous, ident))
     removed, freed = upgrade.prune_stale(ROOT)
     if removed:
         say(f"Removed {plural(len(removed), 'file')} the older version left in this folder "
@@ -2924,6 +2986,14 @@ def parse(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
     return parser.parse_known_args(argv)
 
 
+def say_demo_setup() -> None:
+    """The live demo's first start, or one after a setup that was cut short: what happens, how long, what to do."""
+    gets = "It downloads about 230 MB, once, and this usually takes" if pip_source() == [] else "This usually takes"
+    say(f"First start on this computer: the demo sets itself up. {gets} 2 to 10 minutes. Later starts take seconds.")
+    say("What to do: nothing. Leave this window open: your browser opens by itself when the demo is ready. If this "
+        f"window is closed too soon, double-click {launcher_name()} again.")  # fmt: skip
+
+
 ZIP_VIEW = re.compile(r"Temp\d+_.+\.zip", re.IGNORECASE)  # where Explorer unpacks a ZIP opened without Extract All
 
 
@@ -2958,8 +3028,8 @@ def _main(argv: list[str] | None = None) -> int:
     if inside_zip_view():
         return failed(SetupError(f"AP Coder was started from inside its ZIP: Windows unpacked it to a temporary folder "
                                  f"({ROOT}) that it deletes later.", "Close this window, right-click the ZIP, choose "
-                                 "Extract All (e.g. to C:\\APCoder), then double-click APProcessor.bat in the "
-                                 "extracted folder."))  # fmt: skip
+                                 "Extract All (e.g. to C:\\APCoder), then double-click "
+                                 f"{launcher_name()} in the extracted folder."))  # fmt: skip
     shared = False  # a laptop shared with share: set up, then share started (B-2353, D-246)
     if not args.no_start and not args.installer:  # (the installer: asked as it starts one)
         # Before anything is set up, or stopped to make way (D-211). In both phases: the first, in a new folder,
@@ -2987,6 +3057,8 @@ def _main(argv: list[str] | None = None) -> int:
             code = offer_update(args, argv)  # a newer tested AP Coder on GitHub, asked about (D-247)
         if code is not None:
             return code
+        if demo_start() and not load_state().get("setup_done") and os.environ.get(LOCK_HELD_ENV) == str(os.getpid()):
+            say_demo_setup()
     if not in_venv():
         return bootstrap(argv)
     if args.installer:

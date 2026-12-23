@@ -543,8 +543,8 @@ CHECKS: dict[str, CheckHelp] = {
         READING, "Credit or invoice: sign to confirm",
         "The first page is titled both an invoice and a credit (\"INVOICE\" with a credit memo's number, or a total "
         "labelled a credit), or carries a title that may say credit but is not one AP Coder reads a credit by "
-        "(\"CREDIT ADJUSTMENT\", \"RETURN CREDIT\"). One clue never turns the signs round: the amounts are read as "
-        "printed.",
+        "(\"CREDIT ADJUSTMENT\", \"RETURN CREDIT\"), or OvisOCR2 reads a title on the page (\"CREDIT NOTE\", "
+        "\"INVOICE\") that says otherwise than the page's own words. One clue never turns the signs round.",
         "Look at the page: if it is a credit, make its amounts negative (or confirm they are); if it is an invoice to "
         "pay, nothing to change.",
     ),
@@ -849,6 +849,12 @@ CHECKS: dict[str, CheckHelp] = {
         "Subtotal plus tax does not equal the invoice total, or no total was read from the page (it is then 0.00, "
         "never worked out from the lines and the tax).",
         "Check the subtotal, tax lines and total against the document; with no total read, type the total as printed.",
+    ),
+    "NO_AMOUNTS_READ": CheckHelp(
+        TOTALS, "No amounts read",
+        "Every amount is 0.00: none could be read from the page (a poor photo, a file with a page missing, a document "
+        "with no prices), or the invoice charges nothing. It is never approved without a person.",
+        "Type the lines, taxes and total as printed. If it is not an invoice, reject it.",
     ),
     "POSTING_UNBALANCED": CheckHelp(
         TOTALS, "Posting doesn't balance",

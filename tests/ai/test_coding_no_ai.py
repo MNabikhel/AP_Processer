@@ -78,6 +78,24 @@ def test_account_names_and_the_vendor_master_alone_only_suggest(reference):
     assert master.gl_code == "6800" and not master.auto
 
 
+def test_a_vendors_usual_account_that_is_also_its_default_codes_a_new_line(reference, store):
+    """B-4303: AP coded four different lines of a vendor to its default account of the vendor list. The next line like
+    none of them stopped the whole invoice's reading ("decided by one of ..., not 'master'"). It is coded by those
+    approvals, and says so; the default alone still codes nothing."""
+    store.import_vendor_master([{"vendor_name": "Acme", "default_gl": "6800"}])
+    lines = ["Same-day run downtown", "Pallet to Calgary", "Fuel surcharge", "Customs papers"]
+    feedback = _history(*(("Acme", "6800", d) for d in lines))
+    dock = _capture("Acme", "Waiting time at the dock")
+    line = code_from_capture(dock, reference, feedback, store).coding.line_items[0]
+    assert line.predicted_gl_code == "6800" and line.decided_by == {"source": "vendor", "usual": True}
+    assert "all 4 different lines AP coded for this vendor went to it" in line.reasoning_justification
+    fewer = code_from_capture(dock, reference, feedback[:3], store).coding.line_items[0]
+    assert fewer.predicted_gl_code == UNASSIGNED
+    lunch = _capture("Acme", "Lunch with the drivers")
+    meal = code_from_capture(lunch, reference, feedback, store).coding.line_items[0]
+    assert meal.predicted_gl_code == UNASSIGNED  # (another kind of thing: a person's, as without the default)
+
+
 def test_the_accounts_words_are_worked_out_once_for_the_chart(reference, monkeypatch):
     """Each line suggested went over the words of every account of the chart again (1,500 on the seed: 12,000 times
     for a check of an invoice of 8 lines after each approval, when the memory's suggestions are new). Worked out once
@@ -227,6 +245,22 @@ def test_a_vendors_usual_account_codes_its_new_lines(reference):
     assert (top.gl_code, top.source, top.auto) == ("6210", "usual", True)
     few = suggest_gl("Global adjustment", "Rideau Hydro", feedback[:2], reference)[0]
     assert few.gl_code == "6210" and not few.auto  # two lines are not enough to code with it
+
+
+def test_a_vendors_other_accounts_are_offered_for_a_line_like_none_of_its_lines(reference):
+    """B-3902, with plain lists: a line of a vendor with several accounts that is like none of its lines was offered
+    nothing, or accounts of other vendors. The vendor's own are now offered, those of the line's kind of purchase
+    first; one line approved is not enough to go by, and nothing is coded by it."""
+    lines = [("Acme", "6000", "Sticky notes"), ("Acme", "6000", "Ballpoint pens"), ("Acme", "5100", "Trucking to site")]
+    found = suggest_gl("Frais de livraison", "Acme", _history(*lines), reference)
+    assert found[0].gl_code == "5100" and "6000" in [s.gl_code for s in found] and not any(s.auto for s in found)
+    assert found[0].reasons[0] == "1 of the 3 different lines AP coded for this vendor went to it"
+    assert "the line reads as freight and delivery (“livraison”)" in found[0].reasons[-1]
+    assert [s.gl_code for s in suggest_gl("Zzz", "Acme", _history(*lines), reference)] == ["6000", "5100"]
+    assert suggest_gl("Zzz", "Acme", _history(*lines[:1]), reference) == []
+    # A meal goes to the meals account first all the same (B-932).
+    lunch = suggest_gl("Lunch with client", "Acme", _history(*lines), reference)
+    assert lunch[0].gl_code in reference.tax.meals_gl_codes
 
 
 def _capture(vendor: str, *descriptions: str) -> CaptureResult:

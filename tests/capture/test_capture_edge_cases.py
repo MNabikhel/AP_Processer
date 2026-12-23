@@ -347,6 +347,65 @@ def test_credit_words_on_an_invoice_say_nothing_of_its_sign(tmp_path):
     assert capture.fields["grand_total"].value == 1050.0 and not capture.credit_note and not _sign(capture)
 
 
+def _written(cells: list[tuple[float, float, str]], *top: str) -> list[str]:
+    """What the page reader writes of a page of ``cells``, ``top`` first: a line each, the line table as a table."""
+    table = "<table>" + "".join("<tr>" + "".join(f"<td>{t}</td>" for _, y, t in cells if y == row) + "</tr>"
+                                for row in (200, 215)) + "</table>"  # fmt: skip
+    head = [t for _, y, t in cells if y < 200]
+    return ["\n\n".join([*top, *head, table, *(t for _, y, t in cells if y > 215)])]
+
+
+def test_a_credit_title_only_the_page_reader_reads_sends_the_sign_to_a_person(tmp_path):
+    """A credit whose title is drawn as a picture (or lost by OCR) reads as an invoice to pay. The page reader's
+    transcription holds the title: the sign goes to a person with the reason, and no amount is turned round on it
+    (B-3905)."""
+    untitled = [c for c in _titled("") if c[2]]
+    pdf = _pdf(tmp_path, untitled)
+    assert not _sign(analyze(pdf, ocr=False, today=TODAY))
+    for title in ("CREDIT NOTE", "NOTE DE CRÉDIT", "Credit Memo No: CR-2045"):
+        capture = analyze(pdf, ocr=False, today=TODAY, page_text=_written(untitled, title))
+        (said,) = _sign(capture)
+        assert title in said and "page reader" in said and not capture.credit_note
+    for titles in (["INVOICE"], []):  # an invoice's title, or none: nothing to confirm
+        assert not _sign(analyze(pdf, ocr=False, today=TODAY, page_text=_written(untitled, *titles)))
+
+
+@pytest.mark.parametrize("words", ["Please apply this credit note to your account.", "Keep our CREDIT NOTE on file",
+                                   "A credit note cannot be paid out in cash"])  # fmt: skip
+def test_a_credits_picture_title_is_told_though_a_sentence_speaks_of_a_credit_note(words, tmp_path):
+    """A credit whose title is a picture often says "credit note" in a sentence lower down. Those words are not the
+    title: the one only the page reader reads still sends the sign to a person (B-3923)."""
+    cells = [*(c for c in _titled("") if c[2]), (60, 700, words)]
+    capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY, page_text=_written(cells, "CREDIT NOTE"))
+    (said,) = _sign(capture)
+    assert "CREDIT NOTE" in said and not capture.credit_note
+    assert not _sign(analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY, page_text=_written(cells)))
+
+
+def test_a_credit_the_page_reader_titles_an_invoice_sends_the_sign_to_a_person(tmp_path):
+    """The other way: read as a credit by the page's words, its amounts negative, titled INVOICE by the page reader. A
+    transcription titled a credit too, or with no title, leaves the credit as it was."""
+    cells = _titled("CREDIT NOTE")
+    pdf, body = _pdf(tmp_path, cells), [c for c in cells if c[2] != "CREDIT NOTE"]
+    capture = analyze(pdf, ocr=False, today=TODAY, page_text=_written(body, "INVOICE"))
+    (said,) = _sign(capture)
+    assert "INVOICE" in said and capture.credit_note and _totals(capture) == (-310.0, -15.5, -325.5)
+    for titles in (["CREDIT NOTE"], ["CREDIT NOTE", "INVOICE"], []):
+        assert not _sign(analyze(pdf, ocr=False, today=TODAY, page_text=_written(body, *titles)))
+
+
+def test_credit_words_the_page_prints_are_judged_where_they_are_printed(tmp_path):
+    """An invoice's form with "Credit memo no.:" left "N/A", or a way to pay "CREDIT": a transcription writes them on
+    lines of their own, but the page's words hold them already, so they say nothing new of the sign."""
+    base = [(x, y, "INVOICE" if t == "CREDIT MEMO" else t) for x, y, t in _credit_memo("CREDIT MEMO", "Total Due",
+            _RETURNED) if not t.startswith(("Credit Memo No", "Original"))]  # fmt: skip
+    for extra in ([(380, 145, "Credit memo no.:"), (470, 145, "N/A")],
+                  [(60, 145, "CASH"), (120, 145, "CHEQUE"), (200, 145, "CREDIT")]):  # fmt: skip
+        cells = sorted([*base, *extra], key=lambda c: (c[1], c[0]))
+        capture = analyze(_pdf(tmp_path, cells), ocr=False, today=TODAY, page_text=_written(cells))
+        assert not _sign(capture) and _totals(capture) == (310.0, 15.5, 325.5)
+
+
 @pytest.mark.parametrize("title", ["CREDIT MEMO", "CREDIT NOTE"])
 @pytest.mark.parametrize("label", ["Invoice #:", "Invoice:", "Invoice #"])
 def test_a_credit_naming_the_invoice_it_credits_stays_a_credit(title, label, tmp_path):
@@ -1029,6 +1088,32 @@ def test_a_currency_the_page_states_is_not_questioned_for_another_amount_in_it(t
     notes = [(50, 128, stated), (50, 330, "Contract price in US dollars: 1,300.00"),
              (50, 346, "Deposit in US dollars: 700.00")]  # fmt: skip
     assert _currency_to_confirm(tmp_path, "Total", *notes, tax=False) == ("USD", 1000.0, [])
+
+
+@pytest.mark.parametrize(
+    ("label", "amount", "warned"),
+    [
+        ("TOTAL INVOICE AMOUNT PAYABLE", "345.30", True),
+        ("Total amount due", "345.30", True),
+        ("CAD equivalent, amount due", "345.30", False),
+        ("Total amount due", "250.00", False),
+    ],
+)
+def test_an_amount_to_pay_in_another_currency_than_the_total_read_is_to_confirm(tmp_path, label, amount, warned):
+    """B-3910: a broker's invoice with its lines and "TOTAL USD US$ 250.00" in US dollars, then "TOTAL INVOICE AMOUNT
+    PAYABLE | CAD | 345.30": the total was verified at 250.00 USD and nothing said the page asks for Canadian
+    dollars."""
+    code = "CAD" if amount == "345.30" else "USD"
+    items = [
+        (50, 60, "Lakeshore Customs Brokers Inc."), (400, 60, "INVOICE"), (400, 76, "Invoice #: LP-3301"),
+        (400, 92, "Date: 2026-04-15"), (400, 108, "Currency: USD"), (50, 160, "Description"), (500, 160, "Amount"),
+        (50, 178, "Customs clearance"), (500, 178, "250.00"), (380, 260, "Subtotal"), (500, 260, "US$ 250.00"),
+        (380, 276, "TOTAL USD"), (500, 276, "US$ 250.00"), (50, 300, "Exchange rate: 1 USD = 1.3812 CAD"),
+        (50, 330, label), (420, 330, code), (500, 330, amount),
+    ]  # fmt: skip
+    r = analyze(_pdf(tmp_path, items), ocr=False, today=dt.date(2026, 10, 20), tables=False)
+    assert (r.fields["currency"].value, r.fields["grand_total"].value) == ("USD", 250.0)
+    assert any(c["code"] == "CURRENCY_OF_TOTAL" for c in r.checks) == warned
 
 
 @pytest.mark.parametrize("note", ["USD cheques: PO Box 14", "Wire USD: 004-10202"])
