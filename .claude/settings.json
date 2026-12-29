@@ -8,7 +8,79 @@
       "Read(/.env.moved-to-data-folder)",
       "Edit(/.env.moved-to-data-folder)",
       "Read(~/APCoder/**)",
-      "Edit(~/APCoder/**)"
+      "Edit(~/APCoder/**)",
+      "Read(.env.*)",
+      "Read(!.env.example)",
+      "Read(*.xls*)",
+      "Read(*.db*)",
+      "Read(*.sqlite*)",
+      "Read(*.eml)",
+      "Read(*.msg)",
+      "Read(/*.csv)",
+      "Read(/*.pdf)",
+      "Read(/*.tif*)",
+      "Read(/*.png)",
+      "Read(/*.jpg)",
+      "Read(/*.jpeg)",
+      "Read(/*.zip)",
+      "Read(/invoices/**)",
+      "Read(/exports/**)",
+      "Read(/backups/**)",
+      "Read(/pilot_score/**)",
+      "Read(/training/**)",
+      "Bash(git reset --hard *)",
+      "Bash(git checkout -- *)",
+      "Bash(git checkout * -- *)",
+      "Bash(git checkout . *)",
+      "Bash(git checkout -f *)",
+      "Bash(git restore *)",
+      "Bash(git clean *)",
+      "Bash(git stash drop *)",
+      "Bash(git stash clear *)",
+      "Bash(gh pr merge *)",
+      "Bash(gh api *pulls/*/merge*)",
+      "Bash(gh api *auto_merge*)",
+      "Bash(git push * main)",
+      "Bash(git push * main *)",
+      "Bash(git push *:main)",
+      "Bash(git push *:main *)",
+      "Bash(git push *refs/heads/main*)",
+      "Bash(git push *--force*)",
+      "Bash(git push -f*)",
+      "Bash(git push * -f*)",
+      "Bash(git push *+*)",
+      "Bash(gh release create *)",
+      "Bash(gh release edit *)",
+      "Bash(gh workflow run *)",
+      "Bash(gh api *releases*POST*)",
+      "Bash(gh api *POST*releases*)",
+      "Bash(gh api *releases* -f*)",
+      "Bash(gh api *releases* -F*)",
+      "Bash(gh api *dispatches*)",
+      "Bash(rm *APCoder*)",
+      "Bash(rm *private*)",
+      "Edit(/.claude/hooks/**)",
+      "Edit(/.claude/settings.json)",
+      "Edit(/.claude/settings.local.json)",
+      "Edit(/scripts/check.sh)",
+      "Edit(/.venv/check-sh-passed)",
+      "Edit(/tests/acceptance/**)"
+    ]
+  },
+  "hooks": {
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash",
+            "args": [
+              "${CLAUDE_PROJECT_DIR}/.claude/hooks/on-stop.sh"
+            ],
+            "timeout": 7200
+          }
+        ]
+      }
     ]
   }
 }
