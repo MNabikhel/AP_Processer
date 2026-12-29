@@ -131,8 +131,7 @@ def test_a_run_that_fails_forgets_that_the_same_files_passed_before(repo):
 
 
 def test_where_uv_cannot_install_pip_does(repo):
-    """A company's own package index may be known to pip only (pip.conf, PIP_INDEX_URL), which uv does not read
-    (a private index)."""
+    """A company's own package index may be known to pip only (pip.conf, PIP_INDEX_URL), which uv does not read."""
     bin_ = repo.parent / "bin"
     said = repo.parent / "installed.txt"
     (bin_ / "uv").write_text("#!/bin/bash\necho no such index; exit 1\n", encoding="utf-8")
